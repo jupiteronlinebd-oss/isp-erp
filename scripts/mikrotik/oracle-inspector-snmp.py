@@ -126,7 +126,7 @@ V3_ERRORS = (("unknown user", "unknown_user"), ("authentication", "authenticatio
 def read_v3(task, address, port):
     # Use the distribution's USM implementation. Only fixed scalar GETs are allowed.
     user = task["usm"]
-    if (user.get("authProtocol") not in ("SHA", "SHA-256", "SHA-512", "MD5")
+    if (user.get("authProtocol") not in ("SHA", "SHA-256", "SHA-384", "SHA-512", "MD5")
             or user.get("privProtocol") not in ("AES", "AES-256", "DES")
             or not re.fullmatch(r"[-\w.@]{1,255}", user.get("user", ""))):
         return {"result": "unsupported_protocol"}

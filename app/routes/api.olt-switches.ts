@@ -1,4 +1,4 @@
-import {configureInspector,inspectorStatus} from "../lib/oracle-inspector.server";
+import {configureInspector,inspectorStatus,routerInspectorInfo,configureRouterInspector} from "../lib/oracle-inspector.server";
 import {ownDevice} from "../lib/olt-switch-inventory.server";
 import {canManageCollector,canOperateCollector} from "../lib/collector-profiles.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
@@ -44,6 +44,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
  }
  if(parts.length===2&&parts[1]==="inspect"){
    const detail=await inspect(env,s,parts[0]);
+   if(/^router:[1-9]\d*$/.test(parts[0])&&await canOperateCollector(env,s.actor)){
+     try{const router=await routerInspectorInfo(env,s.tenant,s.actor,Number(parts[0].slice(7)));detail.device={...detail.device,...router.device};detail.oracle=router.oracle;}
+     catch(e){if(!(e instanceof Response)||e.status!==409)throw e;}
+   }
    if(detail.device.canEdit&&!detail.device.readonly&&await canOperateCollector(env,s.actor))
      detail.oracle=await inspectorStatus(env,s.tenant,detail.device);
    if(detail.device.device_category==="OLT"&&detail.device.canEdit&&canUseProfiles(s)){
@@ -63,6 +67,7 @@ export async function action({request,context}:ActionFunctionArgs){
    if(!await canOperateCollector(env,s.actor))return reply({error:"Collector administration permission required."},403);
    const b=await request.json().catch(()=>null);
    if(!object(b))return reply({error:"Invalid Oracle settings."},400);
+   if(/^router:[1-9]\d*$/.test(parts[0]))return reply(await configureRouterInspector(env,s.tenant,s.actor,Number(parts[0].slice(7)),b));
    if(b.release_collector===true)return reply(await mutate(env,s,parts[0],"release-collector",b));
    return reply(await configureInspector(env,s.tenant,s.actor.staffId,await ownDevice(env.DB,s,parts[0]),b));
  }

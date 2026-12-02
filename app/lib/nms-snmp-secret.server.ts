@@ -81,10 +81,10 @@ const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Ca
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
 // The existing settings store holds hashes, encrypted secrets and bounded grants.
 // A conditional UPDATE/INSERT and audit occur in one D1 batch.
-export async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|string|null){
+export async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|string|null,fence?:{sql:string;args:unknown[]}){
  const value=JSON.stringify(next);
- const write=previous===null?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value):
- db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?").bind(value,key,previous);
+ const write=previous===null?(fence?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+fence.sql).bind(key,value,...fence.args):db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value)):
+ db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(fence?" AND "+fence.sql:"")).bind(value,key,previous,...(fence?.args??[]));
  const result=await db.batch([write,db.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) SELECT ?,?,'oracle_config_sync',?,? WHERE changes()=1").bind(staffId,action,id===null?null:String(id),JSON.stringify({device_id:id,changed:true}))]);
  return Number(result[0]?.meta?.changes)===1;
 }

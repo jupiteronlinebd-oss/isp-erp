@@ -75,7 +75,7 @@ async function location(env:Env,staff:StaffSession,input:RouterDraft,edit:boolea
   if(branch!==null&&!await env.DB.prepare("SELECT 1 FROM branches WHERE id=? AND status='active'").bind(branch).first())return unavailable(400,"Branch unavailable.");
   if(pop!==null&&!await env.DB.prepare("SELECT 1 FROM pops WHERE id=? AND branch_id IS ? AND status='active'").bind(pop,branch).first())return unavailable(400,"POP unavailable in this branch.");
 }
-async function enrollment(env:Env,tenant:string,id:number){
+export async function readRouterEnrollment(env:Env,tenant:string,id:number){
   const row=await env.DB.prepare(`SELECT e.ciphertext,e.telemetry_id,a.token_hash agent_hash,c.token_hash monitor_hash FROM mikrotik_router_enrollment e
     JOIN mikrotik_router_agent_tokens a ON a.router_id=e.router_id AND a.is_active=1
     JOIN network_ingest_routers n ON n.id=e.telemetry_id AND n.mikrotik_router_id=e.router_id AND n.is_active=1
@@ -97,7 +97,7 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
   const prev=id!==null?await existing(env,tenant,id):null;
   if(installer){
     if(request.method!=="POST"||!id||!prev?.pref.policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled))return unavailable(403,"Installer unavailable.");
-    const tokens=await enrollment(env,tenant,id);if(!tokens)return unavailable(409,"This router uses its existing installer credentials.");
+    const tokens=await readRouterEnrollment(env,tenant,id);if(!tokens)return unavailable(409,"This router uses its existing installer credentials.");
     await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) VALUES(?,'router.installer.read','network','router',?)").bind(staff.staffId,String(id)).run();
     return json(tokens);
   }

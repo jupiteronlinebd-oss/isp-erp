@@ -42,7 +42,8 @@ const agents=loadTs("workers/lib/mikrotik-agent.ts",{
  "../../app/lib/customer-grace":loadTs("app/lib/customer-grace.ts"),
  "../../app/lib/pppoe-secret.server":{decryptPppoeSecret:deny},
  "../../app/lib/olt-router-discovery.server":{recordRouterOltNeighbors:deny},
- "../../app/lib/network-discovery.server":{recordNetworkDiscovery:deny}
+ "../../app/lib/network-discovery.server":{recordNetworkDiscovery:deny},
+ "../../app/lib/mikrotik-agent-operations-schema.server":loadTs("app/lib/mikrotik-agent-operations-schema.server.ts")
 });
 const code="CLIENT1001",pppoe="user1001",privateIp="192.168.1.10",sharedHost="198.51.100.10";
 function assignment(tag,digit){

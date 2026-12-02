@@ -37,6 +37,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
       acknowledgeAddressBinding:()=>assert.fail("Accounting attempted to acknowledge an IP binding"),
     };
     if (name.endsWith("mikrotik-collection.server")) return collection;
+    if (name.endsWith("mikrotik-agent-operations-schema.server")) return {mikrotikOperationSchema:()=>assert.fail("Accounting must not change PPPoE operations"),mikrotikOperationMetadataSchema:()=>assert.fail("Accounting must not query operation receipts")};
     if (name.endsWith("customer-grace")) return grace;
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => { throw new Error("Accounting must not change discovery"); } };
