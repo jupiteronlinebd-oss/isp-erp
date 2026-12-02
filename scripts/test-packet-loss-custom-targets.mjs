@@ -242,6 +242,7 @@ assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket
       CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);
       INSERT INTO network_ingest_routers VALUES(1,1);`);
     sitesDb.exec(readFileSync(new URL("../migrations/0062_packet_loss_sites.sql",import.meta.url),"utf8"));
+    let beforeSiteBatch=null;
     const env={DB:{
       prepare(sql){
         const stmt={sql,args:[],bind(...args){stmt.args=args;return stmt;},
@@ -249,7 +250,7 @@ assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket
           async all(){return {results:sitesDb.prepare(sql).all(...stmt.args)};}};
         return stmt;
       },
-      async batch(stmts){sitesDb.exec("BEGIN");try{
+      async batch(stmts){const hook=beforeSiteBatch;beforeSiteBatch=null;hook?.(stmts);sitesDb.exec("BEGIN");try{
         for(const s of stmts)sitesDb.prepare(s.sql).run(...s.args);
         sitesDb.exec("COMMIT");return stmts.map(()=>({success:true}));
       }catch(error){sitesDb.exec("ROLLBACK");throw error;}}
@@ -282,6 +283,32 @@ assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket
     assert.equal(targets.find(t=>t.id===second.id).sync_status,"pending");
     assert.equal(sitesDb.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs").get().n,3);
     assert.equal(sitesDb.prepare("SELECT action FROM erp_audit_logs WHERE entity_id=?").get(second.target_key).action,"network_ping_target_created");
+    assert.equal(sitesDb.prepare("PRAGMA foreign_key_check").all().length,0);
+
+    // Simulate another request committing between the friendly duplicate
+    // lookup and the losing transactional batch. Only proven address conflicts
+    // become 409; unrelated storage or key failures must still propagate.
+    const countAudit=()=>sitesDb.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs").get().n;
+    const insertWinner=(name,address,key)=>sitesDb.prepare("INSERT INTO network_ping_targets(name,address,target_key) VALUES(?,?,?)").run(name,address,key);
+    const beforeAudit=countAudit();
+    beforeSiteBatch=stmts=>insertWinner("Concurrent create",stmts[0].args[1],stmts[0].args[2]);
+    const createRace=await invoke("POST",{address:"race.example.test"});
+    assert.equal(createRace.status,409);
+    assert.equal((await createRace.json()).error,"Site already exists");
+    assert.equal(sitesDb.prepare("SELECT COUNT(*) AS n FROM network_ping_targets WHERE address=?").get("race.example.test").n,1);
+    assert.equal(countAudit(),beforeAudit,"Losing create must not insert an audit row");
+    beforeSiteBatch=stmts=>insertWinner("Concurrent edit",stmts[0].args[1],"custom_"+"a".repeat(24));
+    const editRace=await invoke("PATCH",{id:first.id,name:"Changed",address:"edit-race.example.test"});
+    assert.equal(editRace.status,409);
+    assert.equal((await editRace.json()).error,"Another site already uses that address");
+    assert.equal(sitesDb.prepare("SELECT address FROM network_ping_targets WHERE id=?").get(first.id).address,"new.example.test");
+    assert.equal(sitesDb.prepare("SELECT target_key FROM network_custom_ping_samples WHERE event_id='old-event'").get().target_key,first.target_key);
+    assert.equal(countAudit(),beforeAudit,"Losing edit must not insert an audit row");
+    beforeSiteBatch=()=>{throw Error("D1_ERROR: overloaded");};
+    await assert.rejects(()=>invoke("POST",{address:"overload.example.test"}),/overloaded/);
+    beforeSiteBatch=stmts=>insertWinner("Unrelated key holder","other-key.example.test",stmts[0].args[2]);
+    await assert.rejects(()=>invoke("POST",{address:"key-race.example.test"}),/UNIQUE constraint failed: network_ping_targets.target_key/);
+    assert.equal(countAudit(),beforeAudit);
     assert.equal(sitesDb.prepare("PRAGMA foreign_key_check").all().length,0);
   } finally {sitesDb.close();}
 }

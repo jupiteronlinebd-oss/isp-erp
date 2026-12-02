@@ -427,6 +427,8 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  const address=normalizePingTargetAddress(body?.address);
  const name=String(body?.name||address).trim();
  if(!address||!name||name.length>80)return Response.json({success:false,error:"Valid domain, IPv4, or IPv6 address and name (max 80) required"},{status:400});
+ // A competing save may win after the friendly preflight duplicate check.
+ const isTargetUniqueConflict=(error:unknown)=>/UNIQUE constraint failed: network_ping_targets\.(?:address|target_key)(?=[:\s]|$)/i.test(String(error));
  if(request.method==="PATCH"){
   const id=Number(body?.id);
   if(!Number.isSafeInteger(id)||id<=0)return Response.json({success:false,error:"Valid site ID required"},{status:400});
@@ -437,11 +439,16 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
    if(duplicate)return Response.json({success:false,error:"Another site already uses that address"},{status:409});
    // Keep target_key stable so earlier custom ping samples and their event IDs remain untouched.
    // An edit requires a fresh router pull/ack; never claim the router already synced it.
-   await env.DB.batch([
+   try{await env.DB.batch([
     env.DB.prepare("UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(name,address,id),
     env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)")
      .bind(session.staffId,"network_ping_target_updated","network","ping_target",String(id),JSON.stringify(before),JSON.stringify({name,address,sync_status:"pending"}))
-   ]);
+   ]);}catch(error){
+    if(!isTargetUniqueConflict(error))throw error;
+    const conflict=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=? AND id<>?").bind(address,id).first<any>();
+    if(!conflict)throw error;
+    return Response.json({success:false,error:"Another site already uses that address"},{status:409});
+   }
   }
   const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE id=?").bind(id).first<any>();
   return Response.json({success:true,target},{headers:{"Cache-Control":"no-store"}});
@@ -453,11 +460,16 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  if(await env.DB.prepare("SELECT id FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>()){
   targetKey="custom_"+Array.from(crypto.getRandomValues(new Uint8Array(12))).map(v=>v.toString(16).padStart(2,"0")).join("");
  }
- await env.DB.batch([
+ try{await env.DB.batch([
   env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId),
   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
    .bind(session.staffId,"network_ping_target_created","network","ping_target",targetKey,JSON.stringify({name,address,target_key:targetKey,sync_status:"pending"}))
- ]);
+ ]);}catch(error){
+  if(!isTargetUniqueConflict(error))throw error;
+  const conflict=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
+  if(!conflict)throw error;
+  return Response.json({success:false,error:"Site already exists"},{status:409});
+ }
  const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>();
  return Response.json({success:true,target},{status:201,headers:{"Cache-Control":"no-store"}});
 }
