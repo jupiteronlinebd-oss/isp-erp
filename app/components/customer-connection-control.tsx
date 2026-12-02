@@ -216,13 +216,11 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={minimal?undefined:{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
     background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
-   {minimal?<><span className="connection-pill-label">{displayed==="on"?"ON":displayed==="off"?"OFF":"…"}</span><span className="connection-pill-knob" aria-hidden="true"/></>:<>
+   {minimal?<><span className="connection-pill-label">{displayed==="on"?"ON":displayed==="off"?"OFF":"…"}</span><span className="connection-pill-knob" aria-hidden="true">{awaiting&&<span className="connection-pill-progress"/>}</span></>:<>
     <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
     <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
    </>}
-   {minimal&&awaiting&&<span className="connection-pill-progress" aria-hidden="true"/>}
   </button>
-  {minimal&&awaiting&&<span className="connection-list-pending" role="status" aria-live="polite">{busy?t("Saving…"):stateDescription}</span>}
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {!minimal&&displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
   <small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={minimal?undefined:{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact||minimal?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>

@@ -248,7 +248,6 @@ function visibleText(node){
  return shown.map(visibleText).join(" ");
 }
 function listVisibleText(node){
- if(node?.props?.className==="connection-list-pending")return "";
  if(node===null||node===undefined||typeof node==="boolean")return "";
  if(typeof node!=="object")return String(node);
  return [node.props?.children].flat(Infinity).map(listVisibleText).join(" ").replace(/\s+/g," ").trim();
@@ -275,12 +274,45 @@ assert.match(control(row).props["aria-label"],/desired state: Unknown; Actual co
 f.calls[0].resolve(listPayload("on","pending",{agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
 assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
 assert.equal(listVisibleText(row.tree),"ON ● Unknown","Pending queue details do not expand the default list row");
-assert.ok(find(row.tree,node=>node.props?.className==="connection-pill-progress"),"Pending state has a visible cue in addition to aria-busy");
-assert.match(visibleText(find(row.tree,node=>node.props?.className==="connection-list-pending")),/Pending Sync \(not router-verified\)/);
+const pendingKnob=find(control(row),node=>node.props?.className==="connection-pill-knob");
+assert.ok(find(pendingKnob,node=>node.props?.className==="connection-pill-progress"),"Pending spinner is contained inside the white knob");
+assert.equal(find(row.tree,node=>node.props?.className==="connection-list-pending"),null,"Routine pending text is not rendered, even as a CSS-hidden node");
+assert.doesNotMatch(visibleText(row.tree),/Requested ON|Pending Sync|not router-verified|Saving/);
+assert.match(control(row).props["aria-label"],/Pending Sync \(not router-verified\)/,"Pending truth remains accessible on the switch");
 assert.match(control(row).props.title,/Router claimed command; waiting for acknowledgement/);
 control(row).props.onClick();await f.flush();
 assert.deepEqual(f.calls.filter(call=>call.options.method==="POST").map(call=>JSON.parse(call.options.body)),[{customer_id:1,desired_state:"off",expected_version:7}]);
 assert.equal(f.confirmations.length,0,"List switch preserves the direct guarded action without a new popup");f.dispose();
+// Both directions keep a contained spinner through queue acceptance. A late
+// pre-command response cannot clear it; only the current router-ACK read does.
+for(const target of ["on","off"]){
+ const previous=target==="on"?"off":"on";
+ f=fixture({hold:true,holdPost:true,ignoreAbort:true});row=f.mount({lazy:false,presentation:"list",observedStatus:"offline"});await f.flush();
+ f.calls[0].resolve(listPayload(previous));await f.flush();
+ f.tick();await f.flush();const oldRead=f.calls.at(-1);
+ control(row).props.onClick();await f.flush();
+ const command=f.calls.find(call=>call.options.method==="POST");
+ assert.deepEqual(JSON.parse(command.options.body),{customer_id:1,desired_state:target,expected_version:7});
+ const spinner=()=>find(find(control(row),node=>node.props?.className==="connection-pill-knob"),node=>node.props?.className==="connection-pill-progress");
+ assert.ok(spinner());assert.equal(control(row).props.disabled,true,"The spinner also covers the in-flight save");
+ command.resolve();await f.flush();
+ assert.ok(spinner());assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
+ assert.equal(find(row.tree,node=>node.props?.className==="connection-sync-toast"),null,"Queue acceptance never announces router completion");
+ oldRead.resolve(listPayload(previous));await f.flush();
+ assert.ok(spinner(),"An aborted old read cannot remove the current request's spinner");
+ assert.equal(control(row).props["data-desired-state"],target);
+ f.tick();await f.flush();
+ f.calls.at(-1).resolve(listPayload(target,"pending",{data:{desired_state:target,sync_state:"pending",version:8},agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
+ assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ● Offline","Routine pending is only the pill/spinner plus observed badge");
+ assert.ok(spinner());assert.equal(control(row).props["aria-busy"],true);
+ f.tick();await f.flush();
+ f.calls.at(-1).resolve(listPayload(target,"synced",{data:{desired_state:target,sync_state:"synced",version:8}}));await f.flush();
+ assert.equal(spinner(),null,"The current router-verified version immediately removes the spinner");
+ assert.equal(control(row).props["data-connection-state"],target);assert.equal(control(row).props["aria-busy"],false);
+ assert.equal(listVisibleText(control(row)),target.toUpperCase());
+ assert.ok(find(row.tree,node=>node.props?.className==="connection-sync-toast"),"Only the matching acknowledgement retains the existing success notice");
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1,"Spinner and reads never resend the command");f.dispose();
+}
 for(const failure of [listPayload("off","failed",{data:{desired_state:"off",sync_state:"failed",version:7,last_error:"Synthetic command failed"}}),{success:false,error:"Synthetic status read failed"}]){
  f=fixture({readPayloads:{1:failure}});row=f.mount({lazy:false,presentation:"list"});await f.flush();
  assert.ok(find(row.tree,node=>node.props?.role==="alert"),"Actual operational failures remain visible and announced");
@@ -310,6 +342,7 @@ assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connec
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{left:9px;right:calc\(var\(--connection-pill-knob\) \+ 8px\)\}/);
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
+assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connection-pill-progress\{animation:none\}/,"Reduced motion keeps the pending ring while stopping its animation");
 assert.match(customerCss,/@media\(max-width:760px\)\{\.customers-page \.connection-pill\{[^}]*--connection-pill-height:44px/);
 console.log("PASS actual customer list control: clean desired-state pill, independent dot badge, physical ON-right/OFF-left geometry, accessible pending/blocked state, visible failures and versioned guarded mutation.");
 if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
@@ -328,7 +361,8 @@ if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
   {key:"enabled",label:"Enabled · active session",desired:"on",observed:"online",sync:"synced"},
   {key:"disabled",label:"Disabled · no active session",desired:"off",observed:"offline",sync:"synced"},
   {key:"disconnected",label:"Enabled · session offline",desired:"on",observed:"offline",sync:"synced"},
-  {key:"pending",label:"Request awaiting router acknowledgement",desired:"on",observed:"offline",sync:"pending"},
+  {key:"pending",label:"ON request awaiting router acknowledgement",desired:"on",observed:"offline",sync:"pending"},
+  {key:"pending-off",label:"OFF request awaiting router acknowledgement",desired:"off",observed:"online",sync:"pending"},
   {key:"failed",label:"Failed operation · retry available",desired:"off",observed:null,sync:"failed"},
   {key:"permission",label:"Read-only staff · state unavailable",desired:"on",observed:null,sync:"synced",allowed:false}
  ];
