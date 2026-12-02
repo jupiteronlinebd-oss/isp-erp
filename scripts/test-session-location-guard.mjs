@@ -177,6 +177,46 @@ m.pendingPosts[2](Response.json({success:false,should_logout:true},{status:403})
 assert.deepEqual(m.redirects,['/login?reason=session_expired'],'Current explicit revocation remains authoritative');
 m.cleanup();
 
+// A GPS watchdog can overlap a status GET with a newer verified POST.
+// A late transient GET failure must not overwrite successful GPS feedback,
+// while current policy changes and explicit session revocation still apply.
+for(const failure of ['503','offline','invalid-json','401-without-revocation']){
+ m=monitor({gps:'hold'});await flush();
+ m.setGetMode('hold');m.setGps('success');
+ await m.advance(40_000);
+ assert.equal(m.pendingGets.length,1,'Watchdog begins a status read');
+ assert.equal(m.calls.filter(c=>c.options.method==='POST').length,1,'Newer GPS POST completed');
+ assert.equal(m.warnings.at(-1),false,'Server confirmed location');
+ if(failure==='offline')m.pendingGets[0](Promise.reject(Error('fixture offline')));
+ else if(failure==='invalid-json')m.pendingGets[0](new Response('not JSON',{status:503}));
+ else m.pendingGets[0](Response.json({success:false},{status:failure==='503'?503:401}));
+ await flush();
+ assert.equal(m.warnings.at(-1),false,'Late transient status failure cannot erase verified GPS: '+failure);
+ assert.equal(m.redirects.length,0);
+ m.cleanup();
+}
+for(const status of [401,403]){
+ m=monitor({gps:'hold'});await flush();
+ m.setGetMode('hold');m.setGps('success');await m.advance(40_000);
+ assert.equal(m.warnings.at(-1),false);
+ m.pendingGets[0](Response.json({success:false,should_logout:true},{status}));await flush();
+ assert.deepEqual(m.redirects,['/login?reason=session_expired'],'Current explicit revocation is still enforced');
+ m.cleanup();
+}
+m=monitor({gps:'hold',postStatus:503,postBody:{success:false,retryable:true}});await flush();
+m.setGetMode('hold');m.setGps('success');await m.advance(40_000);
+assert.equal(m.warnings.at(-1),true,'Failed POST never claims recovery');
+m.pendingGets[0](Response.json({success:false,retryable:true},{status:503}));await flush();
+assert.equal(m.warnings.at(-1),true,'Without verified recovery a failed probe remains visible');
+assert.equal(m.redirects.length,0);m.cleanup();
+m=monitor({gps:'hold'});await flush();
+m.setGetMode('hold');m.setGps('success');await m.advance(40_000);
+m.pendingGets[0](Response.json({success:true,required:false}));await flush();
+const callsAfterPolicyChange=m.calls.length;
+await m.advance(20_000);
+assert.equal(m.calls.length,callsAfterPolicyChange,'Successful disabled policy still stops GPS checks');
+assert.equal(m.redirects.length,0);m.cleanup();
+
 // A previous foreground's response must not overwrite a current error notice.
 m=monitor({gps:'success',postMode:'hold'});await flush();
 await m.visibility('hidden');await m.visibility('visible');
