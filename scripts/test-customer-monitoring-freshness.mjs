@@ -218,7 +218,7 @@ console.log("PASS compact Monitoring: verified subscriber address, adaptive rate
 // Exercise the real loader around the location-table fallback and the shared
 // read-only observation service. No live D1, router or HTTP access is used.
 async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scoped=true}={}){
- const calls=[],observations=[],values={};
+ const calls=[],observations=[],histories=[],values={};
  const db={prepare(sql){const call={sql,args:[]};calls.push(call);return {bind(...args){call.args=args;return this;},async first(){
   if(sql.includes("SELECT c.id FROM customers c"))return scoped?{id:7}:null;
   if(sql.includes("LEFT JOIN config_options"))throw Error("no such table: config_options");
@@ -236,13 +236,16 @@ async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scop
   if(name==="../lib/customer-branch-scope.server")return {STAFF_CUSTOMER_SCOPE_SQL:"EXISTS (SELECT 1 FROM fixture_scope WHERE staff_id=?)"};
   if(name==="../lib/customer-entry-storage")return {attachEntryValues:async()=>{}};
   if(name==="../lib/customer-entry.server")return {readEntryLayout:async()=>({fields:[]})};
-  if(name==="../lib/online-client-monitoring.server")return {loadClientNetworkObservations:async(_db,ids,actor,allocations)=>{observations.push({ids,actor,allocations});return {observations:new Map([[7,{live_pppoe_ip:"192.0.2.7",ip_state:"live"}]])};}};
+  if(name==="../lib/online-client-monitoring.server")return {
+   loadClientNetworkObservations:async(_db,ids,actor,allocations)=>{observations.push({ids,actor,allocations});return {observations:new Map([[7,{live_pppoe_ip:"192.0.2.7",ip_state:"live"}]])};},
+   loadClientConnectionHistory:async(_db,ids,actor)=>{histories.push({ids,actor});return new Map([[7,{state:"unknown",lastConnectedAt:null,lastDisconnectedAt:null}]]);},
+  };
   if(name==="../lib/traffic-graph")return traffic;
   return {};
  }},{timeout:2000});
  const pending=values.loader({context:{cloudflare:{env:{DB:db}}},params:{customerId:"7"},request:{url:"https://example.invalid/customers/7?tab="+tab+"&from=2026-11-01&to=2026-11-15"}});
- if(!allowed||!scoped){await assert.rejects(pending,error=>error.status===(!allowed?403:404));return {calls,observations};}
- return {data:await pending,calls,observations};
+ if(!allowed||!scoped){await assert.rejects(pending,error=>error.status===(!allowed?403:404));return {calls,observations,histories};}
+ return {data:await pending,calls,observations,histories};
 }
 const overviewLoader=await loadProfileFixture();
 assert.equal(overviewLoader.data.customer.package_name,"Saved 20 Mbps");
@@ -250,11 +253,16 @@ assert.equal(overviewLoader.data.customer.package_mikrotik_router_id,3,"Router f
 assert.equal(overviewLoader.observations.length,1);assert.deepEqual(Array.from(overviewLoader.observations[0].ids),[7]);
 assert.equal(overviewLoader.observations[0].allocations,false,"No saved allocation is requested as a live subscriber IP");
 assert.equal(overviewLoader.data.networkObservation.live_pppoe_ip,"192.0.2.7");
+assert.equal(overviewLoader.data.customer.connection_history.state,"unknown","Optional unavailable history is not converted into Never connected by the loader");
+assert.deepEqual(Array.from(overviewLoader.histories[0].ids),[7],"History lookup is limited to the authorized customer");
 assert.deepEqual(Array.from(overviewLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,null,null,null,null],"Historical URL filters do not hide current overview totals");
 const historyLoader=await loadProfileFixture({tab:"usage",admin:false});
 assert.equal(historyLoader.observations[0].actor.allBranches,false);assert.equal(historyLoader.observations[0].actor.staffId,4);
+assert.equal(historyLoader.histories[0].actor.allBranches,false);assert.equal(historyLoader.histories[0].actor.staffId,4);
 assert.deepEqual(Array.from(historyLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,"2026-11-01","2026-11-01","2026-11-15","2026-11-15"],"Usage history retains date filters");
 assert.equal((await loadProfileFixture({tab:"service"})).observations.length,0,"Other profile views do not add monitoring reads");
 const deniedLoader=await loadProfileFixture({allowed:false});assert.equal(deniedLoader.calls.length,0);assert.equal(deniedLoader.observations.length,0);
+assert.equal(deniedLoader.histories.length,0,"Denied profile reads cannot retrieve connection history");
 assert.equal((await loadProfileFixture({admin:false,scoped:false})).observations.length,0,"Out-of-scope customers never reach the observation service");
+assert.equal((await loadProfileFixture({admin:false,scoped:false})).histories.length,0,"Out-of-scope customers never reach the history service");
 console.log("PASS profile loader: optional location fallback preserves packages/router, exact authorized customer observation, no allocation substitution and correct history filters.");

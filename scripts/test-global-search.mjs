@@ -14,7 +14,8 @@ function fixture(file, imports = {}) {
   return api;
 }
 const scope = fixture("app/lib/customer-branch-scope.server.ts");
-const monitoring = fixture("app/lib/online-client-monitoring.server.ts",{"./customer-branch-scope.server":scope});
+const duration = fixture("app/lib/connection-duration.ts");
+const monitoring = fixture("app/lib/online-client-monitoring.server.ts",{"./customer-branch-scope.server":scope,"./connection-duration":duration});
 function database(prefix) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`CREATE TABLE customers(id INTEGER,name,client_code,username,phone,mobile_number,archived_at,package_id,mikrotik_router_id);

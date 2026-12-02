@@ -18,7 +18,7 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 
 import { ConnectionDuration } from "../components/connection-duration";
 // BEGIN owner-freeze: client-list-control-import
-import { CustomerConnectionControl, connectionStatusBadge } from "../components/customer-connection-control";
+import { CustomerConnectionControl } from "../components/customer-connection-control";
 // END owner-freeze: client-list-control-import
 import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
 import { BrandIcon } from "../components/BrandIcon";
@@ -34,7 +34,7 @@ import { getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
+import { loadClientConnectionHistory, loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { getSmsConfig } from "../lib/sms";
 
 const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#526777"} as const;
@@ -101,9 +101,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db, customerRows.map((row: any) => Number(row.id)),
     { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true,
   ) : null;
+  const connectionHistory = mayReadColumn("M.Status / Last Seen") ? await loadClientConnectionHistory(
+    db, customerRows.map((row:any)=>Number(row.id)), {staffId:session.staffId,allBranches:adminScope},
+  ) : null;
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));
-    return { ...row, live_traffic: observation ? {
+    const history = connectionHistory?.get(Number(row.id));
+    // The connection-state cache records first observation, not PPPoE uptime.
+    // Only the scoped current-session reader may supply a session start.
+    return { ...row, online_since:history?.currentSessionStartedAt??null, ...(connectionHistory?{connection_history:history}:{}), live_traffic: observation ? {
       live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
@@ -204,7 +210,7 @@ const clientGroups:ListGroup[]=[
  {id:"payment",label:"Payment & Expiry",columns:[12,15,11],labels:[12,15],secondary:[13,14,16,17,21]},
  {id:"network",label:"Router / OLT / ONU",columns:[18],secondary:[9,10]},
  {id:"control",label:"ON / OFF",columns:[23]},
- {id:"status",label:"Status",columns:[22,20],secondary:[19]},
+ {id:"status",label:"Status",columns:[22]},
  {id:"actions",label:"Action",columns:[24]},
 ];
 function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");const number=/^01\d{9}$/.test(digits)?"88"+digits:digits;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;}
@@ -236,6 +242,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const mayCollect = Boolean(canPay && canViewPayments && receiveAction);
   const sourceFieldVisible = (id: string) => listView.items.some(item => item.id === id && item.place === "column");
   const canShowNetworkDetails = canNetworkDetails && sourceFieldVisible("c18") && sourceFieldVisible("c19");
+  const canShowPresence = sourceFieldVisible("c19") && sourceFieldVisible("c20");
+  // A read-only status remains available when the separate control field is
+  // denied/disabled. The normal combined control is rendered only once.
+  const rosterGroups = clientGroups.map(group=>group.id==="control"&&!sourceFieldVisible("c23")?{...group,columns:[19]}:group);
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
@@ -513,7 +523,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <thead>
               <tr>
                 {canSelect && <th className="roster-select"><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
-                <GroupedListCells groups={clientGroups} list="clients" view={listView}>
+                <GroupedListCells groups={rosterGroups} list="clients" view={listView}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -547,10 +557,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                 data.map((customer: any) => (
                   <tr key={customer.id}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
-                    <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
+                    <GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
@@ -567,11 +577,11 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td>{money(customer.advance)}</td>
                     <td>{customer.last_payment||"—"}</td>
                     <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span></td>
-                    <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
-                    <td>{/* BEGIN owner-freeze: client-list-observed-badge */}{connectionStatusBadge(customer.connection_status,t)}{/* END owner-freeze: client-list-observed-badge */}</td>
+                    <td>{!sourceFieldVisible("c23")&&canShowPresence&&<span data-list-col="c20"><ConnectionDuration presentation="status" status={customer.connection_status} since={customer.connection_status==="online"?customer.online_since:customer.connection_status==="offline"?customer.offline_since:undefined} history={customer.connection_history} neverLabel={t("Never connected")}/></span>}</td>
+                    <td>{/* BEGIN owner-freeze: client-list-observed-badge */}{/* Connection status is displayed once in the Internet control column. */}{/* END owner-freeze: client-list-observed-badge */}</td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div title={t("Billing status")+": "+localizedKnownStatus(customer.billing_status)}>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:<span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span>}</div></td>
-                    <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
+                    <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={canShowPresence?customer.connection_status:undefined} connectionHistory={canShowPresence?customer.connection_history:undefined} onlineSince={canShowPresence?customer.online_since:undefined} offlineSince={canShowPresence?customer.offline_since:undefined} statusVisible={canShowPresence} statusSourceColumns={["c19","c20"]} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>

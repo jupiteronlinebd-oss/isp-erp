@@ -1,5 +1,6 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
 const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),compactNetwork=requestedPage==='network-control',page=compactNetwork?'monitoring':['billing','monitoring','scheduler','daily','print','router-settings'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
+const connectionStatusScenario=search.get('scenario')==='connection-status'||window.__previewScenario==='connection-status';
 const videoScenario=search.get('scenario')==='video',language=videoScenario||search.get('language')==='bn'?'bn':'en';
 const billingParityScenario=page==='billing'&&search.get('layout')==='billing-stamped',expandedRosterScenario=videoScenario||billingParityScenario;
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
@@ -30,7 +31,10 @@ const names=['Rafiqul Islam','Abdullah Al Mamun','Fatema Akter','Tanvir Hasan','
 const amount=[500,600,1000,500,800];const recieved=[500,0,600,500,800];
 const rows=names.map((name,i)=>({id:i+1,client_code:'JBD-'+(1001+i),username:['rafiq1081','mamun2082','fatema3001','tanvir4005','mizan5007'][i],name,phone:'0171234567'+i,mobile_number:'0171234567'+i,address:'Sadhona, Gazipur',present_address:'Sadhona, Gazipur',email:'',status:'active',billing_status:'active',connection_status:i===1?'offline':i===4?'unknown':'online',observed_connection_status:i===1?'offline':i===4?'unknown':'online',online_since:'2026-11-23T11:00:00Z',offline_since:i===1?'2026-11-23T09:10:00Z':null,package_name:['Basic 20 Mbps','Basic 20 Mbps','Premium 50 Mbps','Basic 20 Mbps','Standard 30 Mbps'][i],speed_mbps:i===2?50:i===4?30:20,zone_name:'Sadhona',sub_zone_name:'South',box_name:'Box-0'+(i+4),expire_date:i===1?'2026-11-22':'2026-11-28',monthly_bill:amount[i],due:amount[i]-recieved[i],received:recieved[i],advance:0,last_payment:recieved[i]?'2026-11-22':null,list_payment_status:recieved[i]===amount[i]?'paid':recieved[i]?'partial':'unpaid',period_amount:amount[i],period_received:recieved[i],period_due:amount[i]-recieved[i],period_invoice_count:1,period_payment_status:recieved[i]===amount[i]?'paid':recieved[i]?'partial':'unpaid',period_payment_method:recieved[i]?i===2?'nagad':'bkash':null,period_last_payment:recieved[i]?'2026-11-22':null,period_receipt_payment_id:recieved[i]===amount[i]?i+1:null,server_name:'JOS-R5',client_type:'Home',connection_type:'PPPoE',mikrotik_profile:'Basic_20M',live_rx_mbps:null,live_tx_mbps:null,traffic_fresh:false,listFields:{}}));
 for(const row of rows){if(row.connection_status==='online')row.live_traffic={is_fresh:true,sampled_at:new Date().toISOString(),rate_sampled_at:new Date().toISOString(),download_bps:14_200_000,upload_bps:2_100_000,rate_history:[{sampled_at:new Date(Date.now()-60_000).toISOString(),download_bps:9_400_000,upload_bps:1_700_000},{sampled_at:new Date(Date.now()-30_000).toISOString(),download_bps:16_800_000,upload_bps:2_800_000},{sampled_at:new Date().toISOString(),download_bps:14_200_000,upload_bps:2_100_000}]};}
-for(const row of rows)row.last_checked_at=new Date(Date.now()-(row.id===5?600_000:15_000)).toISOString();
+for(const row of rows){
+ row.last_checked_at=new Date(Date.now()-(row.id===5?600_000:15_000)).toISOString();
+ row.connection_history=row.connection_status==='unknown'?{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}:{state:'connected',lastConnectedAt:row.connection_status==='offline'?'2026-11-22T08:00:00Z':row.online_since,lastDisconnectedAt:row.offline_since};
+}
 rows[4].live_traffic={is_fresh:false,sampled_at:new Date(Date.now()-600_000).toISOString(),rate_sampled_at:null,download_bps:null,upload_bps:null,rate_history:[{sampled_at:new Date(Date.now()-630_000).toISOString(),download_bps:9_400_000,upload_bps:1_700_000},{sampled_at:new Date(Date.now()-600_000).toISOString(),download_bps:null,upload_bps:null}]};
 for(const row of rows)if(row.live_traffic)Object.assign(row.live_traffic,{ip_state:row.connection_status==='online'?'live':'stale',live_pppoe_ip:row.connection_status==='online'?(row.id===3?'2001:db8::13':'100.64.1.'+(10+row.id)):null});
 return rows;
@@ -50,6 +54,7 @@ function createVideoRosterRows(){
    online_since:presence==='online'?new Date(now-(id+3)*86_400_000).toISOString():null,
    offline_since:presence==='offline'?new Date(now-(id+2)*86_400_000).toISOString():null,
    last_checked_at:new Date(now-(presence==='unknown'?600_000:15_000)).toISOString(),
+   connection_history:presence==='unknown'?{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}:{state:'connected',lastConnectedAt:new Date(now-(id+3)*86_400_000).toISOString(),lastDisconnectedAt:presence==='offline'?new Date(now-(id+2)*86_400_000).toISOString():null},
    package_name:id===9?'Enterprise 100 Mbps':`ISP ${10+index*10} Mbps`,mikrotik_profile:id===6?'11.1-35MBPS-525TK':'',speed_mbps:10+index*10,
    server_name:id<7?'DEMO-R5':'',monthly_bill:amount,expire_date:[11,12].includes(id)?null:'2026-11-'+String(id===1?30:10+index).padStart(2,'0'),
    list_payment_status:paid?'paid':due?'unpaid':'no-invoice',due:due?amount:0,received:paid?amount:0,
@@ -61,6 +66,21 @@ function createVideoRosterRows(){
 }
 // End shared fixture row seed.
 const rows=savedState?.rows||createRosterRows();
+// Deterministic connection evidence cases for the actual-route compact display.
+if(connectionStatusScenario){
+ const now=Date.now(),connected=new Date(now-200*86_400_000).toISOString();
+ rows.push({...rows[0],id:6,name:'Verified Session Fixture',client_code:'JBD-1006',username:'session6006',period_receipt_payment_id:6,
+  live_traffic:{...rows[0].live_traffic,live_pppoe_ip:'100.64.1.16'}});
+ const cases=[
+  {connection_status:'online',online_since:null,offline_since:null,connection_history:{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}},
+  {connection_status:'offline',offline_since:new Date(now-11_050_000).toISOString(),connection_history:{state:'connected',lastConnectedAt:connected,lastDisconnectedAt:new Date(now-11_050_000).toISOString()}},
+  {connection_status:'offline',offline_since:'1970-01-02T00:00:00Z',connection_history:{state:'never',lastConnectedAt:null,lastDisconnectedAt:null}},
+  {connection_status:'unknown',offline_since:null,connection_history:{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}},
+  {connection_status:'offline',offline_since:new Date(now-125*86_400_000-11_050_000).toISOString(),connection_history:{state:'connected',lastConnectedAt:connected,lastDisconnectedAt:new Date(now-125*86_400_000-11_050_000).toISOString()}},
+  {connection_status:'online',online_since:new Date(now-11_050_000).toISOString(),offline_since:new Date(now-3_600_000).toISOString(),connection_history:{state:'connected',lastConnectedAt:connected,lastDisconnectedAt:new Date(now-3_600_000).toISOString()}},
+ ];
+ for(let i=0;i<rows.length;i++)Object.assign(rows[i],{online_since:null},cases[i],{observed_connection_status:cases[i].connection_status,last_checked_at:new Date(now-15_000).toISOString()});
+}
 if(savedState){
  const list=page==='billing'?'billing':'clients',key=`jupiter-list-columns:${list}:${savedState.view.revision}`,seedKey=`fixture-legacy-seeded:${list}:${videoScenario?'video':search.get('layout')}:${search.get('permissions')||'authorized'}`;
  if(!localStorage.getItem(seedKey)){localStorage.setItem(key,JSON.stringify(savedState.legacyHidden));localStorage.setItem(seedKey,'1');}
@@ -267,8 +287,8 @@ const monitoringClients=rows.map(row=>({
  server_name:row.server_name,protocol_type:'pppoe',connection_type:row.connection_type,
  mikrotik_profile:row.mikrotik_profile,zone_name:row.zone_name,sub_zone_name:row.sub_zone_name,
  box_name:row.box_name,package_name:row.package_name,live_status:row.connection_status,
- last_checked_at:row.last_checked_at,online_since:row.connection_status==='online'?new Date(Date.now()-(row.id+1)*3_600_000).toISOString():null,
- offline_since:row.connection_status==='offline'?new Date(Date.now()-7_200_000).toISOString():null,
+ last_checked_at:row.last_checked_at,online_since:readOnlyMonitoring?null:connectionStatusScenario?row.online_since:row.connection_status==='online'?new Date(Date.now()-(row.id+1)*3_600_000).toISOString():null,
+ offline_since:readOnlyMonitoring?null:row.offline_since,connection_history:readOnlyMonitoring?undefined:row.connection_history,
  olt_name:readOnlyMonitoring?null:'Fixture OLT',
  network:{live_pppoe_ip:row.live_traffic?.live_pppoe_ip??null,
   ip_state:row.connection_status==='online'?'live':row.connection_status==='offline'?'offline':'stale',
@@ -284,6 +304,12 @@ const monitoring={clients:monitoringClients,stats:{total:5,online:3,offline:1,un
  canViewBillingStatus:canViewMonitoringBilling,canPay:!readOnlyMonitoring,canViewPayments:!readOnlyMonitoring,canEditPayment:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  canViewExpiry:canViewMonitoringBilling,canViewPaymentMetadata:canViewMonitoringBilling,
  availability:{sessions:true,usage:true,allocations:true}};
+if(connectionStatusScenario){
+ clients.total=6;clients.stats.active=6;
+ clients.stats.presence={available:true,total:6,online:2,offline:3,unknown:1};
+ billing.total=6;Object.assign(billing.periodSummary,{total_clients:6,total_bills:6,billed_clients:6,paid_clients:4,collected:2900});
+ monitoring.matching=6;monitoring.stats={total:6,online:2,offline:3,unknown:1};
+}
 if(compactNetwork){
  Object.assign(monitoring,{networkView:true,canReadCompactOptical:!readOnlyMonitoring,compactOpticalAvailable:true,canSearchMac:!readOnlyMonitoring,interfaceSourceUnavailable:false});
  Object.assign(monitoring.options,{interfaces:['bridge-demo']});

@@ -4533,6 +4533,7 @@ export const bn = {
   "No current traffic sample": "সাম্প্রতিক ট্রাফিকের তথ্য নেই",
   "Online duration": "অনলাইন থাকার সময়",
   "Offline duration": "অফলাইন থাকার সময়",
+  "Never connected": "কখনো সংযুক্ত হয়নি",
   "Server / Package": "সার্ভার / প্যাকেজ",
   "About monitoring data": "মনিটরিং তথ্য সম্পর্কে",
   "Status uses checks received within the last 5 minutes. Older checks appear as Unknown.": "গত ৫ মিনিটে পাওয়া চেকের ভিত্তিতে অবস্থা দেখানো হয়। তার আগের তথ্য থাকলে অযাচাইকৃত দেখায়।",
