@@ -1,4 +1,4 @@
-import {collectionFeatures,collectionLabels} from "../lib/mikrotik-collection";
+import {MonitoringFields} from "./RouterCollectionSettings";
 import {CollectorPresetSelect} from "./CollectorPresetSelect";
 import {useEffect,useState} from "react";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
@@ -42,15 +42,15 @@ export function MikrotikRouterForm({id,branches,pops,close,saved,visibleModes}:N
   <label>Router type<select value={d.role} onChange={e=>set({...d,role:e.target.value as RouterDraft["role"]})}>{routerRoles.map(role=><option key={role}>{role}</option>)}</select></label>
   <NetworkLocationFields branches={branches} pops={pops} initial={d} allowUnassigned/>
  </fieldset>
- {monitoring&&<fieldset disabled={busy}><legend>Monitoring for this router</legend>{collectionFeatures.map(k=><label key={k}><input type="checkbox" checked={monitoring[k]} onChange={e=>set({...d,collection:{...monitoring,[k]:e.target.checked}})}/>{collectionLabels[k]}</label>)}</fieldset>}
+ {monitoring&&<MonitoringFields disabled={busy} title="Monitoring for this router" policy={monitoring} change={collection=>set({...d,collection})}/>}
  <fieldset disabled={busy}><legend>Connection modes &amp; failover</legend>
  {(!visibleModes||visibleModes.includes("outbound_agent"))&&<button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:r.key==="outbound_agent"}))}})}>Agent only / Behind NAT</button>}
- <button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:!visibleModes||visibleModes.includes(r.key)}))}})}>{visibleModes?"Enable available modes":"Enable all six"}</button>
+ <button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:!visibleModes||visibleModes.includes(r.key)}))}})}>{visibleModes&&visibleModes.length<6?"Enable available modes":"Enable all six"}</button>
  {d.policy.routes.map((r,i)=>visibleModes&&!visibleModes.includes(r.key)?null:<div className="mk-w-policy" key={r.key}><label><input type="checkbox" checked={r.enabled} onChange={e=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(m=>m.key===r.key?{...m,enabled:e.target.checked}:m)}})}/>{transports[r.key]}</label>
  <label>Priority<select aria-label={transports[r.key]+" priority"} value={i} onChange={e=>move(r.key,Number(e.target.value))}>{d.policy.routes.map((m,n)=><option key={m.key} value={n}>{n+1}</option>)}</select></label></div>)}
  {enabled.length>0&&<label>Primary failover mode<select value={enabled[0].key} onChange={e=>move(e.target.value as Transport,0)}>{enabled.map(m=><option key={m.key} value={m.key}>{transports[m.key]}</option>)}</select></label>}</fieldset>
  {enabled.map(({key})=>{
-  if(key==="outbound_agent")return <fieldset key={key}><legend>2-Script Agent</legend><p>The router connects outbound. {id?"Existing keys are preserved when you save.":"Saving creates separate PPPoE and monitoring credentials."}</p></fieldset>;
+  if(key==="outbound_agent")return <fieldset key={key}><legend>Router Agent</legend><p>The router connects outbound. {id?"Existing keys are preserved when you save.":"Saving creates separate PPPoE and monitoring credentials."}</p></fieldset>;
   const v=d.endpoints[key]??blankEndpoint(),snmp=key==="snmp",tls=["api_ssl","direct_rest","tunnel_rest"].includes(key);
   return <fieldset key={key} disabled={busy}><legend>{transports[key]}</legend>
    <label>Host IP / domain<input value={v.host} onChange={e=>endpoint(key,{host:e.target.value})} required/></label>

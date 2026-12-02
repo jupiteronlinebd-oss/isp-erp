@@ -93,11 +93,16 @@ async function main(){
   assert.equal(await dispatchPppoe(env,router,rows,subject,queue),"applied");assert.equal(queued,1);
   await withCustomerDispatch(db,11,async()=>{assert.equal((await withCustomerDispatch(db,11,async()=>assert.fail())).status,409);return new Response();});
   const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22);
-  const agent=installer.slice(installer.indexOf(':local scriptName "jos-erp-router-agent"'));
-  assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
   const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor");
   const pppoe=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe");
-  assert.equal(installer,monitor+"\n\n"+pppoe);
+  const agent=pppoe.slice(pppoe.indexOf(':local scriptName "jos-erp-router-agent"'));
+  assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
+  const canonicalStart=pppoe.indexOf('\n\n{\n  :local scriptName "jos-erp-router-agent";');
+  assert.ok(canonicalStart>0,"Duplicate-writer preflight precedes all canonical installer mutations");
+  const preflight=pppoe.slice(0,canonicalStart);
+  assert.ok(installer.startsWith(preflight+"\n\n"));
+  assert.ok(installer.includes(':local newSource $josPreparedMonitorSource;')&&installer.includes(':local newSource $josPreparedControlSource;'));
+  assert.equal((installer.match(/:local josPrepared(?:Monitor|Control)Source \(/g)||[]).length,2,"Both sources are prepared once before the shared preflight");
   for(const part of [monitor,pppoe]){
     assert.equal(part.split(":local newSource (").length,2);
     const chunks=part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];

@@ -142,7 +142,6 @@ function RouterMap({source,canManage,canConfigureRouter,active}:{source:IpamSour
     }catch(e){setFailure(e instanceof Error?e.message:"Collection update failed");}
     finally{setBusy(false);}
   }
-  const setupUrl="/modules/mikrotik/telemetry/setup?router_id="+source.id+"#mikrotik-agent-setup";
   const hasSummary=summary&&summaryKey.startsWith(base+"&revision=");
   const waiting=!removed&&!!summary&&summary.enabled&&summary.discovery&&!summary.lastReport;
   const metrics=summary?[
@@ -162,7 +161,7 @@ function RouterMap({source,canManage,canConfigureRouter,active}:{source:IpamSour
         <span><Icon name="pulse"/><span>{t("Last IPAM report")}<b>{!summary?"—":summary.lastReport?time(summary.lastReport)+" (BD)":t("Not received")}</b></span></span>
         <span><Icon name="time"/><span>{t("Router heartbeat")}<b>{!summary?"—":summary.heartbeat?time(summary.heartbeat)+" (BD)":t("Not received")}</b></span></span>
       </div>
-      <div className="ipam-actions"><a href={setupUrl}>{t("Router Telemetry Setup")}</a>
+      <div className="ipam-actions">
         <button type="button" name="ipam-refresh" onClick={()=>setRev(n=>n+1)}><Icon name="refresh"/>{t("Refresh")}</button>
         {summary&&canManage&&<button type="button" name="ipam-enable" disabled={busy} onClick={()=>void configure()}>{t(summary.enabled?"Disable IPAM collection":"Enable IPAM collection")}</button>}
       </div>

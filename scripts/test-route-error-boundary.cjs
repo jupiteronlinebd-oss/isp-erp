@@ -127,18 +127,23 @@ const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link,useNavigate:()=>unexpected}:name==='./UnifiedSearchBar'?sharedSearch:require(name)});
-const networkNavModule = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText,{exports:networkNavModule,URLSearchParams,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
-// Test the actual shared network workspace visibility, not a copied menu.
-const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+const networkFixtureModule = {exports:{}};
+const networkFixture=require("esbuild").buildSync({
+  entryPoints:["app/components/NetworkManagementNav.tsx"],bundle:true,platform:"node",format:"cjs",
+  packages:"external",jsx:"automatic",loader:{".css":"empty"},write:false
+}).outputFiles[0].text;
+Function("module","exports","require",networkFixture)(networkFixtureModule,networkFixtureModule.exports,require);
+const networkNavModule=networkFixtureModule.exports;
+const renderNetwork=(role,permissions,url="/",allowed=()=>true)=>renderToStaticMarkup(
+  React.createElement(require("react-router").MemoryRouter,{initialEntries:[url]},
+    React.createElement(networkNavModule.NetworkManagementNav,{role,permissions,allowed,lang:"en"})));
+const sectionLinks=(role,permissions)=>[...renderNetwork(role,permissions).matchAll(/href="([^"]+)"/g)].map(match=>match[1]);
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
-const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
+const renderNetworkView=search=>renderNetwork("staff",["customers.view"],"/network/online-clients"+search);
 const compactNav=renderNetworkView('?view=network&q=sample');
 assert.match(compactNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
 assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
@@ -148,8 +153,13 @@ assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
 
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
-assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/router-topology'));
-assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network#olt-topology-details'));
+assert.ok(sectionLinks('admin',['*']).includes('/network/devices'));
+assert.equal(sectionLinks('admin',['*']).length,5);
+const workspaceMarkup=renderToStaticMarkup(React.createElement(require("react-router").MemoryRouter,{initialEntries:['/network/router-topology']},
+  React.createElement(networkNavModule.NetworkWorkspaceNav,{role:'staff',permissions:['network.olt.view'],allowed:()=>true,lang:'en'})));
+assert.match(workspaceMarkup,/href="\/network\/router-topology"/);
+assert.doesNotMatch(workspaceMarkup,/href="\/modules\/mikrotik"/);
 assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
 assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
 let shellPath = '/billing/list', shellData;
@@ -180,11 +190,12 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     throw Error('Unexpected shell dependency: '+name);
   },
 });
+const renderShell=()=>renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,{initialEntries:[shellPath]},React.createElement(shell.default)));
 for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
   shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
   for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
-    const html=renderToStaticMarkup(React.createElement(shell.default));
+    const html=renderShell();
     if(role && pathname !== '/login') {
       const sidebar=html.match(/<nav class="j-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0];
       assert.ok(sidebar,'Expected the staff sidebar on '+pathname);
@@ -204,11 +215,12 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
 }
 shellPath='/network/collector/ubuntu';
 for(const [role,allowed] of [['super_admin',true],['admin',false]]){
-  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorManager:allowed,showCollectorShortcut:allowed};
-  const html=renderToStaticMarkup(React.createElement(shell.default));
-  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,allowed?1:0);
-  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,allowed?1:0);
-  if(allowed)assert.match(html,/<details[^>]+open=""[^>]*><summary data-menu-key="collector">Collector<\/summary>/);
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};
+  const html=renderShell();
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut");
+  assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,0);
+  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,0,"Engine links are rendered only in the permission-filtered Settings menu");
+  assert.doesNotMatch(html,/<summary data-menu-key="collector">/);
 }
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');
@@ -218,13 +230,13 @@ console.log('PASS actual App/CustomerSearch: one shared GET search on every staf
 const defaultConfig=JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'));
 shellData={ui:{...defaultConfig,revision:1,customNav:false},brand:null,appearance:null,stats:null,subscription:null,sessionRole:'admin',sessionPermissions:['*'],assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
 shellPath='/customers';
-assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
+assert.match(renderShell(),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
 shellData.ui.theme.presets[0].light.primary='#9844CC';
-assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'An explicit custom palette retains priority');
+assert.doesNotMatch(renderShell(),/data-list-reference="true"/,'An explicit custom palette retains priority');
 shellData.ui.theme.presets[0].light.primary='#195d7a';
-assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Colour case alone does not indicate customization');
+assert.match(renderShell(),/data-list-reference="true"/,'Colour case alone does not indicate customization');
 shellPath='/support';
-assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
+assert.doesNotMatch(renderShell(),/data-list-reference="true"/,'The list palette does not affect other pages');
 console.log('PASS actual shell palette selection: published default receives V4 theme; custom palette and non-list pages remain unchanged.');
 
 

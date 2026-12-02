@@ -1,8 +1,10 @@
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
+import {collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 import {modeOrder,type Mode} from "./device-workspace";
 import {readBackupJson,collectorNetworkBackup} from "./network-config-backup.server";
+import {collectionPermitted} from "./collector-policy.server";
 
 export async function collectorTasks(request:Request,env:AuthEnv){
   const headers={"Cache-Control":"no-store"};
@@ -17,7 +19,7 @@ export async function collectorTasks(request:Request,env:AuthEnv){
      LEFT JOIN network_workspace_vendor_profiles vp ON vp.vendor_key=v.vendor_key
      JOIN network_devices n ON (vp.tenant_id=d.tenant_id OR (vp.vendor_key IS NULL AND substr(v.vendor_key,1,7)<>'custom_')) AND n.id=d.device_id AND lower(coalesce(n.status,''))<>'archived' WHERE m.device_id=? AND a.token_hash=? AND a.is_active=1`).bind(tenant,body.device_id,hash).first<{id:number;token_hash:string;config_json:string;family:string}>();
     if(!agent||!safeSecretEqual(hash,agent.token_hash))return unavailable(403,"Device not assigned to agent.");
-    const config=JSON.parse(agent.config_json) as {direction:string;interval:number;retries:number;modes:Mode[]};
+    const config=JSON.parse(agent.config_json) as {direction:string;interval:number;retries:number;modes:Mode[];collection?:CollectionPolicy;timeout?:number};
     const setting=await db.prepare("SELECT disabled_json FROM network_workspace_visibility WHERE tenant_id=? AND role='*'").bind(tenant).first<string>("disabled_json");
     const disabled:string[]=setting?JSON.parse(setting):[];
     if(disabled.includes("family."+agent.family)||disabled.includes("tab.setup")||!["both","pull"].includes(config.direction))return unavailable(403,"Device collection disabled.");
@@ -36,16 +38,26 @@ export async function collectorTasks(request:Request,env:AuthEnv){
       if(!result.meta.changes)return unavailable(409,"Lease expired or already acknowledged.");return Response.json({ok:true},{headers});
     }
     if(body.op!=="poll"||!Array.isArray(body.modes)||!body.modes.every((m:unknown)=>typeof m==="string"))return unavailable(400,"Declare supported read transports.");
+    if(!await collectionPermitted(db,[["collector",agent.id],["device",id]]))
+      return Response.json({task:null,collect:false,paused:true,collection:collectionPreset(false)},{headers});
     const ordered=modeOrder(config.modes,body.modes,disabled);
-    if(!ordered.length)return Response.json({task:null},{headers});
+    const collection=config.collection??collectionPreset(true);
+    if(!ordered.length)return Response.json({task:null,collect:false,collection},{headers});
+    // With discovery paused a scheduled collector may refresh only previously observed items.
+    let known:string[]|undefined;
+    if(!collection.discovery&&ordered.some(m=>["snmp","snmp2","snmp3"].includes(m))){
+      if(agent.family==="switch")known=(await db.prepare("SELECT cast(if_index AS TEXT) k FROM switch_snmp_ports_latest WHERE device_id=? ORDER BY if_index LIMIT 1000").bind(id).all<{k:string}>()).results.map(r=>r.k);
+      if(agent.family==="olt")known=(await db.prepare("SELECT DISTINCT sample_type||':'||item_key k FROM olt_connector_samples WHERE device_id=? ORDER BY k LIMIT 4096").bind(id).all<{k:string}>()).results.map(r=>r.k);
+    }
+    const blocked=collection.discovery===false?[...disabled,"action.sync"]:disabled;
     const uuid=crypto.randomUUID(),lease=agent.id+"."+uuid;
     const results=await db.batch([
       db.prepare("UPDATE network_workspace_jobs SET status=CASE WHEN attempt<=? THEN 'pending' ELSE 'failed' END,lease=NULL,lease_until=NULL,last_error='Collector lease expired' WHERE tenant_id=? AND device_id=? AND status='running' AND lease_until<?").bind(config.retries,tenant,id,now),
       db.prepare(`UPDATE network_workspace_jobs SET status='running',attempt=attempt+1,lease=?,lease_until=?,transport=json_extract(?, '$['||(attempt % json_array_length(?))||']')
        WHERE tenant_id=? AND device_id=? AND id=(SELECT id FROM network_workspace_jobs WHERE tenant_id=? AND device_id=? AND status='pending'
        AND operation IN ('probe','sync') AND operation NOT IN(SELECT substr(value,8) FROM json_each(?) WHERE value LIKE 'action.%') ORDER BY id LIMIT 1)
-       RETURNING id,operation,transport`).bind(lease,now+Math.max(1,config.interval),JSON.stringify(ordered),JSON.stringify(ordered),tenant,id,tenant,id,JSON.stringify(disabled))
+       RETURNING id,operation,transport`).bind(lease,now+Math.max(1,config.interval),JSON.stringify(ordered),JSON.stringify(ordered),tenant,id,tenant,id,JSON.stringify(blocked))
     ]);
-    return Response.json({task:results[1].results[0]?{...results[1].results[0],lease:uuid,device_id:id}:null},{headers});
+    return Response.json({collect:true,collection:{...collection,known},timeout:config.timeout??null,task:results[1].results[0]?{...results[1].results[0],lease:uuid,device_id:id}:null},{headers});
   }catch(e){if(e instanceof Response)return e;return Response.json({error:"Collector queue unavailable."},{status:503,headers})}
 }

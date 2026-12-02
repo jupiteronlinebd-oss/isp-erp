@@ -5,7 +5,7 @@ import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionFromForm} from "../app/lib/mikrotik-collection";
-import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
+import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,effectiveInventoryCollectionSql as inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
@@ -236,7 +236,8 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
   if(body?.collection!==undefined&&!validCollection(body.collection))return Response.json({success:false,error:"Invalid router monitoring options."},{status:400});
-  const collection=body?.collection??collectionPreset(body?.collection_on===true);
+  if(body?.collection_on!==undefined && typeof body.collection_on!=="boolean")return Response.json({success:false,error:"Invalid collection switch."},{status:400});
+  const collection=body?.collection??collectionPreset(body?.collection_on!==false);
   if(body?.operation==="register_scoped"){
     const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
     const name=typeof body.name==="string"?body.name.trim():"";
@@ -623,12 +624,27 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
   const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
   if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+  // Diagnostics remain behind authentication and the existing per-router rate
+  // limit. Only fixed reason codes and field names may enter a warning/response.
+  const payloadErrors={
+    missing_request_body:"Request body is required.",
+    empty_request_body:"Invalid JSON.",
+    request_body_read_failed:"Unable to read request body.",
+    invalid_request_utf8:"Request body must be valid UTF-8.",
+    invalid_request_json:"Invalid JSON.",
+    invalid_event_envelope:"Invalid event_id, event_type, or timestamp."
+  } as const;
+  type PayloadField="body"|"event_id"|"event_type"|"timestamp";
+  const rejectPayload=(code:keyof typeof payloadErrors,fields:PayloadField[])=>{
+    console.warn("Router telemetry payload rejected",{routerId,code,fields});
+    return Response.json({success:false,error:payloadErrors[code],error_code:code,invalid_fields:fields},{status:400});
+  };
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const maxBytes=ipamOnly?49152:8192;
   const declaredLength=Number(request.headers.get("Content-Length")||0);
   if(declaredLength>maxBytes)return Response.json({success:false,error:"Payload too large."},{status:413});
-  if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
+  if(!request.body)return rejectPayload("missing_request_body",["body"]);
   const reader=request.body.getReader();
   const chunks:Uint8Array[]=[];let totalBytes=0;
   try{
@@ -638,11 +654,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
       if(totalBytes>maxBytes){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
       chunks.push(part.value);
     }
-  }catch{return Response.json({success:false,error:"Unable to read request body."},{status:400});}
+  }catch{return rejectPayload("request_body_read_failed",["body"]);}
+  if(totalBytes===0)return rejectPayload("empty_request_body",["body"]);
   const bytes=new Uint8Array(totalBytes);let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
-  let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return rejectPayload("invalid_request_utf8",["body"]);}
+  let body:any;try{body=JSON.parse(raw);}catch{return rejectPayload("invalid_request_json",["body"]);}
   let frozenSnapshot=false;
   if(!ipamOnly&&agent&&frozenIngressEnabled(env as FrozenIngestEnv,request)&&body?.event_type==="heartbeat"&&!Object.hasOwn(body,"event_id")){
     const normalized=await normalizeFrozenHeartbeat(env as FrozenIngestEnv,request,routerId,body);
@@ -653,8 +670,11 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
-    return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
+  const envelopeFields:PayloadField[]=[];
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId))envelopeFields.push("event_id");
+  if(!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType))envelopeFields.push("event_type");
+  if(!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)envelopeFields.push("timestamp");
+  if(envelopeFields.length)return rejectPayload("invalid_event_envelope",envelopeFields);
   if(ipamOnly){
     const result=await recordIpam(env.DB,routerId,body,parsedTimestamp,eventId,new Date(parsedTimestamp).toISOString());
     return result?Response.json({success:true,accepted:result.meta.changes>0,changed:result.changed}):Response.json({error:"IPAM is disabled or the sample is invalid."},{status:422});
@@ -682,13 +702,28 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
   }else if(eventType==="router_snapshot"){
-    const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,64):"";
-    const board=typeof body?.board_name==="string"?body.board_name.trim().slice(0,80):"";
-    const version=typeof body?.routeros_version==="string"?body.routeros_version.trim().slice(0,40):"";
-    const uptime=typeof body?.uptime==="string"?body.uptime.trim().slice(0,80):"";
+    // RouterOS metadata is display text, not an executable identifier. Preserve
+    // printable Unicode and punctuation without truncating or hiding controls.
+    const metadata=(value:unknown,limit:number):string|null=>{
+      if(value==null)return "";
+      if(typeof value!=="string"||value.length>limit||/[\u0000-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(value))return null;
+      return value.trim();
+    };
+    const identity=metadata(body?.identity,64),board=metadata(body?.board_name,80);
+    const version=metadata(body?.routeros_version,40),uptime=metadata(body?.uptime,80);
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
-    if((identity&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
-      return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
+    const invalidFields:string[]=[];
+    for(const [field,value] of [["identity",identity],["board_name",board],["routeros_version",version],["uptime",uptime]] as const){
+      if(value===null)invalidFields.push(field);
+    }
+    if(!Number.isFinite(cpu)||cpu<0||cpu>100)invalidFields.push("cpu_load");
+    if(!Number.isSafeInteger(free)||free<0||free>total)invalidFields.push("free_memory");
+    if(!Number.isSafeInteger(total)||total<0||free>total)invalidFields.push("total_memory");
+    if(invalidFields.length){
+      const code="invalid_router_snapshot_metadata";
+      console.warn("Router telemetry snapshot rejected",{routerId,code,fields:invalidFields});
+      return Response.json({success:false,error:"router_snapshot contains invalid metadata.",error_code:code,invalid_fields:invalidFields},{status:400});
+    }
     inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();
@@ -1436,7 +1471,7 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     try {
       if(row.channel==="sms") {
         const message=`Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}.${portalUrl?" Sign in: "+portalUrl:""}`;
-        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message,"invoice:"+row.id):{success:false,error:"Customer phone missing"};
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
       }
@@ -1493,6 +1528,8 @@ export default {
     // Only the exact POST evidence resource route has independent device authentication.
     const publicPaths = new Set([...(path==="/api/recovery-agent"&&request.method==="POST"?[path]:[]),...(path==="/api/upstream-agent"&&["GET","POST"].includes(request.method)?[path]:[]),...(path==="/api/mobile/presentation"&&request.method==="GET"?[path]:[]),...(page==="/billing/lookup"&&["GET","HEAD","POST"].includes(request.method)?[page]:[]),...(path==="/api/support/consent-diagnostics"&&request.method==="GET"&&(env as Env & {ERP_SUPPORT_MODE?:string}).ERP_SUPPORT_MODE==="consent-diagnostics-v1"?[path]:[]),...(page==="/install"&&["GET","HEAD"].includes(request.method)&&(env as Env & {ERP_INSTALL_MODE?:string}).ERP_INSTALL_MODE==="isolated-d1-v1"?["/install"]:[]),...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
+    if(path==="/api/collector/node" && request.method==="POST") publicPaths.add(path); // Enrolled node or single-use POP enrollment credential.
+    if(path==="/downloads/collector-node.py" && request.method==="GET") publicPaths.add(path); // Fixed shipped source; contains no node or enrollment credential.
     if(path==="/api/network/devices/collector" && request.method==="POST") publicPaths.add(path); // Existing mapped per-agent bearer authentication and tenant checks run inside this route.
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
@@ -1508,6 +1545,11 @@ export default {
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
+    const publicMikrotikInstaller = path.match(/^\/api\/mikrotik\/install\/(\d+)$/);
+    if(publicMikrotikInstaller){
+      const {handleMikrotikInstaller}=await import("../app/lib/mikrotik-installer.server");
+      return securityHeaders(await handleMikrotikInstaller(request,env,Number(publicMikrotikInstaller[1])));
+    }
     if(path==="/api/mikrotik/tasks/poll"||path==="/api/mikrotik/tasks/ack"){
       const poll=path.endsWith("/poll");
       if(!await import("../app/lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace")))return securityHeaders(new Response(null,{status:404}));
@@ -1649,6 +1691,13 @@ export default {
     if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
+    const routerSnmpInstallPath=path.match(/^\/api\/mikrotik\/routers\/(\d+)\/snmp-install$/);
+    if(routerSnmpInstallPath){
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      const {handleRouterSnmpInstallSettings}=await import("../app/lib/mikrotik-snmp-installer.server");
+      return securityHeaders(await handleRouterSnmpInstallSettings(request,env,staffSession,Number(routerSnmpInstallPath[1])));
+    }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
     if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
@@ -1659,7 +1708,11 @@ export default {
       const {routerRecord}=await import("../app/lib/mikrotik-router-records.server");
       return securityHeaders(await routerRecord(request,env,session,recordPath?Number(recordPath[1]):null,!!recordPath?.[2]));
     }
-    if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
+    const workspaceDeviceRequest = path === "/api/network/devices" && (
+      (request.method === "GET" || request.method === "HEAD") && (url.searchParams.get("workspace") === "1" || url.searchParams.has("tab")) ||
+      request.method === "POST" && request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/json"
+    );
+    if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || (path === "/api/network/devices" && !workspaceDeviceRequest)) { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
     const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly}));
@@ -1689,9 +1742,12 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if(event.cron==="5 18 * * *")await syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable"));
     if(await installationGate(env))return;
+    const collectorAutomation=()=>import("../app/lib/collector-automation.server")
+      .then(({runCollectorAutomations})=>runCollectorAutomations(env,event.scheduledTime))
+      .catch(()=>console.warn("Collector automation queue unavailable"));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
-      if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);
+      if(event.cron==="*/5 * * * *"){ctx.waitUntil(collectorAutomation());await detectNmsDeviceOutages(env.DB);}
       if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
       return;
     }
@@ -1732,6 +1788,7 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(collectorAutomation());
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
       ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));

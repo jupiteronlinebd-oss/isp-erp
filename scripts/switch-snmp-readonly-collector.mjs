@@ -49,19 +49,23 @@ function walk(session,oid){
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function poll(switchConfig,credential=null,revision="legacy"){
+async function poll(switchConfig,credential=null,revision="legacy",collection){
+ if(collection&&!collection.discovery&&!collection.graph&&!collection.monitoring)return false;
  const deviceId=Number(switchConfig.device_id);
  const host=String(switchConfig.host||"");
  const port=Number(switchConfig.port||161);
  if(!Number.isSafeInteger(deviceId)||deviceId<1||!/^[a-zA-Z0-9.-]+$/.test(host)||!Number.isSafeInteger(port)||port<1||port>65535)
   throw Error("Invalid configured switch device id, host or SNMP port");
- const device={...switchConfig,host,port};
+ const device={...switchConfig,host,port,workspace_timeout_ms:collection?.timeoutMs};
  const version=switchSnmpVersion(device);
  const measured=await collectSnmpPaths(device,version,
   path=>openSwitchSnmpSession(snmp,device,path,credential),
   async session=>{
     const columns={};
-    for(const [name,oid] of Object.entries(OIDS))columns[name]=await walk(session,oid);
+    for(const [name,oid] of Object.entries(OIDS)){
+      const traffic=name==="ifHCInOctets"||name==="ifHCOutOctets"||name==="ifHighSpeed";
+      columns[name]=(traffic&&collection?.graph===false||name==="ifOperStatus"&&collection?.monitoring===false)?new Map():await walk(session,oid);
+    }
     return columns;
   },vb=>snmp.isVarbindError(vb));
  const columns=measured.data;
@@ -73,7 +77,9 @@ async function poll(switchConfig,credential=null,revision="legacy"){
  // Wall time labels the observation; monotonic time measures the rate.
  const now=performance.now(),stamp=new Date().toISOString(),ports=[],observed=new Set();
   const indexes=boundedSwitchIndexes(columns.ifName,columns.ifDescr);
+  const known=collection?.discovery===false?new Set(collection.known??[]):null;
   for(const idx of indexes){
+   if(known&&!known.has(String(idx)))continue;
    const name=text(columns.ifName.get(idx)||columns.ifDescr.get(idx));
    const descr=text(columns.ifDescr.get(idx));
    if(!name)continue;
@@ -121,8 +127,8 @@ do{
       const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
       const sync=await pullOracleSnmpConfig(switchConfig,"switch",key,{collectorEndpoint:config.endpoint});
       const ready=await verifyOracleSnmpConfig(sync,path=>openSwitchSnmpSession(snmp,sync.device,path,sync.credential),vb=>snmp.isVarbindError(vb),key);
-      if(ready&&running)await collectWithQueue(endpoint,sync.device,()=>poll(sync.device,sync.credential,sync.revision));
-    }else await collectWithQueue(endpoint,switchConfig,()=>poll(switchConfig));
+      if(ready&&running)await collectWithQueue(endpoint,sync.device,policy=>poll(sync.device,sync.credential,sync.revision,policy));
+    }else await collectWithQueue(endpoint,switchConfig,policy=>poll(switchConfig,null,"legacy",policy));
   }catch(e){console.error("Switch "+switchConfig.device_id+": "+(switchConfig.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":switchConfig.snmp_version==="v3"?"Switch SNMPv3 configuration or collection unavailable":(e instanceof Error?e.message:String(e))));}
  }
  if(running)await sleep(interval*1000);

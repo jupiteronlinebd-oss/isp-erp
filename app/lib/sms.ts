@@ -28,7 +28,7 @@ export async function getSmsConfig(db: D1Database): Promise<SmsConfig | null> {
   }
 }
 
-export async function sendSms(db: D1Database, phone: string, message: string): Promise<SmsResult> {
+export async function sendSms(db: D1Database, phone: string, message: string, notificationId?:string): Promise<SmsResult> {
   if (!await isSmsModuleEnabled(db)) return SMS_DISABLED_RESULT;
   const config = await getSmsConfig(db);
   if (!config) return await isSmsModuleEnabled(db) ? { success: false, error: "SMS gateway not configured" } : SMS_DISABLED_RESULT;
@@ -43,7 +43,7 @@ export async function sendSms(db: D1Database, phone: string, message: string): P
   try {
     const response = await fetch(config.apiUrl, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
-      headers: {"Content-Type":"application/json","Authorization":"Bearer "+config.apiKey},
+      headers: {"Content-Type":"application/json","Authorization":"Bearer "+config.apiKey,...(notificationId&&/^[a-zA-Z0-9._:-]{1,128}$/.test(notificationId)?{"Idempotency-Key":notificationId}:{})},
       body: JSON.stringify({to:phoneDigits,message,sender:config.senderId}),
     });
     outcome = response.ok ? {success:true} : {success:false,error:"HTTP "+response.status};

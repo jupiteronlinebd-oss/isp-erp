@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 import buildOracleHostInstaller from "../lib/oracle-host-installer";
 
-type OracleHostStatus = { registered: boolean; host: { connected: boolean; last_seen_at: string | null; version: string | null } };
+type HostHealth = { at: string; metrics: Partial<Record<"cpu_percent" | "ram_percent" | "disk_percent" | "uptime_seconds", number>> };
+type OracleHostStatus = { activePolling:number|null; assignedPolling:number|null; registered: boolean; host: { connected: boolean; last_seen_at: string | null; version: string | null; health?: HostHealth } };
 
-export default function OracleSetupCard() {
+export default function OracleSetupCard({managed=false}:{managed?:boolean}={}) {
   const { t } = useUiLanguage();
   const [status, setStatus] = useState<OracleHostStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,16 +25,17 @@ export default function OracleSetupCard() {
       const response = await fetch("/api/nms", {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ operation: "oracle_sync_status" }),
+        body: JSON.stringify({ operation: "oracle_sync_status",include_poll_count:true }),
       });
       const payload = await response.json() as Record<string, any>;
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || typeof payload.registered !== "boolean" ||
           !payload.host || typeof payload.host.connected !== "boolean") throw new Error("status_unavailable");
-      setStatus({ registered: payload.registered, host: {
+      setStatus({ assignedPolling:Number.isSafeInteger(payload.assigned_polling)?payload.assigned_polling:null,activePolling:Number.isSafeInteger(payload.active_polling)?payload.active_polling:null, registered: payload.registered, host: {
         connected: payload.host.connected,
         last_seen_at: typeof payload.host.last_seen_at === "string" ? payload.host.last_seen_at : null,
         version: typeof payload.host.version === "string" ? payload.host.version : null,
+        health: payload.host.connected && typeof payload.host.health?.at === "string" && Number.isFinite(Date.parse(payload.host.health.at)) && payload.host.health.metrics ? payload.host.health : undefined,
       } });
       setNotice(currentNotice => currentNotice === "Could not check the Oracle connection. Try again." ? "" : currentNotice);
     } catch {
@@ -108,18 +110,35 @@ export default function OracleSetupCard() {
 
   const lastSeen = status?.host.last_seen_at;
   const lastSeenDate = lastSeen ? new Date(/Z$|[+-]\d{2}:\d{2}$/.test(lastSeen) ? lastSeen : lastSeen.replace(" ", "T") + "Z") : null;
-  const lastSeenLabel = lastSeenDate && !Number.isNaN(lastSeenDate.getTime()) ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" }).format(lastSeenDate) : null;
+  const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const lastSeenLabel = lastSeenDate && !Number.isNaN(lastSeenDate.getTime()) ? dateFormat.format(lastSeenDate) : null;
+  const health = status?.host.health;
+  const percent = new Intl.NumberFormat(undefined, {style:"percent",maximumFractionDigits:1});
   const button: React.CSSProperties = { padding: "9px 14px", border: 0, borderRadius: 8, background: "#1e415c", color: "#fff", fontWeight: 700, cursor: "pointer" };
 
   return <section id="mikrotik-oracle-setup" data-section-key="mikrotik-oracle-setup" style={{ display: "grid", gap: 9, padding: 14, border: "1px solid #cbd5e1", borderRadius: 10, scrollMarginTop: 20 }}>
-    <h2 style={{ margin: 0, fontSize: 17 }}>{t("Oracle setup (one time)")}</h2>
-    <p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on Oracle Ubuntu for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>
+    <h2 style={{ margin: 0, fontSize: 17 }}>{t(managed?"Collector node":"Oracle setup (one time)")}</h2>
+    {!managed&&<p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on Oracle Ubuntu for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>}
     <div role="status" style={{ fontSize: 13 }}><strong>{t(status === null ? notice ? "Oracle status unavailable" : "Checking Oracle connection…" : !status.registered ? "Oracle setup not started" : status.host.connected ? "Oracle config sync connected" : "Waiting for Oracle config sync")}</strong>{lastSeenLabel && <div>{t("Last Oracle config sync")}: {lastSeenLabel}</div>}</div>
+    {status&&<dl data-section-key="collector-live-status">
+      <dt>{t("Collector node")}</dt><dd>{t(status.host.connected?"Online":status.registered?"Offline":"Not enrolled")}</dd>
+      <dt>{t("Last heartbeat")}</dt><dd>{lastSeenLabel??"—"}</dd>
+      <dt>{t("Active SNMP polling")}</dt><dd>{status.activePolling??"—"}</dd>
+      <dt>{t("Assigned SNMP polling devices")}</dt><dd>{status.assignedPolling??"—"}</dd>
+      <dt>{t("Collector version")}</dt><dd><code title={status.host.version??undefined}>{status.host.version?.slice(0,12)??"—"}</code></dd>
+    </dl>}
+    {health && <div aria-label={t("Host health")}>
+      <strong>{t("Host health")}</strong> <time dateTime={health.at}>{dateFormat.format(new Date(health.at))}</time>
+      <dl style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+        {([["CPU","cpu_percent"],["RAM","ram_percent"],["Root disk","disk_percent"]] as const).map(([label,key])=>
+          <div key={key}><dt>{t(label)}</dt><dd>{typeof health.metrics[key] === "number" ? percent.format(health.metrics[key] / 100) : t("Unavailable")}</dd></div>)}
+        <div><dt>{t("Uptime")}</dt><dd>{typeof health.metrics.uptime_seconds === "number" ? new Intl.NumberFormat(undefined,{style:"unit",unit:"minute"}).format(Math.floor(health.metrics.uptime_seconds / 60)) : t("Unavailable")}</dd></div>
+      </dl></div>}
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Oracle setup")}</button>
+      {!managed&&<button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Oracle setup")}</button>}
       <button name="oracle-setup-status" type="button" disabled={busy} onClick={() => void readStatus()}>{t("Refresh status")}</button>
     </div>
-    <small>{t("Run once on Oracle Ubuntu. No separate Oracle install is needed for each router.")}</small>
+    {managed?<details><summary>{t("Manual recovery installer")}</summary><button type="button" disabled={busy} onClick={()=>void downloadInstaller()}>{t("Download Oracle setup")}</button></details>:<small>{t("Run once on Oracle Ubuntu. No separate Oracle install is needed for each router.")}</small>}
     {notice && <p role="status" style={{ margin: 0, fontSize: 13 }}>{t(notice)}</p>}
   </section>;
 }

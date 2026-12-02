@@ -8,6 +8,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {createRequire} from 'node:module';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import {decryptNetworkConfigBundle,unsealNetworkConfigBundle,seal,unseal} from '../tools/disaster-recovery/archive.mjs';
 
 // Real production SQL and authenticated object encryption; no live services.
@@ -232,3 +235,74 @@ for(const path of ['/api/network/devices/collector/','/api/network/devices/colle
 assert.equal(worker.match(/publicPaths\.add\(path\).*mapped per-agent/g)?.length,1);
 const ui=readFileSync('app/components/NetworkConfigBackups.tsx','utf8');assert.match(ui,/if\(!data\.available\)return null/);assert.match(ui,/data-menu-key="backup\.network\.download"/);
 console.log('PASS network config backups: strict OFF, scoped profiles/devices, budgets, capture dedup, immutable authenticated ciphertext, offline decrypt/no overwrite, revocation/transfer/profile fences, real collector auth/device/tenant/lease checks, failure preservation and exact POST Worker exception');
+
+// Execute the real quick-backup component's submit handler against the same
+// isolated SQL service. Only React hook storage and the HTTP transport are fixtures.
+const require=createRequire(import.meta.url);
+const quickCode=ts.transpileModule(ui,{fileName:'NetworkConfigBackups.tsx',compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+function quickForm(props,fetchFixture,language='en'){
+ const state=[],exports={};let cursor=0;
+ const hooks={...React,
+  useState(initial){const i=cursor++;if(!(i in state))state[i]=typeof initial==='function'?initial():initial;return [state[i],v=>{state[i]=typeof v==='function'?v(state[i]):v}];},
+  useRef(initial){const i=cursor++;if(!(i in state))state[i]={current:initial};return state[i];}
+ };
+ vm.runInNewContext(quickCode,{exports,crypto,fetch:fetchFixture,Response,Error,console,
+  require(key){
+   if(key==='react')return hooks;
+   if(key==='react/jsx-runtime')return require(key);
+   if(key==='react-router')return {useRevalidator(){throw Error('The quick form does not mount a second route controller');}};
+   if(key.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language})};
+   if(key==='./NetworkBackupSchedules')return {default:()=>null};
+   if(key.endsWith('.css'))return {};
+   throw Error('Unexpected quick-backup dependency '+key);
+  }});
+ return ()=>{cursor=0;return exports.NetworkBackupRequest(props);};
+}
+const elementNodes=n=>n&&typeof n==='object'&&n.props?[n,...[n.props.children].flat(Infinity).flatMap(elementNodes)]:[];
+const submitButton=tree=>elementNodes(tree).find(n=>n.type==='button');
+const device={id:100,name:'Branch OLT',family:'olt'};
+await reply(act(1,{intent:'network-budget',budget_bytes:64*1024*1024}));age(100);
+const board=await service.networkBackupBoard(env,actor(2));
+let requests=0,refreshes=0,finish;const gate=new Promise(resolve=>finish=resolve);
+const quick=quickForm({data:board,device,onRequested:()=>refreshes++},async(url,init)=>{
+ requests++;assert.equal(url,'/api/backup-settings');assert.equal(init.method,'POST');
+ const body=JSON.parse(init.body);
+ assert.deepEqual(Object.keys(body).sort(),['device_id','intent','request_id']);
+ assert.equal(body.intent,'network-request');assert.equal(body.device_id,100);
+ await gate;return act(2,body);
+});
+let form=quick();assert.equal(submitButton(form).props.disabled,false);
+const posted=form.props.onSubmit({preventDefault(){}});
+await form.props.onSubmit({preventDefault(){}});
+assert.equal(requests,1,'An immediate double click creates one request');
+assert.equal(submitButton(quick()).props.disabled,true);
+finish();await posted;form=quick();
+assert.equal(refreshes,1);assert.equal(submitButton(form).props.children,'Requested');
+assert.equal(submitButton(form).props.disabled,true);
+assert.equal(db.prepare("SELECT status FROM network_config_backup_requests WHERE tenant_id='t' AND device_id=100 ORDER BY requested_ms DESC LIMIT 1").get().status,'pending','Request acceptance is not a completed backup');
+assert.match(renderToStaticMarkup(form),/Capture reserved/);
+await form.props.onSubmit({preventDefault(){}});assert.equal(requests,1);
+for(const candidate of [
+ {available:false,message:'off'},
+ {...board,storageReady:false},
+ {...board,devices:board.devices.map(d=>({...d,canCapture:false}))},
+ {...board,profiles:board.profiles.map(p=>({...p,enabled:0}))},
+]){
+ const blocked=quickForm({data:candidate,device,onRequested(){throw Error('Blocked form accepted');}},()=>{throw Error('Blocked form submitted');},'bn');
+ const tree=blocked();assert.equal(submitButton(tree).props.disabled,true);
+ assert.match(renderToStaticMarkup(tree),/ব্যাকআপ/);await tree.props.onSubmit({preventDefault(){}});
+}
+const staleForm=quickForm({data:board,device,onRequested(){throw Error('Denied request accepted');}},async(_,init)=>{
+ try{return await act(5,JSON.parse(init.body));}catch(response){assert.equal(response.status,403);return response;}
+});
+await staleForm().props.onSubmit({preventDefault(){}});
+assert.match(renderToStaticMarkup(staleForm()),/Network backup permission required/);
+assert.equal(submitButton(staleForm()).props.children,'Request backup');
+let routerBody;
+const routerQuick=quickForm({data:null,device:{id:900,name:'Approved router',family:'mikrotik'},canRouterExport:true,onRequested(){}},async(_,init)=>{
+ routerBody=JSON.parse(init.body);return Response.json({success:false,error:'Enrollment unavailable'},{status:403});
+});
+await routerQuick().props.onSubmit({preventDefault(){}});
+assert.deepEqual(routerBody,{intent:'request-router-export',router_id:900,confirm:true});
+assert.match(renderToStaticMarkup(routerQuick()),/Enrollment unavailable/);
+console.log('PASS All Devices quick backup: actual form submit to canonical SQL capture, one request on double click, queued-state truth, OFF/storage/profile/permission guards, Bengali labels and frozen-agent authorization payload.');

@@ -20,5 +20,5 @@ export function validateDocMagic(content:Uint8Array,mime:keyof typeof staffDocum
  return content[0]===80&&content[1]===75&&content[2]===3&&content[3]===4;
 }
 export const cleanDocFileName=(name:string)=>name.replace(/[\\\/\x00-\x1F\x7F<>:"|?*]/g,"_").replace(/^[. ]+|[. ]+$/g,"").slice(0,100)||"staff-document";
-export const validDocumentDate=(x:string)=>/^20\d{2}-(0[1-9]|1[0-2])-([0-2]\d|3[01])$/.test(x)&&new Date(x+"T00:00:00Z").toISOString().slice(0,10)===x;
+export const validDocumentDate=(x:string)=>/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(x)&&new Date(x+"T00:00:00Z").toISOString().slice(0,10)===x;
 export function isIdentityDoc(type:string):boolean{return type==="national_id"||type==="identity";}

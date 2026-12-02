@@ -42,6 +42,31 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  const collection={monitoring:true,discovery:true,graph:true,ping:true};
  const reads=async(tenant=scope.tenant,rights=true)=>readRouterCard(db,tenant,router,source,collection,rights);
  assert.equal((await reads()).counts.total,null);
+ // An unchanged active-session count is written at most every five minutes,
+ // independently of the card's selected 10-second measurement interval.
+ const observation=async(age,count=5)=>db.prepare("INSERT INTO mikrotik_sync_observations(tenant_id,router_id,observed_at,active_pppoe) VALUES(?,?,?,?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET observed_at=excluded.observed_at,active_pppoe=excluded.active_pppoe")
+  .bind(scope.tenant,router,new Date(Date.now()-age).toISOString(),count).run();
+ const agentHeartbeat=async(age=0,enabled=1)=>db.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=?,is_active=? WHERE router_id=?")
+  .bind(new Date(Date.now()-age).toISOString(),enabled,router).run();
+ const observedCard=async({route=true,metric=true,monitoring=true,rights=true,tenant=scope.tenant}={})=>{
+  const current=await workspacePolicy(db,scope.tenant,router);
+  current.policy.interval=10;current.policy.metrics=metric?["active"]:[];
+  current.policy.routes.forEach(r=>r.enabled=route&&r.key==="outbound_agent");
+  return readRouterCard(db,tenant,router,current,{...collection,monitoring},rights);
+ };
+ await agentHeartbeat();await observation(80000);
+ assert.deepEqual((await observedCard()).counts,{total:null,online:5,offline:null,disabled:null},"Fresh authenticated polling must retain its deduplicated active count beyond the selected interval");
+ await observation(330000);assert.equal((await observedCard()).counts.online,5,"Allow the next authenticated poll to refresh a five-minute observation");
+ await observation(360000);assert.equal((await observedCard()).counts.online,null,"Expired observations cannot be revived by a fresh heartbeat");
+ await observation(-60000);assert.equal((await observedCard()).counts.online,null,"Future observations are not fresh");
+ await observation(80000);await agentHeartbeat(46000);assert.equal((await observedCard()).counts.online,null,"A stale authenticated agent cannot certify a cached count");
+ await agentHeartbeat(0,0);assert.equal((await observedCard()).counts.online,null,"A disabled agent cannot expose its previous observation");
+ await agentHeartbeat();assert.equal((await observedCard({route:false})).counts.online,null);
+ assert.equal((await observedCard({tenant:"another"})).counts.online,null);
+ for(const options of [{metric:false},{monitoring:false},{rights:false}])assert.equal((await observedCard(options)).counts,null);
+ await observation(80000,0);assert.equal((await observedCard()).counts.online,0,"A measured empty active list remains zero");
+ await db.prepare("DELETE FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
+ await db.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=NULL WHERE router_id=?").bind(router).run();
  await db.prepare("INSERT INTO mikrotik_sync_snapshots VALUES(?,?,?,CURRENT_TIMESTAMP,?)").bind(scope.tenant,router,"card","direct_rest").run();
  await db.prepare("INSERT INTO mikrotik_pppoe_card_samples VALUES(?,?,?,?,?,?,?)").bind(scope.tenant,router,"card",45,29,16,8).run();
  const card=await reads();assert.deepEqual(card.counts,{total:45,online:29,offline:16,disabled:8});
@@ -70,6 +95,19 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  const reduced=await deviceInventory(env,limited);assert(!reduced.devices.some(d=>d.family==="switch"));assert(!reduced.devices.find(d=>d.family==="olt").modes.length);
  await assert.rejects(saveDevice(env,limited,h),e=>e.status===403);await call({op:"poll",modes:["snmp3"]},403);
  await saveVisibility(db,scope,[]);
+ for(const vendor of ["huawei","vsol_olt"]){
+   const initial=saved[vendor],choice={discovery:false,ping:true,graph:false,monitoring:true};
+   const {commonModes,commonDriver}=require("../app/lib/device-workspace.ts");
+   const profile=(await vendors(db,scope.tenant)).find(v=>v.key===vendor);
+   const modes=commonModes.map(k=>mode(commonDriver(profile,k,[])));
+   const change={...initial,layout:"common",collection:choice,modes,timeout:22,requestId:crypto.randomUUID()};
+   await saveDevice(env,scope,change);
+   const found=(await deviceInventory(env,scope)).devices.find(d=>d.id===initial.id&&d.vendorKey===vendor);
+   assert.deepEqual(found.collection,choice);assert.equal(found.timeout,22);
+   assert(modes.every(m=>found.modes.some(n=>m.key===n.key&&n.enabled)));
+   if(vendor==="huawei")assert(found.modes.some(m=>m.key==="netconf"));
+   await assert.rejects(deviceOperation(env,scope,{id:found.id,family:found.family,op:"sync",requestId:crypto.randomUUID()}),e=>e.status===409);
+ }
  const {parseNeighbors}=require("../app/lib/mikrotik-neighbors.ts");
  const {readNeighbors}=require("../app/lib/mikrotik-workspace.server.ts");
  const rows=parseNeighbors([{interface:"ether1",identity:"switch","mac-address":"02:00:00:00:00:03","discovered-by":"mndp,lldp"},{interface:"ether1",identity:"switch","mac-address":"02:00:00:00:00:03","discovered-by":"cdp"}]);
@@ -77,6 +115,66 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  await db.prepare("INSERT INTO mikrotik_neighbors VALUES(?,1,?,'sample',?)").bind(scope.tenant,rows[0].key,JSON.stringify(rows[0])).run();
  assert.deepEqual((await readNeighbors(db,scope.tenant,1,0)).rows[0].protocols,["CDP","LLDP","MNDP"]);
  assert.equal((await readNeighbors(db,"other",1,0)).rows.length,0);
+ // The All Devices filter must not change the active set used by command APIs.
+ await base(db,readFileSync("migrations/0121_mikrotik_router_list_visibility.sql","utf8").replace(/^\s*--[^\n]*/gm,""));
+ const fixtureRouters={};
+ for(const [name,active,branch,hidden,tenant] of [
+   ["Visible inventory router",1,1,false,null],
+   ["Hidden inventory router",1,1,true,null],
+   ["Scoped hidden router",1,2,true,null],
+   ["Archived inventory router",0,1,true,null],
+   ["Scoped archived router",0,2,false,null],
+   ["Foreign hidden router",1,1,true,"other"],
+   ["Foreign archived router",0,1,false,"other"]
+ ]){
+   const insert=await db.prepare("INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,is_active,branch_id) VALUES(?,?,0,'','',?,?)").bind(name,name.toLowerCase().replaceAll(" ","-")+".example.test",active,branch).run();
+   const id=Number(insert.meta.last_row_id);fixtureRouters[name]=id;
+   if(hidden)await db.prepare("INSERT INTO erp_mikrotik_router_visibility(router_id,is_hidden) VALUES(?,1)").bind(id).run();
+   if(tenant)await db.prepare("INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation) VALUES(?,?,'Branch','{}',1,?)").bind(tenant,id,crypto.randomUUID()).run();
+ }
+ for(const vendor of ["huawei","vsol_olt","linux"])await db.prepare("UPDATE network_devices SET status='archived',last_seen=CURRENT_TIMESTAMP WHERE id=?").bind(saved[vendor].id).run();
+ const scopedArchive=Number((await db.prepare("INSERT INTO network_devices(name,type,device_type,branch_id,status) VALUES('Scoped archived switch','switch','switch',2,'archived')").run()).meta.last_row_id);
+ const foreignArchive=Number((await db.prepare("INSERT INTO network_devices(name,type,device_type,branch_id,status) VALUES('Foreign archived switch','switch','switch',1,'archived')").run()).meta.last_row_id);
+ await db.prepare("INSERT INTO network_workspace_devices(tenant_id,device_id,vendor_key,role,config_json,revision,last_operation) VALUES('other',?,'huawei','Branch','{\"modes\":[],\"direction\":\"off\",\"interval\":null,\"retries\":null}',1,?)").bind(foreignArchive,crypto.randomUUID()).run();
+ const readView=(view,access=scope)=>deviceInventory({...env,DB:{prepare(sql){
+   assert.match(sql,/^\s*SELECT\b/i,"Inventory filters must only read existing state");
+   if(view==="archived")assert.doesNotMatch(sql,/\b(?:nms_metric_samples|nms_olt_onus|olt_pon_ports|network_router_telemetry|mikrotik_sync_snapshots|mikrotik_sync_monitor)\b/i,"Archived records must not load live health or session data");
+   return db.prepare(sql);
+ }}},access,view);
+ const includes=(data,name)=>data.devices.some(d=>d.family==="mikrotik"&&d.id===fixtureRouters[name]);
+ const defaults=await deviceInventory(env,scope),activeView=await readView("active"),hiddenView=await readView("hidden"),archivedView=await readView("archived");
+ assert.equal(defaults.inventoryView,undefined);
+ assert(includes(defaults,"Visible inventory router")&&includes(defaults,"Hidden inventory router"),"Default command/collector inventory must retain active hidden routers");
+ assert(!includes(defaults,"Archived inventory router")&&!defaults.devices.some(d=>d.family==="switch"&&d.id===saved.huawei.id));
+ assert.equal(activeView.inventoryView,"active");assert(includes(activeView,"Visible inventory router"));assert(!includes(activeView,"Hidden inventory router"));assert(!includes(activeView,"Archived inventory router"));
+ assert.equal(hiddenView.inventoryView,"hidden");assert(includes(hiddenView,"Hidden inventory router")&&includes(hiddenView,"Scoped hidden router"));
+ assert(!includes(hiddenView,"Visible inventory router")&&!includes(hiddenView,"Archived inventory router")&&!includes(hiddenView,"Foreign hidden router"));
+ assert(hiddenView.devices.every(d=>d.family==="mikrotik"),"Only MikroTik has a saved per-record Hidden flag");
+ assert.equal(archivedView.inventoryView,"archived");assert(includes(archivedView,"Archived inventory router")&&includes(archivedView,"Scoped archived router"));
+ assert(!includes(archivedView,"Foreign archived router")&&!includes(archivedView,"Visible inventory router")&&!includes(archivedView,"Hidden inventory router"));
+ for(const [vendor,family] of [["huawei","switch"],["vsol_olt","olt"],["linux","collector"]])assert(archivedView.devices.some(d=>d.id===saved[vendor].id&&d.family===family));
+ assert(!archivedView.devices.some(d=>d.family==="switch"&&d.id===foreignArchive),"Archived devices must retain tenant ownership");
+ for(const d of archivedView.devices){
+   assert.equal(d.canEdit,false);assert.equal(d.online,null);assert.equal(d.interval,null);assert.equal(d.direction,"off");assert.equal(d.card,undefined);
+   assert(d.modes.every(m=>!m.host&&!m.port&&!m.username&&!m.hasSecret&&!m.secret),"Archive cards must not expose editable connection details");
+   assert(!Object.hasOwn(d.metrics,"CPU %")&&!Object.hasOwn(d.metrics,"ONUs online"));
+ }
+ const staffScope=await deviceContext(env,actor),staffHidden=await readView("hidden",staffScope),staffArchived=await readView("archived",staffScope);
+ assert.deepEqual(staffHidden.devices.map(d=>d.id),[fixtureRouters["Scoped hidden router"]]);
+ assert(staffArchived.devices.some(d=>d.family==="switch"&&d.id===scopedArchive)&&includes(staffArchived,"Scoped archived router"));
+ assert(staffArchived.devices.every(d=>d.branch_id===2),"Archived views must obey the staff Branch/POP scope");
+ for(const view of ["active","hidden","archived"])assert.equal((await readView(view,{...scope,tenant:"unrelated"})).devices.length,0,"Explicit views must remain bound to this installation tenant");
+ await saveVisibility(db,scope,["family.mikrotik","family.switch"]);const deniedFamilies=await deviceContext(env,admin);
+ assert.equal((await readView("hidden",deniedFamilies)).devices.length,0);
+ assert((await readView("archived",deniedFamilies)).devices.every(d=>!["mikrotik","switch"].includes(d.family)));
+ await saveVisibility(db,scope,[]);
+ await assert.rejects(deviceOperation(env,scope,{id:saved.huawei.id,family:"switch",op:"sync",requestId:crypto.randomUUID()}),e=>e.status===403,"Archive listing must not permit device commands");
+ await assert.rejects(saveDevice(env,scope,{...saved.huawei,requestId:crypto.randomUUID()}),e=>e.status===403,"Archive listing must not permit device edits");
+ const {normalizeInventoryView}=require("../app/lib/device-workspace.ts");
+ for(const view of ["active","hidden","archived"])assert.equal(normalizeInventoryView(view),view);
+ for(const unknown of [null,undefined,"all","ARCHIVED","archived' OR 1=1"])assert.equal(normalizeInventoryView(unknown),"active");
+ await assert.rejects(deviceInventory(env,scope,"unknown"),e=>e.status===400);
+ console.log("PASS real local D1: Active/Hidden/Archived filters, legacy active command scope, tenant/family/Branch isolation, read-only redacted archives and no archive telemetry reads.");
  console.log("PASS real local D1: native neighbor projection, merged protocols and tenant isolation.");
  console.log("PASS real local D1: Huawei/Cisco/Juniper/OLT/Linux persistence, tenant locations, device-specific telemetry, hidden controls, idempotent job creation, agent binding, leased ACK and priority fallback.");
 };

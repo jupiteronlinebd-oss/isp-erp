@@ -160,7 +160,7 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
 assert 'manageOracleSync:canManageCollector(env,session)' in nms_api
-assert 'if(!canManageCollector(env,session))return json({success:false,error:"Collector Super Admin permission required."}' in nms_api
+assert 'if(!canManageCollector(env,session)&&!(["oracle_sync_installer","oracle_sync_status","oracle_sync_bootstrap"].includes(operation)&&body.device_id===undefined&&await canOperateCollector(env,session)))' in nms_api
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -177,8 +177,14 @@ print("PASS Oracle permission and exact-revision config sync contracts (no netwo
 
 # Exercise new pagination and heartbeat SQL with real SQLite, including duplicate links.
 import re
-manifest_sql=re.search(r'prepare\("(SELECT r\.id,t\.id AS telemetry_router_id,r\.branch_id,r\.pop_id,s\.value AS grant_value[^\"]+)"\)',secret_source).group(1)
-heartbeat_sql=re.search(r'prepare\("(INSERT INTO settings\(key,value,updated_at\) SELECT[^\"]+)"\)',secret_source).group(1)
+import subprocess
+policy_sql=subprocess.check_output(["node","-e",r'''
+const fs=require("node:fs"),ts=require("typescript"),mod={exports:{}};
+new Function("module","exports",ts.transpileModule(fs.readFileSync("app/lib/collector-policy.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(mod,mod.exports);
+process.stdout.write(mod.exports.collectionAllowedSql("inventory","r.id"));
+'''],cwd=ROOT,text=True)
+manifest_sql=re.search(r'prepare\(`(SELECT r\.id,t\.id AS telemetry_router_id,r\.branch_id,r\.pop_id,s\.value AS grant_value[^`]+)`\)',secret_source).group(1).replace('${collectionAllowedSql("inventory","r.id")}',policy_sql)
+heartbeat_sql=re.search(r'prepare\(`(INSERT INTO settings\(key,value,updated_at\) SELECT[^`]+)`\)',secret_source).group(1)
 control_db=sqlite3.connect(":memory:")
 control_db.executescript("""
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT);
@@ -191,11 +197,31 @@ INSERT INTO settings(key,value) VALUES ('nms.oracle.sync.router.v1.1','candidate
 """)
 assert control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",0)).fetchall()==[(1,10,1,2,"candidate-one")]
 assert control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",1)).fetchall()==[]
+control_db.execute("INSERT INTO settings(key,value) VALUES('network.collector.device.inventory.1','0')")
+assert control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",0)).fetchall()==[]
+control_db.execute("UPDATE settings SET value='1' WHERE key='network.collector.device.inventory.1'")
+assert len(control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",0)).fetchall())==1
+control_db.execute("INSERT INTO settings(key,value) VALUES('network.collector.control.v1','invalid')")
+assert control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",0)).fetchall()==[]
+control_db.execute("UPDATE settings SET value=? WHERE key='network.collector.control.v1'",('{"enabled":false,"primary_node_id":null,"backup_node_id":null,"failover_enabled":false,"offline_after_seconds":180}',))
+assert control_db.execute(manifest_sql,("nms.oracle.sync.router.v1.",0)).fetchall()==[]
+control_db.execute("DELETE FROM settings WHERE key='network.collector.control.v1'")
 assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","first-heartbeat","nms.oracle.sync.registration.v1","unchanged-registry")).rowcount==1
 assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","later-heartbeat","nms.oracle.sync.registration.v1","unchanged-registry")).rowcount==1
 assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","stale-heartbeat","nms.oracle.sync.registration.v1","replaced-registry")).rowcount==0
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0]=="later-heartbeat"
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.registration.v1'").fetchone()[0]=="unchanged-registry"
+import json
+def beat(record):
+    control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1",json.dumps(record),"nms.oracle.sync.registration.v1","unchanged-registry"))
+    return json.loads(control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0])
+sample={"at":"2026-12-01T00:00:00Z","metrics":{"cpu_percent":0,"ram_percent":39.2}}
+base={"generation":"a","version":"b","last_seen_at":"2026-12-01T00:00:00Z"}
+assert beat({**base,"health":sample})["health"]==sample
+assert beat({**base,"last_seen_at":"2026-12-01T00:10:00Z"})["health"]==sample
+assert "health" not in beat({**base,"version":"new"})
+beat({**base,"health":sample})
+assert "health" not in beat({**base,"generation":"replaced"})
 print("PASS bounded active-link manifest and separate generation-guarded heartbeat SQL")
 
 # Execute actual Oracle control functions using a synthetic D1 adapter (no network).
@@ -206,19 +232,29 @@ const source=fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8");
 const mod={exports:{}};
 const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
 const fixtureBundle={schema:1,version:"c".repeat(64),capabilities:["router-api-test"],files:[{name:"oracle-api-ssl-probe.py",sha256:"a".repeat(64),content:"# fixture probe"},{name:"oracle-host-controller.py",sha256:"b".repeat(64),content:"# fixture controller"}]};
-new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{if(n==="./auth.server")return auth;assert.equal(n,"./oracle-host-bundle.server");return {getOracleHostBundle:async()=>fixtureBundle}},mod,mod.exports);
+const policyModule={exports:{}};
+new Function("module","exports",ts.transpileModule(fs.readFileSync("app/lib/collector-policy.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(policyModule,policyModule.exports);
+const policy=policyModule.exports,{DatabaseSync}=require("node:sqlite"),policyDb=new DatabaseSync(":memory:");
+policyDb.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)");
+new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{if(n==="./auth.server")return auth;if(n==="./collector-policy.server")return policy;assert.equal(n,"./oracle-host-bundle.server");return {getOracleHostBundle:async()=>fixtureBundle}},mod,mod.exports);
 const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
 let lastChanges=0,batchQueue=Promise.resolve();
+function policyRow(sql,args=[]){
+ policyDb.exec("DELETE FROM settings");
+ for(const [key,value] of kv)policyDb.prepare("INSERT INTO settings VALUES(?,?)").run(key,value);
+ return policyDb.prepare(sql).get(...args);
+}
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
+  if(sql.startsWith("SELECT (coalesce("))return policyRow(sql,args);
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
   if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return rows.get(args[0])||null;
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async all(){
   assert.ok(sql.includes("s.value AS grant_value")&&sql.includes("LIMIT 51"));
-  return {results:[...routers.values()].filter(r=>r.id>args[1]&&kv.has(args[0]+r.id)).sort((a,b)=>a.id-b.id).slice(0,51).map(r=>({...r,grant_value:kv.get(args[0]+r.id)}))};
+  return {results:[...routers.values()].filter(r=>r.id>args[1]&&kv.has(args[0]+r.id)&&policyRow("SELECT ("+policy.collectionAllowedSql("inventory","?")+") AS enabled",[r.id]).enabled===1).sort((a,b)=>a.id-b.id).slice(0,51).map(r=>({...r,grant_value:kv.get(args[0]+r.id)}))};
  },async run(){
   let changes=0;
   if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])){kv.set(args[0],args[1]);changes=1}}
@@ -252,6 +288,16 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const authorize=()=>admin("oracle_sync_authorize",{expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999"});
  assert.equal((await machine(7)).status,403);assert.equal((await authorize()).status,200);
  const first=await (await machine(7)).json();assert.equal(first.approved,false);assert.equal(first.credential.community,"fixture-credential");
+ const masterKey=policy.collectorControlKey,masterOff=JSON.stringify({...policy.collectorControlDefaults(),enabled:false});
+ const preservedDeviceGrant=kv.get("nms.oracle.sync.device.v1.7");
+ for(const [key,value] of [[policy.collectorDevicePrefix+"device.7","0"],[masterKey,masterOff],[masterKey,"malformed"]]){
+  kv.set(key,value);const denied=await machine(7);assert.equal(denied.status,409);
+  const body=await denied.json();assert.equal(body.paused,true);assert.equal(body.credential,undefined);
+  assert.ok(!JSON.stringify(body).includes("fixture-credential"));
+  assert.equal(kv.get("nms.oracle.sync.device.v1.7"),preservedDeviceGrant);
+  assert.equal(kv.get("nms.oracle.sync.registration.v1"),originalRegistration);kv.delete(key);
+ }
+ assert.deepEqual((await (await machine(7)).json()).credential,first.credential);
  assert.equal((await machine(8)).status,403);assert.equal((await machine(7,null,"f".repeat(64))).status,401);
  assert.equal((await admin("oracle_sync_approve")).status,409);
  assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,200);
@@ -296,6 +342,13 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
+ const preservedRouterGrant=kv.get("nms.oracle.sync.router.v1.3");
+ for(const [key,value] of [[policy.collectorDevicePrefix+"inventory.3","0"],[masterKey,masterOff],[masterKey,"malformed"]]){
+  kv.set(key,value);const denied=await rm();assert.equal(denied.status,409);
+  const body=await denied.json();assert.equal(body.paused,true);assert.equal(body.credential,undefined);
+  assert.equal(kv.get("nms.oracle.sync.router.v1.3"),preservedRouterGrant);kv.delete(key);
+ }
+ assert.deepEqual((await (await rm()).json()).credential,firstRouter.credential);
  assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
  const browser=await (await ra("oracle_router_status")).json();
  assert.equal(browser.state,"pending");assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
@@ -305,6 +358,9 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm(3,a)).status,200);
  assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
  const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
+ kv.set(masterKey,masterOff);
+ assert.deepEqual(await (await rm()).json(),passed); // terminal receipt opens no device socket
+ assert.equal((await rm(3,a)).status,200);kv.delete(masterKey); // keep exact ACK delivery
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"matched");
  assert.equal((await ra("oracle_router_stage",{...stage,host:"1.1.1.1",port:3329})).status,200);
  const moved=await (await rm()).json();assert.equal(moved.port,3329);assert.notEqual(moved.revision,firstRouter.revision);
@@ -472,6 +528,17 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal(kv.get(registrationKey),beforeHeartbeat);
  const connected=(await (await globalStatus()).json()).host;assert.equal(connected.connected,true);assert.equal(connected.version,manifestVersion);assert.ok(Number.isFinite(Date.parse(connected.last_seen_at)));
  const heartbeatKey="nms.oracle.sync.host.v1",heartbeat=JSON.parse(kv.get(heartbeatKey));
+ kv.set(masterKey,masterOff);
+ kv.set(heartbeatKey,JSON.stringify({...heartbeat,last_seen_at:new Date(Date.now()-20*60_000).toISOString()}));
+ const pausedManifest=await (await hostRequest("host_manifest=1&controller_version="+manifestVersion)).json();
+ assert.deepEqual(pausedManifest.routers,[]);assert.equal(pausedManifest.next_cursor,null);
+ assert.equal((await (await globalStatus()).json()).host.connected,true);
+ assert.deepEqual(await (await hostRequest("host_bundle=1")).json(),{success:true,bundle:fixtureBundle});
+ assert.equal(kv.get(registrationKey),beforeHeartbeat);assert.equal(kv.get(routerKey),tlsStored);kv.delete(masterKey);
+ kv.set(policy.collectorDevicePrefix+"inventory.3","0");
+ const filteredManifest=await (await hostRequest("host_manifest=1")).json();
+ assert.ok(filteredManifest.routers.length>0);assert.ok(filteredManifest.routers.every(row=>row.router_id!==3));
+ kv.delete(policy.collectorDevicePrefix+"inventory.3");
  kv.set(heartbeatKey,JSON.stringify({...heartbeat,last_seen_at:new Date(Date.now()-20*60_000).toISOString()}));
  assert.equal((await (await globalStatus()).json()).host.connected,false);
  kv.set(heartbeatKey,JSON.stringify(heartbeat));
@@ -484,7 +551,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const routeMod={exports:{}};let routeSession=null,sameOrigin=true;
  const routeAuth={...auth,getStaffSession:async()=>routeSession,hasPermission:(s,p)=>(s.permissions||[]).includes(p),isSameOrigin:()=>sameOrigin};
  new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
-  if(n==="../lib/collector-profiles.server")return {canManageCollector:(_env,staff)=>staff.role==="super_admin"};
+  if(n==="../lib/collector-profiles.server")return {canOperateCollector:async (_env,staff)=>staff.role==="super_admin",canManageCollector:(_env,staff)=>staff.role==="super_admin"};
   if(n==="../lib/auth.server")return routeAuth;if(n==="../lib/nms-snmp-secret.server")return mod.exports;
   assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server","../lib/hardware-permissions","../lib/hardware-permissions.server"].includes(n));return {};
  },routeMod,routeMod.exports);

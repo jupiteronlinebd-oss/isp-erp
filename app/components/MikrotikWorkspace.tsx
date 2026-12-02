@@ -2,8 +2,9 @@ import {RouterLiveReadings} from "./RouterLiveReadings";
 import {RouterCardReadings} from "./RouterCardReadings";
 import {NeighborTable} from "./NeighborTable";
 import {MikrotikRouterForm,routerJson} from "./MikrotikRouterForm";
-import {buildMikrotikRouterAgentInstaller} from "../lib/mikrotik-router-agent-installer";
-import {buildMikrotikTelemetrySource} from "../lib/mikrotik-telemetry-source";
+import MikrotikOneLineInstaller from "./MikrotikOneLineInstaller";
+import RouterSnmpInstallSettings from "./RouterSnmpInstallSettings";
+import {RouterCollectionSettings} from "./RouterCollectionSettings";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {metricLabels,transports,workspaceTabs,type SyncPolicy,type WorkspaceTab} from "../lib/mikrotik-workspace";
@@ -12,15 +13,18 @@ import "./mikrotik-workspace.css";
 type Router={branch_id:number|null;pop_id:number|null;telemetry_router_id?:number|null;id:number;name:string;is_active:number;can_edit?:boolean;branch_name?:string|null;pop_name?:string|null;
   host:string;routeros_version:string|null;telemetry_online:number;telemetry_last_seen_at:string|null;router_agent_online?:number;
   router_agent_version?:string|null;router_agent_last_seen_at?:string|null;connection_mode?:string};
-type ResultRow={id?:number;name:string;status?:string;kind?:string;profile?:string;disabled?:number;package_name?:string;attempt_count?:number;requested_at?:string;last_error?:string};
+type ResultRow={id?:number;name:string;status?:string;kind?:string;profile?:string;disabled?:number;package_name?:string;attempt_count?:number;requested_at?:string;last_error?:string;
+  control_version?:number;session_id?:string|null;session_incarnation?:string|null;session_seen_at?:string|null;caller_id?:string|null;
+  agent_operation?:{kind:string;status:string;outcome?:string|null;requested_at?:string;last_error?:string|null}|null};
 type SnmpFields={endpoint:string;target:string;port:number;module:string;auth:string;identity:string;revision:number};
 type Snapshot={card?:import("../lib/router-card").RouterCardData;neighbors?:import("../lib/mikrotik-neighbors").NeighborPage|null;snmp:SnmpFields|null;monitor:{mode:string;checkedAt:string;version?:string;uptime?:string;cpu?:number;free?:number;total?:number}|null;policy:SyncPolicy;revision:number;rights:{assign:boolean;accounting:boolean;edit:boolean;profiles:boolean;clients:boolean;create:boolean;update:boolean};
   collection:import("../lib/mikrotik-collection").CollectionPolicy;telemetry:Record<string,number|string|null>|null;
   collector:{state:string;checked_at:string|null}|null;activeCount:number|null;health:{mode:string;status:string;checked_at:string;version:string|null;public_ip:string|null;tunnel_ip:string|null}[];legacy:{mode_key:string;health_status:string;is_active_route:number;latency_ms:number|null}[];
-  rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[]};
-type Props=NetworkLocationOptions & {routers:Router[];registrations:{id:number;name:string;telemetry_online:number;last_seen_at:string|null}[];
+  rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[];agentOperations?:{available:boolean;reason:string}};
+export type RouterFormTarget="add"|number|null;
+type Props=NetworkLocationOptions & {routers:Router[];recordForm:RouterFormTarget;setRecordForm:(target:RouterFormTarget)=>void;
   canAdd:boolean;canManage:boolean;onAdd:()=>void;onEdit:(id:number)=>void;onScripts:(id:number)=>void;onRadius:(routerId:number)=>void;onRecord:(id:number)=>void;
-  canEditTelemetry:boolean;onCollection:(id:number)=>void;onRegistration:(id:number)=>void;filter:ReactNode;onRefresh:()=>Promise<void>};
+  filter:ReactNode;onRefresh:()=>Promise<void>};
 const api="/api/mikrotik/workspace";
 async function fetchResult<T>(url:string,init?:RequestInit):Promise<T>{
   const res=await fetch(url,{credentials:"same-origin",cache:"no-store",...init});
@@ -94,15 +98,40 @@ function details(r:Router,s:Snapshot){
   return <dl>{s.policy.metrics.filter(k=>s.collection.monitoring||!["ram","cpu","active","uptime"].includes(k)).map(k=><div key={k}><dt>{metricLabels[k]}</dt><dd>{values[k]??"—"}</dd></div>)}</dl>;
 }
 export function MikrotikWorkspace(props:Props){
-  const [recordForm,setRecordForm]=useState<"add"|number|null>(null);
-  const [install,setInstall]=useState<{id:number;agent:string;monitor:string;telemetryId:number}|null>(null);
+  const {recordForm=null,setRecordForm}=props;
+  const [install,setInstall]=useState<{id:number;agent:string;monitor:string;telemetryId:number;epoch:number}|null>(null);
+  const [newInstallerId,queueInstaller]=useState<number|null>(null);
+  const installerScope=JSON.stringify([props.canManage,props.routers.filter(r=>r.can_edit&&r.is_active===1).map(r=>[r.id,r.telemetry_router_id??null]).sort((a,b)=>Number(a[0])-Number(b[0]))]);
+  const installerAccess=useRef({scope:installerScope,epoch:0,mounted:true,props});
+  if(installerAccess.current.scope!==installerScope){installerAccess.current.scope=installerScope;installerAccess.current.epoch++;}
+  installerAccess.current.props=props;
+  const installerAllowed=(id:number)=>installerAccess.current.mounted&&installerAccess.current.props.canManage&&installerAccess.current.props.routers.some(r=>r.id===id&&r.can_edit&&r.is_active===1);
+  const visibleInstall=install&&install.epoch===installerAccess.current.epoch&&installerAllowed(install.id)?install:null;
+  function closeInstaller(){installerAccess.current.epoch++;setInstall(null);queueInstaller(null);}
+  useEffect(()=>{if(install&&!visibleInstall)setInstall(null);},[install,visibleInstall]);
+  useEffect(()=>{installerAccess.current.mounted=true;return()=>{installerAccess.current.mounted=false;};},[]);
   async function openInstaller(id:number){
+    if(!installerAllowed(id))return;
+    const epoch=++installerAccess.current.epoch;setInstall(null);
     try{
       const pair=await routerJson<{agent:string;monitor:string;telemetryId:number}>("/api/mikrotik/routers/"+id+"/installer",{method:"POST"});
-      setInstall({id,...pair});
-    }catch(e){if(e instanceof Error&&e.message==="This router uses its existing installer credentials.")props.onScripts(id);else report(e instanceof Error?e.message:"Installer unavailable.")}
+      if(epoch!==installerAccess.current.epoch||!installerAllowed(id))return;
+      setInstall({id,...pair,epoch});
+    }catch(e){
+      if(epoch!==installerAccess.current.epoch||!installerAllowed(id))return;
+      if(e instanceof Error&&e.message==="This router uses its existing installer credentials.")installerAccess.current.props.onScripts(id);else report(e instanceof Error?e.message:"Installer unavailable.");
+    }
   }
+  // A newly saved router must reach the current scoped list before enrollment opens.
+  useEffect(()=>{
+    if(newInstallerId===null)return;
+    if(!props.canManage){queueInstaller(null);return;}
+    if(!props.routers.some(r=>r.id===newInstallerId))return;
+    queueInstaller(null);void openInstaller(newInstallerId);
+  },[newInstallerId,props.canManage,props.routers]);
   const [snmpId,editSnmp]=useState<number|null>(null);
+  const [collectionId,editCollection]=useState<number|null>(null);
+  const [macBinding,editMacBinding]=useState<{routerId:number;row:ResultRow}|null>(null);
   const [moving,move]=useState(false),[page,setPage]=useState(0);
   const [routerId,choose]=useState<number|null>(null),[tab,setTab]=useState<WorkspaceTab>("routers"),[snapshot,cache]=useState<Record<number,Snapshot>>({});
   const [active,setActive]=useState<Snapshot|null>(null),[selected,select]=useState<string[]>([]),[editor,edit]=useState<number|null>(null);
@@ -120,6 +149,7 @@ export function MikrotikWorkspace(props:Props){
   const current=props.routers.find(r=>r.id===routerId&&r.is_active===1)?.id??props.routers.find(r=>r.is_active===1)?.id;
   const visible=routerId==null?props.routers:props.routers.filter(r=>r.id===routerId);
   const settings=current?snapshot[current]:null;
+  const collectionRouter=props.canManage?props.routers.find(r=>r.id===collectionId&&r.can_edit&&r.is_active===1):undefined;
   useEffect(()=>{
     const ctrl=new AbortController();let cancelled=false;
     cache({});loadFail("");
@@ -149,7 +179,7 @@ export function MikrotikWorkspace(props:Props){
     if(rows.some(r=>r.kind!==rows[0].kind)){report("Select accounts of one service at a time.");return}
     return act(current,"import",{names:rows.map(r=>r.name),kind:rows[0].kind,job_id:crypto.randomUUID()})};
   return <section className="mk-workspace" data-section-key="mikrotik-workspace"><header className="mk-w-head"><div><h1>MikroTik Management</h1><span>ERP ↔ MikroTik Sync</span></div>{props.canAdd&&<button className="mk-w-primary" onClick={()=>setRecordForm("add")}>+ Add Router</button>}</header>
-    <div className="mk-w-split"><aside aria-label="Router navigation"><h2>Routers</h2><button aria-pressed={routerId===null} onClick={()=>{choose(null);navigate("routers")}}>All routers <b>{props.routers.length+props.registrations.length}</b></button>
+    <div className="mk-w-split"><aside aria-label="Router navigation"><h2>Routers</h2><button aria-pressed={routerId===null} onClick={()=>{choose(null);navigate("routers")}}>All routers <b>{props.routers.length}</b></button>
     {props.routers.map(r=><button key={r.id} aria-pressed={r.id===routerId} onClick={()=>{choose(r.id);navigate("routers")}}>{r.name}</button>)}{props.filter}
 <nav aria-label="MikroTik tabs">{(Object.keys(workspaceTabs) as WorkspaceTab[]).filter(k=>k==="routers"||settings&&shown(settings,k)).map(k=><button key={k} aria-current={tab===k?"page":undefined} onClick={()=>navigate(k)}>{workspaceTabs[k]}</button>)}</nav></aside>
     <main>
@@ -164,32 +194,44 @@ export function MikrotikWorkspace(props:Props){
       {routerId===r.id&&s&&(s.collection.ping||s.collection.graph)&&<RouterLiveReadings key={r.id} id={r.id} interval={s.policy.interval}/>}
       {s?.card?<RouterCardReadings data={s.card} modes={s.policy.routes.filter(m=>m.enabled).map(m=>({key:m.key,label:transports[m.key]}))} interval={s.policy.interval}/>:s&&<><div className="mk-w-pills">{s.policy.routes.filter(m=>m.enabled).map(m=>{const state=s.legacy.find(l=>l.mode_key===m.key),probe=s.health.find(h=>h.mode===m.key);
         return <span className="mk-w-pill" key={m.key}>{transports[m.key]} · {m.key==="api"&&s.collector?s.collector.state+" · "+localTime(s.collector.checked_at):probe?probe.status+" · "+localTime(probe.checked_at):state?.health_status?.replaceAll("_"," ")??"Unverified"}{m.key==="outbound_agent"&&r.router_agent_version?" · v"+r.router_agent_version:""}{state?.is_active_route?" · Active path":""}</span>})}</div>{details(r,s)}</>}
-      {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>
+      {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button><button data-menu-key="mikrotik-discovery-settings" onClick={()=>editCollection(r.id)}>Discovery &amp; Monitoring</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>
         {s.rights.assign&&s.collection.monitoring&&s.policy.routes.some(m=>m.key==="snmp"&&m.enabled)&&<button onClick={()=>editSnmp(r.id)}>SNMP settings</button>}
         {s.policy.routes.some(m=>m.enabled)&&<button disabled={busy} onClick={()=>act(r.id,"test")}>Test connection</button>}
-        {s.policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)&&<button onClick={()=>void openInstaller(r.id)}>2-Script Installer</button>}
+        {s.policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)&&<button onClick={()=>void openInstaller(r.id)}>1-Line Installer</button>}
         {canSync(s)&&<><button onClick={()=>{choose(r.id);navigate("discovery")}}>Auto-discovery</button><button className="mk-w-primary" disabled={busy} onClick={()=>act(r.id,"discover")}>Sync Now</button></>}</>}<button onClick={()=>props.onRecord(r.id)}>Record settings</button></footer>}{props.canManage&&r.can_edit&&!r.is_active&&<footer><button onClick={()=>props.onRecord(r.id)}>Record settings</button></footer>}</article>})}
-    {routerId===null&&props.registrations.map(r=><article key={"telemetry-"+r.id} data-registration-type="standalone-https"><header><h3>{r.name}</h3><strong className="mk-w-pill" data-online={!!r.telemetry_online}>{r.telemetry_online?"Online":r.last_seen_at?"Offline":"No heartbeat"}</strong></header><p>Standalone HTTPS registration</p><small>{localTime(r.last_seen_at)}</small>{props.canManage&&props.canEditTelemetry&&<footer><button onClick={()=>props.onRegistration(r.id)}>Edit registration</button><button onClick={()=>props.onCollection(r.id)}>Collection settings</button></footer>}</article>)}</div></>:
+    </div></>:
     active&&current?<><div className="mk-w-toolbar"><h2>{workspaceTabs[tab]}</h2><span>{props.routers.find(r=>r.id===current)?.name}</span>
       {tab==="discovery"&&active.rights.assign&&<button onClick={()=>move(true)}>Assign Branch / POP</button>}
       {tab==="discovery"&&canSync(active)&&<button disabled={busy} onClick={()=>act(current,"discover")}>Sync inventory</button>}
       {tab==="clients"&&active.rights.edit&&active.rights.update&&active.policy.push&&active.policy.routes.some(m=>m.enabled&&m.key==="outbound_agent")&&<button disabled={busy||!selected.length} onClick={()=>actionGroup("export")}>Export selected</button>}
       {tab==="clients"&&active.rights.create&&shown(active,"unmapped")&&active.policy.pull&&<button onClick={()=>navigate("unmapped")}>Import from router</button>}
       {tab==="unmapped"&&active.rights.create&&active.rights.edit&&active.policy.pull&&<button disabled={busy||!selected.length} onClick={()=>actionGroup("import")}>Add selected to ERP</button>}</div>
+      {tab==="clients"&&active.agentOperations&&!active.agentOperations.available&&<p role="status">{active.agentOperations.reason}</p>}
       {tab==="discovery"&&active.neighbors&&<NeighborTable data={active.neighbors}/>}
       {active.rows.length?<div className="mk-w-table"><table><thead><tr><th>{tab==="queue"?"Task":"Name"}</th><th>{tab==="discovery"?"Package":"Status / type"}</th><th>Actions</th></tr></thead><tbody>{active.rows.map((r,i)=>{const key=tab==="clients"?String(r.id):JSON.stringify([r.kind,r.name]);return <tr key={r.id??r.kind+":"+r.name}><td>
         {(tab==="clients"||tab==="unmapped")&&<input aria-label={"Select "+r.name} type="checkbox" checked={selected.includes(key)} onChange={e=>select(e.target.checked?[...selected,key]:selected.filter(x=>x!==key))}/>} {r.name}</td>
-        <td>{r.package_name??r.status??r.kind}{r.attempt_count!=null?" · "+r.attempt_count+" attempts":""}{r.last_error&&<small>{r.last_error}</small>}</td><td>
+        <td>{r.package_name??r.status??r.kind}{r.attempt_count!=null?" · "+r.attempt_count+" attempts":""}{r.last_error&&<small>{r.last_error}</small>}
+        {tab==="clients"&&<>{r.session_seen_at&&<small>Session seen {localTime(r.session_seen_at)}</small>}{r.caller_id!=null&&<small>Verified MAC: {r.caller_id||"unbound"}</small>}
+        {r.agent_operation&&<small>{r.agent_operation.kind} · {r.agent_operation.outcome||r.agent_operation.status}{r.agent_operation.last_error?" · "+r.agent_operation.last_error:""}</small>}</>}</td><td>
+        {tab==="clients"&&r.id&&r.kind==="pppoe"&&active.rights.edit&&active.rights.update&&active.policy.push&&active.policy.routes.some(m=>m.enabled&&m.key==="outbound_agent")&&<>
+          <button data-menu-key="mikrotik-pppoe-mac-binding" disabled={busy||!active.agentOperations?.available} onClick={()=>editMacBinding({routerId:current,row:r})}>MAC binding</button>
+          <button data-menu-key="mikrotik-pppoe-kick" disabled={busy||!active.agentOperations?.available||!r.session_id||!r.session_incarnation} title={r.session_id&&r.session_incarnation?"Disconnect this exact observed PPPoE session":"No fresh verified active session"} onClick={()=>act(current,"pppoe-kick",{customer_id:r.id,expected_version:r.control_version??0,request_id:crypto.randomUUID(),session_id:r.session_id,session_incarnation:r.session_incarnation})}>Kick session</button>
+        </>}
         {tab==="queue"&&active.rights.edit&&active.rights.update&&["pending","failed"].includes(r.status??"")&&<button disabled={busy} onClick={()=>act(current,r.status==="failed"?"retry":"cancel",{id:r.id})}>{r.status==="failed"?"Retry":"Cancel"}</button>}
         {tab==="discovery"&&active.rights.edit&&active.rights.profiles&&["profile","pool","queue"].includes(r.kind??"")&&<select aria-label={"Map package for "+r.name} value={active.packages.find(p=>p.name===r.package_name)?.id??""} onChange={e=>act(current,"map",{name:r.name,kind:r.kind,package_id:Number(e.target.value)})}><option value="">Choose package</option>{active.packages.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
         {tab==="unmapped"&&active.rights.edit&&<>{active.rights.create&&active.policy.pull&&<button disabled={busy} onClick={()=>act(current,"import",{names:[r.name],kind:r.kind,job_id:crypto.randomUUID()})}>Add to ERP</button>}
         {active.rights.update&&active.policy.push&&<>{r.disabled!=null&&<button disabled={busy} onClick={()=>act(current,r.disabled?"enable":"disable",{names:[r.name],kind:r.kind})}>{r.disabled?"Enable":"Disable"}</button>}
         <button disabled={busy} onClick={()=>{if(window.confirm("Remove "+r.name+" from "+props.routers.find(r=>r.id===current)?.name+"?"))act(current,"remove",{names:[r.name],kind:r.kind})}}>Remove</button></>}</>}</td></tr>})}</tbody></table></div>:<p>No records on this page.</p>}{(page>0||active.hasMore||active.neighbors?.hasMore)&&<nav aria-label="Record pages"><button disabled={page===0||busy} onClick={()=>setPage(n=>n-1)}>Previous</button><span>Page {page+1}</span><button disabled={(!active.hasMore&&!active.neighbors?.hasMore)||busy} onClick={()=>setPage(n=>n+1)}>Next</button></nav>}</>:<p role="status">Loading router workspace…</p>}</main></div>
-    {recordForm!==null&&<WorkspaceDialog title={recordForm==="add"?"Add Router":"Edit Router"} close={()=>setRecordForm(null)}><MikrotikRouterForm id={recordForm==="add"?null:recordForm} branches={props.branches} pops={props.pops} close={()=>setRecordForm(null)} saved={(id,enrolled)=>{
-      setRecordForm(null);report("Router saved.");void props.onRefresh().then(()=>{refresh(n=>n+1);if(enrolled)void openInstaller(id)}).catch(()=>report("Router saved. Refresh to load its current status."));
+    {recordForm!==null&&props.canManage&&(recordForm==="add"?props.canAdd:props.routers.some(r=>r.id===recordForm&&r.can_edit&&r.is_active))&&<WorkspaceDialog title={recordForm==="add"?"Add Router":"Edit Router"} close={()=>setRecordForm(null)}><MikrotikRouterForm id={recordForm==="add"?null:recordForm} branches={props.branches} pops={props.pops} close={()=>setRecordForm(null)} saved={(id,enrolled)=>{
+      setRecordForm(null);report("Router saved.");void props.onRefresh().then(()=>{refresh(n=>n+1);if(enrolled)queueInstaller(id)}).catch(()=>report("Router saved. Refresh to load its current status."));
     }}/>{typeof recordForm==="number"&&<button onClick={()=>{const id=recordForm;setRecordForm(null);props.onEdit(id)}}>Advanced connection settings</button>}</WorkspaceDialog>}
-    {install&&<WorkspaceDialog title="2-Script Installer" close={()=>setInstall(null)}><RouterEnrollment pair={install}/></WorkspaceDialog>}
-    {snmpId!==null&&snapshot[snmpId]&&<WorkspaceDialog title="Read-only SNMP monitoring" close={()=>editSnmp(null)}><SnmpEditor initial={snapshot[snmpId].snmp} save={async fields=>{await post(snmpId,"snmp-settings",fields);editSnmp(null);refresh(n=>n+1);report("SNMP settings saved.")}}/></WorkspaceDialog>}
+    {visibleInstall&&<WorkspaceDialog title="1-Line MikroTik Installer" close={closeInstaller}><RouterEnrollment pair={visibleInstall}/></WorkspaceDialog>}
+    {collectionRouter&&<WorkspaceDialog title="Discovery & Monitoring" close={()=>{editCollection(null);refresh(n=>n+1)}}><RouterCollectionSettings key={collectionRouter.id} kind="inventory" id={collectionRouter.id} name={collectionRouter.name} canManage/></WorkspaceDialog>}
+    {macBinding&&<WorkspaceDialog title="PPPoE MAC binding" close={()=>editMacBinding(null)}><PppoeMacBindingForm row={macBinding.row} save={async callerId=>{
+      const result=await post(macBinding.routerId,"pppoe-caller-id",{customer_id:macBinding.row.id,expected_version:macBinding.row.control_version??0,request_id:crypto.randomUUID(),caller_id:callerId});
+      editMacBinding(null);report(result.message);refresh(n=>n+1);
+    }}/></WorkspaceDialog>}
+    {snmpId!==null&&snapshot[snmpId]&&<WorkspaceDialog title="Read-only SNMP monitoring" close={()=>editSnmp(null)}><SnmpEditor initial={snapshot[snmpId].snmp} save={async fields=>{await post(snmpId,"snmp-settings",fields);editSnmp(null);refresh(n=>n+1);report("SNMP settings saved.")}}/><RouterSnmpInstallSettings routerId={snmpId}/></WorkspaceDialog>}
     {moving&&current&&active?.rights.assign&&<WorkspaceDialog title="Assign Branch / POP" close={()=>move(false)}><form onSubmit={e=>{
       e.preventDefault();const form=new FormData(e.currentTarget),r=props.routers.find(r=>r.id===current);if(!r)return;
       const num=(key:string)=>form.get(key)?Number(form.get(key)):null;
@@ -198,13 +240,19 @@ export function MikrotikWorkspace(props:Props){
     {editor!==null&&snapshot[editor]?.rights.edit&&<WorkspaceDialog title="Modes, priorities & visibility" close={()=>edit(null)}><PolicyEditor snapshot={snapshot[editor]} save={async policy=>{await post(editor,"save",{policy,revision:snapshot[editor].revision});edit(null);refresh(n=>n+1);report("Router settings saved.")}}/></WorkspaceDialog>}</section>;
 }
 
-function RouterEnrollment({pair}:{pair:{agent:string;monitor:string;telemetryId:number}}){
-  const [selected,show]=useState<"pppoe"|"monitor"|null>(null);
-  const script=selected==="pppoe"?buildMikrotikRouterAgentInstaller(pair.agent,window.location.origin,pair.telemetryId,"pppoe"):
-    selected==="monitor"?buildMikrotikTelemetrySource(window.location.origin+"/api/network-ingest/"+pair.telemetryId,pair.monitor,"7"):"";
-  return <><p>Each script uses its own router credential.</p><button onClick={()=>show("pppoe")}>PPPoE Management installer</button><button onClick={()=>show("monitor")}>NMS monitoring source</button>
-    {selected&&<><label>{selected==="monitor"?"RouterOS v7 monitoring script source":"RouterOS PPPoE terminal installer"}<textarea readOnly rows={10} value={script}/></label>
-    <button onClick={()=>{const link=document.createElement("a"),url=URL.createObjectURL(new Blob([script],{type:"text/plain"}));link.href=url;link.download=selected==="monitor"?"nms-monitor-source.rsc":"pppoe-installer.rsc";link.click();setTimeout(()=>URL.revokeObjectURL(url),0)}}>Download script</button></>}</>
+function PppoeMacBindingForm({row,save}:{row:ResultRow;save:(callerId:string)=>Promise<void>}){
+  const [mode,setMode]=useState<"bind"|"unbind">("bind"),[callerId,setCallerId]=useState(row.caller_id??""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  return <form data-section-key="mikrotik-pppoe-mac-binding" onSubmit={async e=>{e.preventDefault();if(busy)return;setBusy(true);setError("");try{await save(mode==="unbind"?"":callerId.trim().toUpperCase())}catch(err){setError(err instanceof Error?err.message:"MAC binding request failed.")}finally{setBusy(false)}}}>
+    <p>{row.name}</p><p>This queues the current ERP PPPoE settings with your explicit MAC choice. A changed binding reconnects the active PPPoE session after the router applies it.</p>
+    <fieldset disabled={busy}><legend>Allowed client MAC</legend><label><input type="radio" name="caller-id-mode" checked={mode==="bind"} onChange={()=>setMode("bind")}/>Bind a specific MAC</label>
+    <label><input type="radio" name="caller-id-mode" checked={mode==="unbind"} onChange={()=>setMode("unbind")}/>Remove the MAC restriction</label>
+    {mode==="bind"&&<label>MAC address<input name="pppoe_caller_id" value={callerId} onChange={e=>setCallerId(e.target.value)} placeholder="AA:BB:CC:DD:EE:FF" pattern="[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" maxLength={17} required autoComplete="off"/></label>}
+    <button>{busy?"Queuing…":mode==="unbind"?"Sync PPPoE + remove MAC binding":"Sync PPPoE + MAC"}</button></fieldset>{error&&<p role="alert">{error}</p>}
+  </form>;
+}
+
+function RouterEnrollment({pair}:{pair:{id:number;agent:string;monitor:string;telemetryId:number}}){
+  return <MikrotikOneLineInstaller routerId={pair.id} token={pair.agent}/>;
 }
 type AccountingRow={router_id:number;accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number;dns_enabled:number;sampling_interval_seconds:number;retention_days:number};
 export function RouterAccountingForm({id,name}:{id:number;name:string}){
