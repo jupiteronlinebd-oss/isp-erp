@@ -310,3 +310,117 @@ assert.equal((await sendBatch([event("batch-paused")])).status,200);assert.equal
 assert.equal((await sendBatch([event("batch-1")],tokenB)).status,207,"another collector cannot claim this collector's existing receipt");
 sqlite.close();
 console.log("PASS: bounded telemetry batches, per-event receipts, scope checks, retry after partial storage failure and collection pause");
+
+// Execute the real RouterOS snapshot handler too. A canonical monitor's line 49
+// posts this event after its heartbeat; JSON-escaped display metadata must not
+// be rejected merely because the router identity contains punctuation/Unicode.
+const workerSource=readFileSync("workers/app.ts","utf8");
+const hashStart=workerSource.indexOf("function ingestHex("),hashEnd=workerSource.indexOf("async function handleNetworkIngestCredentials(",hashStart);
+const ingestStart=workerSource.indexOf("async function handleNetworkIngest("),ingestEnd=workerSource.indexOf("function acctText(",ingestStart);
+assert.ok(hashStart>=0&&hashEnd>hashStart&&ingestStart>=0&&ingestEnd>ingestStart,"Load the existing Worker handler and credential helpers");
+const snapshotDb=new DatabaseSync(":memory:");
+snapshotDb.exec(`
+ CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+ CREATE TABLE network_ingest_credentials(router_id INTEGER PRIMARY KEY,token_hash TEXT,last_seen_at TEXT,updated_at TEXT);
+ CREATE TABLE network_ingest_rate_limits(router_id INTEGER PRIMARY KEY,window_started_at INTEGER,request_count INTEGER);
+ CREATE TABLE network_router_telemetry(router_id INTEGER PRIMARY KEY,event_id TEXT,identity TEXT,board_name TEXT,routeros_version TEXT,uptime TEXT,cpu_load REAL,free_memory INTEGER,total_memory INTEGER,source_timestamp TEXT,received_at TEXT);
+ INSERT INTO network_ingest_routers VALUES(7,17,1,NULL),(8,18,1,NULL);
+`);
+const telemetryToken="c".repeat(64),agentToken="josmt_"+"d".repeat(64);
+snapshotDb.prepare("INSERT INTO network_ingest_credentials(router_id,token_hash) VALUES(7,?)").run(hash(telemetryToken));
+let snapshotsEnabled=true;
+const snapshotWarnings=[],snapshotWrites=[];
+const snapshotStorage={prepare(sql){return {bind(...params){return {
+ async first(){return snapshotDb.prepare(sql).get(...params)??null;},
+ async run(){snapshotWrites.push(sql);return {meta:{changes:Number(snapshotDb.prepare(sql).run(...params).changes)}};}
+};}};}};
+const handleSnapshot=new Function("authenticateMikrotikAgentRequest","routerCollection","frozenIngressEnabled","console",
+ stripTypeScriptTypes(workerSource.slice(hashStart,hashEnd)+workerSource.slice(ingestStart,ingestEnd))+"\nreturn handleNetworkIngest;"
+)(
+ async request=>request.headers.get("Authorization")==="Bearer "+agentToken?{routerId:17}:null,
+ async()=>({monitoring:snapshotsEnabled,discovery:true,graph:true,ping:true}),
+ ()=>false,
+ {warn:(message,details)=>snapshotWarnings.push({message,details})},
+);
+const snapshotBase={event_id:"meta-fixture-2026-12-02",event_type:"router_snapshot",timestamp:new Date().toISOString(),
+ identity:"Oracle-CHR",board_name:"CHR",routeros_version:"7.20.4 (stable)",uptime:"2w3d04:05:06",cpu_load:2,free_memory:800000000,total_memory:1024000000};
+const snapshotState=()=>({
+ telemetry:snapshotDb.prepare("SELECT * FROM network_router_telemetry ORDER BY router_id").all(),
+ credentials:snapshotDb.prepare("SELECT last_seen_at,updated_at FROM network_ingest_credentials").all(),
+ routers:snapshotDb.prepare("SELECT id,last_seen_at FROM network_ingest_routers ORDER BY id").all(),
+});
+async function sendSnapshot(changes={},options={}){
+ const {method="POST",token=telemetryToken,id=7,headers={},raw}=options;
+ const request=new Request("https://fixture.invalid/api/network-ingest/"+id,{method,
+  headers:{...(token?{Authorization:"Bearer "+token}:{}),"Content-Type":"application/json",...headers},
+  ...(method==="POST"?{body:raw===undefined?JSON.stringify({...snapshotBase,...changes}):raw}:{})});
+ return handleSnapshot(request,{DB:snapshotStorage},id);
+}
+async function rejectSnapshot(changes,status=400,fields,options){
+ const before=snapshotState(),writes=snapshotWrites.length,warnings=snapshotWarnings.length;
+ const response=await sendSnapshot(changes,options);
+ assert.equal(response.status,status);
+ assert.deepEqual(snapshotState(),before,"Rejected telemetry cannot change stored observations or liveness");
+ assert.equal(snapshotWrites.length,writes,"Rejection cannot write snapshot/liveness state");
+ const body=await response.json();
+ if(fields){
+  assert.deepEqual(body,{success:false,error:"router_snapshot contains invalid metadata.",error_code:"invalid_router_snapshot_metadata",invalid_fields:fields});
+  assert.equal(snapshotWarnings.length,warnings+1);
+  assert.deepEqual(snapshotWarnings.at(-1),{message:"Router telemetry snapshot rejected",details:{routerId:7,code:"invalid_router_snapshot_metadata",fields}});
+ }else assert.equal(snapshotWarnings.length,warnings,"Non-metadata failures retain their existing boundary");
+ return body;
+}
+try{
+ for(const identity of ["Oracle-CHR","Oracle-CHR [Jupiter]","Oracle-CHR | Jupiter",'Oracle-CHR "Jupiter"',"জুপিটার-CHR 🌐",String.raw`CHR \\ path; <label> 'quoted'`]){
+  assert.equal((await sendSnapshot({identity})).status,200);
+  assert.equal(snapshotDb.prepare("SELECT identity FROM network_router_telemetry WHERE router_id=7").get().identity,identity,"Display metadata is preserved as bound text");
+ }
+ for(const [field,limit] of [["identity",64],["board_name",80],["routeros_version",40],["uptime",80]]){
+  for(const value of ["x".repeat(limit),"ক".repeat(limit),"🌐".repeat(limit/2)]){
+   assert.equal((await sendSnapshot({[field]:value})).status,200);
+   assert.equal(snapshotDb.prepare("SELECT "+field+" AS value FROM network_router_telemetry WHERE router_id=7").get().value,value);
+  }
+  await rejectSnapshot({[field]:"x".repeat(limit+1)},400,[field]);
+  for(const value of [42,false,{},[],"prefix\u0000suffix","prefix\u001fsuffix","prefix\u007fsuffix","prefix\u0085suffix","\r\nleading","trailing\t","line\u2028separator","line\u2029separator","unpaired\ud800","unpaired\udfff"]){
+   await rejectSnapshot({[field]:value},400,[field]);
+  }
+ }
+ assert.equal((await sendSnapshot({identity:undefined,board_name:null,routeros_version:"",uptime:" "})).status,200,"Absent optional metadata remains compatible");
+ for(const [field,values] of [["cpu_load",[-1,101,"NaN"]],["free_memory",[-1,0.5,"800MiB",Number.MAX_SAFE_INTEGER+1]],["total_memory",[-1,0.5,"NaN",Number.MAX_SAFE_INTEGER+1]]]){
+  for(const value of values){
+   const fields=[field];
+   if(field==="free_memory"&&Number(value)>snapshotBase.total_memory)fields.push("total_memory");
+   if(field==="total_memory"&&snapshotBase.free_memory>Number(value))fields.unshift("free_memory");
+   await rejectSnapshot({[field]:value},400,fields);
+  }
+ }
+ await rejectSnapshot({free_memory:1024000001},400,["free_memory","total_memory"]);
+ assert.equal((await sendSnapshot({cpu_load:0,free_memory:0,total_memory:0})).status,200,"Measured zero remains valid");
+ assert.equal((await sendSnapshot({free_memory:"800000000",total_memory:"1024000000"})).status,200,"Existing numeric string compatibility is retained");
+ for(const timestamp of ["not-a-date",new Date(Date.now()-360000).toISOString(),new Date(Date.now()+360000).toISOString()])await rejectSnapshot({timestamp});
+ await rejectSnapshot({event_id:"bad event id"});
+ await rejectSnapshot({},401,undefined,{token:null});
+ await rejectSnapshot({},401,undefined,{token:"e".repeat(64)});
+ await rejectSnapshot({},401,undefined,{token:agentToken,id:8});
+ snapshotDb.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=7");
+ await rejectSnapshot({},401);
+ snapshotDb.exec("UPDATE network_ingest_routers SET is_active=1 WHERE id=7");
+ assert.equal((await sendSnapshot({}, {token:agentToken})).status,200,"Correct inventory-to-telemetry linkage remains accepted");
+ await rejectSnapshot({},405,undefined,{method:"GET"});
+ await rejectSnapshot({},415,undefined,{headers:{"Content-Type":"text/plain"}});
+ await rejectSnapshot({},400,undefined,{raw:"{malformed"});
+ await rejectSnapshot({},400,undefined,{raw:new Uint8Array([0xff])});
+ await rejectSnapshot({},400,undefined,{raw:null});
+ await rejectSnapshot({},413,undefined,{headers:{"Content-Length":"8193"}});
+ await rejectSnapshot({padding:"x".repeat(8192)},413);
+ const before=snapshotState(),writes=snapshotWrites.length;
+ snapshotsEnabled=false;
+ assert.deepEqual(await (await sendSnapshot()).json(),{success:true,accepted:false,paused:true});
+ assert.deepEqual(snapshotState(),before);assert.equal(snapshotWrites.length,writes,"A paused collector cannot publish a snapshot");
+ snapshotsEnabled=true;
+ const sensitive="metadata-value-never-logged";
+ await rejectSnapshot({identity:sensitive+"\u0000",cpu_load:101},400,["identity","cpu_load"]);
+ const diagnostics=JSON.stringify(snapshotWarnings);
+ for(const value of [sensitive,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values or credentials");}
+}finally{snapshotDb.close();}
+console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata and preserves control/type/length, auth, linkage, numeric, timestamp, body-size and pause checks with value-free diagnostics");
