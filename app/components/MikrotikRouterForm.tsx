@@ -50,7 +50,7 @@ export function MikrotikRouterForm({id,branches,pops,close,saved,visibleModes}:N
  <label>Priority<select aria-label={transports[r.key]+" priority"} value={i} onChange={e=>move(r.key,Number(e.target.value))}>{d.policy.routes.map((m,n)=><option key={m.key} value={n}>{n+1}</option>)}</select></label></div>)}
  {enabled.length>0&&<label>Primary failover mode<select value={enabled[0].key} onChange={e=>move(e.target.value as Transport,0)}>{enabled.map(m=><option key={m.key} value={m.key}>{transports[m.key]}</option>)}</select></label>}</fieldset>
  {enabled.map(({key})=>{
-  if(key==="outbound_agent")return <fieldset key={key}><legend>2-Script Agent</legend><p>The router connects outbound. {id?"Existing keys are preserved when you save.":"Saving creates separate PPPoE and monitoring credentials."}</p></fieldset>;
+  if(key==="outbound_agent")return <fieldset key={key}><legend>Router Agent</legend><p>The router connects outbound. {id?"Existing keys are preserved when you save.":"Saving creates separate PPPoE and monitoring credentials."}</p></fieldset>;
   const v=d.endpoints[key]??blankEndpoint(),snmp=key==="snmp",tls=["api_ssl","direct_rest","tunnel_rest"].includes(key);
   return <fieldset key={key} disabled={busy}><legend>{transports[key]}</legend>
    <label>Host IP / domain<input value={v.host} onChange={e=>endpoint(key,{host:e.target.value})} required/></label>

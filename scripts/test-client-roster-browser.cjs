@@ -710,7 +710,7 @@ async function main() {
         await dialog.getByRole('button',{name:'Router connection settings',exact:true}).click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
         assert.equal(await form.getByLabel('Router name',{exact:true}).inputValue(),'DEMO Core-PPPoE');
-        assert.equal(await form.getByRole('checkbox',{name:'2-Script Agent',exact:true}).count(),1);
+        assert.equal(await form.getByRole('checkbox',{name:'Router Agent',exact:true}).count(),1);
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         if(width===1536&&theme==='light'){
           await page.goto(origin+'/?page=router-settings#https-router-setup');

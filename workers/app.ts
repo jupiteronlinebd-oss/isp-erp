@@ -683,13 +683,28 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
   }else if(eventType==="router_snapshot"){
-    const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,64):"";
-    const board=typeof body?.board_name==="string"?body.board_name.trim().slice(0,80):"";
-    const version=typeof body?.routeros_version==="string"?body.routeros_version.trim().slice(0,40):"";
-    const uptime=typeof body?.uptime==="string"?body.uptime.trim().slice(0,80):"";
+    // RouterOS metadata is display text, not an executable identifier. Preserve
+    // printable Unicode and punctuation without truncating or hiding controls.
+    const metadata=(value:unknown,limit:number):string|null=>{
+      if(value==null)return "";
+      if(typeof value!=="string"||value.length>limit||/[\u0000-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(value))return null;
+      return value.trim();
+    };
+    const identity=metadata(body?.identity,64),board=metadata(body?.board_name,80);
+    const version=metadata(body?.routeros_version,40),uptime=metadata(body?.uptime,80);
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
-    if((identity&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
-      return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
+    const invalidFields:string[]=[];
+    for(const [field,value] of [["identity",identity],["board_name",board],["routeros_version",version],["uptime",uptime]] as const){
+      if(value===null)invalidFields.push(field);
+    }
+    if(!Number.isFinite(cpu)||cpu<0||cpu>100)invalidFields.push("cpu_load");
+    if(!Number.isSafeInteger(free)||free<0||free>total)invalidFields.push("free_memory");
+    if(!Number.isSafeInteger(total)||total<0||free>total)invalidFields.push("total_memory");
+    if(invalidFields.length){
+      const code="invalid_router_snapshot_metadata";
+      console.warn("Router telemetry snapshot rejected",{routerId,code,fields:invalidFields});
+      return Response.json({success:false,error:"router_snapshot contains invalid metadata.",error_code:code,invalid_fields:invalidFields},{status:400});
+    }
     inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();
