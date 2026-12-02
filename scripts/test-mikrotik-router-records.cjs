@@ -4,6 +4,9 @@ const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"mikrotik-d1-"));
 process.env.WRANGLER_REGISTRY_PATH=path.join(tmp,"registry");
 process.env.WRANGLER_LOG_PATH=path.join(tmp,"logs");process.env.WRANGLER_SEND_METRICS="false";
+// This local D1 fixture does not use request geolocation. Keep Miniflare's
+// optional Request.cf metadata lookup offline as well as its remote bindings.
+process.env.CLOUDFLARE_CF_FETCH_ENABLED="false";
 const ts=require("typescript");
 require.extensions[".ts"]=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,file);
 const {routerRecord}=require("../app/lib/mikrotik-router-records.server.ts");

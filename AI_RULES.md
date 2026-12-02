@@ -301,3 +301,22 @@ Owner-approved on 2026-12-02, including the subsequent explicit UI scope. Comple
 - Protect the guard, manifest and this directive through the same owner review. Never remove/skip the guard, replace the manifest with current hashes merely to clear a failure, or weaken existing regression/production gates. Read-only inspection and additional tests remain permitted. A source freeze does not establish actual RouterOS success; retain separate device receipts, complete inventory and live release acceptance evidence.
 - These are repository policy and automated source-drift checks under owner control. They do not make Git history or owner-approved edits technically impossible, and do not claim that GitHub administrator rules, branch protection or an external signature service have been configured.
 <!-- END owner-approved PPPoE installer lifetime freeze -->
+
+## Owner Directive — Two-Step Lifetime Freeze Approval
+
+Owner-approved on 2026-12-03 (Asia/Dhaka). This directive governs the timing of new lifetime locks and permission for subsequent changes. It takes precedence over earlier wording that could treat QA, deployment or general acceptance as sufficient owner confirmation. Existing owner-confirmed locks and their safeguards remain in force.
+
+### 1. User Confirmation Before Locking
+
+- Deploy the approved feature, UI or router script through the existing QA and production gates first. The Project Owner must then inspect the live result and explicitly confirm **"এটি ঠিক আছে, লক করে দাও"** (or an equally explicit written confirmation of that live result).
+- Only after that confirmation may the reviewed scope be newly included in the lifetime Freeze Manifest or promoted to its final accepted/frozen baseline. Record the owner's confirmation, the confirmed live release SHA, the affected files or boundaries, and the acceptance evidence. Never substitute a test pass, a deployment receipt, silence, a generic approval, or an earlier pre-deployment request to freeze for this post-live confirmation.
+- While the current Agent 1.24 release awaits that confirmation, existing candidate source-integrity checks and regression guards remain mandatory; they are not evidence of owner-confirmed lifetime acceptance. Do not claim the current release is permanently locked merely because candidate hashes already exist. This clarification must not remove protection from any previously owner-confirmed lock or weaken a QA/release gate.
+
+### 2. Zero Touch and Hard Warning Before Unlocking
+
+- After owner-confirmed locking, do not edit, delete, rename, relocate, regenerate, reformat, replace or otherwise change any protected feature, UI, router script, protocol boundary, protected test or hash. New work must preserve that locked scope exactly. A bug, failed test, refactor, dependency update or urgent task is not an automatic exception.
+- If a protected change is essential, stop **before touching the locked source** and send the Project Owner a clear **Hard Warning Message** identifying **(a)** the exact locked component/files/boundaries proposed for change and **(b)** the concrete expected system effects and material risks, including relevant behavior, compatibility, data, credentials, permissions, scheduler or service-continuity implications. State what cannot yet be verified and the intended validation/rollback approach without inventing risks or claiming success in advance.
+- Wait for the owner's explicit written permission for that stated scope after the warning. Earlier feature, merge or deployment authorization does not replace this scoped unfreeze permission. Without it, no unlock, protected edit, hash refresh, coverage reduction or policy/guard bypass is permitted. Read-only diagnosis and work outside the protected scope may continue.
+- Record an approved exception in `owner_unfreeze_records` with its scope, warning/approval, reason, previous baseline and verification evidence. Make only the approved change and retain all unaffected protections. After deployment, obtain the owner's new post-live confirmation under step 1 before establishing the replacement lifetime baseline.
+
+This directive itself may not be weakened or removed without explicit written owner authorization.
