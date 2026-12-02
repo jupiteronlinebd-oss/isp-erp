@@ -5,7 +5,7 @@ const ts=require('typescript');
 require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,f);
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
-const {snmpTestWaitSeconds,probeDefaults}=require('../app/lib/olt-switch.ts');
+const {snmpTestWaitSeconds,probeDefaults,snmpAccessKey}=require('../app/lib/olt-switch.ts');
 const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectionDeviceSql}=require('../app/lib/collector-policy.server.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 const raw=new DatabaseSync(':memory:');
@@ -267,6 +267,17 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  const localEnrollment=await mutate(env,s,local.id,"enroll",{revision:1});
  const localRequest=new Request(request.url,{headers:{authorization:"Bearer "+localEnrollment.token}});
  await mutate(env,s,local.id,"test-snmp",{revision:2,request_id:"probe-release-001"});
+ // Simulate a path-policy change independently of the old collector revision.
+ // Neither an existing token nor an old queued request may authorize public polling.
+ const pathKey=snmpAccessKey(s.tenant,local.id);
+ for(const path of ["dst_nat","invalid",null]){
+  raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(pathKey,path);
+  await assert.rejects(collector(env,localRequest,{device_id:local.id,revision:2,op:"poll"}),status(409));
+  await assert.rejects(collector(env,localRequest,{device_id:local.id,revision:2,op:"telemetry",sampled_at:at,health:{oper_status:"online"}}),status(409));
+  await assert.rejects(mutate(env,s,local.id,"test-snmp",{revision:2,request_id:"probe-release-001"}),status(409));
+  assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").get(s.tenant,local.id,"probe-release-001").status,"pending");
+ }
+ raw.prepare("DELETE FROM settings WHERE key=?").run(pathKey);
  raw.prepare("INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,status,requested_at) VALUES(?,?,?,?,?,'admin','running',?)").run(s.tenant,local.id,"legacy-uncertain",s.actor.staffId,2,at);
  await assert.rejects(mutate(env,s,local.id,"release-collector",{revision:2,confirm:true}),status(409));
  assert.equal((await ownDevice(db,s,local.id)).enrolled,true);

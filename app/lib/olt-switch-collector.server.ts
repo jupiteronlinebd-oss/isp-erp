@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
+import {objectIndex,probeDefaults,snmpTestWaitSeconds,snmpAccessKey,standaloneSnmpPathSql,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 import {collectionAllowedSql,collectionDeviceSql,collectionPermitted,type CollectionKind} from "./collector-policy.server";
 type Input=Record<string,unknown>;
@@ -31,17 +31,20 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const hash=await digestHex(token);
  const d=await db.prepare("SELECT * FROM network_olt_switches WHERE tenant_id=? AND id=? AND collector_hash=? AND archived_at IS NULL").bind(t,id,hash).first<Target>();
  if(!d)return unavailable(403,"Collector not assigned.");
+ const pathKey=snmpAccessKey(t,id);
+ if(!(await db.prepare("SELECT "+standaloneSnmpPathSql+" AS allowed").bind(pathKey).first<{allowed:number}>())?.allowed)return unavailable(409,"Device requires the authorized Oracle collector.");
  const interval=d.polling_interval_sec,profile:Profile=JSON.parse(d.oid_profile);
  if(!interval||!d.snmp_port||!d.snmp_ro_enabled)return unavailable(409,"Device collection disabled.");
  const now=seconds(),scope=[t,id,d.revision,hash];
- const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1)";
+ const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1) AND "+standaloneSnmpPathSql;
+ const validScope=[...scope,pathKey];
  // Reuse the main branch's collection policy at the final SQL boundary as
  // well as before credential resolution. Never lease or ingest after pause.
  const inventoryId=/^inventory:[1-9]\d*$/.test(id)?Number(id.slice(10)):null;
  const identities:[CollectionKind,string|number][]=[["inspector",id]];
  if(inventoryId!==null)identities.push(["device",inventoryId]);
  const pollValid=valid+" AND "+collectionAllowedSql("inspector","?")+(inventoryId===null?"":" AND "+collectionDeviceSql("device","?"));
- const pollScope=[...scope,id,...(inventoryId===null?[]:[inventoryId])];
+ const pollScope=[...validScope,id,...(inventoryId===null?[]:[inventoryId])];
  if((b.op==="poll"||b.op==="telemetry")&&!await collectionPermitted(db,identities))return unavailable(409,"Collection is paused for this ISP or device.");
  if(b.op==="poll"){
  // Resolve and seal the scoped read credential before acquiring a job lease.
@@ -80,8 +83,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  // lease expiry. A running expired probe, a different result, a historical
  // write, or a superseded/revoked device assignment cannot be acknowledged.
  const results=await db.batch([
- db.prepare("UPDATE network_olt_operations SET status=?,result_text=? WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope),
- db.prepare("SELECT 1 AS accepted FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status=? AND result_text=? AND "+valid).bind(t,id,d.revision,b.id,b.lease,b.status,report,...scope)
+ db.prepare("UPDATE network_olt_operations SET status=?,result_text=? WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...validScope),
+ db.prepare("SELECT 1 AS accepted FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status=? AND result_text=? AND "+valid).bind(t,id,d.revision,b.id,b.lease,b.status,report,...validScope)
  ]);
  if(results.length!==2||results.some(r=>r.success!==true)||(results[1].results[0] as {accepted?:unknown}|undefined)?.accepted!==1)return unavailable(409,"Operation changed.");
  return {accepted:true};

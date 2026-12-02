@@ -25,6 +25,9 @@ export const oltTypeTemplates:Record<string,string|null>={
 export const snmpTestWaitSeconds=150;
 export type SnmpAccess="private"|"dst_nat";
 export const snmpAccessKey=(tenant:string,id:string)=>`nms.snmp.path.${tenant}.${id}`;
+// Missing path is the legacy private collector configuration. An explicit
+// public or invalid value must never authorize standalone polling.
+export const standaloneSnmpPathSql="NOT EXISTS(SELECT 1 FROM settings WHERE key=? AND value IS NOT 'private')";
 export type Device={
  snmp_access?:SnmpAccess;
  id:string;name:string;device_category:Category;branch_id:number|null;pop_id:number|null;host:string;snmp_port:number|null;snmp_version:string;polling_interval_sec:number|null;

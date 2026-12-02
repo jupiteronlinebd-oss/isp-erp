@@ -1,7 +1,7 @@
 import {encryptNmsSnmpCredential,ipv4Mode} from "./nms-snmp-secret.server";
 import {digestHex} from "./auth.server";
 import {unavailable} from "./mikrotik-workspace.server";
-import {categories,snmpAccessKey,validProfile,type Category} from "./olt-switch";
+import {categories,snmpAccessKey,standaloneSnmpPathSql,validProfile,type Category} from "./olt-switch";
 import {legacyInventory,ownDevice,writable,type OltEnv,type Scope} from "./olt-switch-inventory.server";
 
 type Json=Record<string,unknown>;
@@ -90,19 +90,20 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  if(op==="enroll"){
  if(old.snmp_access==="dst_nat")return fail("Public DST NAT uses the Oracle collector.");
  const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
- const stored=await db.prepare("UPDATE network_olt_switches SET collector_hash=?,revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL").bind(await digestHex(token),s.tenant,id,old.revision).run();
+ const stored=await db.prepare("UPDATE network_olt_switches SET collector_hash=?,revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL AND "+standaloneSnmpPathSql).bind(await digestHex(token),s.tenant,id,old.revision,snmpAccessKey(s.tenant,id)).run();
  if(!stored.meta.changes)return unavailable(409,"Enrollment changed.");return {id,token};
  }
  if(op!=="test-snmp")return unavailable(404,"Unknown operation.");
  const operation="probe",kind=null,key=null;
  if(!old.enrolled||!old.snmp_ro_enabled)return unavailable(409,"Required collector or read-only SNMP mode is off.");
+ const pathKey=snmpAccessKey(s.tenant,id);
  const request=b.request_id;
  if(typeof request!=="string"||!/^[-a-zA-Z0-9]{12,80}$/.test(request))return fail("A request ID is required.");
  const result=await db.prepare(`INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,target_kind,target_key,desired,requested_at)
- SELECT tenant_id,id,?,?,revision,?,?,?,?,unixepoch() FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL AND collector_hash IS NOT NULL AND snmp_ro_enabled=1
- ON CONFLICT(tenant_id,device_id,id) DO NOTHING`).bind(request,s.actor.staffId,String(operation),kind as string|null,key as string|null,null,s.tenant,id,old.revision).run();
+ SELECT tenant_id,id,?,?,revision,?,?,?,?,unixepoch() FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL AND collector_hash IS NOT NULL AND snmp_ro_enabled=1 AND ${standaloneSnmpPathSql}
+ ON CONFLICT(tenant_id,device_id,id) DO NOTHING`).bind(request,s.actor.staffId,String(operation),kind as string|null,key as string|null,null,s.tenant,id,old.revision,pathKey).run();
  // A request ID belongs to the exact authorized device revision. Never report an old receipt as a new test.
- const job=await db.prepare(`SELECT j.id,j.status,j.operation,j.target_kind,j.target_key,j.desired,j.actor_id,j.revision FROM network_olt_operations j JOIN network_olt_switches d ON d.tenant_id=j.tenant_id AND d.id=j.device_id AND d.revision=j.revision AND d.archived_at IS NULL AND d.collector_hash IS NOT NULL AND d.snmp_ro_enabled=1 WHERE j.tenant_id=? AND j.device_id=? AND j.id=? AND j.revision=?`).bind(s.tenant,id,request,old.revision).first();
+ const job=await db.prepare(`SELECT j.id,j.status,j.operation,j.target_kind,j.target_key,j.desired,j.actor_id,j.revision FROM network_olt_operations j JOIN network_olt_switches d ON d.tenant_id=j.tenant_id AND d.id=j.device_id AND d.revision=j.revision AND d.archived_at IS NULL AND d.collector_hash IS NOT NULL AND d.snmp_ro_enabled=1 WHERE j.tenant_id=? AND j.device_id=? AND j.id=? AND j.revision=? AND ${standaloneSnmpPathSql}`).bind(s.tenant,id,request,old.revision,pathKey).first();
  if(!job||job.actor_id!==s.actor.staffId||job.operation!==operation||job.target_kind!==kind||job.target_key!==key||job.desired!==null)return unavailable(409,"Request changed.");
  return {id:job.id,status:job.status,queued:!!result.meta.changes};
 }
