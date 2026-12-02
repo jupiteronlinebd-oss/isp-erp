@@ -347,6 +347,11 @@ assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connect
 assert.match(customerCss,/@media\(max-width:760px\)\{\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
 assert.doesNotMatch(customerCss,/\.customers-page/,"The shared pill and badge must work without a Customer List-only ancestor");
 assert.match(customerCss,/\.j-shell\[data-theme="dark"\] \.connection-status-badge/);
+// Compact Monitoring's secondary-text rule must leave the shared badge to its
+// own stylesheet; the actual browser matrix checks the resulting font/layout.
+const monitoringSource=fs.readFileSync("app/routes/network-online-clients.tsx","utf8");
+assert.match(monitoringSource,/\.ocm-compact-wrap small:not\(\.connection-status-badge\)\{/);
+assert.doesNotMatch(monitoringSource,/\.ocm-compact-wrap small\s*\{/);
 console.log("PASS actual customer list control: clean desired-state pill, independent dot badge, physical ON-right/OFF-left geometry, accessible pending/blocked state, visible failures and versioned guarded mutation.");
 if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
  const React=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),path=await import("node:path");

@@ -265,14 +265,15 @@ async function assertPillGeometry(button,desired){
 async function assertConnectionBadges(rows){
   const badges=await rows.locator('.connection-status-badge').evaluateAll(nodes=>nodes.filter(node=>node.getBoundingClientRect().width>0).map(node=>{
     const style=getComputedStyle(node);return {status:node.dataset.connectionStatus,text:node.textContent.trim().replace(/\s+/g,' '),role:node.getAttribute('role'),label:node.getAttribute('aria-label'),
-      font:style.fontSize,weight:style.fontWeight,whiteSpace:style.whiteSpace,color:style.color,
+      font:style.fontSize,weight:style.fontWeight,display:style.display,whiteSpace:style.whiteSpace,color:style.color,
       width:node.clientWidth,scrollWidth:node.scrollWidth,mobile:matchMedia('(max-width:760px)').matches,dark:node.closest('.j-shell').dataset.theme==='dark'};
   }));
   assert.ok(badges.length>=3,'The actual route renders the shared observed-state badges');
   for(const badge of badges){
     const text={online:'Online',offline:'Offline',unknown:'Unknown'}[badge.status];assert.ok(text);
     assert.equal(badge.text,(badge.status==='online'?'● ':'○ ')+text);assert.equal(badge.role,'status');assert.equal(badge.label,'Actual connection: '+text);
-    assert.equal(badge.font,badge.mobile?'11px':'10px');assert.equal(badge.weight,'650');assert.equal(badge.whiteSpace,'nowrap');
+    assert.equal(badge.font,badge.mobile?'11px':'10px','Shared badge font must survive the actual route CSS cascade');assert.equal(badge.weight,'650');assert.equal(badge.whiteSpace,'nowrap');
+    assert.ok(['inline-flex','flex'].includes(badge.display),'A standalone or flex-item badge retains its shared flex layout');
     assert.ok(badge.scrollWidth<=badge.width+1,'Observed-state text stays inside its badge');
     const palette=badge.dark?{online:'rgb(134, 239, 172)',offline:'rgb(252, 165, 165)',unknown:'rgb(203, 213, 225)'}:{online:'rgb(22, 101, 52)',offline:'rgb(180, 35, 44)',unknown:'rgb(100, 116, 139)'};
     assert.equal(badge.color,palette[badge.status],'The same readable status palette applies in all three route wrappers');

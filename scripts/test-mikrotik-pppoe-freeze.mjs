@@ -11,7 +11,7 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const manifestPath="docs/mikrotik-pppoe-installer-freeze.json";
 // Pins coverage, not an owner's identity. Update only within an approved scope;
 // final source hashes remain in the manifest and include this guard itself.
-const expectedDescriptorDigest="26e3d169449ec4beb2d701054068f951d3750dff8ccdd71a4bc48b4bd77e5fb0";
+const expectedDescriptorDigest="3da2fbc25ebb9b3fadc73499f3b3a693e8ea71a659693eb6f76a876581a598d4";
 const normalize=value=>value.replace(/\r\n/g,"\n");
 const hash=value=>createHash("sha256").update(value,"utf8").digest("hex");
 const sha256=/^[a-f0-9]{64}$/;

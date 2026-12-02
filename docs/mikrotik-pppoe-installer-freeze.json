@@ -13,9 +13,23 @@
     "scripts/test-r5-monitor-import.py generation and local fixture-receiver validation passed for typed Create/Disable/Enable ACKs, complete 601-secret inventory, 5,000 synthetic session rows and malformed-payload rejection. Its final source includes adaptive byte-bounded native-page assertions and was independently reviewed. Actual RouterOS CHR execution remains the canonical Oracle QA gate; this baseline does not claim production router installation, live Kick/reconnect or large-router latency acceptance.",
     "The additive three-table migration source is pinned to SHA256 8434b7af900fbee6357dbe07a52587acc9ec8142b796f1cf5f227155053528a8; no installed Oracle migration/release gates were altered for this freeze.",
     "Guard self-tests reject protected-source drift, removed/narrowed coverage and missing/duplicate boundaries while allowing unrelated transport modules and CRLF-only checkout differences. The existing Oracle regression discovery includes this guard; administrative branch protections were not changed.",
-    "At baseline capture, the full Oracle native CHR and real-browser QA gates are pending. Local source/SQLite/SSR/fixture-receiver PASS evidence is not a substitute for those gates or live router acceptance."
+    "At baseline capture, the full Oracle native CHR and real-browser QA gates are pending. Local source/SQLite/SSR/fixture-receiver PASS evidence is not a substitute for those gates or live router acceptance.",
+    "2026-12-02 unfinished Oracle-gate correction: 50432482 and f1760bcb stopped on test-client-roster-browser.cjs. A real isolated browser render identified the compact Monitoring small-element rule overriding the shared status badge. The corrected selector excludes only connection-status-badge; the original font/palette/overflow checks remain and a computed flex-layout check is added. Coordinator-reported actual rebuilt-fixture helper verification passed 30/30 cases with zero page errors: Customers/Billing/Monitoring at 1536/1440/390/360 in light/dark and compact Monitoring at 1536/390/980 in light/dark, including physical LTR/RTL, knob/spinner, reduced motion and badge typography. Verified local bundle SHA256 fb45e1e8e6912d04eb400d65cfa651a9b091bd851c4783ab58cdf64593007117. The canonical full Oracle regression/native CHR and exact live-release acceptance are still required."
   ],
-  "owner_unfreeze_records": [],
+  "owner_unfreeze_records": [
+    {
+      "owner_approval": "Current owner-authorized task remains unfinished through Oracle QA and exact live acceptance; on 2026-12-02 the parent coordinator explicitly approved this precise compact Monitoring CSS/test correction and the 67th boundary. This is not permission for a future feature change.",
+      "reason": "Resolve the independently reproduced compact Monitoring badge CSS conflict that blocked the original Oracle browser gate, without changing any Agent/API protocol source or weakening existing checks.",
+      "previous_baseline": "f1760bcb275f834a4741a1e5de0c85dd281dcc05 manifest SHA256 1e87e584bd285acd3050b62d7e5c16833cb7ebb1c9530d0b9ef3e78b5aae8aad",
+      "affected_boundaries": [
+        "connection-monitoring-compact-badge-exclusion",
+        "connection-control-regressions",
+        "connection-control-browser-regressions",
+        "freeze-guard"
+      ],
+      "acceptance_evidence": "2026-12-02 unfinished Oracle-gate correction: 50432482 and f1760bcb stopped on test-client-roster-browser.cjs. A real isolated browser render identified the compact Monitoring small-element rule overriding the shared status badge. The corrected selector excludes only connection-status-badge; the original font/palette/overflow checks remain and a computed flex-layout check is added. Coordinator-reported actual rebuilt-fixture helper verification passed 30/30 cases with zero page errors: Customers/Billing/Monitoring at 1536/1440/390/360 in light/dark and compact Monitoring at 1536/390/980 in light/dark, including physical LTR/RTL, knob/spinner, reduced motion and badge typography. Verified local bundle SHA256 fb45e1e8e6912d04eb400d65cfa651a9b091bd851c4783ab58cdf64593007117. The canonical full Oracle regression/native CHR and exact live-release acceptance are still required."
+    }
+  ],
   "protected": [
     {"id":"canonical-installer","path":"app/lib/mikrotik-router-agent-installer.ts","kind":"file","sha256":"c8ad132c5327c9c31e30192ff60fb4d332d9d781e771245317280b784814d22f"},
     {"id":"one-line-generator","path":"app/lib/mikrotik-fetch-installer.ts","kind":"file","sha256":"3505cc5feb84e8337d0255130073d9ac5a663903994607f45b05069ca5fc3377"},
@@ -36,7 +50,7 @@
     {"id":"worker-agent-routes","path":"workers/app.ts","kind":"typescript-if","conditions":["publicMikrotikInstaller","path===\"/api/mikrotik/tasks/poll\"||path===\"/api/mikrotik/tasks/ack\"","path === \"/api/mikrotik/agent/poll\"","path === \"/api/mikrotik/agent/ack\"","publicPppoeAgent"],"sha256":"bb591991247ee319a34b7e709c77de2de823139350da0e2a4cda38eb5918b755"},
     {"id":"legacy-owner-reference","path":"AI_RULES.md","kind":"markdown-fences","language":"routeros","count":2,"sha256":"d7b8a560a2df530ddc34372a43bee13df8b29a1fa82b5d5b216e27aecd46d27c"},
     {"id":"owner-freeze-policy","path":"AI_RULES.md","kind":"text-region","start":"<!-- BEGIN owner-approved PPPoE installer lifetime freeze -->","end":"<!-- END owner-approved PPPoE installer lifetime freeze -->","sha256":"3b2d37e88953eda36e48aa9755805006f3fb2cd298a499b2e7ce4d488d0a279b"},
-    {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"d75ec1c0924c36262c1389f034ed59c27daf5d5e2f41906610cf173ab61198c0"},
+    {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b"},
     {"id":"shared-connection-control","path":"app/components/customer-connection-control.tsx","kind":"typescript-declarations","names":["State","Control","AgentStatus","Read","connectionStatusBadge","CustomerConnectionControl"],"sha256":"3e7272e635dfcd88dc398c3dc8b1a6193af4d6e31a9e6764ad336bb2ac8f56e9"},
     {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"94e3f9ee4656654f05ca39b9817c3d74a4cbf4471f1c0a0c27b480bb2934fd70"},
     {"id":"customer-zone-selection","path":"app/routes/customers.$customerId.edit.tsx","kind":"typescript-declarations","names":["CustomerLocationSelection","locationOptionId","readCustomerLocation"],"sha256":"cf76963c534be7ce0979c66483ca9420c49ebf119687f6b5f2f396c8a98b009c"},
@@ -62,8 +76,8 @@
     {"id":"customer-zone-component-test","path":"scripts/test-customer-nid-form-actions.mjs","kind":"text-region","start":"// BEGIN owner-freeze: customer-zone-component-test","end":"// END owner-freeze: customer-zone-component-test","sha256":"a94c292bfb61396a793e7631b7069aa0da1fbfdfdeff1f60f4fa75ff0754f300"},
     {"id":"monitoring-observed-badge","path":"app/routes/network-online-clients.tsx","kind":"typescript-declarations","names":["statusBadge"],"sha256":"98fb7ac9e3c77f3c6ac6d15c88c372f2e10e724dddc624f34e2153774c3c6f55"},
     {"id":"billing-observed-presence","path":"app/routes/billing-list.tsx","kind":"typescript-declarations","names":["observedPresence"],"sha256":"ab7ac6da09d7ad4909853d5720b865c2371aed64432c915c66408c5b2c831ac7"},
-    {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"e27447d97e30d0376ac77406b900d78aa4cc2baa5d5fdf6d6126910a9b1a9835"},
-    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"639b77d9db1e180abf5eb1f67f7e51784dd544ecd4351e950899c2ebcbeefbe5"},
+    {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"0c86f6c7b46e3004de2eaaf599e4d381f108eac2dbfd7eda696dcd50a168a213"},
+    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"27b68846ad8f0d799a496f2d8598a64ba899864a25a7f6a120b8e7e41a4da889"},
     {"id":"routeros-native-regression","path":"scripts/test-r5-monitor-import.py","kind":"file","sha256":"38767cab7ed138af0d295c3e7f589cae7b37c26e41c931a6b0b4d51dd808d05b"},
     {"id":"connection-roster-legacy-exclusion-1","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-1 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-1 */","sha256":"af33f057a15ea4f879f383603b3d444ff8513f23307acc889b0842aa196d7cf4"},
     {"id":"connection-roster-legacy-exclusion-2","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-2 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-2 */","sha256":"89a289fbd030682e2698e312ca2f5bb4c589dc43ad0a35a1fef6299a174b9355"},
@@ -82,6 +96,7 @@
     {"id":"canonical-upgrade-regressions","path":"scripts/test-router-agent-upgrade.mjs","kind":"file","sha256":"9affd86f8b4fb8cfdf2a886fe8a9b390cd8f03a00d828fb3ec2cbcf90d37be0d"},
     {"id":"typed-operation-regressions","path":"scripts/test-mikrotik-agent-operations.mjs","kind":"file","sha256":"c578783e6763f426a12ebf6e242aa333403fb678945cd86b78de3dcc4a892c83"},
     {"id":"one-line-installer-regressions","path":"scripts/test-mikrotik-fetch-installer.mjs","kind":"file","sha256":"e788ef25112a906be81e362e45a86f859eae073fdf0ed3f9ceee7a8c52df4529"},
-    {"id":"agent-schema-compat-regressions","path":"scripts/test-router-agent-schema-compat.mjs","kind":"file","sha256":"d6608f6c9db2918413183652d49e38e0d22e4c342afb35043a54495d3af557c2"}
+    {"id":"agent-schema-compat-regressions","path":"scripts/test-router-agent-schema-compat.mjs","kind":"file","sha256":"d6608f6c9db2918413183652d49e38e0d22e4c342afb35043a54495d3af557c2"},
+    {"id":"connection-monitoring-compact-badge-exclusion","path":"app/routes/network-online-clients.tsx","kind":"text-region","start":"/* BEGIN owner-freeze: connection-monitoring-compact-badge-exclusion */","end":"/* END owner-freeze: connection-monitoring-compact-badge-exclusion */","sha256":"7c70d62b664338ebf9cfa198ba0c397280b6c68a4f24572a5671608c16194298"}
   ]
 }
