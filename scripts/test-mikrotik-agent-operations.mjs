@@ -116,7 +116,7 @@ async function http(path,body,authorization="Bearer "+token){
  const response=await (path==="poll"?agent.handleMikrotikAgentPoll:agent.handleMikrotikAgentAck)(request,env);
  return {status:response.status,body:await response.json()};
 }
-const poll=extra=>http("poll",{agent_version:"1.22",pppoe_operations_version:1,...extra});
+const poll=extra=>http("poll",{agent_version:"1.23",pppoe_operations_version:1,...extra});
 const ack=result=>http("ack",{results:[result]});
 const receipt=command=>command.operation==="kick"?{...command,success:true,kicked:true}:{id:command.id,operation:"sync",operation_token:command.operation_token,control_version:command.control_version,username:command.username,caller_id:command.caller_id,enabled:command.enabled,online:false,profile:command.profile,profile_synced:true,success:true};
 async function completeMac(input={}){
@@ -303,10 +303,78 @@ sql.exec("UPDATE mikrotik_sync_snapshots SET collected_at=datetime('now','-6 min
 for(const value of [{...inventory,complete:false},{...inventory,pool:undefined},{...inventory,version:"1"},{...inventory,pool:[{name:1}]},{...inventory,pool:[{name:"p"},{name:"p"}]},{...inventory,pppoe:[{name:"u",profile:"p",disabled:"false",service:"pppoe"}]},{...inventory,pool:Array.from({length:501},(_,i)=>({name:String(i)}))}]){
  assert.equal((await workspace.recordMikrotikAgentInventory(DB,tenant,5,value)).accepted,false);assert.equal(generation(),firstGeneration);
 }
+for(const family of ["pppoe","hotspot","profile","pool","queue"]){
+ assert.equal((await workspace.recordMikrotikAgentInventory(DB,tenant,5,{...inventory,[family]:inventory[family][0]})).accepted,false,"Flattened "+family+" dictionary cannot replace a complete inventory list");
+ assert.equal(generation(),firstGeneration);
+}
 assert.equal((await workspace.recordMikrotikAgentInventory(DB,"foreign",5,inventory)).accepted,false);
 setting("network.collector.device.inventory.5","0");assert.equal((await workspace.recordMikrotikAgentInventory(DB,tenant,5,inventory)).accepted,false);setting("network.collector.device.inventory.5",null);
 beforeBatch=()=>setting("network.collector.device.inventory.5","0");
 assert.equal((await workspace.recordMikrotikAgentInventory(DB,tenant,5,inventory)).accepted,false,"device pause before final snapshot CAS wins");assert.equal(generation(),firstGeneration);setting("network.collector.device.inventory.5",null);
 const empty={version:1,complete:true,pppoe:[],hotspot:[],profile:[],pool:[],queue:[]};
 assert.equal((await workspace.recordMikrotikAgentInventory(DB,tenant,5,empty)).accepted,true);assert.equal(rows().length,0,"only a verified complete empty snapshot clears current rows");
-console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, complete bounded inventory and pause CAS; RouterOS execution remains unverified");
+sql.exec("UPDATE mikrotik_sync_snapshots SET collected_at=datetime('now','-6 minutes')");
+const multipleInventory={...inventory};
+for(const family of ["pppoe","hotspot","profile","pool","queue"])
+ multipleInventory[family]=[inventory[family][0],{...inventory[family][0],name:inventory[family][0].name+"-second"}];
+const multipleIngest=await workspace.recordMikrotikAgentInventory(DB,tenant,5,multipleInventory);
+assert.equal(multipleIngest.accepted,true);assert.equal(multipleIngest.count,10);assert.equal(rows().length,10,"Every family preserves two separate objects rather than merged keys");
+
+// Actual authenticated handler contracts for the zero/one/multiple rows emitted
+// by indexed RouterOS appends. This is server verification, not a ROS emulator.
+for(const [id,name,router] of [[101,"array-one",5],[102,"array-two",5],[103,"array-foreign",6]]){
+ sql.prepare("INSERT INTO customers(id,username,protocol_type,mikrotik_router_id,package_id,updated_at,mikrotik_profile,status,billing_status,expire_date,branch_id,pop_id) VALUES(?,?,'pppoe',?,1,'2026-01-01 00:00:00','0010','active','active','2999-12-31',10,20)").run(id,name,router);
+}
+const plainCommand=customer=>Number(sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status,attempt_count,claimed_at) VALUES(5,?,'sync','claimed',1,datetime('now'))").run(customer).lastInsertRowid);
+const firstPlain=plainCommand(101),secondPlain=plainCommand(102);
+assert.deepEqual((await http("ack",{results:[]})).body,{success:true,accepted:0,failed:0});
+assert.equal(state(firstPlain).status,"claimed");assert.equal(state(secondPlain).status,"claimed","Zero results cannot acknowledge queued work");
+// A ROS dictionary with bare underscore keys can serialize as boolean values.
+// Existing ACK semantics must never count these as verified command receipts.
+for(const body of [[false,false,false],{results:[false,false,false]},{results:[[false,false,false]]}]){
+ const rejected=await http("ack",body);
+ assert.equal(rejected.status,200);assert.deepEqual(rejected.body,{success:true,accepted:0,failed:0});
+ assert.equal(state(firstPlain).status,"claimed");assert.equal(state(secondPlain).status,"claimed");
+}
+for(const body of [null,{},false,{results:"not-a-list"},{unexpected_results:[false,false,false]}]){
+ const malformed=await http("ack",body);assert.equal(malformed.status,400);assert.equal(malformed.body.success,false);
+ assert.equal(state(firstPlain).status,"claimed");assert.equal(state(secondPlain).status,"claimed","Malformed envelope leaves commands unacknowledged");
+}
+// User's 7.24.5 runtime object had these four fields; use this local command ID.
+const oracleFlattened={enabled:true,id:7,online:false,success:true};
+const flattened={...oracleFlattened,id:firstPlain};
+assert.equal(Object.keys(flattened).length,4);
+assert.deepEqual((await http("ack",{results:flattened})).body,{success:true,accepted:0,failed:0});
+assert.equal(state(firstPlain).status,"claimed","A flattened dictionary cannot falsely complete an ACK");
+const oneReceipt=await http("ack",{results:[flattened]});
+assert.equal(oneReceipt.status,200);assert.deepEqual(oneReceipt.body,{success:true,accepted:1,failed:0});assert.equal(state(firstPlain).status,"completed");
+assert.deepEqual((await http("ack",{results:[flattened]})).body,{success:true,accepted:0,failed:0},"An already completed ordinary command is not newly acknowledged");
+const thirdPlain=plainCommand(101);
+const twoResults=[{id:thirdPlain,enabled:false,online:false,success:true,username:"array-one",profile:"0010"},{id:secondPlain,enabled:true,online:false,success:true,username:"array-two",profile:"0010"}];
+const twoReceipt=await http("ack",{results:twoResults});
+assert.equal(twoReceipt.status,200);assert.deepEqual(twoReceipt.body,{success:true,accepted:2,failed:0});
+for(const result of twoResults)assert.equal(state(result.id).status,"completed");
+assert.equal(twoReceipt.body.accepted+twoReceipt.body.failed,twoResults.length,"Receipt totals count rows, including distinct Disable and Enable results");
+sql.exec("DELETE FROM mikrotik_agent_commands WHERE customer_id>=101");
+
+const sessionRows=[{name:"array-one",session_id:"array-session-1",session_uptime:"00:10:00"},{name:"array-two",session_id:"array-session-2",session_uptime:"00:20:00"}];
+const arraySessions=()=>native(sql.prepare("SELECT customer_id,session_id,uptime_seconds,active,incarnation FROM mikrotik_agent_session_observations WHERE tenant_id=? AND router_id=5 AND customer_id>=101 ORDER BY customer_id").all(tenant));
+const connection=id=>sql.prepare("SELECT connection_status,last_session_id FROM customer_connection_state WHERE customer_id=?").get(id);
+await poll({active_sessions_complete:true,active_sessions:sessionRows[0]});
+assert.deepEqual(arraySessions(),[],"A flattened active row cannot verify a session or authorize a kick");
+await poll({active_sessions_complete:true,active_sessions:[false,false,false]});
+assert.deepEqual(arraySessions(),[],"Boolean rows from unquoted keys cannot establish exact-session identity");
+await poll({active_sessions_complete:true,active_sessions:[sessionRows[0]]});
+assert.equal(arraySessions().length,1);assert.equal(arraySessions()[0].active,1);assert.equal(arraySessions()[0].uptime_seconds,600);
+assert.equal(connection(101).connection_status,"online");assert.equal(connection(101).last_session_id,"array-session-1");
+await poll({active_sessions_complete:true,active_sessions:sessionRows});
+assert.deepEqual(arraySessions().map(row=>[row.customer_id,row.session_id,row.uptime_seconds,row.active]),[[101,"array-session-1",600,1],[102,"array-session-2",1200,1]]);
+const beforeFlattenedSnapshot=arraySessions();
+await poll({active_sessions_complete:true,active_sessions:sessionRows[1]});
+assert.deepEqual(arraySessions(),beforeFlattenedSnapshot,"Malformed dictionary cannot erase or replace verified exact-session evidence");
+await poll({active_sessions_complete:true,active_sessions:[]});
+assert.ok(arraySessions().every(row=>row.active===0));
+assert.equal(connection(101).connection_status,"offline");assert.equal(connection(102).connection_status,"offline");
+assert.equal(connection(103),undefined,"Complete lists remain scoped to the authenticated router");
+assert.equal(sql.prepare("SELECT agent_version FROM mikrotik_router_agent_tokens WHERE router_id=5").get().agent_version,"1.23");
+console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");

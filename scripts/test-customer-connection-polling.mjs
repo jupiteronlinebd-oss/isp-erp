@@ -247,6 +247,109 @@ function visibleText(node){
  const shown=node.type==="details"&&!node.props?.open?children.filter(child=>child?.type==="summary"):children;
  return shown.map(visibleText).join(" ");
 }
+function listVisibleText(node){
+ if(node?.props?.className==="connection-list-pending")return "";
+ if(node===null||node===undefined||typeof node==="boolean")return "";
+ if(typeof node!=="object")return String(node);
+ return [node.props?.children].flat(Infinity).map(listVisibleText).join(" ").replace(/\s+/g," ").trim();
+}
+const listPayload=(desired_state="on",sync_state="synced",extra={})=>({success:true,data:{desired_state,sync_state,version:7},router_mapped:true,pppoe_unique:true,
+ agent:{router_name:"Synthetic router",agent_online:1,agent_version:"fixture",command_status:"completed"},...extra});
+// List presentation changes appearance only: selected desired state remains
+// independent of the observed session and exact-version mutation guards.
+for(const desired of ["on","off"]){
+ f=fixture({readPayloads:{1:listPayload(desired)}});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:desired==="on"?"offline":"online"});await f.flush();
+ assert.equal(control(row).props["data-desired-state"],desired);
+ assert.equal(control(row).props["data-connection-state"],desired);
+ assert.equal(control(row).props["aria-checked"],desired==="on");
+ assert.equal(segment(row,desired.toUpperCase()).props.className,"connection-pill-label");
+ assert.ok(find(control(row),node=>node.props?.className==="connection-pill-knob"),"List pill retains the physical white knob");
+ assert.equal(listVisibleText(row.tree),desired.toUpperCase()+" ● "+(desired==="on"?"Offline":"Online"),"Routine list rows contain only desired state and actual session badge");
+ assert.equal(find(row.tree,node=>node.type==="details"),null,"List presentation has no diagnostic subtext disclosure");
+ assert.match(control(row).props["aria-label"],/Requested .* Synced/,"Router acknowledgement remains available to assistive technology");
+ f.dispose();
+}
+f=fixture({hold:true});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:null});await f.flush();
+assert.equal(control(row).props["aria-checked"],"mixed");assert.equal(control(row).props.disabled,true);
+assert.match(control(row).props["aria-label"],/desired state: Unknown; Actual connection: Unknown/);
+f.calls[0].resolve(listPayload("on","pending",{agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
+assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
+assert.equal(listVisibleText(row.tree),"ON ● Unknown","Pending queue details do not expand the default list row");
+assert.ok(find(row.tree,node=>node.props?.className==="connection-pill-progress"),"Pending state has a visible cue in addition to aria-busy");
+assert.match(visibleText(find(row.tree,node=>node.props?.className==="connection-list-pending")),/Pending Sync \(not router-verified\)/);
+assert.match(control(row).props.title,/Router claimed command; waiting for acknowledgement/);
+control(row).props.onClick();await f.flush();
+assert.deepEqual(f.calls.filter(call=>call.options.method==="POST").map(call=>JSON.parse(call.options.body)),[{customer_id:1,desired_state:"off",expected_version:7}]);
+assert.equal(f.confirmations.length,0,"List switch preserves the direct guarded action without a new popup");f.dispose();
+for(const failure of [listPayload("off","failed",{data:{desired_state:"off",sync_state:"failed",version:7,last_error:"Synthetic command failed"}}),{success:false,error:"Synthetic status read failed"}]){
+ f=fixture({readPayloads:{1:failure}});row=f.mount({lazy:false,presentation:"list"});await f.flush();
+ assert.ok(find(row.tree,node=>node.props?.role==="alert"),"Actual operational failures remain visible and announced");
+ assert.match(listVisibleText(row.tree),/Synthetic .* failed/);
+ if(failure.success)assert.ok(find(row.tree,node=>node.props?.["data-menu-key"]==="internet-retry-sync"),"A failed sync retains its guarded Retry action");
+ assert.ok(!["on","off"].includes(control(row).props["data-connection-state"]));f.dispose();
+}
+for(const command_status of [null,"completed"]){
+ f=fixture({readPayloads:{1:listPayload("on","pending",{agent:{router_name:"Synthetic router",agent_online:1,command_status}})}});
+ row=f.mount({lazy:false,presentation:"list"});await f.flush();
+ const retry=find(row.tree,node=>node.props?.["data-menu-key"]==="internet-retry-sync");assert.ok(retry,"A missing command or incomplete desired revision keeps its recovery action");
+ retry.props.onClick();await f.flush();assert.deepEqual(f.calls.filter(call=>call.options.method==="POST").map(call=>JSON.parse(call.options.body)),[{customer_id:1,desired_state:"on",expected_version:7}]);f.dispose();
+}
+for(const blocked of ["permission","mapping","username"]){
+ f=fixture({readPayloads:{1:listPayload("on","synced",{router_mapped:blocked!=="mapping",pppoe_unique:blocked!=="username"})}});
+ row=f.mount({lazy:false,presentation:"list",allowed:blocked!=="permission"});await f.flush();
+ assert.equal(control(row).props.disabled,true);
+ assert.match(control(row).props["aria-label"],blocked==="permission"?/permission/:blocked==="mapping"?/Router mapping missing/:/username missing/);
+ assert.match(control(row).props.title,blocked==="permission"?/permission/:blocked==="mapping"?/Router mapping missing/:/username missing/);
+ control(row).props.onClick();await f.flush();assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0);f.dispose();
+}
+// Physical geometry must be invariant under theme/global writing direction.
+const customerCss=fs.readFileSync("app/styles/customers.css","utf8");
+assert.match(customerCss,/\.connection-pill\{[^}]*direction:ltr;writing-mode:horizontal-tb/);
+assert.match(customerCss,/\.connection-pill-knob\{[^}]*left:4px;[^}]*background:#fff/);
+assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connection-pill-knob\) \+ 8px\);right:9px/);
+assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{left:9px;right:calc\(var\(--connection-pill-knob\) \+ 8px\)\}/);
+assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
+assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
+assert.match(customerCss,/@media\(max-width:760px\)\{\.customers-page \.connection-pill\{[^}]*--connection-pill-height:44px/);
+console.log("PASS actual customer list control: clean desired-state pill, independent dot badge, physical ON-right/OFF-left geometry, accessible pending/blocked state, visible failures and versioned guarded mutation.");
+if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
+ const React=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),path=await import("node:path");
+ // Serialize the retained-hook harness's actual JSX output, never a parallel
+ // recreation of the control. Event handlers/refs are omitted and the entire
+ // preview is inert with all network/script/form destinations disallowed.
+ const element=node=>{
+  if(node===null||node===undefined||typeof node==="boolean")return null;
+  if(typeof node!=="object")return node;
+  if(Array.isArray(node))return node.map(element);
+  const {children,ref,...rest}=node.props||{};const props=Object.fromEntries(Object.entries(rest).filter(([key,value])=>!key.startsWith("on")&&typeof value!=="function"));
+  return React.createElement(node.type||React.Fragment,props,...[children].flat(Infinity).map(element));
+ };
+ const scenarios=[
+  {key:"enabled",label:"Enabled · active session",desired:"on",observed:"online",sync:"synced"},
+  {key:"disabled",label:"Disabled · no active session",desired:"off",observed:"offline",sync:"synced"},
+  {key:"disconnected",label:"Enabled · session offline",desired:"on",observed:"offline",sync:"synced"},
+  {key:"pending",label:"Request awaiting router acknowledgement",desired:"on",observed:"offline",sync:"pending"},
+  {key:"failed",label:"Failed operation · retry available",desired:"off",observed:null,sync:"failed"},
+  {key:"permission",label:"Read-only staff · state unavailable",desired:"on",observed:null,sync:"synced",allowed:false}
+ ];
+ const rendered=[];
+ for(const scenario of scenarios){
+  const fixtureValue=listPayload(scenario.desired,scenario.sync,{data:{desired_state:scenario.desired,sync_state:scenario.sync,version:7,last_error:scenario.sync==="failed"?"Synthetic command failed":null},agent:{router_name:"Synthetic router",agent_online:1,command_status:scenario.sync==="pending"?"claimed":"completed"}});
+  const previewFixture=fixture({readPayloads:{1:fixtureValue}}),previewRow=previewFixture.mount({lazy:false,compact:true,presentation:"list",customerName:"Sample client",observedStatus:scenario.observed,allowed:scenario.allowed!==false});await previewFixture.flush();
+  rendered.push({scenario,markup:renderToStaticMarkup(element(previewRow.tree))});previewFixture.dispose();
+ }
+ const css=["theme-tokens","jupiter-reference-ui","jupiter-brand","erp-responsive","client-list-shell","customers","client-roster"].map(name=>fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n");
+ const rowMarkup=rendered.map(({scenario,markup})=>`<tr data-preview-case="${scenario.key}"><td data-roster-group="identity"><strong>${scenario.label}</strong><small class="preview-note">Synthetic client</small></td><td data-roster-group="control">${markup}</td></tr>`).join("");
+ fs.mkdirSync(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,{recursive:true});
+ for(const mode of ["light","dark"])for(const size of ["desktop","mobile"]){
+  const title=(mode==="light"?"Normal":"Dark")+" · "+size;
+  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
+   '<title>Customer List controls — '+title+'</title><style>'+css+'\nbody{margin:0;font:14px/1.5 system-ui,sans-serif;background:#e8eef5}.preview-shell{display:block!important;min-height:100vh;background:var(--jos-canvas);color:var(--jos-ink)}.preview-shell>.j-main{display:block!important;margin:0!important;min-height:0!important}.preview-shell .j-content{box-sizing:border-box;padding:24px!important;max-width:900px!important;margin:auto!important}.preview-shell h1{font-size:22px;margin:0 0 5px}.preview-description{margin:0 0 22px;color:var(--jos-muted)}.preview-note{display:block;margin-top:5px;font-size:11px;color:var(--jos-muted)}.preview-shell [data-roster-group="identity"]{width:auto}.preview-shell fieldset{margin:0;padding:0;border:0;min-width:0}@media(max-width:760px){.preview-shell .j-content{padding:14px!important}}\n</style>'+
+   '<body><div class="j-shell preview-shell" data-theme="'+mode+'" data-list-page="clients" data-list-reference="true"><section class="j-main"><main class="j-content"><div class="customers-page"><h1>Client List · '+title+'</h1><p class="preview-description">Actual connection-control component and production table CSS. Synthetic states only; all controls are inert.</p><fieldset inert><div class="customer-table-wrap client-roster-wrap"><table class="customer-table client-roster-table"><thead><tr><th>Client / scenario</th><th data-roster-group="control">Internet</th></tr></thead><tbody>'+rowMarkup+'</tbody></table></div></fieldset></div></main></section></div></body></html>';
+  assert.ok(!/<script\b|\b(?:href|src|action)="(?:https?:\/\/|\/api\/)/.test(html),'Preview must contain no executable scripts or active destinations');
+  const output=path.join(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,'customer-controls-'+(mode==='light'?'normal':'dark')+'-'+size+'.html');fs.writeFileSync(output,html);console.log('Wrote actual customer control preview: '+output);
+ }
+}
 f=fixture({hold:true});row=f.mount({lazy:false,compact:true,observedStatus:"offline"});await f.flush();
 assert.match(visibleText(row.tree),/PPPoE desired state.*Unknown/,'Unhydrated desired state is visibly unknown');
 f.calls[0].resolve({success:true,data:{desired_state:"on",sync_state:"pending",version:8},router_mapped:true,pppoe_unique:true,

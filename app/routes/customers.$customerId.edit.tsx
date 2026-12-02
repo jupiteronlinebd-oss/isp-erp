@@ -33,6 +33,25 @@ const editable = ["name","phone","email","address","client_code","username","pac
 
 const selectedStaffNames = (value: unknown) => String(value || "").split(/\s*(?:\|\||[;,])\s*/).map((name) => name.trim()).filter(Boolean);
 
+type CustomerLocationSelection={zone_id:number|null;sub_zone_id:number|null;box_id:number|null};
+function locationOptionId(value:unknown):number|null{
+  if(typeof value!=="number"&&!(typeof value==="string"&&/^\d+$/.test(value)))return null;
+  const id=Number(value);return Number.isSafeInteger(id)&&id>0?id:null;
+}
+async function readCustomerLocation(db:D1Database,customerId:number,boxId:unknown):Promise<CustomerLocationSelection>{
+  const currentBox=locationOptionId(boxId);
+  if(currentBox){
+    const box=await db.prepare("SELECT sz.id AS sub_zone_id,z.id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE b.id=? AND b.category='box'")
+      .bind(currentBox).first<{zone_id:number;sub_zone_id:number}>();
+    return {zone_id:box?.zone_id??null,sub_zone_id:box?.sub_zone_id??null,box_id:currentBox};
+  }
+  const audit=await db.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=? AND action IN ('customer_created','location_updated') ORDER BY id DESC LIMIT 1")
+    .bind(customerId).first<{changes_json:string}>();
+  let saved:{zone_id?:unknown;sub_zone_id?:unknown}|null=null;
+  if(audit){try{const value=JSON.parse(audit.changes_json);if(value&&typeof value==="object"&&!Array.isArray(value))saved=value;}catch{/* Never resurrect an older location after an invalid latest snapshot. */}}
+  return {zone_id:locationOptionId(saved?.zone_id),sub_zone_id:locationOptionId(saved?.sub_zone_id),box_id:null};
+}
+
 async function readNetworkProfile(db:D1Database,id:number){
   return db.prepare("SELECT pppoe_server,ip_pool FROM customer_network_profiles WHERE customer_id=?")
     .bind(String(id)).first<{pppoe_server:string|null;ip_pool:string|null}>();
@@ -61,6 +80,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   await attachEntryValues(db,customer);
   const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  // Creation and edit snapshots retain exact IDs for Zone-only customers. An
+  // explicitly cleared latest snapshot overrides the original creation audit.
+  const savedLocation=!customer.box_id?await readCustomerLocation(db,id,null):null;
+  const savedZone=savedLocation?.zone_id?(zones.results as any[]).find(z=>Number(z.id)===savedLocation.zone_id):null;
+  const savedSubZone=savedZone&&savedLocation?.sub_zone_id?(subZones.results as any[]).find(z=>Number(z.id)===savedLocation.sub_zone_id&&Number(z.parent_id)===savedLocation.zone_id):null;
+  const selectedZoneId=selectedBox?.zone_id??savedZone?.id??"",selectedSubZoneId=selectedBox?.sub_zone_id??savedSubZone?.id??"";
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
   let nidBackAvailable = false;
   let nidBackUnavailable = false;
@@ -100,7 +125,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const published=await readCustomerEditFields(db,id);
   const policy=await networkPolicy(db);
   if(policy)Object.assign(customer,await readNetworkProfile(db,id));
-  return { policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -179,6 +204,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
     input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
   }
+  const locationSubmitted=(key:"zone"|"sub_zone"|"box_id")=>visible(key)&&form.has(key);
+  if(!locationSubmitted("box_id"))input.box_id=String(current.box_id??"");
   const policy=await networkPolicy(db,{form,packageId:Number(input.package_id)});
   const routerField = policy?null:form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
@@ -311,10 +338,38 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
+  let validBox:{id:number;zone_id:number;sub_zone_id:number}|null=null;
   if (boxId !== null) {
-    const validBox = await db.prepare("SELECT b.id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
+    validBox = await db.prepare("SELECT b.id,sz.id AS sub_zone_id,z.id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
+  const previousLocation=locationSubmitted("zone")||locationSubmitted("sub_zone")||locationSubmitted("box_id")?await readCustomerLocation(db,id,current.box_id):null;
+  let nextLocation:CustomerLocationSelection|null=null;
+  if(previousLocation){
+    const suppliedId=(key:"zone"|"sub_zone",previous:number|null)=>{
+      if(!locationSubmitted(key))return previous;
+      const raw=String(form.get(key)??"").trim();return raw===""?null:locationOptionId(raw)??NaN;
+    };
+    const zoneId=suppliedId("zone",previousLocation.zone_id),subZoneId=suppliedId("sub_zone",previousLocation.sub_zone_id);
+    if(zoneId!==null&&!Number.isSafeInteger(zoneId))return {error:"Invalid Zone."};
+    if(subZoneId!==null&&!Number.isSafeInteger(subZoneId))return {error:"Invalid Sub Zone."};
+    if(validBox){
+      if((locationSubmitted("zone")&&zoneId!==validBox.zone_id)||(locationSubmitted("sub_zone")&&subZoneId!==validBox.sub_zone_id))return {error:"Selected Box does not belong to the selected Zone and Sub Zone."};
+      nextLocation={zone_id:validBox.zone_id,sub_zone_id:validBox.sub_zone_id,box_id:boxId};
+    }else{
+      if(zoneId!==null&&!await db.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(zoneId).first())return {error:"Selected Zone is unavailable."};
+      if(subZoneId!==null&&(!zoneId||!await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND status='active' AND parent_id=?").bind(subZoneId,zoneId).first()))return {error:"Selected Sub Zone does not belong to the selected Zone."};
+      nextLocation={zone_id:zoneId,sub_zone_id:subZoneId,box_id:null};
+    }
+    if(parityLayout){
+      const conditions=Object.fromEntries(conditionSources.map(key=>[key,input[key]||""]));
+      for(const [key,column] of [["zone","zone_id"],["sub_zone","sub_zone_id"]] as const){
+        const spec=parityLayout.fields.find(field=>field.id===key);
+        if(locationSubmitted(key)&&spec&&entryRequired(spec,conditions)&&previousLocation[column]&&!nextLocation[column])return {error:spec.label+" is required."};
+      }
+    }
+  }
+  const locationChanged=Boolean(previousLocation&&nextLocation&&(["zone_id","sub_zone_id","box_id"] as const).some(key=>previousLocation[key]!==nextLocation![key]));
 
   const customPatch:Record<string,string|null>={};
   let customTable:"customers"|"customer_entry_values"|null=null;
@@ -436,6 +491,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  if(locationChanged)changes.location={from:previousLocation,to:nextLocation};
   if(binding)for(const key of ["pppoe_server","ip_pool"] as const){
     const previous=current[key]??null;
     if(previous!==binding[key])changes[key]={from:previous,to:binding[key]};
@@ -474,6 +530,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
+    ...(locationChanged?[db.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'location_updated',?)")
+      .bind(id,JSON.stringify({...nextLocation,actor_staff_id:editorSession.staffId}))]:[]),
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
     ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered'").bind(editorSession?.staffId ?? null,id)] : []),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
@@ -732,9 +790,13 @@ export default function EditCustomerPage() {
   const [quickSubZoneName,setQuickSubZoneName]=useState("");
   const [quickBoxName,setQuickBoxName]=useState("");
   const [kycBusy,setKycBusy]=useState(false);
-  const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
-  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
-  const [boxId,setBoxId]=useState(String(c.box_id??""));
+  const [locationDraft,setLocationDraft]=useState<{customerId:number;zone:string;subZone:string;box:string}|null>(null);
+  const currentLocation=locationDraft?.customerId===Number(c.id)?locationDraft:null;
+  const zoneId=currentLocation?.zone??String(selectedZoneId??"");
+  const subZoneId=currentLocation?.subZone??String(selectedSubZoneId??"");
+  const boxId=currentLocation?.box??String(c.box_id??"");
+  useEffect(()=>{setLocationDraft(null)},[c.id]);
+  const changeLocation=(zone:string,subZone:string,box:string)=>setLocationDraft({customerId:Number(c.id),zone,subZone,box});
   const filteredSubZones=(subZones as any[]).filter(x=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId);
   const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));
@@ -786,15 +848,15 @@ export default function EditCustomerPage() {
     package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
     protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
     zone:<div className="client-form-stack">
-          <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>changeLocation(e.target.value,"","")} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
           {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
         </div>,
     sub_zone:<div className="client-form-stack">
-          <Input required={required("sub_zone")} label={label("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} disabled={!zoneId} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          <Input required={required("sub_zone")} label={label("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>changeLocation(zoneId,e.target.value,"")} disabled={!zoneId} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>{!zoneId&&<input type="hidden" name="sub_zone" value={subZoneId}/>}
           {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
         </div>,
     box_id:<div className="client-form-stack">
-          <Input required={required("box_id")} label={label("box_id")} name="box_id"><select required={required("box_id")} name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} disabled={!subZoneId} style={control}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!filteredBoxes.some((x:any)=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></Input>{!subZoneId&&<input type="hidden" name="box_id" value={boxId}/>}
+          <Input required={required("box_id")} label={label("box_id")} name="box_id"><select required={required("box_id")} name="box_id" value={boxId} onChange={e=>changeLocation(zoneId,subZoneId,e.target.value)} disabled={!subZoneId} style={control}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!filteredBoxes.some((x:any)=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></Input>{!subZoneId&&<input type="hidden" name="box_id" value={boxId}/>}
           {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
         </div>,
     connection_type:select("connection_type",choices("connection-type",["Fiber","Wireless","Ethernet","Other"],c.connection_type)),
