@@ -141,3 +141,32 @@ secret create/edit/password/MAC, profile reconnect, OFF/ON receipts, exact-sessi
 kick, complete inventory, traffic/optics, heartbeat, node controls, and backup/R2
 restore independently. Valid backend receipts alone do not prove end-to-end
 delivery or authorize a claim of 100% live operation.
+
+## Oracle release activation
+
+The two additive migrations belong in the existing reviewed Oracle schema
+bundle. The publisher still requires the encrypted export, isolated restore,
+twice-replayed rehearsal, pre-DDL bookmark, durable submission intent and
+postflight object/ledger checks. A missing optional application table must not
+be used to skip those release checks.
+
+An already-installed publisher does not acquire a changed privileged migration
+bundle merely because GitHub main advances. Its root-owned tools and SQL are
+updated by the existing trusted `scripts/oracle-deploy/install.sh` entry point
+from the exact reviewed source revision. The QA account and ordinary Collector
+agent cannot replace them. The existing **Deploy Now** command starts the
+installed publisher; it is not a privileged installer command.
+
+The installer preserves the owner checkout and existing credentials. It runs
+Oracle qualification before advancing a candidate to main, then enables the
+existing timer. Branch protection, a moved main revision, a failed backup or
+rehearsal, and an unresolved submission continue to stop release. Completion
+requires the ERP's `X-Jupiter-Release-Sha` to match the qualified main revision;
+starting the timer or receiving a queued command is insufficient.
+
+At the read-only 2026-12-02 07:43 Asia/Dhaka check, the two new ledger entries and
+tables were absent. Their canonical prerequisite tables existed, and there were
+no duplicate unresolved Collector-host alerts conflicting with the new partial
+unique index. The existing Oracle configuration heartbeat was working, while
+managed host enrollment remained empty. These are preflight observations, not
+a production migration or release receipt.

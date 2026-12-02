@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Called from an exact, reviewed source archive by the one-time PowerShell bootstrap.
+# Called from an exact, reviewed source archive on the authorized Ubuntu host.
 set -Eeuo pipefail
 umask 077
 stage="bootstrap preflight"
@@ -29,6 +29,23 @@ for dir in "$repo" /run/systemd/system /etc/polkit-1/rules.d; do
 done
 node -e 'if (+process.versions.node.split(".")[0]<22) { console.error("System Node 22+ required; found " + process.version); process.exit(1); }'
 check_erp_checkout "$repo"
+verify_reviewed_release_sql() {
+  local digest file actual
+  while read -r digest file; do
+    actual=$(git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:migrations/$file" |
+      python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+    if [[ "$actual" != "$digest" ]]; then
+      printf 'Reviewed migration digest differs: %s\n' "$file" >&2
+      return 1
+    fi
+  done <<'REVIEWED_SQL'
+f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea 2026-12-02-collector-automation.sql
+692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd 2026-12-02-mikrotik-agent-operations.sql
+REVIEWED_SQL
+}
+stage="verifying reviewed migration digests"
+# Reject changed or absent reviewed SQL before replacing any installed tools.
+verify_reviewed_release_sql
 install -d -m 0755 "$lib"
 install -d -m 0700 "$etc"
 exec 9>"$etc/install.lock"
@@ -89,7 +106,8 @@ stage="installing the reviewed D1 migration bundle"
 # archive contains only the installer. The service never imports candidate code.
 bundle="$lib/schema"
 for file in scripts/collector-release-plan.py scripts/mikrotik/collector-vault.py scripts/oracle-deploy/migrate.py \
-  migrations/2026-11-29-staff-session-d1-authority.sql migrations/2026-11-29-staff-passkey-recovery.sql migrations/2026-12-09-collector-host-control.sql; do
+  migrations/2026-11-29-staff-session-d1-authority.sql migrations/2026-11-29-staff-passkey-recovery.sql migrations/2026-12-09-collector-host-control.sql \
+  migrations/2026-12-02-collector-automation.sql migrations/2026-12-02-mikrotik-agent-operations.sql; do
   install -d -m 0755 "$bundle" "$bundle/scripts" "$bundle/$(dirname "$file")"
   git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:$file" > "$bundle/$file.new"
   chmod 0644 "$bundle/$file.new"

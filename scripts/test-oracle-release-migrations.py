@@ -1,5 +1,6 @@
 """Exercise the installed D1 release boundary against local synthetic data."""
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,13 +21,21 @@ class Database:
     def __init__(self):
         self.cx = sqlite3.connect(":memory:")
         self.cx.execute("PRAGMA foreign_keys=ON")
-        for name in ("staff", "pops", "customers", "invoices", "payments"):
+        for name in ("staff", "pops", "customers", "invoices", "payments", "branches", "erp_mikrotik_routers",
+                     "mikrotik_agent_commands", "network_devices", "nms_splitters", "nms_olt_onus"):
             self.cx.execute(f"CREATE TABLE {name}(id INTEGER PRIMARY KEY)")
         for name in ("network_router_ping_samples", "network_traffic_samples", "network_router_link_events", "network_accounting_events"):
             self.cx.execute(f"CREATE TABLE {name}(router_id INTEGER, received_at TEXT)")
         self.cx.execute("CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY)")
         self.cx.execute("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+        nms=(release.scripts.parent/"migrations/0144_nms_runtime_schema.sql").read_text()
+        self.cx.executescript(nms[nms.index("CREATE TABLE IF NOT EXISTS nms_alert_rules"):nms.index("CREATE TABLE IF NOT EXISTS nms_audit_logs")])
+        self.cx.execute("INSERT INTO staff VALUES(1)")
         self.cx.execute("INSERT INTO customers VALUES(37)")
+        self.cx.execute("INSERT INTO erp_mikrotik_routers VALUES(5)")
+        self.cx.execute("INSERT INTO mikrotik_agent_commands VALUES(11)")
+        self.cx.execute("INSERT INTO nms_alert_rules(id,rule_type) VALUES(1,'device_down')")
+        self.cx.execute("INSERT INTO nms_alert_events(id,rule_id,entity_kind,entity_key,severity,message) VALUES(51,1,'interface','uplink','warning','Fixture pre-existing alert')")
         self.cx.commit()
         self.cfg = {"d1_token": "fixture"}
         self.batches = 0
@@ -129,6 +138,169 @@ class MigrationTest(unittest.TestCase):
         self.db.failure = None
         self.run_release()
         self.assertEqual(self.db.batches, 2)
+
+    def test_exact_six_tables_and_four_indexes_preserve_existing_data(self):
+        before={name:self.db.execute("SELECT * FROM "+name).fetchall() for name in
+                ("customers","invoices","payments","staff","erp_mikrotik_routers","mikrotik_agent_commands","nms_alert_events")}
+        tables={"network_config_backup_schedules","network_config_backup_schedule_runs","collector_host_alert_settings",
+                "collector_host_alert_deliveries","mikrotik_agent_session_observations","mikrotik_agent_command_metadata"}
+        indexes={"network_config_backup_schedule_due","nms_collector_host_open_alert","mikrotik_agent_kick_session_once",
+                 "mikrotik_agent_operation_customer"}
+        statements=list(release.planner.statements(release.planner.RELEASE[-2]))+list(release.planner.statements(release.planner.RELEASE[-1]))
+        objects={release.planner.CREATE.match(stmt).group(2):stmt for stmt in statements}
+        self.assertEqual(set(objects),tables|indexes)
+        self.run_release()
+        for name,source in objects.items():
+            actual=self.db.execute("SELECT sql FROM sqlite_schema WHERE name=?",(name,)).fetchone()
+            self.assertEqual(release.planner.norm(actual[0]),release.planner.norm(source),name)
+        for name in tables:
+            self.assertEqual(self.db.execute("SELECT count(*) FROM "+name).fetchone(),(0,),name)
+        for name,rows in before.items():
+            self.assertEqual(self.db.execute("SELECT * FROM "+name).fetchall(),rows,name)
+
+    def test_replay_preserves_populated_additions(self):
+        self.run_release()
+        self.db.cx.executescript("""
+          INSERT INTO network_config_backup_schedules(tenant_id,family,device_id,interval_minutes,requested_by,authorized_ms,next_due_ms)
+            VALUES('fixture','mikrotik',5,60,1,1,2);
+          INSERT INTO network_config_backup_schedule_runs(id,tenant_id,family,device_id,schedule_revision,due_ms,claimed_ms,status)
+            VALUES('run','fixture','mikrotik',5,1,1,1,'review');
+          INSERT INTO collector_host_alert_settings(tenant_id,updated_by,authorized_ms) VALUES('fixture',1,1);
+          INSERT INTO collector_host_alert_deliveries(alert_id,claimed_ms) VALUES(51,1);
+          INSERT INTO mikrotik_agent_session_observations VALUES('fixture',5,37,'fixture-user','session','incarnation',5,1,1);
+          INSERT INTO mikrotik_agent_command_metadata(command_id,tenant_id,request_id,kind,router_id,customer_id,username,control_version,caller_id,requested_by_staff_id,authorized_at_ms,expires_at_ms)
+            VALUES(11,'fixture','request','caller_id',5,37,'fixture-user',0,'',1,1,2);
+        """)
+        snapshot="\n".join(self.db.cx.iterdump())
+        self.run_release()
+        self.assertEqual("\n".join(self.db.cx.iterdump()),snapshot)
+        self.assertEqual(self.db.batches,1)
+        self.assertEqual(self.backup.call_count,1)
+        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchone())
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_new_table_conflicts_reject_without_submission(self):
+        names=("network_config_backup_schedules","network_config_backup_schedule_runs","collector_host_alert_settings",
+               "collector_host_alert_deliveries","mikrotik_agent_session_observations","mikrotik_agent_command_metadata")
+        for name in names:
+            with self.subTest(table=name):
+                self.db.cx.execute("CREATE TABLE "+name+"(id TEXT)")
+                with self.assertRaisesRegex(ValueError,"Existing object differs: "+name):
+                    self.run_release()
+                self.db.cx.execute("DROP TABLE "+name)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
+    def test_new_index_conflicts_reject_without_resubmission(self):
+        self.run_release()
+        pairs=(("network_config_backup_schedule_due","network_config_backup_schedules","device_id"),
+               ("nms_collector_host_open_alert","nms_alert_events","rule_id"),
+               ("mikrotik_agent_kick_session_once","mikrotik_agent_command_metadata","command_id"),
+               ("mikrotik_agent_operation_customer","mikrotik_agent_command_metadata","command_id"))
+        source={release.planner.CREATE.match(stmt).group(2):stmt for file in release.planner.RELEASE[-2:] for stmt in release.planner.statements(file)}
+        for name,table,column in pairs:
+            with self.subTest(index=name):
+                self.db.cx.execute("DROP INDEX "+name)
+                self.db.cx.execute("CREATE INDEX "+name+" ON "+table+"("+column+")")
+                with self.assertRaisesRegex(ValueError,"Existing object differs: "+name):
+                    self.run_release()
+                self.db.cx.execute("DROP INDEX "+name)
+                self.db.cx.execute(source[name])
+        self.assertEqual(self.db.batches,1)
+
+    def test_absent_prerequisites_reject_before_export(self):
+        for name in ("staff","nms_alert_events","customers","erp_mikrotik_routers","mikrotik_agent_commands"):
+            with self.subTest(table=name):
+                self.db.cx.execute("ALTER TABLE "+name+" RENAME TO fixture_missing")
+                with self.assertRaisesRegex(ValueError,"migration prerequisite: "+name):
+                    self.run_release()
+                self.db.cx.execute("ALTER TABLE fixture_missing RENAME TO "+name)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
+    def test_incompatible_prerequisite_columns_or_primary_key_reject(self):
+        self.db.cx.execute("ALTER TABLE nms_alert_events RENAME TO fixture_saved_alerts")
+        for definition in ("id INTEGER PRIMARY KEY", "id TEXT,rule_id INTEGER,entity_kind TEXT,entity_key TEXT,resolved_at TEXT"):
+            with self.subTest(definition=definition):
+                self.db.cx.execute("CREATE TABLE nms_alert_events("+definition+")")
+                with self.assertRaisesRegex(ValueError,"migration prerequisite: nms_alert_events"):
+                    self.run_release()
+                self.db.cx.execute("DROP TABLE nms_alert_events")
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
+    def test_existing_unresolved_host_duplicates_hold_without_data_repair(self):
+        for _ in range(2):
+            self.db.cx.execute("INSERT INTO nms_alert_events(rule_id,entity_kind,entity_key,severity,message) VALUES(1,'collector_host','fixture-host','warning','Fixture duplicate')")
+        self.db.cx.commit()
+        before=self.db.execute("SELECT * FROM nms_alert_events ORDER BY id").fetchall()
+        with self.assertRaisesRegex(ValueError,"Conflicting unresolved collector-host alerts"):
+            self.run_release()
+        self.assertEqual(self.db.execute("SELECT * FROM nms_alert_events ORDER BY id").fetchall(),before)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
+    def test_resolved_and_nullable_alerts_keep_sqlite_unique_semantics(self):
+        for _ in range(2):
+            self.db.cx.execute("INSERT INTO nms_alert_events(rule_id,entity_kind,entity_key,severity,message,resolved_at) VALUES(1,'collector_host','old-host','warning','Fixture resolved','2026-01-01')")
+            self.db.cx.execute("INSERT INTO nms_alert_events(rule_id,entity_kind,entity_key,severity,message) VALUES(NULL,'collector_host','nullable-host','warning','Fixture nullable')")
+        self.db.cx.commit()
+        self.run_release()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nms_alert_events").fetchone(),(5,))
+
+    def test_new_ledger_without_schema_is_rejected(self):
+        for filename in release.planner.RELEASE[-2:]:
+            with self.subTest(file=filename):
+                self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(filename,))
+                with self.assertRaisesRegex(ValueError,"Ledger/schema mismatch for "+filename):
+                    self.run_release()
+                self.db.execute("DELETE FROM d1_migrations WHERE name=?",(filename,))
+        self.assertEqual(self.db.batches,0)
+
+    def test_reviewed_hashes_and_unreviewed_filename(self):
+        expected={
+            "2026-12-02-collector-automation.sql":"f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
+            "2026-12-02-mikrotik-agent-operations.sql":"692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
+        }
+        self.assertEqual(release.planner.REVIEWED_SHA256,expected)
+        for name,digest in expected.items():
+            source=(release.planner.MIGRATIONS/name).read_bytes()
+            self.assertEqual(hashlib.sha256(source).hexdigest(),digest)
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp)/name).write_bytes(source+b"\n-- changed fixture\n")
+                with patch.object(release.planner,"MIGRATIONS",Path(tmp)):
+                    with self.assertRaisesRegex(ValueError,"Reviewed migration digest differs"):
+                        list(release.planner.statements(name))
+        with self.assertRaisesRegex(ValueError,"Unreviewed release migration"):
+            list(release.planner.statements("unreviewed.sql"))
+
+
+class IsolatedRestoreTest(unittest.TestCase):
+    def test_actual_restore_and_five_file_rehearsal_twice(self):
+        db=Database()
+        self.addCleanup(db.cx.close)
+        original=db.execute("SELECT * FROM nms_alert_events").fetchall()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            dump=directory/"fixture.sql"
+            dump.write_text("\n".join(db.cx.iterdump()),encoding="utf-8")
+            vault=release.load_module("vault_restore_fixture",release.scripts/"mikrotik/collector-vault.py")
+            restored=directory/"restored.sqlite"
+            proof=vault.restore_sql(dump,restored)
+            self.assertEqual(proof["tables"]["customers"],1)
+            with sqlite3.connect(restored) as cx:
+                cx.execute("PRAGMA foreign_keys=ON")
+                for _ in range(2):
+                    with cx:
+                        cx.execute("BEGIN")
+                        for stmt in release.planner.plan_statements(cx):
+                            cx.execute(stmt)
+                self.assertEqual(release.planner.plan_statements(cx),[])
+                self.assertFalse(cx.execute("PRAGMA foreign_key_check").fetchone())
+                self.assertEqual(cx.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                self.assertEqual(cx.execute("SELECT * FROM nms_alert_events").fetchall(),original)
+                self.assertEqual(cx.execute("SELECT count(*) FROM d1_migrations").fetchone(),(5,))
+            self.assertEqual(db.execute("SELECT count(*) FROM d1_migrations").fetchone(),(0,))
 
 
 @unittest.skipUnless(os.name == "posix", "uses the Linux host GnuPG and vault")
