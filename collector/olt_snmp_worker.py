@@ -229,7 +229,7 @@ class ProbeReceiptJournal:
         try:
             reply = post_read_result(cfg, "ack", **record["receipt"])
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403, 409):
+            if exc.code in (400, 401, 403, 409, 413, 422):
                 # Preserve the original receipt, but never replay a definitive denial.
                 self._write({**record, "blocked": True})
             raise

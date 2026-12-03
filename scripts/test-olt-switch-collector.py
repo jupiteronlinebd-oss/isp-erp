@@ -315,7 +315,7 @@ class CollectorTests(unittest.TestCase):
     def test_durable_probe_receipt_denial_and_assignment_change(self):
         cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
         receipt={"revision":9,"id":"j","lease":"l","status":"failed","result":"SNMP timeout"}
-        for code in (401,403,409):
+        for code in (400,401,403,409,413,422):
             with self.subTest(code=code), worker.tempfile.TemporaryDirectory() as state:
                 with worker.ProbeReceiptJournal(state,cfg) as journal:
                     journal.save(receipt)
