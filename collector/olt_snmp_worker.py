@@ -529,9 +529,11 @@ def cycle(cfg, journal=None):
             try:
                 health,ports,onus=observation({**policy,"profile":telemetry_profile},cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
+                verify_pinned_identity(policy, cfg, env)
                 deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"offline"}}])
                 raise
             except (OSError,RuntimeError):
+                verify_pinned_identity(policy, cfg, env)
                 deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"unknown"}}])
                 raise
             verify_pinned_identity(policy, cfg, env)

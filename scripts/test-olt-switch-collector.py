@@ -177,6 +177,27 @@ class CollectorTests(unittest.TestCase):
                     post.assert_called_once_with(cfg, "poll")
                 self.assertEqual(read.call_count, 2)
 
+    def test_failed_observation_rechecks_pinned_identity_before_status_upload(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 100}
+        secrets = {"ro": self.secrets["rw"]}
+        for error, status in ((worker.Unreachable(), "offline"), (RuntimeError(), "unknown")):
+            for identity in ("fixture olt", "wrong device", None, TimeoutError()):
+                with self.subTest(status=status, identity=identity), patch.object(worker, "post", side_effect=[p, {"accepted": True}]) as post, \
+                        patch.object(worker, "unseal", return_value=secrets), \
+                        patch.object(worker, "read_oid", side_effect=["fixture olt", identity]) as read, \
+                        patch.object(worker, "observation", side_effect=error):
+                    expected_error = type(error) if identity == "fixture olt" else TimeoutError if isinstance(identity, TimeoutError) else ValueError
+                    with self.assertRaises(expected_error):
+                        worker.cycle(cfg)
+                    self.assertEqual(read.call_count, 2)
+                    if identity == "fixture olt":
+                        self.assertEqual(post.call_count, 2)
+                        self.assertEqual(post.call_args.args[1], "telemetry")
+                        self.assertEqual(post.call_args.kwargs["health"], {"oper_status": status})
+                    else:
+                        post.assert_called_once_with(cfg, "poll")
+
     def test_pin_configuration_is_optional_only_when_entirely_absent(self):
         with patch.object(worker, "read_oid") as read:
             worker.verify_pinned_identity(self.policy, {}, {})
