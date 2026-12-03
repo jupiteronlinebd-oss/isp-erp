@@ -7,7 +7,8 @@ const Module=require("node:module");
 const ts=require("typescript");
 require.extensions[".ts"]=(module,filename)=>module._compile(ts.transpileModule(readFileSync(filename,"utf8"),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
-const {RouterSentenceReader,routerCommand}=require("../app/lib/mikrotik-wire.server.ts");
+const {RouterSentenceReader,routerCommand,RouterApiCommandError}=require("../app/lib/mikrotik-wire.server.ts");
+const {routerOperationFailure,dispatchPppoe}=require("../app/lib/mikrotik-cascade.server.ts");
 
 // A fixture encoder independent of the production serializer; every fixture
 // word in these cases is deliberately below the two-byte length boundary.
@@ -40,6 +41,15 @@ async function wireTests(){
     error.message==="Router API rejected the request."&&!error.message.includes("SECRET"));
   assert.deepEqual(await routerCommand(sink(),trap,["/system/identity/print"]),[{name:"after-trap"}],
     "A failed command drains its !done, so it cannot falsely confirm the next command");
+  for(const [message,reason] of [["not enough permissions (9)","permission"],["invalid user name or password (6)","authentication"],["no such item (4)","missing_record"],["SECRET-MUST-NOT-ESCAPE","rejected"]]){
+    await assert.rejects(routerCommand(sink(),streamReader(Buffer.concat([frame("!trap","=message="+message,"=category=7"),frame("!done")])),
+      ["/ppp/secret/set","=.id=*1","=disabled=true"]),error=>{
+        assert(error instanceof RouterApiCommandError);assert.equal(error.reason,reason);assert.equal(error.operation,"/ppp/secret/set");
+        const detail=routerOperationFailure(error);assert(!detail.includes("SECRET"));assert(detail.includes("/ppp/secret/set"));
+        if(reason==="permission")assert.match(detail,/permission denied/);
+        return true;
+      });
+  }
   assert.deepEqual(await routerCommand(sink(),streamReader(Buffer.concat([frame("!empty"),frame("!done")])),["/ppp/active/print"]),[],
     "RouterOS 7.18+ empty replies remain compatible");
   await assert.rejects(routerCommand(sink(),streamReader(frame("!fatal","=message=PRIVATE")),["/login"]),
@@ -75,6 +85,8 @@ function database(){
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,host TEXT,port INTEGER,username TEXT,password_ciphertext TEXT,timeout_seconds INTEGER,connection_mode TEXT,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
     CREATE TABLE mikrotik_managed_routers(tenant_id TEXT,router_id INTEGER UNIQUE,endpoints_json TEXT,created_operation TEXT,revision INTEGER);
     CREATE TABLE mikrotik_sync_policy(tenant_id TEXT,router_id INTEGER,config_json TEXT,revision INTEGER);
+    CREATE TABLE router_maintenance_policies(tenant_id TEXT,router_id INTEGER,paused INTEGER,revision INTEGER,outage_delay_minutes INTEGER);
+    CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id INTEGER,customer_id INTEGER,operation TEXT,status TEXT);
     CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
     CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);`);
   return {sql,db};
@@ -125,6 +137,7 @@ async function nativeTests(){
   sql.prepare("INSERT INTO mikrotik_managed_routers VALUES(?,?,?,?,1)").run(tenant,1,JSON.stringify(endpoints),created);
   sql.prepare("INSERT INTO mikrotik_sync_policy VALUES(?,?,?,1)").run(tenant,1,JSON.stringify(policy));
   let observed="CHR+SYSTEM/ONE",targetCalls=0,fixture,mutations=0,disabled="false",beforeReply,metadata="available";
+  let liveSession=true,sessionKey="0xA",sessionDeletes=0,denySecretWrite=false,keepSession=false,replaceSessionOnExactRead=false;
   let expectedEndpoint=endpoint,expectedPassword="fixture-api-ssl-secret",expectedTransport="on";
   const handler=words=>{
     beforeReply?.(words);
@@ -143,9 +156,13 @@ async function nativeTests(){
     if(path==="/ip/route/print"){assert.ok(words.includes("?dst-address=0.0.0.0/0"));return row({"dst-address":"0.0.0.0/0",gateway:"192.0.2.1","immediate-gw":"192.0.2.1%ether1",active:"true"});}
     if(path==="/ping"){assert.ok(words.includes("=address=192.0.2.1")&&words.includes("=count=4"));return row({sent:"4",received:"4","packet-loss":"0",time:"1ms",private:"discard"});}
     if(path==="/interface/monitor-traffic"){assert.ok(words.includes("=interface=ether1")&&words.includes("=once=true"));return row({name:"ether1","rx-bits-per-second":"1000","tx-bits-per-second":"2000",private:"discard"});}
-    if(path==="/ppp/active/print")return row({".id":"*3",name:"fixture-user",service:"pppoe",uptime:"2d14:35:10","session-id":"0xA",address:"10.0.0.2","caller-id":"02:00:00:00:00:01"});
+    if(path==="/ppp/active/print"){
+      if(replaceSessionOnExactRead&&words.includes("?.id=*3"))sessionKey="0xREPLACED";
+      return liveSession?row({".id":"*3",name:"fixture-user",service:"pppoe",uptime:"2d14:35:10","session-id":sessionKey,address:"10.0.0.2","caller-id":"02:00:00:00:00:01"}):frame("!done");
+    }
     if(path==="/ppp/secret/print")return row({".id":"*4",name:"fixture-user",service:"pppoe",profile:"default",disabled});
-    if(path==="/ppp/secret/set"){assert.ok(words.includes("=.id=*4"));disabled=words.find(word=>word.startsWith("=disabled=")).split("=")[2];mutations++;return frame("!done");}
+    if(path==="/ppp/secret/set"){assert.ok(words.includes("=.id=*4"));if(denySecretWrite)return Buffer.concat([frame("!trap","=message=not enough permissions (9)","=category=7"),frame("!done")]);disabled=words.find(word=>word.startsWith("=disabled=")).split("=")[2];mutations++;return frame("!done");}
+    if(path==="/ppp/active/remove"){assert.ok(words.includes("=.id=*3"));sessionDeletes++;if(!keepSession)liveSession=false;return frame("!done");}
     assert.fail("Unexpected native fixture command: "+path);
   };
   const original=Module._load;
@@ -253,6 +270,47 @@ async function nativeTests(){
       await withNativeApi(env,1,call=>call("/ppp/secret/*4","PATCH",{disabled:"false"}),{...options,mode:"api",verifyIdentity:true});
     }
     assert.equal(sql.prepare("SELECT count(*) AS n FROM settings").get().n,2,"Changing route address never changes tenant/router identity binding");
+    const focused={...policy,routes:policy.routes.map(route=>({...route,enabled:route.key==="api"}))};
+    sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(focused));
+    const router={id:1,name:"Fixture",host:"wrong-legacy.example",username:"wrong-legacy",password_ciphertext:"wrong-cipher",connection_mode:"api_ssl",agent_last_seen:null};
+    const failures=[],dispatch=enabled=>dispatchPppoe(env,router,[],{customerId:11,username:"fixture-user",enabled,create:false},
+      async()=>assert.fail("Agent OFF must never enqueue a native API operation"),focused,{onFailure:value=>failures.push(value)});
+    disabled="false";liveSession=true;sessionDeletes=0;
+    assert.equal(await dispatch(false),"applied");assert.equal(disabled,"true");assert.equal(sessionDeletes,1);assert.equal(liveSession,false);
+    const commands=fixture.state.calls.map(words=>words[0]);
+    assert(commands.indexOf("/ppp/secret/set")<commands.indexOf("/ppp/active/remove"),"Disable prevents reconnect before removing the exact active session");
+    assert.equal(commands.at(-1),"/ppp/secret/print","Final secret state is read back");
+    assert(fixture.state.calls.some(words=>words[0]==="/ppp/active/print"&&words.includes("?.id=*3")),"Re-read exact active record and session identity before removing it");
+    assert.equal(await dispatch(true),"applied");assert.equal(disabled,"false");
+    router.connection_mode="router_agent";liveSession=true;sessionDeletes=0;
+    assert.equal(await dispatch(false),"applied","A legacy Agent label cannot replace the saved API-only route");
+    assert.equal(disabled,"true");assert.equal(sessionDeletes,1);assert.equal(liveSession,false);
+    assert.equal(await dispatch(true),"applied");assert.equal(disabled,"false");
+    sql.prepare("INSERT INTO router_maintenance_policies VALUES(?,?,1,1,NULL)").run(tenant,1);
+    const pausedCalls=targetCalls,pausedMutations=mutations;failures.length=0;
+    assert.equal(await dispatch(false),"failed","Maintenance preserves the pause without enabling Agent implicitly");
+    assert.equal(targetCalls,pausedCalls);assert.equal(mutations,pausedMutations);assert.equal(disabled,"false");
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM mikrotik_agent_commands").get().n,0,"Agent OFF never queues during maintenance");
+    assert.deepEqual(failures,[{transport:"maintenance",message:"Router is paused for maintenance. No enabled Router Agent route can retain this command.",mutationStarted:false}]);
+    const agentPolicy={...focused,routes:focused.routes.map(route=>({...route,enabled:route.key==="api"||route.key==="outbound_agent"}))},authorized=[];
+    sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(agentPolicy));
+    for(let attempt=0;attempt<2;attempt++)assert.equal(await dispatchPppoe(env,router,[],{customerId:11,username:"fixture-user",enabled:false,create:false},async()=>assert.fail("Paused dispatch retains only its existing durable queue"),agentPolicy,{beforeWrite:async transport=>{authorized.push(transport);}}),"queued");
+    assert.deepEqual(authorized,["outbound_agent","outbound_agent"]);assert.equal(targetCalls,pausedCalls);assert.equal(mutations,pausedMutations);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM mikrotik_agent_commands WHERE router_id=1 AND customer_id=11 AND status='pending'").get().n,1,"Enabled Agent retains one deduplicated pending intent without executing while paused");
+    sql.exec("UPDATE router_maintenance_policies SET paused=0");sql.exec("DELETE FROM mikrotik_agent_commands");
+    sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(focused));
+    const denyBefore=targetCalls;denySecretWrite=true;failures.length=0;
+    assert.equal(await dispatch(false),"failed");assert.equal(targetCalls,denyBefore+1);assert.equal(disabled,"false");
+    assert.deepEqual(failures,[{transport:"api",message:"Router API permission denied: /ppp/secret/set (category 7).",mutationStarted:true}]);
+    denySecretWrite=false;liveSession=true;keepSession=true;sessionDeletes=0;failures.length=0;
+    assert.equal(await dispatch(false),"failed");assert.equal(sessionDeletes,1,"Delayed teardown uses bounded readbacks and never repeats remove");
+    assert.equal(failures.at(-1).message,"PPPoE sessions remain after disable.");
+    keepSession=false;replaceSessionOnExactRead=true;sessionDeletes=0;failures.length=0;
+    assert.equal(await dispatch(false),"failed");assert.equal(sessionDeletes,0,"A reused record ID cannot disconnect a replacement session");
+    assert.equal(failures.at(-1).message,"PPPoE session changed before disconnect.");
+    replaceSessionOnExactRead=false;sessionKey="0xA";
+    console.log("PASS actual API-only dispatcher with Agent OFF: mode-scoped endpoint, legacy-mode independence, paused-route isolation, enable/disable readback, exact session removal, no replay, permission diagnostics and replacement-session protection");
+    sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(policy));
     expectedEndpoint=endpoint;expectedPassword="fixture-api-ssl-secret";expectedTransport="on";
     sql.exec("UPDATE erp_mikrotik_routers SET timeout_seconds=1 WHERE id=1");socketOptions={pendingOpen:true};
     await assert.rejects(withNativeApi(env,1,async()=>{},options),/API-SSL timed out/);

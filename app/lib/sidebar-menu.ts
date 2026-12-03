@@ -4,6 +4,7 @@ import type { UiNavItem } from "./ui-types";
 export function canonicalRoute(route: string): string {
   switch (route) {
     case "network-packet-loss-targets": return "network-packet-loss";
+    case "network-olt-topology-details": return "network-ftth-gis";
     case "modules-network": return "network-olt-router-discovery";
     case "modules-network-router-topology":
     case "network-olt-router-discovery-router-topology": return "network-router-topology";

@@ -22,7 +22,7 @@ const fallbackPermissions:Record<string,readonly string[]>={
   "/network/olt-switch":opticalOrSwitch, "/network/olt-router-discovery":opticalOrSwitch, "/network/router-topology":opticalOrSwitch,
   "/network/olt-dashboard":opticalView, "/network/olt-snmp-monitoring":opticalView, "/network#olt-topology-details":opticalView,
   "/modules/olts":[...opticalView,"network.olt.manage"], "/modules/switches":["network.switch.view","network.switch.manage"],
-  "/network/collector/ubuntu":[], "/network/nms":["network.nms.view"], "/network/online-clients":["customers.view","customers.list"]
+  "/network/collector/ubuntu":[], "/network/nms":["network.nms.view"], "/network/ftth-gis":["network.nms.view"], "/network/online-clients":["customers.view","customers.list"]
 };
 
 export function isNetworkManagementPath(pathname:string){

@@ -80,6 +80,7 @@ async function main(){
   const {routerFor,modesFor,withRest}=require("../../app/lib/mikrotik-cascade.server.ts");
   const {verifyTransportIdentity}=require("../../app/lib/mikrotik-transport-identity.server.ts");
   const {directClientSessions,kickDirectSession,directSessionUptime}=require("../../app/lib/mikrotik-direct-operations.server.ts");
+  const {dispatchPppoe}=require("../../app/lib/mikrotik-cascade.server.ts");
   const endpoints={};
   for(const mode of ["api","api_ssl","direct_rest"]){
     const cipher=await encryptRouterPassword(config.password,env.NID_ENCRYPTION_KEY,routerEndpointCredentialScope(tenant,1,created,mode));
@@ -199,6 +200,44 @@ async function main(){
     assert.equal((await kickDirectSession(env,tenant,1,focused,actor,false,request)).status,200);
     assert.equal(networkCalls,requestsBeforeReplay,"Idempotent receipt must not issue another real Kick");
     console.log("PASS real RouterOS "+mode+": actual PPPoE uptime, scoped signed exact-session Kick/removal and no replay");
+    // Exercise the exact production ON/OFF orchestration as well as the raw
+    // adapter: Agent OFF, one direct mode, an actual connected PPPoE peer.
+    const reconnectDeadline=Date.now()+60000;let reconnected=false;
+    while(Date.now()<reconnectDeadline){
+      const current=await use(mode,call=>call("/ppp/active?.proplist=.id,name,service,session-id&name=fixture-session&service=pppoe"));
+      if(current.length===1){reconnected=true;break;}await delay(500);
+    }
+    assert(reconnected,"The real PPPoE peer must reconnect before testing Internet OFF");
+    const dispatchRouter=await routerFor(db,1,tenant),dispatchRoutes=await modesFor(db,1,tenant),failures=[];
+    const change=enabled=>dispatchPppoe(env,dispatchRouter,dispatchRoutes,{customerId:11,username:"fixture-session",enabled,create:false},
+      async()=>assert.fail("Agent OFF cannot accept a direct command"),focused,{onFailure:failure=>failures.push(failure)});
+    assert.equal(await change(false),"applied","Direct disable must confirm the secret and all active session removals: "+JSON.stringify(failures));
+    assert.equal((await use(mode,call=>call("/ppp/secret?.proplist=name,disabled&name=fixture-session")))[0].disabled,"true");
+    assert.equal((await use(mode,call=>call("/ppp/active?.proplist=.id,name,service&name=fixture-session&service=pppoe"))).length,0);
+    assert.equal(await change(true),"applied","Direct enable must be read back without Agent enrollment");
+    assert.equal((await use(mode,call=>call("/ppp/secret?.proplist=name,disabled&name=fixture-session")))[0].disabled,"false");
+    assert.equal(failures.length,0);
+    console.log("PASS real RouterOS "+mode+" dispatcher: Agent OFF, secret disable + exact active removals + zero-session readback, enable readback");
+
+    const writableEndpoint={...endpoints[mode]};
+    const readOnlyCipher=await encryptRouterPassword(config.readOnlyPassword,env.NID_ENCRYPTION_KEY,routerEndpointCredentialScope(tenant,1,created,mode));
+    endpoints[mode]={...writableEndpoint,username:config.readOnlyUsername,cipher:readOnlyCipher};
+    sql.prepare("UPDATE mikrotik_managed_routers SET endpoints_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(endpoints));
+    if(mode==="direct_rest")sql.prepare("UPDATE mikrotik_router_connection_modes SET rest_username=?,rest_ciphertext=? WHERE router_id=1 AND mode_key='direct_rest'").run(config.readOnlyUsername,readOnlyCipher);
+    const readOnlyFailures=[];
+    assert.equal(await dispatchPppoe(env,await routerFor(db,1,tenant),await modesFor(db,1,tenant),{customerId:11,username:"fixture-session",enabled:false,create:false},
+      async()=>assert.fail("A read-only credential failure cannot enqueue an Agent command"),focused,{onFailure:failure=>readOnlyFailures.push(failure)}),"failed",
+      "A genuine read-only RouterOS credential must never return applied");
+    assert.equal(readOnlyFailures.length,1);
+    // RouterOS 7.24.5 reports this genuine REST permission trap as HTTP 500.
+    // Preserve the actual status while requiring the explicit permission reason.
+    assert.match(readOnlyFailures[0].message,mode==="direct_rest"?/Router REST HTTP (?:400|403|500): permission denied/:/Router API permission denied: \/ppp\/secret\/set/);
+    assert(!JSON.stringify(readOnlyFailures).includes(config.readOnlyPassword));
+    endpoints[mode]=writableEndpoint;
+    sql.prepare("UPDATE mikrotik_managed_routers SET endpoints_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(endpoints));
+    if(mode==="direct_rest")sql.prepare("UPDATE mikrotik_router_connection_modes SET rest_username=?,rest_ciphertext=? WHERE router_id=1 AND mode_key='direct_rest'").run(writableEndpoint.username,writableEndpoint.cipher);
+    assert.equal((await use(mode,call=>call("/ppp/secret?.proplist=name,disabled&name=fixture-session")))[0].disabled,"false","A rejected read-only command leaves the real secret enabled");
+    console.log("PASS real RouterOS "+mode+": read-only credential failure identified, secret unchanged and no false applied result");
   }
   assert.equal(sql.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='router.api.kick.verified'").get().n,3);
   assert(!JSON.stringify(sql.prepare("SELECT * FROM erp_audit_logs").all()).includes(config.password));

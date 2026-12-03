@@ -20,6 +20,7 @@ for(const tab of mikrotikDestinations.slice(1)){
 }
 allRoutes.set(routeKey("/modules/network"),{path:"/modules/network",name:"Shared OLT / Switch Device Tools"});
 allRoutes.set(routeKey("/network/devices"),{path:"/network/devices",name:"All devices"});
+allRoutes.set(routeKey("/network#olt-topology-details"),{path:"/network#olt-topology-details",name:"PON, splitter & ONU topology"});
 allRoutes.set(routeKey("/network/packet-loss/targets"),{path:"/network/packet-loss/targets",name:"Ping Targets"});
 for(const path of ["/modules/network#router-topology","/network/olt-router-discovery#router-topology"])
   allRoutes.set(routeKey(path),{path:"/network/router-topology",name:"Router Topology"});

@@ -104,6 +104,43 @@ async function main(){
    }
    assert.equal(f.sql.prepare("SELECT count(*) n FROM mikrotik_dispatch_locks").get().n,0);
   }
+  for(const route of ["api","outbound_agent"]){
+   const f=fixture();let disabled="false";const contacted=[],writes=[];
+   f.sql.exec("UPDATE erp_mikrotik_routers SET connection_mode='router_agent',host='router-agent.fixture.invalid' WHERE id=1; UPDATE customers SET mikrotik_router_id=NULL WHERE id=11; INSERT INTO customer_network_devices VALUES(11,1,'active'); INSERT INTO mikrotik_router_agent_tokens VALUES(1,1,datetime('now'))");
+   f.writePolicy({...f.policy,routes:f.policy.routes.map(item=>({...item,enabled:item.key===route}))});
+   native.withNativeApi=async(_env,id,work,options)=>{
+    contacted.push(options.mode);assert.equal(id,1);
+    return work(async(path,method="GET",body)=>{
+     if(method!=="GET"){writes.push(path);disabled=body.disabled;return null;}
+     if(path.startsWith("/ppp/active"))return [];
+     return [{".id":"*A",name:"fixture-client",service:"pppoe",profile:"Home",disabled}];
+    });
+   };
+   const response=await f.run(),body=await response.json();
+   if(route==="api"){
+    assert.equal(response.status,200,JSON.stringify(body));assert.equal(body.sync_state,"synced");
+    assert.deepEqual(contacted,["api"]);assert.equal(writes.length,1);assert.equal(disabled,"true");
+   }else{
+    assert.equal(response.status,409,JSON.stringify(body));assert.match(body.error,/Client Router Agent mapping does not match/);
+    assert.deepEqual(contacted,[]);assert.equal(writes.length,0);assert.equal(disabled,"false");
+   }
+   assert.equal(f.sql.prepare("SELECT count(*) n FROM mikrotik_agent_commands").get().n,0,"API-only device mapping never depends on Agent; Agent still requires its canonical mapping");
+  }
+  {
+   const f=fixture();let writes=0;
+   f.writePolicy({...f.policy,routes:f.policy.routes.map(item=>({...item,enabled:item.key==="api"}))});
+   native.withNativeApi=async(_env,_id,work)=>work(async(path,method="GET")=>{
+    if(method!=="GET"){writes++;throw new (require("../app/lib/mikrotik-wire.server.ts").RouterApiCommandError)("/ppp/secret/set","permission","0");}
+    return [{".id":"*A",name:"fixture-client",service:"pppoe",profile:"Home",disabled:"false"}];
+   });
+   const response=await f.run(),body=await response.json();
+   assert.equal(response.status,502);assert.equal(body.transport,"api");assert.equal(writes,1);
+   assert.match(body.error,/API: Router API permission denied: \/ppp\/secret\/set/);
+   assert.match(body.error,/account needs write permission/);
+   const receipt=f.sql.prepare("SELECT sync_state,last_error,requested_pppoe_username FROM customer_connection_control").get();
+   assert.equal(receipt.sync_state,"failed");assert.equal(receipt.last_error,body.error);assert.equal(receipt.requested_pppoe_username,null);
+   assert.equal(f.sql.prepare("SELECT count(*) n FROM mikrotik_agent_commands").get().n,0,"Permission denial is never replayed through disabled Agent");
+  }
   for(const change of [sql=>sql.prepare("UPDATE mikrotik_managed_routers SET tenant_id='foreign' WHERE router_id=1").run(),
     sql=>sql.prepare("UPDATE customers SET mikrotik_router_id=2 WHERE id=11").run(),
     sql=>sql.prepare("UPDATE reseller_wallet_installation SET tenant_id='foreign'").run()]){

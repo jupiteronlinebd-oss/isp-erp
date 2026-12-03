@@ -65,11 +65,11 @@ async function run() {
       assert.deepEqual(await networkLinks.evaluateAll(nodes=>nodes.map(n=>[n.getAttribute("href"),n.lastChild.textContent])),
         lang==="bn"?[
           ["/network/traffic-graphs","গ্রাফ"],["/network/packet-loss","পিং"],
-          ["/network/olt-dashboard","মনিটরিং"],["/network#olt-topology-details","FTTH GIS ম্যাপ"],
+          ["/network/olt-dashboard","মনিটরিং"],["/network/ftth-gis","FTTH GIS ম্যাপ"],
           ["/network/devices","সব ডিভাইস"]
         ]:[
           ["/network/traffic-graphs","Graphs"],["/network/packet-loss","Ping"],
-          ["/network/olt-dashboard","Monitoring"],["/network#olt-topology-details","FTTH GIS Map"],
+          ["/network/olt-dashboard","Monitoring"],["/network/ftth-gis","FTTH GIS Map"],
           ["/network/devices","All Devices"]
         ]);
       assert.equal(await network.locator('a').count(),5);

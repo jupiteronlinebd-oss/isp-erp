@@ -713,6 +713,7 @@ const graphExports = {};
 vm.runInNewContext(graphOutput, {
   exports: graphExports,
   require(specifier) {
+    if (specifier.endsWith('.css')) return {};
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
     if (specifier === '../lib/traffic-graph') return loadLocalTypescript('app/lib/traffic-graph.ts');
@@ -958,9 +959,12 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
   for(const [key,to] of Object.entries(stableRoutes)){
-    const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):routeKey(to);
+    // Phase 2 places GIS/topology in its dedicated workspace while retaining
+    // the old bookmark in the catalog and its original permission identity.
+    const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):to==='/network#olt-topology-details'?routeKey('/network/ftth-gis'):routeKey(to);
+    assert.ok(catalog.destinations[routeKey(to)],to+' remains a recognized bookmark');
     assert.ok(catalog.destinations[canonical],to+' remains reachable');
-    assert.equal(routes.includes(canonical),to!=='/modules/mikrotik/telemetry/live');
+    assert.equal(routes.includes(canonical),to!=='/modules/mikrotik/telemetry/live',to+' default Network placement');
     assert.ok(catalog.defaultMenuAliases[canonical].includes(key),key+' retains its destination permission');
   }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');

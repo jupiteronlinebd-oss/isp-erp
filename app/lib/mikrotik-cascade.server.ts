@@ -5,6 +5,7 @@ import { decryptPppoeSecret } from "./pppoe-secret.server";
 import {installationTenant} from "./installation-identity.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {assertRouterIpBinding} from "./mikrotik-ip-binding";
+import {RouterApiCommandError,routerCommandRejectionReason} from "./mikrotik-wire.server";
 
 export const modeKeys = ["direct_rest", "tunnel_rest", "outbound_agent"] as const;
 export type ModeKey = typeof modeKeys[number];
@@ -66,7 +67,7 @@ export function exposedModes(rows:RouteMode[], router:Router) {
   return modeKeys.map((key,index)=>{
     const row=rows.find(r=>r.mode_key===key);
     const agent=key==="outbound_agent";
-    const enabled=row?.enabled ?? Number(agent && router.connection_mode==="router_agent");
+    const enabled=row?.enabled ?? 1;
     const endpoint=row?.endpoint_url ?? (key==="direct_rest"?endpointUrl("https://"+router.host+"/rest"):null);
     const stale=row?.last_checked_at && Date.now()-Date.parse(row.last_checked_at.replace(" ","T")+"Z")>90000;
     const status=agent ? (agentOnline(router.agent_last_seen)?"connected":"disconnected") : stale?"stale":row?.health_status || "not_tested";
@@ -77,6 +78,22 @@ export function exposedModes(rows:RouteMode[], router:Router) {
   });
 }
 export type Rest = (path:string,method?:string,body?:Record<string,string>)=>Promise<any>;
+class RouterRestCommandError extends Error{
+  constructor(readonly status:number,readonly reason:RouterApiCommandError["reason"]){super("Router REST HTTP "+status);}
+}
+async function restRejection(response:Response){
+  let reason:RouterApiCommandError["reason"]=response.status===403?"permission":response.status===401?"authentication":"rejected";
+  if(response.body){
+    const reader=response.body.getReader();let size=0,body="";const decoder=new TextDecoder();
+    try{
+      for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>2048){await reader.cancel();body="";break;}body+=decoder.decode(part.value,{stream:true});}
+      const parsed=JSON.parse(body+decoder.decode()),detail=routerCommandRejectionReason(parsed?.detail??parsed?.message);
+      if(detail!=="rejected")reason=detail;
+    }catch{/* Status alone remains available when the bounded error body is invalid. */}
+    finally{reader.releaseLock();}
+  }
+  return new RouterRestCommandError(response.status,reason);
+}
 function restMutation(path:string,method:string,body?:Record<string,string>){
   if(path.includes("?")||path.includes("#")||path.length>2048||body!==undefined&&(!body||typeof body!=="object"||Array.isArray(body)))throw Error("Unsupported router operation.");
   const attrs=Object.entries(body??{});
@@ -178,7 +195,7 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
         r=await fetch(endpoint+requestPath,{method:requestMethod,headers,body:requestBody?JSON.stringify(requestBody):undefined,
           redirect:"error",signal:controller.signal});
       } catch {throw Error(controller.signal.aborted?"REST timed out.":"REST endpoint unreachable");}
-      if (!r.ok) throw Error("Router REST HTTP "+r.status);
+      if (!r.ok) throw await restRejection(r);
       if (r.status===204 || method==="DELETE")return null;
       if(!r.body)throw Error("Invalid RouterOS response.");
       const reader=r.body.getReader(),decoder=new TextDecoder();let bytes=0,bodyText="";
@@ -224,9 +241,18 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
     });
   } finally {clearTimeout(timer);}
 }
-function failure(error:unknown) {
+/** Safe operator diagnostics, never a raw RouterOS response or credential. */
+export function routerOperationFailure(error:unknown) {
+  if(error instanceof RouterRestCommandError){
+    const reason={permission:"permission denied",authentication:"authentication failed",missing_record:"record or command unavailable",interrupted:"command interrupted",rejected:"command rejected"}[error.reason];
+    return `Router REST HTTP ${error.status}: ${reason}.`;
+  }
+  if(error instanceof RouterApiCommandError){
+    const reason={permission:"permission denied",authentication:"authentication failed",missing_record:"record or command unavailable",interrupted:"command interrupted",rejected:"command rejected"}[error.reason];
+    return `Router API ${reason}: ${error.operation}${error.category===null?"":` (category ${error.category})`}.`;
+  }
   const message=error instanceof Error?error.message:"";
-  return /^(Router REST HTTP \d{3}|REST timed out\.|REST endpoint unreachable|REST credentials required for this endpoint|Router tenant mismatch\.|Router outside this installation\.|REST route disabled\.|REST route changed\. Refresh before retrying\.|Router credentials changed\. Refresh before retrying\.|Configure a valid router timeout\.)$/.test(message)
+  return /^(Router REST HTTP \d{3}|REST timed out\.|REST endpoint unreachable|REST credentials required for this endpoint|Router tenant mismatch\.|Router outside this installation\.|REST route disabled\.|REST route changed\. Refresh before retrying\.|Router credentials changed\. Refresh before retrying\.|Configure a valid router timeout\.|No verified native API endpoint configured\.|API(?:-SSL)? (?:connection failed|timed out)\.|Router (?:connection or permissions changed during the operation|hardware identity does not match the confirmed router|hardware identity could not be verified|API rejected the request|API login was not confirmed|closed the API connection)\.|Ambiguous secret|Invalid secret|Missing provisioning data|Existing account does not match the provisioning request|The provisioning profile is not present on this router|Invalid active sessions|Invalid session|Readback mismatch|PPPoE session changed before disconnect\.|PPPoE sessions remain after disable\.)$/.test(message)
     ?message:"Router did not confirm the requested operation";
 }
 async function recordHealth(db:D1Database,tenant:string,id:number,mode:RouteMode,error:string|null,latency:number|null,applied=false) {
@@ -256,7 +282,7 @@ export async function probeModes(env:CascadeEnv,router:Router,rows:RouteMode[],e
           await verifyTransportIdentity(env,tenant,router.id,mode.mode_key,call,{enrollActorId});
         }
       });
-    } catch(e){error=failure(e);}
+    } catch(e){error=routerOperationFailure(e);}
     await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start);
   }));
 }
@@ -287,11 +313,30 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
     createdProfile=profile;
   }
   if(!subject.enabled){
-    const sessions=await call("/ppp/active?.proplist=.id,name,service&name="+encodeURIComponent(subject.username)+"&service=pppoe");
+    const sessionPath="/ppp/active?.proplist=.id,name,service,session-id&name="+encodeURIComponent(subject.username)+"&service=pppoe";
+    const sessions=await call(sessionPath);
     if(!Array.isArray(sessions))throw Error("Invalid active sessions");
     for(const session of sessions){
-      if(session.name!==subject.username || session.service!=="pppoe" || !/^\*[0-9a-f]+$/i.test(session[".id"]))throw Error("Invalid session");
+      if(session.name!==subject.username || session.service!=="pppoe" || !/^\*[0-9a-f]+$/i.test(session[".id"]) ||
+        typeof session["session-id"]!=="string" || !/^[A-Za-z0-9:._-]{1,128}$/.test(session["session-id"]))throw Error("Invalid session");
+      // The native record ID can be reused. Match its current session identity
+      // immediately before remove; never kick a replacement based on a stale row.
+      const current=await call(sessionPath+"&.id="+encodeURIComponent(session[".id"]));
+      if(!Array.isArray(current)||current.length>1)throw Error("Invalid active sessions");
+      if(!current.length)continue;
+      if(current[0][".id"]!==session[".id"]||current[0].name!==subject.username||current[0].service!=="pppoe"||
+        current[0]["session-id"]!==session["session-id"])throw Error("PPPoE session changed before disconnect.");
       await call("/ppp/active/"+encodeURIComponent(session[".id"]),"DELETE");
+    }
+    // RouterOS can acknowledge remove before the PPP teardown finishes. Only
+    // retry these bounded reads, never the mutation or another transport.
+    const delays=[100,200,400];
+    for(let attempt=0;;attempt++){
+      const remaining=await call(sessionPath);
+      if(!Array.isArray(remaining))throw Error("Invalid active sessions");
+      if(remaining.length===0)break;
+      if(attempt===delays.length)throw Error("PPPoE sessions remain after disable.");
+      await new Promise<void>(resolve=>setTimeout(resolve,delays[attempt]));
     }
   }
   const verified=await list();
@@ -299,17 +344,24 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
      !["pppoe","any"].includes(verified[0].service)||String(verified[0].disabled)!==disabled||
      (subject.create&&verified[0].profile!==requestedProfile)||(createdProfile!==undefined&&verified[0].profile!==createdProfile))throw Error("Readback mismatch");
 }
-export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>,policy?:SyncPolicy,options:{beforeWrite?:(transport:string)=>Promise<void>}={}) {
-  if(policy&&!policy.push)return "failed";
+export type PppoeDispatchFailure={transport:string;message:string;mutationStarted:boolean};
+export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>,policy?:SyncPolicy,options:{beforeWrite?:(transport:string)=>Promise<void>;onFailure?:(failure:PppoeDispatchFailure)=>void}={}) {
+  if(policy&&!policy.push){options.onFailure?.({transport:"policy",message:"ERP-to-router sync is off.",mutationStarted:false});return "failed";}
   const tenant=await routerTransportTenant(env,router.id);
+  const paths=policy?orderedPaths(policy,["direct_rest","tunnel_rest","outbound_agent","api","api_ssl"]):
+    [...rows].filter(m=>m.enabled).sort((a,b)=>a.priority-b.priority).map(m=>m.mode_key);
   if((await routerMaintenance(env.DB,router.id)).paused){
-    // Retain the current intent even when the agent has gone offline.
+    // A pause must never turn an explicitly disabled Agent into a command path.
+    // Only an enabled Agent route may retain intent for its later poll cycle.
+    if(!paths.includes("outbound_agent")){
+      options.onFailure?.({transport:"maintenance",message:"Router is paused for maintenance. No enabled Router Agent route can retain this command.",mutationStarted:false});
+      return "failed";
+    }
     await options.beforeWrite?.("outbound_agent");
     await dbQueueMaintenance(env.DB,router.id,subject.customerId);
     return "queued";
   }
-  const paths=policy?orderedPaths(policy,["direct_rest","tunnel_rest","outbound_agent","api","api_ssl"]):
-    [...rows].filter(m=>m.enabled).sort((a,b)=>a.priority-b.priority).map(m=>m.mode_key);
+  if(!paths.length)options.onFailure?.({transport:"policy",message:"No command route is enabled.",mutationStarted:false});
   for(const path of paths){
     const mode=rows.find(m=>m.mode_key===path);
     if(path==="outbound_agent"){
@@ -317,6 +369,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
         await options.beforeWrite?.(path);
         if(await queue())return "queued";
       }
+      options.onFailure?.({transport:path,message:"Router Agent did not accept this command.",mutationStarted:false});
       continue;
     }
     if(path!=="api"&&path!=="api_ssl"&&!mode?.enabled)continue;
@@ -333,7 +386,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
         const {withNativeApi}=await import("./mikrotik-native.server");
         await withNativeApi(env,router.id,apply,{mode:path,tenantId:tenant,verifyIdentity:true});
       }else await withRest(env,router,mode!,apply,tenant,{verifyIdentity:true});
-    }catch(e){if(authorizationFailed)throw e;if(e instanceof AccountConflict)return "failed";error=failure(e);}
+    }catch(e){if(authorizationFailed)throw e;error=routerOperationFailure(e);options.onFailure?.({transport:path,message:error,mutationStarted:wrote});if(e instanceof AccountConflict)return "failed";}
     if(mode)await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
     // After a possible write, a different path cannot establish whether it is safe to replay.

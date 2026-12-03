@@ -6,6 +6,26 @@ const maximumSentenceBytes=1048576;
 const maximumSentenceWords=256;
 const maximumResponseBytes=16*1024*1024;
 const maximumResponseRows=50000;
+export class RouterApiCommandError extends Error {
+  constructor(readonly operation:string,readonly reason:"permission"|"authentication"|"missing_record"|"interrupted"|"rejected",readonly category:string|null){
+    // Keep the generic protocol error compatible. Only fixed, sanitized
+    // metadata may reach an operator; RouterOS trap text can contain secrets.
+    super("Router API rejected the request.");
+  }
+}
+export function routerCommandRejectionReason(value:unknown,category:string|null=null):RouterApiCommandError["reason"]{
+  const message=typeof value==="string"?value.trim().toLowerCase():"";
+  return /^(?:not enough permissions|permission denied|not permitted)(?: \(\d+\))?$/.test(message)?"permission":
+    /^(?:invalid user name or password|cannot log in|authentication failed)(?: \(\d+\))?$/.test(message)?"authentication":
+    /^(?:no such item|no such command|item not found)(?: \(\d+\))?$/.test(message)?"missing_record":category==="2"?"interrupted":"rejected";
+}
+function commandTrap(words:string[],command:string):RouterApiCommandError{
+  const values=routerAttributes(words);
+  const category=/^[0-7]$/.test(values.category||"")?values.category:null;
+  const reason=routerCommandRejectionReason(values.message,category);
+  const operation=/^(?:\/[a-z][a-z0-9-]*)+$/i.test(command)?command:"router operation";
+  return new RouterApiCommandError(operation,reason,category);
+}
 function routerEncodeLength(length:number):Uint8Array {
   if(length<0x80)return Uint8Array.of(length);
   if(length<0x4000)return Uint8Array.of((length>>8)|0x80,length&255);
@@ -71,7 +91,7 @@ export async function routerCommand(writer:WritableStreamDefaultWriter<Uint8Arra
   let complete=false;
   try{
   await writer.write(encoded);
-  const rows:Record<string,string>[]=[],start=reader.bytesRead;let trapped=false;
+  const rows:Record<string,string>[]=[],start=reader.bytesRead;let trapped:RouterApiCommandError|null=null;
   for(let count=0;count<maximumResponseRows+2;count++){
     const reply=await reader.sentence();
     if(reader.bytesRead-start>maximumResponseBytes)throw new Error("RouterOS API response exceeds the supported limit.");
@@ -81,11 +101,12 @@ export async function routerCommand(writer:WritableStreamDefaultWriter<Uint8Arra
     }else if(reply[0]==="!trap"){
       // A trap is followed by !done. Drain it before allowing another command;
       // otherwise the old !done can falsely confirm the next request.
-      trapped=true;
+      const failure=commandTrap(reply.slice(1),words[0]);
+      if(!trapped||trapped.reason==="rejected")trapped=failure;
     }else if(reply[0]==="!fatal")throw new Error("Router API closed the connection after rejecting the request.");
     else if(reply[0]==="!done"){
       complete=true;
-      if(trapped)throw new Error("Router API rejected the request.");
+      if(trapped)throw trapped;
       // A legacy challenge is not a successful password login. Never issue
       // operations when the router has not confirmed this login protocol.
       if(words[0]==="/login"&&(rows.length||reply.length!==1)){reader.invalidate();throw new Error("Router API login was not confirmed.");}

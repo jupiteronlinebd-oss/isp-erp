@@ -75,6 +75,18 @@ function binding(raw:string|undefined,tenantId:string,routerId:number):Binding|n
   }catch{return null;}
 }
 
+/** Read an already-confirmed binding for a one-time configuration download.
+ * This never enrolls, changes or relaxes a router's existing identity. */
+export async function readConfirmedRouterIdentity(env:CascadeEnv,tenantId:string,routerId:number):Promise<RouterTransportIdentity|null>{
+  await routerTransportTenant(env,routerId,tenantId);
+  const key="mikrotik.transport.identity.v1."+await digest(tenantId)+"."+routerId;
+  const row=await env.DB.prepare("SELECT value FROM settings WHERE key=? AND "+own).bind(key,routerId,tenantId).first<{value:string}>();
+  if(!row)return null;
+  const saved=binding(row.value,tenantId,routerId);
+  if(!saved)throw unavailable();
+  return {kind:saved.kind,value:saved.value,identity:saved.identity,version:saved.version,boardName:saved.boardName};
+}
+
 /** Only the server-authorized Test Connection branch may pass enrollActorId.
  * Credentials and tenant/router scope authorize operations without mandatory
  * manual enrollment. Existing hardware bindings add conflict protection; an

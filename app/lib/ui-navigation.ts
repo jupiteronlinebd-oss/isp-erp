@@ -20,12 +20,12 @@ export const networkSections:{key:string;label:string;bn:string;items:NetworkLin
     {key:"nav0.4.4.2",to:"/network/packet-loss",label:"Packet loss & ping targets",bn:"প্যাকেট লস ও পিং টার্গেট"}
   ]},
   {key:"nav0.4.monitoring",label:"Monitoring",bn:"মনিটরিং",items:[
-    {key:"nav0.4.5.1",to:"/network/olt-dashboard",label:"OLT status",bn:"OLT-এর অবস্থা"},
+    {key:"nav0.4.5.1",to:"/network/olt-dashboard",label:"OLT Manager",bn:"OLT ম্যানেজার"},
     {key:"nav0.4.5.2",to:"/network/olt-snmp-monitoring",label:"OLT optical signals",bn:"OLT অপটিক্যাল সিগন্যাল"},
-    {key:"nav0.4.5.0",to:"/network/nms",label:"FTTH network monitoring",bn:"FTTH নেটওয়ার্ক মনিটরিং"}
+    {key:"nav0.4.5.0",to:"/network/nms",label:"Live NMS & ONU health",bn:"লাইভ NMS ও ONU হেলথ"}
   ]},
   {key:"nav0.4.maps",label:"FTTH GIS Map",bn:"FTTH GIS ম্যাপ",items:[
-    {key:"nav0.4.5.5",to:"/network#olt-topology-details",label:"PON, splitter & ONU map",bn:"PON, স্প্লিটার ও ONU ম্যাপ"},
+    {key:"nav0.4.5.5",to:"/network/ftth-gis",label:"GIS map & fiber routes",bn:"GIS ম্যাপ ও ফাইবার রুট"},
     {key:"nav0.4.0",to:"/network",label:"Network diagram",bn:"নেটওয়ার্ক ডায়াগ্রাম"},
     {key:"nav0.4.5.3.0",to:"/network/router-topology",label:"Router topology",bn:"রাউটার টপোলজি"}
   ]},

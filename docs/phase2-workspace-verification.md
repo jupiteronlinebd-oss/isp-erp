@@ -1,0 +1,113 @@
+# Phase 2 network/client workspace and API-only command verification
+
+Verification date: 3 December 2026. This is the pre-publication candidate record,
+based on live Phase 1 commit `a0e8567dbe4a2eb46c84a31a77d9e9d6ddd7ca93`.
+Publication, complete Oracle QA and live activation need their own exact-SHA
+receipts. This document does not claim those future results or establish a new
+lifetime freeze.
+
+## Preserved baseline
+
+The canonical 67-boundary integrity guard and the complementary 14-file baseline
+guard pass without manifest/hash changes. Agent 1.24 programs and installer,
+collector batching, shared connection controls/timers, payment flows and the
+existing Oracle publisher retain their protected sources. No database migration,
+production credential rotation or live router mutation is included.
+
+## Implemented behavior
+
+| Area | Candidate behavior |
+| --- | --- |
+| Connection modes | All six absent preferences start enabled/selectable. Explicit saved OFF choices remain OFF. A fully blank mode can be saved without credentials; partially configured endpoints still validate. Existing encrypted secrets, TLS verification and destination-bound credential checks remain enforced. |
+| All Devices / MikroTik | Horizontal responsive router rows, actual metrics/ping evidence and traffic history, a local one-second observation-age clock, and visible Test Connection / Sync feedback. Missing measurements stay unknown. A local ticking display does not create one-second telemetry samples or database writes. |
+| Ping | An inventory-router selector scopes live evidence, packet-loss records, summary and hourly history. Telemetry IDs remain separate from inventory IDs. Tenant/Branch/POP scope and collection OFF apply server-side. Indexed latest-target lookups are tested against 40,000 retained samples. |
+| Navigation | Top category controls remain; the inner panel contains operational tools. Monitoring and the new FTTH GIS page separate operational health from map/diagram/topology views. Existing bookmark identities, RBAC, charts, CSV and online-client tables remain supported. |
+| Client List | Six summary filters, combined directory/network filters, dense grouped rows and existing column/action engines. The secret eye uses the existing audited reveal endpoint only after an explicit click and clears volatile data on focus/visibility/permission changes. The existing live green uptime, red downtime and Never badge code remains unchanged. |
+| VPN/Tunnel | Tenant-scoped configurable pool, atomic address reservations, four protocol forms, encrypted credentials, capability-gated server preparation/status and a scoped one-time import generator. Production activation is subject to the concrete missing backend capability below. |
+
+## API-only control investigation and fixes
+
+Read-only production inspection found JOS-R5 inventory ID 2 with a saved policy
+selecting only `api`, ERP-to-router writes enabled, and a separately configured
+managed API endpoint. Its legacy inventory label was `api_ssl`; the native
+adapter correctly selects the managed API endpoint rather than that legacy
+label or Agent sentinel host. Test Connection had verified authenticated API
+reads. The failed control audit at `2026-12-03 03:26:30 UTC` retained only the
+generic unconfirmed-route message. Later successful baseline control receipts
+predate this candidate. Consequently, the original incident's specific native
+error cannot be recovered or attributed to an Agent prerequisite from that audit.
+
+The candidate closes two verified API-only edge cases: a legacy `router_agent`
+inventory label no longer applies Agent-specific customer/package mapping rules
+to an actual native API dispatch, and maintenance cannot enqueue a disabled
+Agent route. Maintenance still pauses direct writes. Actual Agent delivery still
+requires its canonical mapping and authority checks.
+
+Native traps now carry fixed, sanitized operation/reason/category diagnostics;
+REST errors retain HTTP status and a sanitized reason. Permission denial reaches
+the existing UI error surface with write-permission guidance. Raw router error
+text, credentials and responses are not exposed. Unconfirmed outcomes retain
+the existing version/mapping fence, audit and prohibition on automatic mutation
+replay through another transport.
+
+Disable sets the secret to disabled, verifies the current session identity before
+removal, and confirms zero remaining sessions plus secret-state readback before
+reporting success. Enable verifies the enabled secret state. Bounded teardown
+retries are reads only. No production customer was selected for a disruptive
+test; native verification used disposable CHRs and an actual isolated PPPoE peer.
+
+## Local validation
+
+| Lane | Result |
+| --- | --- |
+| Integrated TypeScript / production build | `npm run typecheck` PASS; `npm run build` PASS. |
+| Integrity | All 67 canonical boundaries and 14 additional baseline files PASS. |
+| Broad regression sweep | 191 of 198 entrypoints initially passed. The one obsolete navigation assertion was corrected for the requested GIS split and passed on rerun; six environment-dependent cases remain for Oracle. |
+| Final focused regression set | 12 entrypoints PASS: actual staff control, native protocol/dispatch, direct operations, actual form-to-D1 router records, tunnel handlers, network queries, route boundaries, staff data scope, secret lifecycle, local clock and both integrity guards. Additional Client List SSR/presence/layout, network SSR and System API checks passed. |
+| Post-build | Worker navigation and client registration PASS. Portable runtime is locally blocked by `uv_interface_addresses` EPERM; client-import browser execution is locally blocked by its runtime/browser pipe reset. |
+| Native API | Actual RouterOS 7.24.5 API/API-SSL/HTTPS REST with Agent OFF: secret disable, real active-session removal/zero-session readback, enable, signed exact-session Kick, identity/TLS/tenant checks and read-only permission denial PASS. |
+| Native tunnel | Exact generated imports and actual private traffic over WireGuard, L2TP/IPsec, SSTP and OpenVPN PASS on two disposable RouterOS 7.24.5 CHRs. Reimport, foreign-hardware denial and existing script/scheduler preservation PASS. |
+| Visual review | Actual-component synthetic Light/Dark network and Client List previews, network mobile preview and tunnel Dark preview were rendered and reviewed before publication. These inert renders are not browser interaction tests. |
+
+The six broad local environment blocks are the five existing Chromium suites
+(`test-billing-run-browser.cjs`, `test-client-roster-browser.cjs`,
+`test-collector-workspace-browser.mjs`, `test-olt-switch-browser.cjs`,
+`test-settings-navigation-browser.cjs`) and the GPG-agent-dependent encrypted
+restore case in `test-oracle-release-migrations.py`. The two new focused browser
+suites also require Oracle's actual Chromium binary. None is marked passed or
+removed from the release gate because of the local limitation.
+
+The [API receipt](phase2-api-native-receipt.json) and
+[tunnel receipt](phase2-tunnel-native-receipt.json) are local fixture summaries,
+not signed production attestations. Both record zero production router calls.
+The API receipt explicitly does not certify Cloudflare's production socket
+runtime. RouterOS v6 was not available for native tunnel verification.
+
+## Production VPN capability gap
+
+The currently registered Oracle backend advertises collector/CHR service jobs,
+not a VPN server provisioner or private management gateway. The optional
+`ROUTER_TUNNEL_PROVISIONER` binding is absent. Configuration and address
+reservation can be saved, while activation and one-line import issuance remain
+explicitly unavailable until a real matching server receipt exists.
+
+A tunnel address alone does not route Cloudflare Workers to RFC1918 endpoints.
+The installed gateway still needs actual API/API-SSL/HTTPS/SNMP paths and the
+corresponding direct/private failover integration. A NAT-only router without a
+confirmed hardware identity also needs its approved enrollment path before a
+tunnel ticket can be issued. Authentication does not become source-IP based.
+
+The [provisioner contract and activation plan](phase2-router-tunnel-contract.md)
+describe the required authenticated, tenant-isolated, narrowly privileged host
+component. No unrelated root collector job or arbitrary shell command is used
+as a substitute. This part of the owner's full Phase 2 goal remains incomplete
+until that infrastructure is installed and verified.
+
+## Release gate
+
+Cloudflare-managed Build triggers remain excluded from main. The existing
+approved Oracle lane must run all canonical pre/post tests, both new browser
+suites, native RouterOS and collector checks, build, preflight and the existing
+migration/recovery gates before its sole production publisher activates this
+candidate. The final report must identify the exact live SHA independently of
+the candidate commit and must retain the VPN limitation above.
