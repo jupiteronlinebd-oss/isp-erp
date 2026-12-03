@@ -201,3 +201,31 @@ are excluded from these ERP receipts. The local fixture report also records its
 current checkpoint. Production application sources, protected guards and the
 publisher are unchanged by this diagnostic follow-up; complete Oracle
 qualification and independent live verification are still required.
+
+## Confirmed mobile search correction
+
+The diagnostic candidate `bf9e5343109285afa725916c48e2de8eab3b5d09` identified
+the exact Oracle failure at `2026-12-03 05:28:15 UTC`: the 390px Light-mode
+search field had 214px of usable width, while its placeholder required 229.25px.
+Both desktop themes had completed successfully; mobile initial rendering,
+secret reveal/erasure and ticking uptime also passed before the search-width
+assertion. This was an actual responsive layout issue under Oracle's font
+metrics. The unchanged fit assertion correctly prevented activation.
+
+Two narrowly scoped mobile CSS rules now place the search input and its fully
+labelled button on separate full-width rows, each 44px high with a 6px gap.
+The shared search component, placeholder text, font sizes, desktop layout,
+frozen controls and all browser criteria remain unchanged. The updated actual
+390px Dark preview was rendered and reviewed before publication.
+
+The complete parser-loaded browser cases pass at 1536px and 390px in both
+themes. Mobile usable input width is now 316px, leaving 86.75px against Oracle's
+observed requirement. A temporary 14px monospace fallback stress measurement
+requires 269.72px and also fits. Desktop usable width remains 492px. Both
+mobile controls retain the existing form association. All secret lifecycle,
+timer, filter and network assertions pass, with no page errors, failed requests
+or non-fixture traffic. The follow-up is recorded in
+[the browser receipt](phase2-browser-final-receipt.json).
+
+Local integrated typecheck/build and the 67-boundary/14-file guards pass.
+The next exact-SHA Oracle qualification and live activation remain required.
