@@ -126,8 +126,10 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
   if(path.endsWith("/system/license"))return Response.json([{ "system-id":"WORKSPACE-CHR" }]);
   return Response.json([{".id":"*12",name:"local",service:"pppoe",disabled:"true",profile:"Home"}])};
  assert.equal(await dispatchPppoe(env,router,routes,{customerId:1,username:"local",enabled:true,create:false},async()=>false,p),"failed");
+ assert.match(sql.prepare("SELECT last_checked_at FROM mikrotik_router_connection_modes WHERE mode_key='tunnel_rest'").get().last_checked_at,/ \d{2}:\d{2}:\d{2}\.\d{3}$/,"Legacy REST health preserves SQL timestamp compatibility and millisecond ordering");
  assert.deepEqual(calls,Array(6).fill("tunnel.example.org"),"Initial record, four identity reads and one ambiguous mutation stay on the same route");
  calls=[];assert.equal(await dispatchPppoe(env,router,routes,{customerId:1,username:"local",enabled:true,create:false},async()=>false,{...p,push:false}),"failed");assert.equal(calls.length,0);
+ await require("./router-connection-evidence-cases.cjs")(sql,db,env,tenant);
  sql.prepare("UPDATE reseller_wallet_installation SET tenant_id='different'").run();
  await assert.rejects(tenantForWorkspace(env),e=>e.status===403);
  assert(validPolicy(legacyPolicy([],false)));

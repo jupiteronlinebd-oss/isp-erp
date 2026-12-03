@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {resolvePackageNetwork,visibleNetworkField} from "../app/lib/package-network.ts";
 import {hardwareAllowed} from "../app/lib/hardware-permissions.ts";
+import {routerConnectionState} from "../app/lib/router-card.ts";
 const pkg={id:1,router_id:7,network_protocol:"pppoe",pppoe_server:"service-a",ip_pool:"pool-a",profile_name:"residential"};
 const inventory={packages:[pkg,{...pkg,id:2,router_id:8,pppoe_server:"service-b",ip_pool:"pool-b",profile_name:"business"}],routers:[{id:7,name:"A"},{id:8,name:"B"}],profiles:[{router_id:7,profile_name:"residential"},{router_id:8,profile_name:"business"}]};
 const policy={mode:"package",protocols:["pppoe"],fields:["protocol_type","mikrotik_router_id","mikrotik_profile","pppoe_server","ip_pool"]};
@@ -21,4 +22,17 @@ assert.equal(resolvePackageNetwork({...selectable,fields:[]},inventory,1,submitt
 const access={head:false,grants:[{branch_id:1,pop_id:null,grants_json:'["olt.view","olt.add"]'},{branch_id:null,pop_id:7,grants_json:'["switch.edit"]'}]};
 assert.equal(hardwareAllowed(access,"olt.view",1,8),true);assert.equal(hardwareAllowed(access,"olt.edit",1,8),false);assert.equal(hardwareAllowed(access,"olt.view",2,8),false);
 assert.equal(hardwareAllowed(access,"switch.edit",null,7),true);assert.equal(hardwareAllowed(access,"switch.edit",null,8),false);
+const now=Date.parse("2026-12-03T12:00:00Z"),connection=(observations,options={})=>routerConnectionState(observations,{now,...options});
+assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}]).status,"Active");
+assert.equal(connection([{at:"2026-12-03T11:59:00.000Z",verified:true},{at:"2026-12-03 11:59:00",verified:false}]).status,"Offline","Equivalent SQLite/ISO timestamps cannot allow success to win a failure tie");
+assert.equal(connection([{at:"2026-12-03 11:58:00",verified:true}]).status,"Active");
+assert.equal(connection([{at:"2026-12-03 11:57:59",verified:true}]).status,"Standby");
+assert.equal(connection([{at:"2026-12-03T12:00:01Z",verified:true}]).status,"Standby");
+assert.equal(connection([{at:"not-a-date",verified:true}]).status,"Standby");
+assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}],{notBefore:"2026-12-03T11:59:30Z"}).status,"Standby");
+assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}],{maxAge:45000}).status,"Standby","Agent eligibility retains its shorter fence");
+assert.equal(connection([{at:"2026-12-03T11:59:00.700Z",verified:true}],{notBefore:"2026-12-03T11:59:00.500Z"}).status,"Active","A precise same-second recheck qualifies");
+assert.equal(connection([{at:"2026-12-03T11:59:00.700Z",verified:true}],{notBefore:"2026-12-03T11:59:00.800Z"}).status,"Standby","No fuzzy same-second acceptance permits a prechange receipt");
+assert.equal(connection([{at:"2026-12-03T11:59:00.900Z",startedAt:"2026-12-03T11:59:00.600Z",verified:true}],{notBefore:"2026-12-03T11:59:00.800Z"}).status,"Standby","A later response from an earlier configuration does not certify it");
+assert.equal(connection([{at:"2026-12-03T11:59:00.900Z",startedAt:"2026-12-03T11:59:00.600Z",verified:true},{at:"2026-12-03T11:59:00.850Z",verified:false}]).status,"Offline","A newer failed Test defeats an earlier-started monitor even if that monitor completes later");
 console.log("PASS package binding, disabled protocols/fields, selected router inventory, branch/POP hardware matrix");

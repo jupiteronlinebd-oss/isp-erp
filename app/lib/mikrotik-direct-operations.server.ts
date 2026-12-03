@@ -1,7 +1,7 @@
 import type {StaffSession} from "./auth.server";
-import {agentOnline,dispatchLeaseSeconds,dispatchPppoe,modesFor,queueCascade,routerFor,routerTransportTenant,withCustomerDispatch,withRest,type CascadeEnv,type Rest} from "./mikrotik-cascade.server";
+import {agentOnline,dispatchLeaseSeconds,dispatchPppoe,modesFor,queueCascade,routerFor,routerOperationFailure,routerTransportTenant,withCustomerDispatch,withRest,type CascadeEnv,type Rest} from "./mikrotik-cascade.server";
 import {withNativeApi} from "./mikrotik-native.server";
-import {orderedPaths,type SyncPolicy} from "./mikrotik-workspace";
+import {orderedPaths,transports,type SyncPolicy} from "./mikrotik-workspace";
 import {routerMaintenance} from "./router-maintenance.server";
 
 export type DirectTransport="api"|"api_ssl"|"direct_rest"|"tunnel_rest";
@@ -63,12 +63,12 @@ async function decodeProof(env:CascadeEnv,value:unknown):Promise<SessionProof>{
     return p;
   }catch{reject(409,"The exact API session proof expired or changed. Refresh before requesting a kick.");}
 }
-export async function withDirectTransport<T>(env:CascadeEnv,tenant:string,id:number,transport:DirectTransport,work:(call:Rest)=>Promise<T>){
+export async function withDirectTransport<T>(env:CascadeEnv,tenant:string,id:number,transport:DirectTransport,work:(call:Rest)=>Promise<T>,options:{signal?:AbortSignal}={}){
   await routerTransportTenant(env,id,tenant);
-  if(transport==="api"||transport==="api_ssl")return withNativeApi(env,id,work,{mode:transport,tenantId:tenant,verifyIdentity:true});
+  if(transport==="api"||transport==="api_ssl")return withNativeApi(env,id,work,{mode:transport,tenantId:tenant,verifyIdentity:true,signal:options.signal});
   const router=await routerFor(env.DB,id,tenant),mode=(await modesFor(env.DB,id,tenant)).find(r=>r.enabled&&r.mode_key===transport);
   if(!router||!mode)throw Error("Configured direct API route unavailable.");
-  return withRest(env,router,mode,work,tenant,{verifyIdentity:true});
+  return withRest(env,router,mode,work,tenant,{verifyIdentity:true,signal:options.signal});
 }
 
 /** Read-only capability discovery. This never enrolls identity, writes Agent
@@ -78,6 +78,7 @@ export async function directClientSessions(env:CascadeEnv,tenant:string,id:numbe
   if(!policy.push)return {directOperations:{...unavailable,reason:"ERP-to-router sync is off."},rows:clients};
   const router=await routerFor(env.DB,id,tenant);
   if(!router)return {directOperations:unavailable,rows:clients};
+  const failures:string[]=[];
   for(const mode of orderedPaths(policy,[...directModes,"outbound_agent"])){
     if(mode==="outbound_agent"){
       if(agentOnline(router.agent_last_seen))return {directOperations:{...unavailable,reason:"The preferred Router Agent handles current operations."},rows:clients};
@@ -103,9 +104,13 @@ export async function directClientSessions(env:CascadeEnv,tenant:string,id:numbe
         return {...row,api_session:{session_id:p.sessionId,transport,observed_at:new Date(observedAt).toISOString(),proof:await sign(env,p)} satisfies DirectSession};
       }));
       return {directOperations:{available:true,transport} as DirectOperations,rows};
-    }catch{/* An unreadable/unbound transport cannot grant direct-operation capability. */}
+    }catch(error){
+      // Retain safe diagnostics without granting capability or exposing raw
+      // trap text; later enabled paths may still satisfy this read-only probe.
+      failures.push(`${transports[transport]}: ${routerOperationFailure(error)}`);
+    }
   }
-  return {directOperations:unavailable,rows:clients};
+  return {directOperations:{...unavailable,reason:failures.length?failures.join("; "):unavailable.reason},rows:clients};
 }
 
 /** One audited request for one previously observed session. The signed proof
@@ -177,13 +182,15 @@ export async function kickDirectSession(env:CascadeEnv,tenant:string,id:number,p
           .bind(actor.staffId,String(customer),JSON.stringify({router_id:id,transport:proof.transport,request_id:input.request_id,session_id:proof.sessionId})),
       ]);
       return Response.json({success:true,message:"Router confirmed the exact PPPoE session was disconnected.",transport:proof.transport},{headers});
-    }catch{
+    }catch(error){
+      const detail=routerOperationFailure(error);
       await env.DB.batch([
         env.DB.prepare("UPDATE settings SET value=? WHERE key=? AND value=?").bind(JSON.stringify({fingerprint,outcome:mutationStarted?"unknown":"rejected",at:new Date().toISOString()}),key,pending),
         env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'router.api.kick.unconfirmed','network','customer',?,?)")
-          .bind(actor.staffId,String(customer),JSON.stringify({router_id:id,transport:proof.transport,request_id:input.request_id,mutation_started:mutationStarted,phase})),
+          .bind(actor.staffId,String(customer),JSON.stringify({router_id:id,transport:proof.transport,request_id:input.request_id,mutation_started:mutationStarted,phase,error:detail})),
       ]);
-      return Response.json({success:false,phase,error:mutationStarted?"API outcome unknown. No fallback or replay was attempted; refresh the session.":"The API route or exact session could not be verified. Run Test Connection and refresh."},{status:409,headers});
+      const outcome=mutationStarted?"API outcome unknown. No fallback or replay was attempted; refresh the session.":"The API route or exact session could not be verified. Run Test Connection and refresh.";
+      return Response.json({success:false,phase,transport:proof.transport,error:`${transports[proof.transport]}: ${detail} ${outcome}`},{status:409,headers});
     }
   },await dispatchLeaseSeconds(env,id,{...policy,routes:policy.routes.map(route=>({...route,enabled:route.key===proof.transport&&route.enabled}))}));
 }

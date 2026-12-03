@@ -7,11 +7,15 @@ export const tunnelProtocols = {
   openvpn: "OpenVPN · RouterOS v6 & v7",
 } as const;
 export type TunnelProtocol = keyof typeof tunnelProtocols;
+export type OpenvpnCompatibility = "routeros6"|"routeros7";
 export type TunnelPool = {cidr:string; gateway:string};
 export type TunnelConfig = {
   protocol:TunnelProtocol; endpoint:string; port:number; interfaceName:string;
   managementCidrs:string[]; serverPublicKey:string; clientCertificate:string;
   keepalive:number;
+  // An operator's installer target is separate from an observed RouterOS version.
+  // Omission remains valid for a legacy profile with a confirmed version.
+  openvpnCompatibility?:OpenvpnCompatibility;
 };
 export type TunnelSecrets = {privateKey?:string; publicKey?:string; username?:string; password?:string; ipsecSecret?:string};
 export type TunnelIdentity = {kind:"routerboard"|"software-id"|"system-id"; value:string};
@@ -67,16 +71,38 @@ export function validateTunnelConfig(value:unknown,pool:TunnelPool):TunnelConfig
   if(!c.managementCidrs.some(v=>inRange(pool.gateway,cidrRange(v)!)))throw Error("The management networks must include the tunnel gateway.");
   if(c.protocol==="wireguard"&&!tunnelKeyValid(c.serverPublicKey))throw Error("Enter the WireGuard server public key.");
   if(c.protocol!=="wireguard"&&c.serverPublicKey!=="")throw Error("WireGuard server keys are only used by WireGuard.");
-  if(typeof c.clientCertificate!=="string"||c.clientCertificate.length>64||/[\u0000-\u001f\u007f]/.test(c.clientCertificate)||
-    c.protocol==="openvpn"&&!c.clientCertificate.trim())throw Error("Select the existing RouterOS client certificate for OpenVPN.");
+  if(typeof c.clientCertificate!=="string"||c.clientCertificate.length>64||/[\u0000-\u001f\u007f]/.test(c.clientCertificate)||c.protocol==="openvpn"&&c.clientCertificate!==""&&!c.clientCertificate.trim())
+    throw Error("Check the existing RouterOS client certificate name, or leave it blank.");
+  if(c.openvpnCompatibility!==undefined&&(c.protocol!=="openvpn"||!["routeros6","routeros7"].includes(c.openvpnCompatibility)))
+    throw Error("Select RouterOS v6 or v7 compatibility for OpenVPN.");
   return {protocol:c.protocol,endpoint:c.endpoint,port:c.port,interfaceName:c.interfaceName,managementCidrs:[...c.managementCidrs],
-    serverPublicKey:c.serverPublicKey,clientCertificate:c.clientCertificate,keepalive:c.keepalive};
+    serverPublicKey:c.serverPublicKey,clientCertificate:c.clientCertificate,keepalive:c.keepalive,
+    ...(c.openvpnCompatibility!==undefined?{openvpnCompatibility:c.openvpnCompatibility}:{})};
+}
+/** Validate compatibility before dispatch; never treat the selected target as
+ * evidence that a router has been reached or its version has been observed. */
+export function tunnelCompatibilityMajor(config:TunnelConfig,observedVersion?:string|null):6|7|null{
+  const match=observedVersion?.match(/^([67])\./),observed=match?Number(match[1]) as 6|7:null;
+  if(observedVersion&&!observed)throw Error("RouterOS version has not been validated for this tunnel installer.");
+  if(config.protocol==="wireguard"&&observed===6)throw Error("WireGuard requires RouterOS v7.");
+  if(config.protocol!=="openvpn")return observed;
+  const declared=config.openvpnCompatibility==="routeros6"?6:config.openvpnCompatibility==="routeros7"?7:null;
+  if(declared&&observed&&declared!==observed)throw Error("The selected OpenVPN compatibility does not match the observed RouterOS version.");
+  if(!declared&&!observed)throw Error("Select RouterOS v6 or v7 compatibility for OpenVPN before preparing the server peer.");
+  return declared??observed;
 }
 export function validateTunnelSecrets(protocol:TunnelProtocol,value:TunnelSecrets){
   if(protocol==="wireguard"){
     if(!tunnelKeyValid(value.privateKey)||!tunnelKeyValid(value.publicKey))throw Error("WireGuard client key pair is unavailable.");
   }else if(!tunnelText(value.username,protocol==="openvpn"?27:128)||!tunnelText(value.password,protocol==="openvpn"?233:256))throw Error("Tunnel account credentials are unavailable.");
   if(protocol==="l2tp"&&!tunnelText(value.ipsecSecret,256))throw Error("L2TP requires an IPsec secret.");
+}
+/** Server accounts use fixed CLI arguments/owned filenames. Validate new inputs
+ * and prepare separately so existing encrypted profiles remain retireable. */
+export function validateTunnelAccount(protocol:TunnelProtocol,value:unknown){
+  const maximum=protocol==="openvpn"?27:128;
+  if(typeof value!=="string"||!new RegExp("^[A-Za-z0-9][A-Za-z0-9_.@-]{0,"+(maximum-1)+"}$").test(value))
+    throw Error("Tunnel account must start with a letter or number and use only letters, numbers, '.', '_', '@' or '-'. Maximum "+maximum+" characters.");
 }
 export function validTunnelReceipt(value:unknown,expected:{tenantId:string;routerId:number;generation:string;address:string;protocol:TunnelProtocol},now=Date.now()):value is TunnelReceipt{
   if(!value||typeof value!=="object")return false;
@@ -91,19 +117,21 @@ export function tunnelRosQuote(value:string){
   if(typeof value!=="string"||/[\u0000-\u001f\u007f]/.test(value))throw Error("Invalid RouterOS string.");
   return '"'+value.replace(/\\/g,"\\\\").replace(/\"/g,'\\"').replace(/\$/g,"\\$")+'"';
 }
-export function buildTunnelScript(input:{routerId:number;profileId:string;pool:TunnelPool;address:string;config:TunnelConfig;secrets:TunnelSecrets;identity:TunnelIdentity}){
+export function buildTunnelScript(input:{routerId:number;profileId:string;pool:TunnelPool;address:string;config:TunnelConfig;secrets:TunnelSecrets;identity:(TunnelIdentity&{version?:string})|null;routerOsVersion?:string|null}){
   const {routerId,profileId,identity}=input,pool=validateTunnelPool(input.pool),c=validateTunnelConfig(input.config,pool),s=input.secrets;
   validateTunnelSecrets(c.protocol,s);
   const range=cidrRange(pool.cidr)!,ip=address(input.address);
   if(!Number.isSafeInteger(routerId)||routerId<1||!uuid.test(profileId)||!ip||ip.bits!==32||ip.canonical!==input.address||ip.value<=range.start||ip.value>=range.end||input.address===pool.gateway)
     throw Error("Invalid router tunnel reservation.");
-  if(!identity||!["routerboard","software-id","system-id"].includes(identity.kind)||!tunnelText(identity.value,66))throw Error("Verified router hardware identity required for an installer.");
+  if(identity!==null&&(!identity||!["routerboard","software-id","system-id"].includes(identity.kind)||!tunnelText(identity.value,66)))throw Error("Invalid confirmed router hardware identity.");
+  const compatibility=tunnelCompatibilityMajor(c,input.routerOsVersion===undefined?identity?.version??null:input.routerOsVersion);
   const q=tunnelRosQuote,marker="erp-tunnel:"+profileId,iface=q(c.interfaceName),comment=q(marker);
-  const identityPath=identity.kind==="routerboard"?"/system routerboard get serial-number":"/system license get "+identity.kind;
-  const lines=["{",`:local actualIdentity [${identityPath}];`,`:if ($actualIdentity != ${q(identity.value)}) do={ :error "Tunnel installer belongs to another router" };`,
+  const identityPath=identity?.kind==="routerboard"?"/system routerboard get serial-number":"/system license get "+identity?.kind;
+  const lines=["{",...(identity?[`:local actualIdentity [${identityPath}];`,`:if ($actualIdentity != ${q(identity.value)}) do={ :error "Tunnel installer belongs to another router" };`]:[]),
     ':local rosVersion [/system resource get version];',':local major [:tonum [:pick $rosVersion 0 [:find $rosVersion "."]]];',
     ':if (($major < 6) || ($major > 7)) do={ :error "RouterOS version has not been validated for this tunnel installer" };',
     ...(c.protocol==="wireguard"?[':if ($major < 7) do={ :error "WireGuard requires RouterOS v7" };']:[]),
+    ...(c.protocol==="openvpn"?[`:if ($major != ${compatibility}) do={ :error "RouterOS version does not match the selected OpenVPN compatibility" };`]:[]),
     `:if ([:len [/interface find where name=${iface}]] > 0) do={ :if ([/interface get [find where name=${iface}] comment] != ${comment}) do={ :error "Tunnel interface name already belongs to another configuration" } };`];
   const upsert=(path:string,attributes:string)=>lines.push(`:if ([:len [${path} find where name=${iface}]] = 0) do={ ${path} add name=${iface} comment=${comment} ${attributes} } else={ ${path} set [find where name=${iface}] ${attributes} };`);
   if(c.protocol==="wireguard"){
@@ -120,7 +148,7 @@ export function buildTunnelScript(input:{routerId:number;profileId:string;pool:T
     if(c.protocol==="openvpn"){
       lines.push(':local ovpnCipher "aes256-cbc"; :local ovpnAuth "sha256"; :if ($major = 6) do={ :set ovpnCipher "aes256"; :set ovpnAuth "sha1" };');
       // RouterOS v6 uses TCP implicitly; the protocol attribute is v7-specific.
-      upsert("/interface ovpn-client",attrs+` use-peer-dns=no port=${c.port} mode=ip certificate=${q(c.clientCertificate)} auth=$ovpnAuth cipher=$ovpnCipher tls-version=only-1.2 verify-server-certificate=yes`);
+      upsert("/interface ovpn-client",attrs+` use-peer-dns=no port=${c.port} mode=ip certificate=${c.clientCertificate?q(c.clientCertificate):"none"} auth=$ovpnAuth cipher=$ovpnCipher tls-version=only-1.2 verify-server-certificate=yes`);
       lines.push(`:if ($major = 7) do={ /interface ovpn-client set [find where name=${iface}] protocol=tcp route-nopull=yes };`);
     }
   }

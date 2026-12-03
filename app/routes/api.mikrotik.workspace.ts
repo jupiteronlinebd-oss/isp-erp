@@ -15,6 +15,7 @@ import {routerMaintenance} from "../lib/router-maintenance.server";
 import {routerCollection} from "../lib/mikrotik-collection.server";
 import {directClientSessions,kickDirectSession,synchronizeDirectSecrets,type DirectOperations} from "../lib/mikrotik-direct-operations.server";
 import {verifyTransportIdentity} from "../lib/mikrotik-transport-identity.server";
+import {readRouterTrafficPreview} from "../lib/mikrotik-api-observations.server";
 
 const headers={"Cache-Control":"private, no-store"};
 const response=(value:unknown)=>Response.json(value,{headers});
@@ -46,6 +47,12 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const collection=await routerCollection(env.DB,"inventory",id);
   if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
   const db=env.DB;
+  if(tab==="routers"&&url.searchParams.has("live_traffic")){
+    if(!collection.monitoring||!collection.graph)return unavailable(404,"Live traffic is off for this router.");
+    if((await routerMaintenance(db,id)).paused)return unavailable(409,"Router is in maintenance mode.");
+    const signal=AbortSignal.any([request.signal,AbortSignal.timeout(5000)]);
+    return response(await readRouterTrafficPreview(env,id,policy,url.searchParams.get("live_traffic")!,url.searchParams.get("interface"),signal));
+  }
   if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection,tenant));
   if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));
   const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
@@ -119,6 +126,9 @@ export async function action({request,context}:ActionFunctionArgs){
     return await import("../../workers/lib/mikrotik-agent").then(m=>m.enqueueMikrotikAgentOperation(env,staff,tenant,id,data));
   }
   if(mode==="test"){
+    // Start before reading endpoint settings. A delayed response from a
+    // replaced configuration must not certify the newer configuration.
+    const checkedAt=new Date().toISOString();
     const row=await routerFor(db,id,tenant);if(!row)return unavailable(409,"Router unavailable.");
     const modes=(await modesFor(db,id,tenant)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
     const results:string[]=[],verifications:{mode:string;status:string;identity_bound:boolean|null;diagnostic:string|null;latency_ms:number|null}[]=[];
@@ -129,13 +139,15 @@ export async function action({request,context}:ActionFunctionArgs){
         try{
           const measure=await monitorPath(env,tenant,id,policy,key);
           await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms)
-            VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL`)
-            .bind(tenant,id,key,measure.checkedAt,measure.identity??null,measure.version??null,Date.now()-start).run();
+            VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL
+            WHERE julianday(excluded.checked_at)>=julianday(mikrotik_sync_health.checked_at)`)
+            .bind(tenant,id,key,checkedAt,measure.identity??null,measure.version??null,Date.now()-start).run();
           verifications.push({mode:key,status:"verified",identity_bound:null,diagnostic:null,latency_ms:Date.now()-start});
           results.push(key+" verified "+(measure.identity??"by collector")+" "+measure.checkedAt);
         }catch{
-          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,datetime('now'),'unverified')
-            ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL`).bind(tenant,id,key).run();
+          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,?,'unverified')
+            ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL
+            WHERE julianday(excluded.checked_at)>=julianday(mikrotik_sync_health.checked_at)`).bind(tenant,id,key,checkedAt).run();
           verifications.push({mode:key,status:"failed",identity_bound:null,diagnostic:"SNMP: verify exporter, credentials, target and sysName.",latency_ms:null});
           results.push("SNMP: verify exporter, credentials, target and sysName.");
         }
@@ -163,9 +175,10 @@ export async function action({request,context}:ActionFunctionArgs){
       try{const info=key==="api"||key==="api_ssl"?await withNativeApi(env,id,check,{mode:key,tenantId:tenant,enrollActorId:staff.staffId,onIdentity:observed=>{identityBound=observed!==null}}):await withRest(env,row,route!,check,tenant);identity=info.identity;version=info.version;publicIp=info.publicIp;tunnelIp=info.tunnelIp;latency=Date.now()-start}
       catch(e){const m=e instanceof Error?e.message:"";reason=/^(API(?:-SSL)? (?:timed out|connection failed)|No verified native API endpoint configured|REST endpoint unreachable|REST timed out|REST credentials required for this endpoint|Router REST HTTP [0-9]{3}|Router hardware identity does not match the confirmed router|Router hardware identity has not been confirmed\. Run Test Connection before API writes)[.]?$/.test(m)?m:"Router did not confirm identity and version."}
       const diagnostic=reason??(identityBound===false?"Authenticated API verified; optional hardware identity metadata is unavailable.":null);
-      await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,datetime('now'),?,?,?,?,?,?,?)
-        ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip`)
-        .bind(tenant,id,key,reason?"failed":"verified",identity,version,latency,diagnostic,publicIp,tunnelIp).run();
+      await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip
+        WHERE julianday(excluded.checked_at)>=julianday(mikrotik_sync_health.checked_at)`)
+        .bind(tenant,id,key,checkedAt,reason?"failed":"verified",identity,version,latency,diagnostic,publicIp,tunnelIp).run();
       verifications.push({mode:key,status:reason?"failed":"verified",identity_bound:identityBound,diagnostic,latency_ms:latency});
       results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms"+(identityBound===false?" · optional hardware metadata unavailable":""))));
     }

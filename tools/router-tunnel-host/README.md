@@ -1,0 +1,148 @@
+# Dedicated router tunnel host
+
+This directory supplies the authenticated host controller, native Linux protocol adapters, private management relays, and the separate one-time installation tools. It does not modify the existing Oracle collector, publisher, CHR, RouterOS Agent, or their service definitions.
+
+**Current acceptance:** local controller, transport, adapter, renderer and dependency tests are available. No production installation, public listener reachability, Oracle ARM64 protocol session, RouterOS tunnel handshake, or private customer operation is established by those tests. A service being installed is not evidence that a router connected. The installer reports `productionTunnelsVerified: false` and no management transports.
+
+## Boundaries
+
+| Component | Responsibility |
+| --- | --- |
+| `control.py` | Signed, tenant-scoped operations; exact profile/generation reservations; encrypted durable state; replay protection; independent readback after mutation. |
+| `native.py` | Root-owned tenant namespace policy; WireGuard peer, L2TP/IPsec, SSTP and OpenVPN account lifecycle; actual native service/session readback. |
+| `gateway.py` | Bounded signed WebSocket relay to the reserved router's private API/API-SSL endpoint; no RouterOS command construction. |
+| `rest.py` | Bounded signed HTTPS/REST relay to that same reserved address; no redirects, automatic retries, or generic HTTP proxy. |
+| `dependencies.py` | Separate reviewed Noble ARM64 dependency plan/apply and pinned private accel-ppp build. See [dependencies.md](dependencies.md). |
+| `installer.py` | Read-only host inventory and installation plan; explicit one-time creation of dedicated namespaces, firewall tables and services. |
+
+An ERP request cannot choose an executable, shell command, network namespace, host file, arbitrary destination or tenant assignment. API/API-SSL/REST commands, router credentials, identity checks and permitted customer operations remain in the existing ERP transport code. Existing direct modes and Router Agent availability are independent of this optional VPN provider.
+
+## First owner-terminal action: review preparation
+
+Use the reviewed commit and its independently supplied host-archive SHA-256 with [`scripts/router-tunnel-owner-review.sh`](../../scripts/router-tunnel-owner-review.sh). The required arguments are the commit, archive hash, selected VPN hostname and current public IPv4 address. An optional fifth argument selects the existing ERP repository; its default is `/opt/jupiterbd/isp-erp`. Endpoint values are investigation labels: inventory does not configure them or mark ingress as verified.
+
+Run the following from the same owner account that already accesses the private ERP checkout. Replace the four uppercase placeholders with the reviewed release values and the installation's selected endpoint. The exact-object fetch adds Git objects without changing the checkout, branch refs or `FETCH_HEAD`.
+
+```bash
+set -euo pipefail
+umask 077
+jrt_sha='REVIEWED_COMMIT_SHA'
+jrt_archive_sha256='REVIEWED_HOST_ARCHIVE_SHA256'
+jrt_endpoint='SELECTED_VPN_HOSTNAME'
+jrt_public_ipv4='CURRENT_PUBLIC_IPV4'
+jrt_repo='/opt/jupiterbd/isp-erp'
+GIT_TERMINAL_PROMPT=0 git -c safe.directory="$jrt_repo" -c gc.auto=0 -c maintenance.auto=false -C "$jrt_repo" fetch --no-tags --no-write-fetch-head --no-recurse-submodules origin "$jrt_sha" >/dev/null 2>&1 || { printf 'Pinned fetch failed; verify existing Git access locally.\n' >&2; exit 1; }
+jrt_helper=$(mktemp /tmp/jupiter-vpn-owner-review.XXXXXXXX)
+git -c safe.directory="$jrt_repo" -C "$jrt_repo" show "$jrt_sha:scripts/router-tunnel-owner-review.sh" > "$jrt_helper"
+bash "$jrt_helper" "$jrt_sha" "$jrt_archive_sha256" "$jrt_endpoint" "$jrt_public_ipv4" "$jrt_repo"
+```
+
+The release reviewer computes the archive hash from the exact commit using `git -c tar.umask=0000 archive --format=tar REVIEWED_COMMIT_SHA -- tools/router-tunnel-host | sha256sum`. Do not replace a mismatched supplied hash with one calculated from an unreviewed source. The helper is outside the archived host directory, so it does not create an archive-hash dependency on itself.
+
+The helper validates arguments and the exact GitHub repository origin, reuses the fetched commit, and creates new private source/review directories. Existing HTTPS credentials in the origin are supported without printing the URL or passing it as a process argument; allowed schemes, ports and repository path remain fixed, and the origin is never changed. Before extraction into the root-owned review directory, it verifies the independent archive hash, Git commit binding, bounded paths and sizes, and regular-file/directory types; archive links and traversal are refused. The authenticated archive covers every staged host file, so no separate `source.sha256` file is required. The later native installation still requires its distinct `bundleSha256` runtime-file map.
+
+The review runs only `installer.py inventory` and `dependencies.py plan`, with bounded execution and private output files. It prints the actual review directory and structured summary, also saved as `summary.json`, including the dependency plan's actual hash or a fixed failure. Retain that exact directory for later review and any separately executed installation step. If dependency planning refuses, the inventory and error evidence remain available.
+
+This preparation creates review artifacts and downloads public dependency files. It does not install packages, run a source build, create network namespaces, alter DNS, enable services, change firewall rules, or activate ERP traffic.
+
+Inventory records interface addresses, all IPv4 routes, existing namespaces, listeners, IPv4 forwarding, and bounded firewall readback. The normalized nftables and iptables representations retain rule order, chain names, hooks, priorities, policy, matches and jumps, including Docker forwarding chains. Comments, log prefixes and dynamic counters are omitted. A failed command or output beyond its bound is explicitly marked unverified; missing firewall evidence must not be interpreted as an empty or permissive firewall.
+
+Kernel information distinguishes an observed loaded/built-in module, a successful `modprobe --dry-run --ignore-install`, a `modinfo` result and an unverified result. These commands do not load modules. An unverified result is not proof that a kernel feature is absent. Actual interface/device/protocol acceptance remains necessary during installation and native testing.
+
+## Concrete installation configuration
+
+After reviewing the inventory and the dependency plan, prepare a root-owned mode-0600 configuration using the actual selected endpoint, local address/interface, cloud ingress, certificates and tenant enrollment. Do not substitute an earlier reported public address for a current verified address or assume that a proposed hostname already resolves correctly.
+
+The controller requires these top-level fields:
+
+| Field | Required value |
+| --- | --- |
+| `hostId`, `responseKeyId` | Enrolled host/signing identities. |
+| `responsePrivateKeyFile`, `storageKeyFile` | Separate regular root-owned mode-0600 files containing exactly 32 raw bytes. The former is the enrolled Ed25519 signing key; the latter protects durable state. |
+| `requestKeys` | Key-ID map of enrolled raw Ed25519 public keys encoded as base64url and their authorized `tenantIds`. |
+| `assignments` | Trusted tenant-ID map described below. A request cannot create or widen it. |
+| `stateDirectory`, `nativeStateDirectory` | Separate private durable directories, disjoint from each other and installation/runtime directories. Existing tenant directories are not overwritten. |
+| `dependencyManifestFile` | The actual manifest from successful reviewed dependency installation. |
+| `bundleSha256` | Exact SHA-256 for `control.py`, `native.py`, `installer.py`, `gateway.py`, and `rest.py` in the reviewed source bundle. |
+| `listenAddress`, `listenPort` | The reviewed controller listener. |
+| `tlsCertificateFile`, `tlsPrivateKeyFile` | Trusted controller HTTPS certificate/key for any non-loopback listener. Explicit `localHttp: true` is permitted only on loopback behind the independently verified local TLS/tunnel entry point. |
+| `tlsServerName`, `tlsCaFile` | Explicit controller certificate SAN identity, even for a wildcard listener, and the verified trust chain file. The current deployment hostname is an input to this field, not a hardcoded listener choice. |
+| `managementGateway` | Explicit `{ "enabled": true, "maxStreams": 8, "maxPerRouter": 2 }` or reviewed smaller limits when enabling private relays. Socket creation itself does not prove router identity or successful authentication. |
+
+Each assignment contains `tenantId`, a unique namespace matching `jrt-[a-z0-9-]{1,27}`, the exact reserved `pool: {cidr, gateway}`, and a `protocols` map. Production pool and address values come from the ERP assignment; synthetic test values do not become production defaults.
+
+`assignment.network` requires:
+
+| Field | Meaning |
+| --- | --- |
+| `endpointMappingVerified: true` | Operator-reviewed association of the public endpoint/cloud mapping to this local listener. Inventory alone never sets this. |
+| `listenAddress`, `uplinkInterface` | Actual host-local IPv4 and inbound interface. On a cloud NAT host, the public address may differ from this address. |
+| `hostAddress`, `namespaceAddress` | Distinct usable addresses from one dedicated unused `/30` link subnet. It must not overlap the tenant pool or an existing host route. |
+| `hostInterface`, `namespaceInterface` | Distinct dedicated interface names with no existing host collision. |
+
+Each protocol policy has an exact `endpoint` and `port`. Additional fields are:
+
+| Protocol | Native prerequisites |
+| --- | --- |
+| WireGuard | `serverPrivateKeyFile`, matching `serverPublicKey`, and optional dedicated `interface`. A prepared peer receives its exact reserved `/32` route with the pool gateway as preferred source. |
+| L2TP/IPsec | Fixed L2TP port 1701; `ipsecSecretFile` and exact `ipsecSecretSha256`; reviewed accel and strongSwan artifacts from the dependency manifest. Only UDP 500/4500 are published on the host; plaintext 1701 is not. Namespace 1701 accepts only the expected IPsec policy. |
+| SSTP | `serverCertificateFile`, `serverKeyFile`, `serverCaFile`; reviewed accel artifact. TLS 1.2/1.3 and scoped PPP credentials are required. |
+| OpenVPN | Server TLS fields above; explicit `allowPasswordTls: true` permits scoped password authentication over verified server TLS. A selected client certificate additionally requires `caCertificateFile`, its DER SHA-256 `clientCaSha256`, `openvpnTrustVerified: true`, and `clientCertificateCommonNames` mapping the router ID to its actual certificate CN. `auth` is `SHA1` for the RouterOS v6 target or `SHA256` for v7. A mismatch is refused, not silently downgraded. |
+
+Executable paths and hashes are populated from the reviewed dependency manifest. They are not accepted from ERP requests. Certificate/key files must be regular protected files; externally managed symlink paths should be staged into the owned certificate directory through the reviewed certificate workflow. The server certificate must be valid for the exact endpoint SAN, include server authentication usage, match its private key and verify against the supplied trust chain. This installer does not invent DNS, issue certificates or silently trust a self-signed key.
+
+Different tenants may have overlapping private pool ranges because each has a separate namespace. Public listener bindings must still be unique. In particular, L2TP/IPsec on fixed UDP 500/4500 needs a distinct public/local listener mapping for a second tenant. WireGuard, SSTP and OpenVPN can use distinct explicitly configured ports. The installer rejects collisions instead of taking over an existing listener.
+
+### Authentication and first-connection enrollment
+
+For a new host whose explicit policy enables password TLS, a blank OpenVPN client-certificate selection enrolls the unique profile username/password through the authenticated prepare operation. No per-router host configuration edit or client certificate is needed for that mode. Server CA/hostname verification and TLS 1.2 remain mandatory. The daemon uses optional client certificates, while the authentication hook always verifies the password and additionally enforces the certificate when that profile selected one. Empty credentials never authenticate.
+
+The UI's nonblank RouterOS-local certificate name is not itself a certificate, CSR or proof of CN ownership. Such profiles retain the existing stricter certificate enrollment above, even when the listener also permits password TLS. This bundle does not automatically issue or enroll client certificates.
+
+`config.openvpnCompatibility` may explicitly declare `routeros6` or `routeros7`. It remains distinct from the observed `routerOsVersion`; null stays null. The selected target must match the installed listener's auth setting, and any known observed version must agree. Legacy profiles without that field retain observed-version inference. One current listener has one configured HMAC branch; it must not be advertised as simultaneously compatible with mismatched SHA1 and SHA256 client settings.
+
+A new NAT-only router uses the separately scoped ERP tunnel-only bootstrap ticket before shared authenticated identity verification. The host accepts an unknown observed RouterOS version without inventing one; OpenVPN still requires an explicit compatible target, and known RouterOS v6 is rejected for WireGuard. The generated script must validate actual RouterOS compatibility locally before changes. A bootstrap ticket, operator declaration or successful tunnel never authorizes customer writes by itself. ERP/bootstrap regressions and real RouterOS acceptance remain separate release gates.
+
+## Review and apply
+
+First apply the already reviewed dependency plan with its actual emitted hash using the command documented in [dependencies.md](dependencies.md). This is a separate explicit privileged step. Its manifest is written only after real package/build/readback succeeds.
+
+Then obtain the native installation plan:
+
+```sh
+sudo /usr/bin/python3 -I -B /var/tmp/router-tunnel-reviewed-source/installer.py plan --config /etc/jupiter-router-tunnel/control.json
+```
+
+The later native activation command is:
+
+```sh
+sudo /usr/bin/python3 -I -B /var/tmp/router-tunnel-reviewed-source/installer.py apply --config /etc/jupiter-router-tunnel/control.json
+```
+
+`apply` performs live prerequisites again, takes a single installation lock, refuses existing installation/tenant/unit collisions and creates only owned resources. Controller identity, scoped request keys, private keys, listener, HTTPS certificate/SAN/key/expiry and trust chain are validated before any host resources are created. `controller_configuration_invalid` is a sanitized refusal at that boundary; key/parser input is never printed. Controller and VPN TCP bindings must not overlap, including wildcard listeners. Unit collision checks include vendor, runtime, generated, transient and drop-in locations. The host nft transaction uses exclusive table creation; rollback verifies the observed table handle and rule snapshot before deletion by handle. It does not change global IP forwarding; the reviewed host must already support forwarding. No global firewall flush, Docker-chain rewrite or existing service stop occurs. The added host NAT table cannot override a DROP in another forwarding chain. Review the actual host firewall and provide a separately reviewed narrow forwarding rule only if required; do not claim public reachability before that path and the cloud ingress are tested.
+
+For each tenant, an owned oneshot creates the namespace, dedicated veth, isolation table and optional WireGuard interface. Dedicated foreground accel/OpenVPN/strongSwan services use that namespace. They cannot forward traffic between clients or tenants. Dynamic accounts and exact peers are bound to the same tenant/router/profile/generation/address digest as the signed controller reservation.
+
+Each service's static configuration, executable and relevant certificate/authentication files are sealed before startup and confirmed against its actual PID, command line and namespace after startup. Runtime readback rechecks the actual listener, expected configuration and loaded-file receipt. A changed file, wrong service, stale PID, malformed session listing or missing listener cannot produce `server_ready`. Only a real recent WireGuard handshake or matching authenticated PPP/OpenVPN session produces `connected`.
+
+The controller activates only after all requested server readbacks pass. Request work shares one ten-second native deadline across mutation and independent readback; subprocesses, file scans, locks and management sockets consume that same budget. A timeout produces an uncertain/rejected result as appropriate, never a fabricated success or automatic mutation replay.
+
+## Failure, reboot and retirement
+
+Failed prerequisites never enter rollback. Installation cleanup tracks only newly created directories, units and namespace receipts. It does not remove existing namespaces, configuration or services. If a native profile or uncertain state exists, cleanup preserves durable evidence for explicit recovery instead of freeing a reservation or deleting the account blindly.
+
+The owned namespace unit reconstructs approved WireGuard peers after reboot. PPP/OpenVPN accounts persist in private storage; service configuration is sealed and observed again on startup. This is startup recovery, not a claim of zero downtime or an implemented automatic host upgrade/rollback service. The one-time installer refuses upgrades over an existing installation.
+
+Retirement is generation-specific. WireGuard peer and `/32` route, or PPP/OpenVPN account and matching session, must be independently absent before the controller releases the reservation. Partial output or a still-finishing session remains unconfirmed. A crash after actual native removal but before manifest cleanup can be reconciled for a new generation only after a fresh observation proves the old resources absent. Operator recovery must use those records and the existing ERP retirement workflow; never delete the private state directory to clear a stuck reservation.
+
+## Native acceptance still required
+
+After the one-time host installation, use authorized disposable routers and the exact new ERP candidate to verify each selected protocol on supported RouterOS versions. Confirm public connection, reserved private address, real session/handshake, strict server TLS, per-router identity, tenant isolation, enable/disable/kick over the private API/API-SSL/REST path, cancellation, reconnect and retirement. Preserve the existing Agent and collector. A successful private TCP connect alone is insufficient.
+
+The isolated adapter suite is:
+
+```sh
+python3 scripts/test-router-tunnel-host-native.py
+```
+
+It injects native/root I/O, exercises real state/account/renderer logic, verifies observation distinctions, artifact/configuration integrity, route source, bounded subprocess cancellation, exact retirement, safe preflight failure, read-only inventory and firewall ordering. It creates no host namespace or service. Run the sibling controller, gateway, REST and dependency suites separately; the final ERP typecheck/build/browser/release gates remain owned by the existing release workflow.

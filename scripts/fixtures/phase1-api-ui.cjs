@@ -19,7 +19,7 @@ function text(value){if(Array.isArray(value))return value.map(text).join("");if(
 
 function harness(kind,initialProps,handler,{clipboard=async()=>{},formData=FormData}={}){
  let cursor=0,mounted=true,dirty=false,tree,props=initialProps,postUnmountWrites=0,uuid=0;
- const slots=[],effects=[],requests=[],timers=new Map(),copied=[];
+ const slots=[],effects=[],requests=[],timers=new Map(),copied=[],documentListeners=new Map();let timerSequence=0;
  const react={useState(initial){const at=cursor++;if(!slots[at])slots[at]={state:typeof initial==="function"?initial():initial};
   return [slots[at].state,value=>{if(!mounted)postUnmountWrites++;const next=typeof value==="function"?value(slots[at].state):value;
    if(!Object.is(next,slots[at].state)){slots[at].state=next;dirty=true;}}];},
@@ -27,7 +27,7 @@ function harness(kind,initialProps,handler,{clipboard=async()=>{},formData=FormD
  useEffect(fn,deps){const at=cursor++,old=slots[at],changed=!old||!deps||deps.length!==old.deps?.length||deps.some((value,index)=>!Object.is(value,old.deps[index]));
   if(changed){old?.cleanup?.();slots[at]={deps};effects.push(()=>{slots[at].cleanup=fn();});}}
  };
- const files=kind==="keys"?"MikrotikSystemApiKeys.tsx":kind==="readings"?"RouterLiveReadings.tsx":kind==="router-form"?"MikrotikRouterForm.tsx":"MikrotikWorkspace.tsx";
+ const files=kind==="keys"?"MikrotikSystemApiKeys.tsx":kind==="tunnel"?"RouterTunnelSetup.tsx":["readings","traffic-preview"].includes(kind)?"RouterLiveReadings.tsx":kind==="router-form"?"MikrotikRouterForm.tsx":"MikrotikWorkspace.tsx";
  const source=fs.readFileSync(path.join(root,"app/components",files),"utf8");
  const compiled=ts.transpileModule(source,{fileName:files,reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
  assert.equal(compiled.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
@@ -35,23 +35,27 @@ function harness(kind,initialProps,handler,{clipboard=async()=>{},formData=FormD
  const child=name=>{if(!children.has(name))children.set(name,()=>null);return children.get(name);};
  const sandbox={module,exports:module.exports,require(id){
   if(id==="react")return react;if(id==="react/jsx-runtime")return jsx;
+  if(id==="react-router")return {Link:child("Link")};
+  if(id==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value})};
+  if(id==="../lib/mikrotik-tunnel")return require(path.join(root,"app/lib/mikrotik-tunnel.ts"));
   if(id==="../lib/mikrotik-workspace")return policyModule;if(id==="../lib/mikrotik-ip-binding")return bindingModule;
   if(id==="../lib/router-workspace-display")return require(path.join(root,"app/lib/router-workspace-display.ts"));
+  if(id==="../lib/router-live-preview")return require(path.join(root,"app/lib/router-live-preview.ts"));
   if(id==="../lib/mikrotik-router-form")return require(path.join(root,"app/lib/mikrotik-router-form.ts"));
   if(id.endsWith(".css"))return {};
   if(id==="./MikrotikRouterForm")return {MikrotikRouterForm:child("MikrotikRouterForm"),routerJson:()=>{throw Error("Unrequested installer/form action");}};
   if(id==="./RouterObservationAge")return {RouterObservationAge:child("RouterObservationAge"),useRouterDisplayTime:()=>null};
   if(id.startsWith("./")){const name=id.slice(2);return {[name]:child(name),default:child(name)};}
   throw Error("Unexpected component dependency: "+id);
- },AbortController,FormData:formData,URL,URLSearchParams,Date,Intl,console,
+ },AbortController,FormData:formData,HTMLInputElement:class HTMLInputElement{},URL,URLSearchParams,Date,Intl,console,
  crypto:{randomUUID:()=>"11111111-1111-4111-8111-"+String(++uuid).padStart(12,"0")},
- window:{location:{search:""},confirm:()=>true},document:{visibilityState:"visible"},
- setTimeout(fn,delay){const id=timers.size+1;fn.fixtureDelay=delay;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id),
+ window:{location:{search:""},confirm:()=>true},document:{visibilityState:"visible",addEventListener(name,callback){if(!documentListeners.has(name))documentListeners.set(name,new Set());documentListeners.get(name).add(callback);},removeEventListener(name,callback){documentListeners.get(name)?.delete(callback);}},
+ setTimeout(fn,delay){const id=++timerSequence;fn.fixtureDelay=delay;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id),
  navigator:{clipboard:{async writeText(value){copied.push(value);return clipboard(value);}}},
  fetch:async(url,options={})=>{const request={url:String(url),options};requests.push(request);return handler(request,requests.length-1);},
  };
  vm.runInNewContext(compiled.outputText+(kind==="policy"?"\nmodule.exports.PolicyEditor=PolicyEditor;":""),sandbox,{filename:files});
- const Component=module.exports[kind==="keys"?"MikrotikSystemApiKeys":kind==="policy"?"PolicyEditor":kind==="readings"?"RouterLiveReadings":kind==="router-form"?"MikrotikRouterForm":"MikrotikWorkspace"];
+ const Component=module.exports[kind==="keys"?"MikrotikSystemApiKeys":kind==="tunnel"?"RouterTunnelSetup":kind==="policy"?"PolicyEditor":kind==="readings"?"RouterLiveReadings":kind==="traffic-preview"?"RouterTrafficPreview":kind==="router-form"?"MikrotikRouterForm":"MikrotikWorkspace"];
  function render(){cursor=0;dirty=false;tree=Component(props);while(effects.length)effects.shift()();return tree;}
  const settle=async()=>{for(let i=0;i<80;i++){await Promise.resolve();if(mounted&&dirty)render();}};
  render();
@@ -59,6 +63,7 @@ function harness(kind,initialProps,handler,{clipboard=async()=>{},formData=FormD
   all:predicate=>nodes(tree).filter(predicate),named:name=>nodes(tree).find(node=>node.props.name===name),
   button:label=>nodes(tree).find(node=>node.type==="button"&&text(node)===label),
   setProps(next){props=next;render();},unmount(){mounted=false;for(const slot of slots)slot?.cleanup?.();},
+  visibility(value){sandbox.document.visibilityState=value;for(const callback of documentListeners.get("visibilitychange")??[])callback();},
   writes:()=>postUnmountWrites,html:()=>ReactDOMServer.renderToStaticMarkup(tree),
  };
 }

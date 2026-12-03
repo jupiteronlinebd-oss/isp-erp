@@ -10,7 +10,7 @@ const {handleRouterTunnel:handle,handleRouterTunnelInstaller:download}=require('
 const tenant='owner_standalone',origin='https://erp.fixture.invalid',master='ab'.repeat(32);
 const pool={cidr:'10.77.20.0/24',gateway:'10.77.20.1'};
 const config=(protocol='wireguard',id=7)=>({protocol,endpoint:'vpn.fixture.invalid',port:{wireguard:51820,l2tp:1701,sstp:443,openvpn:1194}[protocol],interfaceName:'fixture-tunnel-'+id,
-  managementCidrs:[pool.cidr],serverPublicKey:protocol==='wireguard'?'A'.repeat(43)+'=':'',clientCertificate:protocol==='openvpn'?'fixture-client':'',keepalive:25});
+  managementCidrs:[pool.cidr],serverPublicKey:protocol==='wireguard'?'A'.repeat(43)+'=':'',clientCertificate:protocol==='openvpn'?'fixture-client':'',keepalive:25,...(protocol==='openvpn'?{openvpnCompatibility:'routeros7'}:{})});
 const actor={staffId:1,role:'super_admin',name:'Fixture operator',email:'fixture@example.invalid',permissions:['network.mikrotik.view','network.mikrotik.manage']};
 function fixture(){
   const sql=new DatabaseSync(':memory:');sql.exec(`
@@ -32,15 +32,24 @@ function fixture(){
   const req=(id=7,body,header={})=>new Request(origin+'/api/mikrotik/tunnel?router_id='+id,{method:body?'POST':'GET',headers:{'X-Fixture-Actor':'1',...(body?{'Content-Type':'application/json',Origin:origin}:{}),...header},...(body?{body:JSON.stringify(body)}:{})});
   const call=async(id,body,headers)=>{const response=await handle(req(id,body,headers),env);return {status:response.status,body:await response.json()};};
   const provider={async fetch(request){const b=await request.json();state.providerCalls.push({path:new URL(request.url).pathname,body:b});if(state.server==='http_error')return new Response('fixture',{status:503});
+    if(state.errorCode&&(!state.errorOperation||request.url.endsWith('/'+state.errorOperation)))return Response.json({schemaVersion:1,ok:false,code:state.errorCode,message:'synthetic-host-secret must never escape'},{status:409});
     if(request.url.endsWith('/capabilities'))return Response.json({schemaVersion:1,tenantId:b.tenantId,routerId:b.routerId,protocols:Object.keys(pure.tunnelProtocols),idempotent:true,checkedAt:new Date().toISOString()});
+    if(request.url.endsWith('/retire')){
+      assert.deepEqual(Object.keys(b).sort(),['schemaVersion','tenantId','routerId','profileId','generation','pool','address','config','routerOsVersion'].sort(),'Retirement sends only the immutable public profile, never credentials');
+      state.tombstone={schemaVersion:1,tenantId:b.tenantId,routerId:b.routerId,profileId:b.profileId,generation:b.generation,address:b.address,protocol:b.config.protocol,state:'retired',checkedAt:new Date().toISOString(),code:'retired_verified',transports:[]};
+      if(state.retireHook)await state.retireHook(b);
+      if(state.server==='retire_lost')throw Error('fixture lost retirement response');
+      return Response.json({...state.tombstone,...state.retireChanges});
+    }
+    if(request.url.endsWith('/status')&&state.tombstone)return Response.json({...state.tombstone,alreadyRetired:true});
     const result={tenantId:b.tenantId,routerId:b.routerId,generation:b.generation,address:b.address,protocol:b.config.protocol,state:state.server==='connected'?'connected':'server_ready',checkedAt:new Date().toISOString(),code:'fixture_verified',transports:['api','api_ssl','direct_rest','snmp']};
     if(state.server==='foreign')result.routerId=99;if(state.server==='stale')result.checkedAt=new Date(Date.now()-3600000).toISOString();if(state.server==='lost')throw Error('fixture network timeout after dispatch');
     return Response.json(result);
   }};
   return {env,sql,state,req,call,provider};
 }
-async function identity(f,id=7,value='FIXTURE-SYSTEM-'+id){
-  const data={kind:'system-id',value,identity:'fixture-'+id,version:'7.24.5',boardName:'CHR',versionSchema:1,tenantId:tenant,routerId:id,actorId:1,confirmedAt:new Date().toISOString()};
+async function identity(f,id=7,value='FIXTURE-SYSTEM-'+id,version='7.24.5'){
+  const data={kind:'system-id',value,identity:'fixture-'+id,version,boardName:'CHR',versionSchema:1,tenantId:tenant,routerId:id,actorId:1,confirmedAt:new Date().toISOString()};
   const k=await routerTransportIdentityKeys(tenant,id,data);f.sql.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(k.router,JSON.stringify(data));
 }
 async function save(f,id=7,protocol='wireguard'){
@@ -66,6 +75,21 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     if(['sstp','openvpn'].includes(protocol))assert.match(script,/verify-server-certificate=yes/);
     assert.match(script,/comment="erp-tunnel:12345678/,'Managed entries have stable ownership, unrelated interfaces are rejected');
   }
+  for(const target of ['routeros6','routeros7']){
+    const c={...config('openvpn'),clientCertificate:'',openvpnCompatibility:target},input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:c,secrets:{username:'fixture',password:'fixture-only'},identity:null,routerOsVersion:null};
+    assert.equal(pure.validateTunnelConfig(c,pool).clientCertificate,'');const source=pure.buildTunnelScript(input);
+    assert.match(source,new RegExp('\\$major != '+target.slice(-1)));assert(source.indexOf('selected OpenVPN compatibility')<source.indexOf('/interface find'),'Runtime version mismatch aborts before any configuration writes');
+    assert.match(source,/certificate=none .*tls-version=only-1.2 verify-server-certificate=yes/);assert(!source.includes('actualIdentity'));
+    assert.throws(()=>pure.buildTunnelScript({...input,routerOsVersion:target==='routeros6'?'7.24.5':'6.49.18'}),/does not match the observed/);
+  }
+  assert.throws(()=>pure.validateTunnelConfig({...config(),openvpnCompatibility:'routeros7'},pool),/compatibility/);
+  assert.throws(()=>pure.validateTunnelConfig({...config('openvpn'),openvpnCompatibility:'automatic'},pool),/compatibility/);
+  {
+    const legacy={...config('openvpn')};delete legacy.openvpnCompatibility;
+    const input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:legacy,secrets:{username:'fixture',password:'fixture-only'},identity:{kind:'system-id',value:'fixture-system',version:'7.24.5'}};
+    assert.match(pure.buildTunnelScript(input),/\$major != 7/,'Legacy helper callers can pass an actually confirmed identity version');
+    assert.throws(()=>pure.buildTunnelScript({...input,routerOsVersion:null}),/Select RouterOS v6 or v7/,'An explicit immutable unknown is never replaced by a later identity version');
+  }
   const a=credentials.routerTunnelCredentialScope(tenant,7,null,crypto.randomUUID()),cipher=await credentials.encryptRouterPassword('fixture-tunnel-secret',master,a);
   assert.equal(await credentials.decryptRouterPassword(cipher,master,a),'fixture-tunnel-secret');
   for(const other of [credentials.routerEndpointCredentialScope(tenant,7,null,'tunnel_rest'),credentials.routerTunnelCredentialScope('foreign_tenant',7,null,a.purpose.slice(7)),credentials.routerTunnelCredentialScope(tenant,8,null,a.purpose.slice(7)),credentials.routerTunnelCredentialScope(tenant,7,null,crypto.randomUUID())])await assert.rejects(credentials.decryptRouterPassword(cipher,master,other));
@@ -87,7 +111,7 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     // provider dispatch or ticket mutation, including direct/manual HTTP calls.
     f.state.disabled=['action.edit'];r=await f.call(7);assert.equal(r.status,200);assert.equal(r.body.mayEdit,false);assert.equal(r.body.mayInstall,false);assert.equal(r.body.mayManagePool,false);
     f.env.ROUTER_TUNNEL_PROVISIONER=f.provider;const beforeCalls=f.state.providerCalls.length;
-    for(const operation of ['save_pool','save','prepare','status','installer'])assert.equal((await f.call(7,{operation,revision:0,pool})).status,403,operation+' respects edit OFF');
+    for(const operation of ['save_pool','save','prepare','status','installer','retire'])assert.equal((await f.call(7,{operation,revision:0,pool})).status,403,operation+' respects edit OFF');
     assert.equal(f.state.providerCalls.length,beforeCalls);assert.equal(f.sql.prepare('SELECT count(*) count FROM settings').get().count,0);assert.equal(f.sql.prepare('SELECT count(*) count FROM erp_audit_logs').get().count,0);
     delete f.env.ROUTER_TUNNEL_PROVISIONER;f.state.disabled=['action.installer'];r=await f.call(7);assert.equal(r.body.mayEdit,true);assert.equal(r.body.mayInstall,false);
     assert.equal((await f.call(7,{operation:'installer',revision:0})).status,403,'Installer OFF denies issue before looking up a profile');f.state.disabled=[];
@@ -144,6 +168,9 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     const ticket=body.installer.line.match(/Bearer ([a-f0-9]{64})/)[1];await identity(g,7,'CHANGED-SYSTEM');
     assert.equal((await download(new Request(origin+'/api/mikrotik/tunnel-install/7',{headers:{Authorization:'Bearer '+ticket}}),g.env,7)).status,409,'Identity changes invalidate an outstanding installer');
     g.sql.exec("UPDATE reseller_wallet_installation SET tenant_id='foreign_tenant'");assert.equal((await g.call(7)).status,503,'Changed installation identity fails closed before reading a credential');
+    await require('./router-tunnel-bootstrap-cases.cjs')({fixture,setCurrent:value=>{current=value;},identity,profile,config,pool,download,origin,credentials,tenant,master});
+    await require('./router-tunnel-retirement-cases.cjs')({fixture,setCurrent:value=>{current=value;},save,identity,profile,config,pool,download,origin});
   }finally{auth.getStaffSession=original.session;workspace.routerAccess=original.access;workspace.workspacePolicy=original.policy;visibility.deviceOverrides=original.overrides;enterprise.featureEnabled=original.feature;}
+  await require('./router-tunnel-retirement-ui-cases.cjs')();
   console.log('PASS tunnel API: actual SQLite atomic address reservations/CAS, tenant/router/creation/generation AES isolation, optional IP-free identity, protocol validation, provider capability/receipt gates, ambiguous dispatch protection, edit/installer OFF enforcement, issuer/account/location revocation, HTTPS single-use scoped downloads, hardware fencing and secret-free audit.');
 })().catch(error=>{console.error(error);process.exitCode=1});

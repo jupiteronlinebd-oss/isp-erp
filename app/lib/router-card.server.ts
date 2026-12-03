@@ -1,12 +1,13 @@
 import {agentOnline} from "./mikrotik-cascade.server";
 import type {workspacePolicy} from "./mikrotik-workspace.server";
-import type {RouterCardData,SubscriberCounts,LinkStatus} from "./router-card";
+import {routerConnectionState,routerTimestamp,type RouterCardData,type SubscriberCounts,type LinkStatus} from "./router-card";
 import type {CollectionPolicy} from "./mikrotik-collection.server";
 
 type Source=Awaited<ReturnType<typeof workspacePolicy>>;
 type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
 type Telemetry={version:string|null;cpu:number|null;total:number|null;free:number|null;uptime:string|null;seen:string};
-type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string};
+type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string;startedAt?:string};
+type LegacyHealth={mode_key:string;health_status:string;last_checked_at:string|null};
 type AgentSummary={total_pppoe:number;active_pppoe:number;disabled_pppoe:number;observed_at:string};
 // The agent poll writer deduplicates unchanged counts for five minutes. Allow
 // one 45-second agent liveness window for its next poll, independently of the
@@ -17,12 +18,15 @@ const AGENT_SUMMARY_MAX_AGE_MS=120000;
 // heartbeat horizon. The separate 45-second command and session fences stay
 // in agentOnline; selecting a faster card refresh must not shorten liveness.
 const HEARTBEAT_MAX_AGE_MS=120000;
-const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
+const ms=routerTimestamp;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
 export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
   const {policy,legacy}=source;
   const present=(key:string)=>policy.routes.some(r=>r.enabled&&r.key===key);
   const row=await db.prepare(`SELECT
+    r.updated_at updated,
+    (SELECT updated_at FROM mikrotik_router_connection_modes WHERE router_id=r.id ORDER BY julianday(updated_at) DESC LIMIT 1) configured,
+    (SELECT json_group_array(json_object('mode_key',mode_key,'health_status',health_status,'last_checked_at',last_checked_at)) FROM mikrotik_router_connection_modes WHERE router_id=r.id AND enabled=1) legacy_health,
     (SELECT json_object('seen',t.received_at,'version',t.routeros_version,'cpu',t.cpu_load,'total',t.total_memory,'free',t.free_memory,'uptime',t.uptime)
       FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1) telemetry,
     (SELECT measurement FROM mikrotik_sync_monitor WHERE tenant_id=i.tenant_id AND router_id=r.id) monitor,
@@ -36,14 +40,15 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
     (SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) active
     FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE r.id=? AND r.is_active=1
     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`).bind(tenant,id)
-    .first<{telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
+    .first<{updated:string|null;configured:string|null;legacy_health:string;telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
   const monitoring=collection.monitoring;
-  const telemetry:Telemetry|null=monitoring&&row?.telemetry?JSON.parse(row.telemetry):null;
+  const telemetry:Telemetry|null=monitoring&&present("outbound_agent")&&row?.telemetry?JSON.parse(row.telemetry):null;
   const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
   const monitor=receipt&&present(receipt.mode)?receipt:null;
   const health:Health[]=JSON.parse(row?.health??"[]").filter((h:Health)=>present(h.mode)).sort((a:Health,b:Health)=>ms(b.checked_at)-ms(a.checked_at));
+  const legacyHealth:LegacyHealth[]=JSON.parse(row?.legacy_health??"[]");
   const states:Record<string,LinkStatus>={},polls:(string|null|undefined)[]=[];
-  const fresh=(s:string|null|undefined)=>!!s&&(policy.interval?Date.now()-ms(s)>=0&&Date.now()-ms(s)<=policy.interval*1000:agentOnline(s));
+  const configured=[row?.updated,row?.configured].filter((value):value is string=>Number.isFinite(ms(value))).sort((a,b)=>ms(b)-ms(a))[0];
   const heartbeatFresh=(s:string|null|undefined)=>!!s&&Date.now()-ms(s)>=0&&Date.now()-ms(s)<=HEARTBEAT_MAX_AGE_MS;
   for(const r of policy.routes.filter(r=>r.enabled)){
     const mode=legacy.find(l=>l.mode_key===r.key),h=health.find(h=>h.mode===r.key);
@@ -56,11 +61,14 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
       continue;
     }
     const discovery=collection.discovery&&row?.transport===r.key?row.collected:null;
-    const check=newest(discovery,h?.checked_at,monitor?.mode===r.key?monitor.checkedAt:null,mode?.last_seen_at,mode?.last_checked_at);
-    const failed=!!check&&(h?.checked_at===check?h.status==="failed":mode?.last_checked_at===check&&["unreachable","disconnected"].includes(mode.health_status));
-    const success=!!check&&!failed&&(discovery===check||h?.checked_at===check&&h.status==="verified"||monitor?.mode===r.key&&monitor.checkedAt===check||mode?.last_seen_at===check||mode?.health_status==="connected");
-    states[r.key]=failed?"Offline":success&&fresh(check)?"Active":"Standby";
-    if(success)polls.push(check);
+    const raw=legacyHealth.find(item=>item.mode_key===r.key);
+    const connection=routerConnectionState([
+      {at:discovery,verified:true},{at:h?.checked_at,verified:h?.status==="verified"},
+      {at:monitor?.mode===r.key?monitor.checkedAt:null,startedAt:monitor?.startedAt,verified:true},
+      {at:raw?.last_checked_at,verified:raw?.health_status==="connected"}
+    ],{notBefore:configured});
+    states[r.key]=connection.status;
+    if(connection.verified)polls.push(connection.seen);
   }
   const successful=health.filter(h=>h.status==="verified"),seen=newest(telemetry?.seen,monitor?.checkedAt,collection.discovery?row?.collected:null,...polls);
   const latestMonitor=monitor&&(!telemetry||ms(monitor.checkedAt)>=ms(telemetry.seen));

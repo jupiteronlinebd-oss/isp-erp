@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Synthetic host safety/installer regressions; never runs apt/dpkg/build/services."""
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("tunnel_dependencies", ROOT / "tools/router-tunnel-host/dependencies.py")
+d = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(d)
+
+
+def tar(entries, compressed=False):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz" if compressed else "w:") as archive:
+        for name, value in entries.items():
+            item = tarfile.TarInfo(name)
+            if isinstance(value, tuple):
+                item.type = tarfile.SYMTYPE
+                item.linkname = value[0]
+                archive.addfile(item)
+            else:
+                item.size = len(value)
+                archive.addfile(item, io.BytesIO(value))
+    return out.getvalue()
+
+
+def elf(arch=183):
+    value = bytearray(64)
+    value[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", value, 18, arch)
+    return bytes(value)
+
+
+class Fixture(d.System):
+    def __init__(self, test, directory):
+        self.test, self.root, self.calls, self.fail_install = test, Path(directory), [], False
+        self.installed = {name: {"name": name, "status": "installed", "version": "1.0-1", "architecture": "arm64"} for name in d.REQUIRED if name not in ("openvpn", "charon-systemd")}
+        self.installed["unrelated-collector"] = {"name": "unrelated-collector", "status": "installed", "version": "9.9", "architecture": "arm64"}
+        self.package_data = {name: ("official-deb:" + name).encode() for name in ("openvpn", "charon-systemd")}
+        self.units = {"openvpn": "openvpn.service", "charon-systemd": "strongswan.service"}
+        self.extra_package_path = None
+        self.trusted = "yes"
+        self.origin = "Ubuntu"
+        self.index = self.root / "Packages.fixture"
+        self.index.write_bytes(b"trusted cache fixture")
+        self.source = tar({"accel-ppp-" + d.COMMIT + "/CMakeLists.txt": b"reviewed fixture\n",
+                           "accel-ppp-" + d.COMMIT + "/include/real.h": b"#define REAL 1\n",
+                           "accel-ppp-" + d.COMMIT + "/include/link.h": ("real.h",)}, compressed=True)
+        self.source_info = d.SOURCE | {"archiveSha256": d.sha(self.source), "archiveBytes": len(self.source)}
+        self.mask = self.root / "units"
+        self.mask.mkdir()
+        self.hostroot = self.root / "host-files"
+        self.hostroot.mkdir()
+        self.policy = self.root / "policy-rc.d"
+        self.prefix = self.root / "deps" / "accel" / d.COMMIT
+        self.manifest_path = self.root / "deps" / "dependencies.json"
+        self.lock = self.root / "lock-frontend"
+        self.lock.write_bytes(b"")
+        self.custom_simulation = None
+        self.stage_architecture = 183
+        self.unsafe_stage_link = False
+        self.python_location = "/usr/lib/python3/dist-packages"
+        self.stack = ExitStack()
+        test.addCleanup(self.stack.close)
+        original_safe_file = d.safe_file
+        def safe(path, **kwargs):
+            if Path(path).is_relative_to(self.root) or str(path).startswith("/var/tmp/jrt-dependency-build-"):
+                return original_safe_file(path, **kwargs)
+            return elf()
+        for name, value in {"OWNER": os.geteuid(), "SOURCE": self.source_info, "POLICY": self.policy, "PREFIX": self.prefix,
+                            "MANIFEST": self.manifest_path, "MASK_ROOT": self.mask, "UNIT_ROOTS": (self.mask,), "FRONTEND_LOCK": self.lock}.items():
+            self.stack.enter_context(patch.object(d, name, value))
+        self.stack.enter_context(patch.object(d, "PACKAGE_ROOT", self.hostroot))
+        self.stack.enter_context(patch.object(d, "safe_file", side_effect=safe))
+        self.stack.enter_context(patch.object(d, "platform_info", return_value={"id": "ubuntu", "versionId": "24.04", "codename": "noble", "architecture": "arm64"}))
+        self.stack.enter_context(patch.object(d, "apt_configuration", return_value={"reviewed": "sha"}))
+        self.stack.enter_context(patch.object(d, "builder_identity", return_value=60000))
+        self.stack.enter_context(patch.object(d, "trusted_parent"))
+        self.stack.enter_context(patch.object(d.os, "chown"))
+
+    def run(self, argv, **kwargs):
+        self.calls.append((list(argv), kwargs))
+        if argv == ["/usr/bin/dpkg", "--audit"]:
+            return b""
+        if argv[0] == "/usr/bin/dpkg-query":
+            return "".join("\t".join(record[key] for key in ("name", "status", "version", "architecture")) + "\n" for record in self.installed.values()).encode()
+        if argv[0] == "/usr/bin/apt-get" and "--simulate" in argv:
+            if self.custom_simulation is not None:
+                return self.custom_simulation.encode()
+            return "\n".join("Inst " + name + " (2.0-1 Ubuntu:24.04/noble-updates [arm64])" for name in self.package_data if name not in self.installed).encode()
+        if argv[:2] == ["/usr/bin/apt-get", "indextargets"]:
+            return ("Identifier: Packages\nTarget-Of: deb\nTrusted: " + self.trusted + "\nOrigin: " + self.origin + "\nCodename: noble\nSuite: noble-updates\nArchitecture: arm64\nFilename: " + str(self.index) + "\n\n").encode()
+        if argv[0] == "/usr/lib/apt/apt-helper":
+            return "\n".join("Package: " + name + "\nVersion: 2.0-1\nArchitecture: arm64\nSHA256: " + d.sha(data) + "\nFilename: pool/main/" + name[0] + "/" + name + "/" + name + "_2.0-1_arm64.deb\nSize: " + str(len(data)) + "\n" for name, data in self.package_data.items()).encode()
+        if argv[0] == "/usr/bin/dpkg-deb":
+            name = Path(argv[-1]).stem
+            if argv[1] == "--field":
+                return ("Package: " + name + "\nVersion: 2.0-1\nArchitecture: arm64\n").encode()
+            if argv[1] == "--fsys-tarfile":
+                entries = {"./usr/lib/systemd/system/" + self.units[name]: b"[Service]\nExecStart=/usr/sbin/fixture\n"}
+                if name == "openvpn": entries["./usr/sbin/openvpn"] = elf()
+                if self.extra_package_path:
+                    entries[self.extra_package_path] = b"forbidden override"
+                return tar(entries)
+            if argv[1] == "--ctrl-tarfile":
+                return tar({"./postinst": b"#!/bin/sh\n# reviewed public maintainer-script fixture\nexit 0\n"})
+        if argv[:2] == ["/usr/bin/systemctl", "show"]:
+            name = argv[2]
+            return ("LoadState=" + ("masked" if (self.mask / name).is_symlink() else "not-found") + "\nActiveState=inactive\n").encode()
+        if argv == ["/usr/bin/systemctl", "daemon-reload"]:
+            return b""
+        if argv[0] == "/usr/bin/dpkg" and "--install" in argv:
+            self.test.assertEqual(self.policy.read_bytes(), d.DENY_POLICY if not hasattr(self, "expected_policy") else self.expected_policy)
+            self.test.assertEqual(kwargs["env"], d.PACKAGE_ENV)
+            for name in self.package_data:
+                self.test.assertEqual(os.readlink(self.mask / self.units[name]), "/dev/null")
+            if self.fail_install:
+                d.fail("command_unconfirmed")
+            for name in self.package_data:
+                self.installed[name] = {"name": name, "status": "installed", "version": "2.0-1", "architecture": "arm64"}
+            return b""
+        if argv[0] == "/usr/bin/unshare":
+            self.test.assertIn("--no-new-privs", argv)
+            self.test.assertIn("--net", argv)
+            self.test.assertIn("--clear-groups", argv)
+            if "--install" in argv:
+                stage = Path(kwargs["env"]["DESTDIR"]) / str(d.PREFIX).lstrip("/")
+                for relative in ("sbin/accel-pppd", "bin/accel-cmd", *["lib/accel-ppp/" + name for name in d.MODULES], "share/accel-ppp/l2tp/dictionary"):
+                    target = stage / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"dictionary" if "dictionary" in relative else elf(self.stage_architecture))
+                if self.unsafe_stage_link:
+                    (stage / "lib/accel-ppp/bad.so").symlink_to("/etc/shadow")
+            return b""
+        if argv[0] == "/usr/bin/openssl":
+            return b"MD4(stdin)= 31d6cfe0d16ae931b73c59d7e0c089c0\n"
+        if argv[0] == "/usr/bin/python3":
+            return json.dumps({name: {"version": {"wsproto": "1.2.0", "h11": "0.14.0", "cryptography": "41.0.7"}[name], "location": self.python_location, "module": self.python_location + "/" + name + "/__init__.py"} for name in d.PYTHON}).encode()
+        self.test.fail("Unexpected system operation: " + repr(argv))
+
+    def download(self, url, expected, size, target):
+        data = self.source if "codeload" in url else self.package_data[Path(target).stem]
+        self.test.assertEqual(d.sha(data), expected)
+        self.test.assertEqual(len(data), size)
+        d.new_file(target, data)
+
+    def plan(self):
+        bundle = self.root / "review"
+        result = d.make_plan(self, bundle)
+        return bundle, result
+
+    def mutations(self):
+        return [argv for argv, _ in self.calls if argv[0] == "/usr/bin/dpkg" and "--install" in argv or argv[0] == "/usr/bin/unshare"]
+
+
+class DependencyTests(unittest.TestCase):
+    def fixture(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Fixture(self, directory.name)
+
+    def test_official_pin_is_immutable_and_no_unpinned_source_or_kernel_build(self):
+        self.assertEqual(d.COMMIT, "d80cdc61e82f7beb578f6c8232644f508ec95bb5")
+        self.assertEqual(d.SOURCE["archiveSha256"], "509c07f828cce069cd8b1d763ae43676014269007ce48dcf3bf571caf0133440")
+        self.assertTrue(d.SOURCE["archiveUrl"].endswith(d.COMMIT))
+        self.assertNotIn("master", d.SOURCE["archiveUrl"])
+        self.assertIn("-DBUILD_PPPOSEQ_DRIVER=FALSE", d.CMAKE_FLAGS)
+        self.assertNotIn("-DCRYPTO=OPENSSL", d.CMAKE_FLAGS)
+
+    def test_plan_has_exact_artifacts_review_scripts_masks_and_no_system_mutation(self):
+        f = self.fixture()
+        bundle, result = f.plan()
+        plan = result["plan"]
+        self.assertEqual(result["planSha256"], d.sha(d.canonical(plan)))
+        self.assertEqual(plan["serviceMasks"], ["openvpn.service", "strongswan.service"])
+        self.assertEqual(plan["policy"], {"state": "absent"})
+        self.assertTrue(plan["systemReadOnly"])
+        self.assertFalse(plan["packageUpgrades"])
+        self.assertEqual(plan["resolver"], "apt-cli-trusted-indexes")
+        self.assertEqual(f.mutations(), [])
+        self.assertFalse(f.policy.exists())
+        self.assertEqual(list(f.mask.iterdir()), [])
+        self.assertEqual({entry["name"] for entry in plan["newPackages"]}, {"openvpn", "charon-systemd"})
+        self.assertTrue((bundle / "maintainer-scripts/openvpn.postinst").is_file())
+        self.assertNotIn("unrelated-collector", json.dumps(plan))
+        self.assertFalse(any(set(argv) & {"update", "upgrade", "dist-upgrade", "autoremove", "start", "restart", "stop", "disable", "flush"} for argv, _ in f.calls))
+
+    def test_apply_installs_exact_graph_preserves_existing_packages_and_publishes_actual_manifest(self):
+        f = self.fixture()
+        bundle, result = f.plan()
+        before = json.loads(json.dumps(f.installed))
+        installed = d.apply(f, bundle, result["planSha256"])
+        for name, record in before.items():
+            self.assertEqual(f.installed[name], record)
+        self.assertFalse(f.policy.exists())
+        self.assertEqual(installed["accelFiles"]["path"], str(f.prefix))
+        self.assertTrue({"lib/accel-ppp/" + name for name in d.MODULES} <= installed["accelFiles"]["files"].keys())
+        self.assertIn("share/accel-ppp/l2tp/dictionary", installed["accelFiles"]["files"])
+        self.assertEqual(installed["python"]["wsproto"]["version"], "1.2.0")
+        self.assertEqual(installed["python"]["h11"]["distroVersion"], "1.0-1")
+        self.assertEqual(set(installed["strongswanPlugins"]["files"]), {"libstrongswan-" + name + ".so" for name in d.STRONGSWAN_MODULES})
+        self.assertEqual(installed["nativeTunnelAcceptance"], "not_performed")
+        self.assertEqual(json.loads(f.manifest_path.read_text()), installed)
+        self.assertEqual(f.manifest_path.stat().st_mode & 0o777, 0o644)
+        for relative, digest in installed["accelFiles"]["files"].items():
+            self.assertEqual(d.sha((f.prefix / relative).read_bytes()), digest)
+            self.assertFalse((f.prefix / relative).is_symlink())
+        dpkg_calls = [argv for argv, _ in f.calls if argv[0] == "/usr/bin/dpkg" and "--install" in argv]
+        self.assertEqual(len(dpkg_calls), 1)
+        self.assertEqual(set(dpkg_calls[0][4:]), {str(bundle / item["file"]) for item in result["plan"]["newPackages"]})
+        with self.assertRaises(d.Refusal):
+            d.apply(f, bundle, result["planSha256"])
+        self.assertEqual(len([argv for argv, _ in f.calls if argv[0] == "/usr/bin/dpkg" and "--install" in argv]), 1)
+
+    def test_existing_known_deny_policy_is_not_rewritten_even_on_failure(self):
+        f = self.fixture()
+        f.expected_policy = b"#!/bin/sh\nexit 101\n"
+        d.new_file(f.policy, f.expected_policy, 0o755)
+        before = f.policy.stat()
+        bundle, result = f.plan()
+        f.fail_install = True
+        with self.assertRaisesRegex(d.Refusal, "command_unconfirmed"):
+            d.apply(f, bundle, result["planSha256"])
+        self.assertEqual(f.policy.read_bytes(), f.expected_policy)
+        self.assertEqual(f.policy.stat().st_ino, before.st_ino)
+        self.assertEqual(f.policy.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertTrue((bundle / "apply-started.json").exists())
+        self.assertFalse((bundle / "apply-complete.json").exists())
+        with self.assertRaisesRegex(d.Refusal, "previous_apply_requires_review"):
+            d.apply(f, bundle, result["planSha256"])
+
+    def test_failure_restores_own_temporary_policy_but_keeps_new_service_masks(self):
+        f = self.fixture()
+        bundle, result = f.plan()
+        f.fail_install = True
+        with self.assertRaises(d.Refusal):
+            d.apply(f, bundle, result["planSha256"])
+        self.assertFalse(f.policy.exists())
+        self.assertEqual(os.readlink(f.mask / "openvpn.service"), "/dev/null")
+        self.assertFalse(f.manifest_path.exists())
+
+    def test_custom_symlink_or_tampered_service_policy_never_overwritten(self):
+        f = self.fixture()
+        d.new_file(f.policy, b"#!/bin/sh\ncustom-policy\n", 0o755)
+        with self.assertRaisesRegex(d.Refusal, "existing_service_policy_requires_review"):
+            f.plan()
+        self.assertEqual(f.mutations(), [])
+        self.assertEqual(f.policy.read_bytes(), b"#!/bin/sh\ncustom-policy\n")
+        f.policy.unlink()
+        f.policy.symlink_to("/dev/null")
+        with self.assertRaisesRegex(d.Refusal, "untrusted_local_file"):
+            d.policy_snapshot()
+        f.policy.unlink()
+        with self.assertRaisesRegex(d.Refusal, "service_policy_changed_during_install"):
+            with d.policy_guard({"state": "absent"}):
+                f.policy.write_bytes(b"administrator replacement")
+        self.assertEqual(f.policy.read_bytes(), b"administrator replacement")
+
+    def test_upgrade_removal_reinstall_and_partial_state_denied_before_mutation(self):
+        f = self.fixture()
+        for output, code in (("Inst openssl [1.0-1] (2.0-1 Ubuntu [arm64])", "package_upgrade_or_reinstall_refused"),
+                             ("Inst openssl (1.0-1 Ubuntu [arm64])", "package_upgrade_or_reinstall_refused"),
+                             ("Conf openssl (1.0-1 Ubuntu [arm64])", "existing_package_reconfiguration_refused"),
+                             ("Remv unrelated-collector [9.9]", "package_removal_refused"),
+                             ("Inst ;reboot (1 Ubuntu)", "apt_simulation_unverified")):
+            with self.subTest(output=output), self.assertRaisesRegex(d.Refusal, code):
+                d.parse_simulation(output, f.installed)
+        f.installed["partial"] = {"name": "partial", "status": "unpacked", "version": "1", "architecture": "arm64"}
+        with self.assertRaisesRegex(d.Refusal, "dpkg_state_requires_review"):
+            f.plan()
+        self.assertEqual(f.mutations(), [])
+
+    def test_untrusted_or_foreign_package_indexes_and_service_collisions_rejected(self):
+        f = self.fixture()
+        for trusted, origin in (("no", "Ubuntu"), ("yes", "Untrusted private origin")):
+            f.trusted, f.origin = trusted, origin
+            with self.assertRaisesRegex(d.Refusal, "trusted_noble_package_metadata_missing"):
+                f.plan()
+        self.assertEqual(f.mutations(), [])
+        f.trusted, f.origin = "yes", "Ubuntu"
+        (f.mask / "openvpn.service").write_text("existing unrelated service")
+        with self.assertRaisesRegex(d.Refusal, "existing_service_requires_review"):
+            f.plan()
+        self.assertEqual((f.mask / "openvpn.service").read_text(), "existing unrelated service")
+        self.assertEqual(f.mutations(), [])
+
+    def test_all_apt_boolean_trust_bypasses_are_refused(self):
+        for truth in ("true", "yes", "1", "on", "TRUE", "YES", "ON"):
+            for flag in ("trusted", "allow-insecure", "allow-weak", "allow-downgrade-to-insecure"):
+                for separator in ("=", ": "):
+                    with self.subTest(flag=flag, truth=truth, separator=separator):
+                        self.assertTrue(d.unsafe_trust_override(flag + separator + truth))
+                        self.assertTrue(d.unsafe_trust_override("[" + flag + separator + truth + "]"))
+            for flag in ("AllowUnauthenticated", "AllowInsecureRepositories", "AllowWeakRepositories", "AllowDowngradeToInsecureRepositories"):
+                self.assertTrue(d.unsafe_trust_override('Acquire::' + flag + ' "' + truth + '";'))
+        for false in ("false", "no", "0", "off"):
+            self.assertFalse(d.unsafe_trust_override('APT::Get::AllowUnauthenticated "' + false + '";'))
+            self.assertFalse(d.unsafe_trust_override("Trusted: " + false))
+
+    def test_missing_package_cannot_overwrite_manually_installed_payload(self):
+        f = self.fixture()
+        target = f.hostroot / "usr/sbin/openvpn"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"existing manual binary")
+        with self.assertRaisesRegex(d.Refusal, "package_payload_collision"):
+            f.plan()
+        self.assertEqual(target.read_bytes(), b"existing manual binary")
+        self.assertEqual(f.mutations(), [])
+        self.assertEqual(list(f.mask.iterdir()), [])
+        self.assertFalse(f.policy.exists())
+
+    def test_new_package_cannot_override_policy_or_existing_systemd_configuration(self):
+        f = self.fixture()
+        f.extra_package_path = "./usr/sbin/policy-rc.d"
+        with self.assertRaisesRegex(d.Refusal, "package_service_override_refused"):
+            f.plan()
+        self.assertEqual(f.mutations(), [])
+
+    def test_plan_hash_package_source_and_snapshot_drift_fail_before_any_install(self):
+        for corruption in ("hash", "deb", "source", "package", "apt", "policy", "service"):
+            with self.subTest(corruption=corruption):
+                with tempfile.TemporaryDirectory() as directory:
+                    f = Fixture(self, directory)
+                    try:
+                        bundle, result = f.plan()
+                        approved = result["planSha256"]
+                        if corruption == "hash": approved = "0" * 64
+                        if corruption == "deb": (bundle / "packages/openvpn.deb").write_bytes(b"changed")
+                        if corruption == "source": (bundle / "accel-source.tar.gz").write_bytes(b"changed")
+                        if corruption == "package": f.installed["openssl"]["version"] = "changed"
+                        if corruption == "apt": f.stack.enter_context(patch.object(d, "apt_configuration", return_value={"changed": True}))
+                        if corruption == "policy": d.new_file(f.policy, b"#!/bin/sh\nexit 101\n", 0o755)
+                        if corruption == "service": (f.mask / "openvpn.service").write_bytes(b"new unrelated service")
+                        with self.assertRaises(d.Refusal): d.apply(f, bundle, approved)
+                        self.assertEqual(f.mutations(), [])
+                        self.assertFalse((bundle / "apply-started.json").exists())
+                    finally:
+                        f.stack.close()
+
+    def test_source_internal_header_links_flattened_but_escape_cycle_and_devices_denied(self):
+        f = self.fixture()
+        archive = f.root / "source.tar.gz"
+        archive.write_bytes(f.source)
+        destination = f.root / "source"
+        d.source_tree(archive, destination)
+        self.assertEqual((destination / "include/link.h").read_bytes(), b"#define REAL 1\n")
+        self.assertFalse((destination / "include/link.h").is_symlink())
+        for i, target in enumerate(("../../etc/shadow", "/etc/shadow", "link.h")):
+            archive.write_bytes(tar({"accel-ppp-" + d.COMMIT + "/link.h": (target,)}, compressed=True))
+            with self.assertRaisesRegex(d.Refusal, "source_archive_invalid"):
+                d.source_tree(archive, f.root / ("invalid" + str(i)))
+            self.assertFalse((f.root / ("invalid" + str(i))).exists())
+
+    def test_wrong_architecture_or_symlink_build_output_never_published(self):
+        for invalid in ("architecture", "symlink"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    bundle, result = f.plan()
+                    if invalid == "architecture": f.stage_architecture = 62
+                    if invalid == "symlink": f.unsafe_stage_link = True
+                    with self.assertRaisesRegex(d.Refusal, "build_(architecture_mismatch|output_untrusted)"):
+                        d.build_accel(f, bundle, result["plan"])
+                    self.assertFalse(f.prefix.exists())
+                finally:
+                    f.stack.close()
+
+    def test_shadow_python_package_and_missing_native_plugin_never_publish_manifest(self):
+        for invalid in ("python", "plugin"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    bundle, result = f.plan()
+                    if invalid == "python":
+                        f.python_location = "/usr/local/lib/python3.12/site-packages"
+                    else:
+                        original = d.safe_file
+                        def missing(path, **kwargs):
+                            if str(path).endswith("libstrongswan-vici.so"):
+                                raise FileNotFoundError()
+                            return original(path, **kwargs)
+                        f.stack.enter_context(patch.object(d, "safe_file", side_effect=missing))
+                    with self.assertRaisesRegex(d.Refusal, "python_dependency_unverified|strongswan_plugins_unverified"):
+                        d.apply(f, bundle, result["planSha256"])
+                    self.assertFalse(f.manifest_path.exists())
+                    self.assertFalse(f.policy.exists())
+                finally:
+                    f.stack.close()
+
+    def test_no_download_redirect_proxy_custom_origin_or_arbitrary_errors_are_printed(self):
+        for url in ("http://ports.ubuntu.com/a", "https://evil.invalid/a", "https://user:PRIVATE@ports.ubuntu.com/a", "file:///etc/shadow"):
+            with self.assertRaisesRegex(d.Refusal, "artifact_origin_untrusted"):
+                d.System().download(url, "0" * 64, 1, Path("/unused"))
+        with patch.object(d, "make_plan", side_effect=RuntimeError("PRIVATE secret error")), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(d.main(["plan", "--bundle", "/unused"]), 1)
+        self.assertNotIn("PRIVATE", output.getvalue())
+        self.assertEqual(json.loads(output.getvalue())["code"], "dependency_operation_unconfirmed")
+
+
+if __name__ == "__main__":
+    unittest.main()

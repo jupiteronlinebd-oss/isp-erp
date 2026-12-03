@@ -1,0 +1,656 @@
+#!/usr/bin/env python3
+"""Isolated adapter/state/renderer checks; never create a namespace or service.
+
+Native I/O and root-owned filesystem authority are injected boundaries. These
+tests do not claim Linux VPN handshakes or production readiness.
+"""
+import base64
+import contextlib
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = ROOT / "tools" / "router-tunnel-host"
+for name in ("control", "native", "installer"):
+    spec = importlib.util.spec_from_file_location(name, HOST / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+native, installer = sys.modules["native"], sys.modules["installer"]
+AdapterError = sys.modules["control"].AdapterError
+PUBLIC = base64.b64encode(bytes(range(32))).decode()
+CLIENT = base64.b64encode(bytes(range(1, 33))).decode()
+
+
+def assignment(protocol="wireguard"):
+    protocols = {
+        "wireguard": {"endpoint": "vpn.example.invalid", "port": 51820, "serverPublicKey": PUBLIC, "interface": "jrtwg0", "serverPrivateKeyFile": "/root/server.key"},
+        "l2tp": {"endpoint": "vpn.example.invalid", "port": 1701, "ipsecSecretSha256": hashlib.sha256(b"fixture ipsec secret").hexdigest(), "ipsecSecretFile": "/root/ipsec.key",
+                 "accelDaemonFile": "/opt/reviewed/sbin/accel-pppd", "accelCmdFile": "/opt/reviewed/bin/accel-cmd", "accelDaemonSha256": "1" * 64, "accelCmdSha256": "2" * 64},
+        "sstp": {"endpoint": "vpn.example.invalid", "port": 4443, "serverCertificateFile": "/root/server.crt", "serverKeyFile": "/root/server.key", "serverCaFile": "/root/server-ca.crt",
+                 "accelDaemonFile": "/opt/reviewed/sbin/accel-pppd", "accelCmdFile": "/opt/reviewed/bin/accel-cmd", "accelDaemonSha256": "1" * 64, "accelCmdSha256": "2" * 64},
+        "openvpn": {"endpoint": "vpn.example.invalid", "port": 1194, "serverCertificateFile": "/root/server.crt", "serverKeyFile": "/root/server.key", "serverCaFile": "/root/server-ca.crt",
+                    "caCertificateFile": "/root/client-ca.crt", "clientCaSha256": "3" * 64, "openvpnTrustVerified": True, "clientCertificateCommonNames": {"7": "router-seven"}, "auth": "SHA256"},
+    }
+    return {"tenantId": "fixture-isp", "namespace": "jrt-fixture", "pool": {"cidr": "10.10.1.0/24", "gateway": "10.10.1.1"},
+            "network": {"endpointMappingVerified": True, "hostAddress": "100.127.250.1/30", "namespaceAddress": "100.127.250.2/30",
+                        "listenAddress": "192.0.2.10", "uplinkInterface": "eth0", "hostInterface": "jrt-host", "namespaceInterface": "jrt-uplink"},
+            "protocols": protocols if protocol == "all" else {protocol: protocols[protocol]}}
+
+
+def profile(protocol="wireguard"):
+    value = {"tenantId": "fixture-isp", "routerId": 7, "profileId": "11111111-1111-4111-8111-111111111111", "generation": "22222222-2222-4222-8222-222222222222",
+             "address": "10.10.1.2", "config": {"protocol": protocol}, "configurationDigest": "a" * 64, "routerOsVersion": "7.24.5"}
+    if protocol == "wireguard":
+        value["clientPublicKey"] = CLIENT
+    else:
+        value.update(username="fixture-router-seven", password="fixture password kept private", ipsecSecret="fixture ipsec secret")
+        if protocol == "openvpn":
+            value["config"]["clientCertificate"] = "router-client-certificate"
+    return value
+
+
+class LocalAdapter(native.NativeAdapter):
+    """Root authority and device I/O are the only replaced production boundaries."""
+    def __init__(self, root):
+        super().__init__(str(root))
+        self.directory = root / "jrt-fixture"
+        self.peers = {}
+        self.routes = {}
+        self.handshakes = {}
+        self.sessions = []
+        self.commands = []
+        self.fail_remove = False
+        for path in (self.directory, self.directory / "profiles", self.directory / "sstp", self.directory / "l2tp", self.directory / "openvpn", self.directory / "openvpn" / "clients"):
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def _ready(self, assignment, protocol, router_id):
+        return self.directory
+
+    def _lock(self, directory):
+        return contextlib.nullcontext()
+
+    def _accel(self, assignment, protocol, command):
+        self.commands.append((protocol, command))
+        if command[:2] == ["terminate", "username"]:
+            self.sessions = [row for row in self.sessions if row["username"] != command[2]]
+        return ""
+
+    def _sessions(self, assignment, protocol):
+        return self.sessions
+
+    def _management(self, assignment, command):
+        self.commands.append(("openvpn", command))
+        if command.startswith("kill "):
+            self.sessions = [row for row in self.sessions if row["username"] != command[5:]]
+        return "SUCCESS"
+
+    def _in_namespace(self, assignment, command, data=None):
+        self.commands.append(command)
+        if command[:2] == ["/usr/bin/wg", "show"]:
+            if command[-1] == "allowed-ips":
+                return "\n".join(key + "\t" + value for key, value in self.peers.items())
+            if command[-1] == "latest-handshakes":
+                return "\n".join(key + "\t" + str(value) for key, value in self.handshakes.items())
+        if command[:2] == ["/usr/bin/wg", "set"]:
+            key = command[4]
+            if command[-1] == "remove":
+                if not self.fail_remove:
+                    self.peers.pop(key, None)
+            else:
+                self.peers[key] = command[-1]
+            return ""
+        if command[:3] == ["/usr/bin/ip", "route", "replace"]:
+            self.routes[command[3]] = {"dev": command[-1], "prefsrc": command[5]}
+            return ""
+        if command[:3] == ["/usr/bin/ip", "route", "delete"]:
+            self.routes.pop(command[3], None)
+            return ""
+        if command[:3] == ["/usr/bin/ip", "-j", "route"]:
+            route = self.routes.get(command[-1])
+            return json.dumps([route] if route else [])
+        raise AssertionError("Unexpected native command: " + repr(command))
+
+
+class AdapterCases(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.adapter = LocalAdapter(self.root)
+        self.patches = [mock.patch.object(native, "tool", side_effect=lambda name: "/usr/bin/" + name),
+                        mock.patch.object(native, "private_directory", side_effect=lambda path: self.assertEqual(path.stat().st_mode & 0o077, 0)),
+                        mock.patch.object(native, "protected_file", side_effect=lambda path, **_: Path(path).read_bytes()),
+                        mock.patch.object(native, "run", return_value="MD4(stdin)= 8846f7eaee8fb117ad06bdd830b7586c\n")]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.temporary.cleanup()
+
+    def error(self, code, call):
+        with self.assertRaises(AdapterError) as caught:
+            call()
+        self.assertEqual(caught.exception.code, code)
+
+    def test_wireguard_actual_peer_route_and_handshake_are_distinct(self):
+        a, p = assignment(), profile()
+        self.assertEqual(self.adapter.observe(a, p).state, "absent")
+        self.adapter.prepare(a, p)
+        self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+        self.adapter.handshakes[CLIENT] = int(time.time())
+        self.assertEqual(self.adapter.observe(a, p).state, "connected")
+        self.adapter.handshakes[CLIENT] = int(time.time()) - 181
+        self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+        self.assertEqual(self.adapter.observe(a, p).transports, ())
+        self.adapter.routes.clear()
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+
+    def test_manifest_cannot_claim_a_nonexistent_wireguard_peer(self):
+        a, p = assignment(), profile()
+        self.adapter.prepare(a, p)
+        self.adapter.peers.clear()
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+
+    def test_wireguard_route_requires_the_reserved_gateway_source(self):
+        a, p = assignment(), profile()
+        self.adapter.prepare(a, p)
+        self.adapter.routes[p["address"] + "/32"]["prefsrc"] = "100.127.250.2"
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+
+    def test_foreign_generation_and_peer_takeover_stop_before_mutation(self):
+        a, p = assignment(), profile()
+        self.adapter.peers[CLIENT] = "10.10.1.90/32"
+        self.error("profile_identity_conflict", lambda: self.adapter.prepare(a, p))
+        self.assertFalse((self.adapter.directory / "profiles" / "7.json").exists())
+        self.adapter.peers.clear()
+        self.adapter.prepare(a, p)
+        other = {**p, "generation": "33333333-3333-4333-8333-333333333333"}
+        before = copy.deepcopy(self.adapter.peers)
+        self.error("profile_identity_conflict", lambda: self.adapter.retire(a, other))
+        self.assertEqual(self.adapter.peers, before)
+
+    def test_retirement_requires_absent_native_peer_and_route(self):
+        a, p = assignment(), profile()
+        self.adapter.prepare(a, p)
+        self.adapter.fail_remove = True
+        self.error("profile_readback_mismatch", lambda: self.adapter.retire(a, p))
+        self.adapter.fail_remove = False
+        self.adapter.retire(a, p)
+        self.assertEqual(self.adapter.observe(a, p).state, "absent")
+        self.assertFalse(self.adapter.routes)
+        self.adapter.retire(a, p)
+
+    def test_crashed_retirement_allows_new_generation_only_after_old_native_absence(self):
+        for protocol in ("wireguard", "sstp"):
+            with self.subTest(protocol=protocol):
+                a, p = assignment(protocol), profile(protocol)
+                self.adapter.prepare(a, p)
+                manifest = self.adapter.directory / "profiles" / "7.json"
+                original_unlink = Path.unlink
+                def interrupted_unlink(path, *args, **kwargs):
+                    if path == manifest:
+                        raise OSError("fixture crash after native removal")
+                    return original_unlink(path, *args, **kwargs)
+                with mock.patch.object(Path, "unlink", interrupted_unlink):
+                    with self.assertRaises(OSError):
+                        self.adapter.retire(a, p)
+                self.assertEqual(self.adapter.observe(a, p).state, "absent")
+                next_profile = {**p, "generation": "33333333-3333-4333-8333-333333333333", "configurationDigest": "b" * 64}
+                if protocol == "sstp":
+                    self.adapter.sessions = [{"username": p["username"], "address": p["address"], "protocol": "sstp", "state": "finish"}]
+                    self.error("retirement_unconfirmed", lambda: self.adapter.prepare(a, next_profile))
+                    self.adapter.sessions = []
+                self.adapter.prepare(a, next_profile)
+                self.assertEqual(self.adapter.observe(a, next_profile).state, "server_ready")
+                self.adapter.retire(a, next_profile)
+                self.assertEqual(self.adapter.observe(a, next_profile).state, "absent")
+
+    def test_ppp_credentials_and_session_evidence(self):
+        for protocol in ("sstp", "l2tp", "openvpn"):
+            with self.subTest(protocol=protocol):
+                a, p = assignment(protocol), profile(protocol)
+                self.adapter.prepare(a, p)
+                self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+                self.adapter.sessions = [{"username": p["username"], "address": p["address"], "protocol": protocol, "state": "active"}]
+                self.assertEqual(self.adapter.observe(a, p).state, "connected")
+                persisted = b"".join(path.read_bytes() for path in self.adapter.directory.rglob("*") if path.is_file())
+                self.assertNotIn(p["password"].encode(), persisted)
+                self.assertNotIn(p["ipsecSecret"].encode(), persisted)
+                self.adapter.retire(a, p)
+                self.assertEqual(self.adapter.observe(a, p).state, "absent")
+
+    def test_wrong_session_or_password_cannot_certify_profile(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        self.adapter.prepare(a, p)
+        self.adapter.sessions = [{"username": p["username"], "address": "10.10.1.99"}]
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+        self.adapter.sessions = []
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, {**p, "password": "wrong"}))
+
+    def test_stale_chap_file_cannot_become_server_ready(self):
+        a, p = assignment("sstp"), profile("sstp")
+        self.adapter.prepare(a, p)
+        (self.adapter.directory / "sstp" / "chap-secrets").write_text("old stale account\n")
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+
+    def test_consistently_wrong_nt_hash_still_cannot_prove_ppp_credentials(self):
+        a, p = assignment("sstp"), profile("sstp")
+        self.adapter.prepare(a, p)
+        target = self.adapter.directory / "sstp"
+        accounts = json.loads((target / "accounts.json").read_bytes())
+        accounts[p["username"]]["ntHash"] = "F" * 32
+        self.adapter._save_accounts(a, target, "sstp", accounts)
+        self.error("profile_readback_mismatch", lambda: self.adapter.observe(a, p))
+
+    def test_openvpn_password_and_certificate_common_name_are_both_required(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        self.adapter.prepare(a, p)
+        credentials = self.root / "credentials"
+        credentials.write_text(p["username"] + "\n" + p["password"] + "\n")
+        accounts = self.adapter.directory / "openvpn" / "accounts.json"
+        with mock.patch.dict(os.environ, {"common_name": "router-seven"}):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 0)
+        with mock.patch.dict(os.environ, {"common_name": "another-router"}):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 1)
+        credentials.write_text(p["username"] + "\nwrong\n")
+        with mock.patch.dict(os.environ, {"common_name": "router-seven"}):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 1)
+
+    def test_openvpn_routeros_cipher_branch_rejects_mismatch(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        p["routerOsVersion"] = "6.49.17"
+        self.error("openvpn_version_incompatible", lambda: self.adapter.prepare(a, p))
+        self.assertFalse((self.adapter.directory / "profiles" / "7.json").exists())
+
+    def test_openvpn_password_tls_requires_explicit_policy_and_authentication(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        p["config"]["clientCertificate"] = ""
+        self.error("openvpn_client_identity_required", lambda: self.adapter.prepare(a, p))
+        a["protocols"]["openvpn"]["allowPasswordTls"] = True
+        a["protocols"]["openvpn"].pop("clientCertificateCommonNames")
+        self.adapter.prepare(a, p)
+        self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+        credentials = self.root / "password-credentials"
+        credentials.write_text(p["username"] + "\n" + p["password"] + "\n")
+        accounts = self.adapter.directory / "openvpn" / "accounts.json"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 0)
+            credentials.write_text(p["username"] + "\nwrong\n")
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 1)
+            credentials.write_text("\n\n")
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 1)
+
+    def test_selected_certificate_never_downgrades_with_password_policy_enabled(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        a["protocols"]["openvpn"]["allowPasswordTls"] = True
+        self.adapter.prepare(a, p)
+        accounts = self.adapter.directory / "openvpn" / "accounts.json"
+        credentials = self.root / "mtls-credentials"
+        credentials.write_text(p["username"] + "\n" + p["password"] + "\n")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 1)
+        with mock.patch.dict(os.environ, {"common_name": "router-seven"}, clear=True):
+            self.assertEqual(native.openvpn_auth(str(accounts), str(credentials)), 0)
+        a["protocols"]["openvpn"].pop("clientCertificateCommonNames")
+        self.error("openvpn_client_identity_required", lambda: self.adapter.observe(a, p))
+
+    def test_declared_openvpn_target_never_becomes_observed_version(self):
+        a, p = assignment("openvpn"), profile("openvpn")
+        p["routerOsVersion"] = None
+        self.error("openvpn_version_incompatible", lambda: self.adapter.prepare(a, p))
+        p["config"]["openvpnCompatibility"] = "routeros7"
+        self.adapter.prepare(a, p)
+        self.assertIsNone(p["routerOsVersion"])
+        self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+
+
+class RenderingCases(unittest.TestCase):
+    def test_protected_paths_refuse_replaceable_ancestors_and_allow_owned_temp_staging(self):
+        permissions = {}
+        def metadata(path):
+            owner, mode, kind = permissions.get(str(path), (0, 0o755, stat.S_IFDIR))
+            return types.SimpleNamespace(st_uid=owner, st_mode=kind | mode)
+        target = Path("/var/tmp/reviewed-host/key")
+        permissions["/var/tmp"] = (0, 0o1777, stat.S_IFDIR)
+        permissions["/var/tmp/reviewed-host"] = (0, 0o700, stat.S_IFDIR)
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=metadata):
+            native._owned_ancestors(target)
+            for bad in ((1000, 0o700, stat.S_IFDIR), (0, 0o775, stat.S_IFDIR), (0, 0o700, stat.S_IFLNK)):
+                permissions["/var/tmp/reviewed-host"] = bad
+                with self.assertRaises(ValueError):
+                    native._owned_ancestors(target)
+            permissions["/var/tmp/reviewed-host"] = (0, 0o700, stat.S_IFDIR)
+            permissions["/var/tmp"] = (0, 0o777, stat.S_IFDIR)
+            with self.assertRaises(ValueError):
+                native._owned_ancestors(target)
+
+    def test_actual_controller_preflight_rejects_before_native_writes(self):
+        base = {"hostId": "fixture-host", "responseKeyId": "fixture-response", "assignments": {"fixture-isp": assignment()},
+                "stateDirectory": "/var/lib/control", "nativeStateDirectory": "/var/lib/native", "listenAddress": "127.0.0.1", "listenPort": 8443, "localHttp": True,
+                "responsePrivateKeyFile": "/fixture/signing", "storageKeyFile": "/fixture/storage", "requestKeys": {}}
+        for update in ({"listenAddress": "192.0.2.10"}, {"listenPort": 70000}, {}):
+            with self.subTest(update=update), mock.patch.object(installer.os, "geteuid", return_value=0), \
+                 mock.patch.object(sys.modules["control"], "_safe_file", side_effect=lambda path, **_: b"s" * 32 if str(path).endswith("signing") else b"k" * 32), \
+                 mock.patch.object(installer, "create_directory") as create, mock.patch.object(installer, "atomic_write") as write, \
+                 mock.patch.object(installer, "run") as command:
+                with self.assertRaises(AdapterError) as caught:
+                    installer.apply({**base, **update}, Path("/fixture/config.json"))
+                self.assertEqual(caught.exception.code, "controller_configuration_invalid")
+                create.assert_not_called()
+                write.assert_not_called()
+                command.assert_not_called()
+
+    def test_one_request_deadline_spans_mutation_readback_and_nested_calls(self):
+        adapter = native.NativeAdapter("/var/lib/native")
+        clock = [100.0]
+        with mock.patch.object(native.time, "monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(AdapterError) as caught:
+                with adapter.request_context(10):
+                    self.assertEqual(native.remaining(5), 5)
+                    clock[0] = 108
+                    self.assertEqual(native.remaining(5), 2)
+                    with adapter.request_context(10):
+                        self.assertEqual(native.remaining(5), 2)
+                    clock[0] = 111
+            self.assertEqual(caught.exception.code, "native_command_failed")
+            self.assertEqual(caught.exception.certainty, "unknown")
+            self.assertIsNone(native.REQUEST_DEADLINE.get())
+
+    def test_native_subprocess_is_killed_when_shared_request_budget_expires(self):
+        adapter = native.NativeAdapter("/var/lib/native")
+        before = time.monotonic()
+        with self.assertRaises(AdapterError):
+            with adapter.request_context(0.025):
+                native.run([sys.executable, "-I", "-c", "import time; time.sleep(5)"])
+        self.assertLess(time.monotonic() - before, 2)
+
+    def test_namespaces_and_networking_require_explicit_validated_assignment(self):
+        a = assignment()
+        self.assertEqual(native.namespace_name(a), "jrt-fixture")
+        for change in ({"namespace": "../existing"}, {"namespace": "jrt-" + "a" * 28}, {"network": {}}, {"network": {**a["network"], "namespaceAddress": "100.127.251.2/30"}}):
+            with self.subTest(change=change), self.assertRaises(AdapterError):
+                native.network_policy({**a, **change})
+
+    def test_firewalls_are_additive_owned_and_default_deny_between_clients(self):
+        a = assignment("all")
+        namespace = installer.render_namespace_firewall(a)
+        host = installer.render_host_firewall(a)
+        self.assertIn("udp dport 1701 ipsec in reqid 1 accept", namespace)
+        self.assertIn("chain forward { type filter hook forward priority filter; policy drop; }", namespace)
+        self.assertNotIn("dport 1701", host)
+        self.assertNotIn("flush", namespace + host)
+        self.assertIn("192.0.2.10 udp dport 500", host)
+        self.assertIn("100.127.250.2", host)
+        self.assertNotIn("10.10.1.0/24", host, "Overlapping tenant pools never become host routes or host NAT selectors")
+        self.assertTrue(host.startswith("create table ip "), "The transaction must refuse an existing host table")
+
+    def test_rendered_services_use_dedicated_paths_and_authentication(self):
+        a = assignment("all")
+        directory = Path("/var/lib/jupiter-router-tunnel/native/jrt-fixture")
+        runtime = Path("/run/jupiter-router-tunnel/jrt-fixture")
+        sstp = native.render_accel(a, "sstp", directory / "sstp", runtime / "sstp")
+        self.assertIn("encrypted=1", sstp)
+        self.assertIn("username-hash=sha256", sstp)
+        self.assertIn("auth_mschap_v2", sstp)
+        self.assertNotIn("auth_pap", sstp)
+        self.assertIn("accept=ssl", sstp)
+        self.assertIn("tcp=127.0.0.1:2002", sstp)
+        ovpn = native.render_openvpn(a, directory / "openvpn", runtime / "openvpn", Path("/opt/jupiter-router-tunnel/native.py"))
+        self.assertIn("verify-client-cert require", ovpn)
+        self.assertIn("ccd-exclusive", ovpn)
+        self.assertIn("native.py openvpn-auth", ovpn)
+        self.assertNotIn("duplicate-cn", ovpn)
+        self.assertNotIn("client-to-client", ovpn)
+        a["protocols"]["openvpn"]["allowPasswordTls"] = True
+        optional = native.render_openvpn(a, directory / "openvpn", runtime / "openvpn", Path("/opt/jupiter-router-tunnel/native.py"))
+        self.assertIn("verify-client-cert optional", optional)
+        self.assertIn("auth-user-pass-verify", optional)
+        self.assertNotIn("auth-user-pass-optional", optional)
+        with mock.patch.object(installer, "tool", side_effect=lambda name: "/usr/bin/" + name):
+            service = installer.render_service(a, "sstp", directory.parent)
+        self.assertIn("NetworkNamespacePath=/run/netns/jrt-fixture", service)
+        self.assertNotIn("collector", service)
+        self.assertNotIn("oracle", service)
+
+    def test_native_session_parsers_require_matching_columns(self):
+        accel = " username | ip | type | state\nrouter-seven | 10.10.1.2 | sstp | active\nrouter-eight | 10.10.1.3 | l2tp | finish\n"
+        self.assertEqual(len(native.parse_accel_sessions(accel)), 2)
+        with self.assertRaises(AdapterError):
+            native.parse_accel_sessions("unrelated output")
+        ovpn = "HEADER\tCLIENT_LIST\tCommon Name\tReal Address\tVirtual Address\nCLIENT_LIST\trouter-seven\t198.51.100.1:12345\t10.10.1.2\nEND\n"
+        self.assertEqual(native.parse_openvpn_sessions(ovpn), [{"username": "router-seven", "address": "10.10.1.2"}])
+        with self.assertRaises(AdapterError):
+            native.parse_openvpn_sessions("SUCCESS unconnected\n")
+        with self.assertRaises(AdapterError):
+            native.parse_openvpn_sessions("HEADER\tCLIENT_LIST\tCommon Name\tVirtual Address\n")
+        self.assertEqual(native.parse_accel_sessions("username | ip | type | state\nrouter-seven | | sstp | start\n")[0]["state"], "start")
+        with self.assertRaises(AdapterError):
+            native.parse_accel_sessions("username | ip | type | state\npartial malformed session\n")
+
+    def test_dependency_modules_dictionary_and_unlisted_files_are_verified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prefix = root / "accel"
+            files = {}
+            for name in ["lib/accel-ppp/" + module for module in ("libtriton.so", "libl2tp.so", "libsstp.so", "libauth_mschap_v2.so", "libchap-secrets.so")] + ["share/accel-ppp/l2tp/dictionary"]:
+                path = prefix / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+                files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest = root / "dependencies.json"
+            manifest.write_bytes(native.canonical({"accelFiles": {"path": str(prefix), "files": files}}))
+            a = {"dependencyManifestFile": str(manifest), "dependencyManifestSha256": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+            with mock.patch.object(native, "protected_file", side_effect=lambda path, **_: path.read_bytes()):
+                native.verify_accel_artifact(a)
+                extra = prefix / "lib" / "unexpected.so"
+                extra.write_bytes(b"unreviewed")
+                with self.assertRaises(AdapterError):
+                    native.verify_accel_artifact(a)
+                extra.unlink()
+                (prefix / "lib/accel-ppp/libsstp.so").write_bytes(b"different build")
+                with self.assertRaises(AdapterError):
+                    native.verify_accel_artifact(a)
+
+    def test_loaded_configuration_is_tied_to_the_actual_pid_and_immutable_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "jrt-fixture"
+            target = directory / "l2tp"
+            target.mkdir(parents=True, mode=0o700)
+            (target / "service.conf").write_bytes(b"reviewed daemon configuration\n")
+            binary = root / "accel-pppd"
+            binary.write_bytes(b"reviewed daemon executable")
+            a = assignment("l2tp")
+            a["protocols"]["l2tp"]["accelDaemonFile"] = str(binary)
+            config = {"nativeStateDirectory": str(root), "assignments": {"fixture-isp": a}}
+            reader = lambda path, **_: Path(path).read_bytes()
+            with mock.patch.object(native, "protected_file", side_effect=reader), \
+                 mock.patch.object(installer, "protected_file", side_effect=reader), \
+                 mock.patch.object(native, "private_directory"), \
+                 mock.patch.object(native.NativeAdapter, "_directory", return_value=directory), \
+                 mock.patch.object(native.NativeAdapter, "_service", return_value=123):
+                installer.service_configuration(config, "fixture-isp", "l2tp", False)
+                installer.service_configuration(config, "fixture-isp", "l2tp", True)
+                self.assertFalse((target / "pending-config.json").exists())
+                adapter = native.NativeAdapter(str(root))
+                adapter._loaded_configuration(config["assignments"]["fixture-isp"], "l2tp", 123)
+                with self.assertRaises(AdapterError):
+                    adapter._loaded_configuration(config["assignments"]["fixture-isp"], "l2tp", 124)
+                (target / "service.conf").write_bytes(b"changed after daemon loaded it\n")
+                with self.assertRaises(AdapterError):
+                    adapter._loaded_configuration(config["assignments"]["fixture-isp"], "l2tp", 123)
+                installer.service_configuration(config, "fixture-isp", "l2tp", False)
+                (target / "service.conf").write_bytes(b"changed during daemon start\n")
+                with self.assertRaises(AdapterError):
+                    installer.service_configuration(config, "fixture-isp", "l2tp", True)
+
+    def test_existing_loopback_ports_remain_available_but_public_or_wildcard_collisions_fail(self):
+        self.assertFalse(installer.listener_conflicts("UNCONN 0 0 127.0.0.1:500 0.0.0.0:*\n", "192.0.2.10", 500))
+        self.assertFalse(installer.listener_conflicts("LISTEN 0 128 [::1]:4443 [::]:*\n", "192.0.2.10", 4443))
+        for address in ("192.0.2.10", "0.0.0.0", "*", "[::]"):
+            self.assertTrue(installer.listener_conflicts(f"UNCONN 0 0 {address}:500 0.0.0.0:*\n", "192.0.2.10", 500))
+        self.assertTrue(installer.listener_conflicts("LISTEN 0 128 127.0.0.1:443 0.0.0.0:*\n", "0.0.0.0", 443))
+        self.assertFalse(installer.addresses_overlap("127.0.0.1", "192.0.2.10"))
+        self.assertTrue(installer.addresses_overlap("::", "192.0.2.10"))
+
+    def test_rejected_existing_installation_never_enters_cleanup(self):
+        config = {"assignments": {"fixture-isp": assignment()}, "nativeStateDirectory": "/var/lib/native", "stateDirectory": "/var/lib/control"}
+        with mock.patch.object(installer, "_apply", side_effect=AdapterError("namespace_identity_mismatch")), \
+             mock.patch.object(installer, "run") as command, mock.patch.object(installer.shutil, "rmtree") as remove:
+            with self.assertRaises(AdapterError):
+                installer.apply_locked(config, Path("/root/control.json"))
+            command.assert_not_called()
+            remove.assert_not_called()
+
+    def test_uncertain_new_service_stop_preserves_owned_recovery_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "native" / "jrt-fixture"
+            directory.mkdir(parents=True)
+            evidence = directory / "owner.json"
+            evidence.write_bytes(b"private recovery evidence")
+            config = {"assignments": {"fixture-isp": assignment()}, "nativeStateDirectory": str(root / "native"), "stateDirectory": str(root / "control")}
+            def partial_install(_, __, directories, units, started):
+                directories.append(directory)
+                units.append("jupiter-router-tunnel-jrt-fixture-network.service")
+                started.extend(units)
+                raise AdapterError("native_command_failed")
+            with mock.patch.object(installer, "_apply", side_effect=partial_install), \
+                 mock.patch.object(installer, "tool", return_value="/usr/bin/systemctl"), \
+                 mock.patch.object(installer, "run", side_effect=AdapterError("native_command_failed")), \
+                 mock.patch.object(installer.shutil, "rmtree") as remove:
+                with self.assertRaises(AdapterError):
+                    installer.apply_locked(config, root / "config.json")
+                remove.assert_not_called()
+            self.assertEqual(evidence.read_bytes(), b"private recovery evidence")
+
+    def test_firewall_cleanup_requires_exact_observed_table_and_deletes_by_handle(self):
+        owned = {"handle": 7, "sha256": "a" * 64}
+        with mock.patch.object(installer, "host_table_identity", return_value=owned), \
+             mock.patch.object(installer, "tool", return_value="/usr/bin/nft"), \
+             mock.patch.object(installer, "run") as command:
+            installer.remove_owned_host_table("jrt-fixture", owned)
+            command.assert_called_once_with(["/usr/bin/nft", "delete", "table", "ip", "handle", "7"])
+            command.reset_mock()
+            with self.assertRaises(AdapterError):
+                installer.remove_owned_host_table("jrt-fixture", {"handle": 8, "sha256": "a" * 64})
+            command.assert_not_called()
+
+    def test_existing_vendor_or_generated_unit_cannot_be_shadowed(self):
+        name = "jupiter-router-tunnel-jrt-fixture-sstp.service"
+        with mock.patch.object(installer.Path, "exists", side_effect=lambda: False), \
+             mock.patch.object(installer.Path, "is_symlink", return_value=False), \
+             mock.patch.object(installer, "tool", return_value="/usr/bin/systemctl"), \
+             mock.patch.object(installer, "run", return_value="loaded\n"):
+            with self.assertRaises(AdapterError):
+                installer.assert_unit_absent(name)
+        with mock.patch.object(installer.Path, "exists", return_value=False), \
+             mock.patch.object(installer.Path, "is_symlink", return_value=False), \
+             mock.patch.object(installer, "tool", return_value="/usr/bin/systemctl"), \
+             mock.patch.object(installer, "run", return_value="not-found\n"):
+            installer.assert_unit_absent(name)
+
+    def test_read_only_inventory_preserves_firewall_order_policy_and_omits_annotations(self):
+        nft = {"nftables": [{"metainfo": {"version": "1.0"}}, {"chain": {"family": "ip", "table": "filter", "name": "FORWARD", "hook": "forward", "prio": 0, "policy": "drop", "handle": 2}},
+                            {"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "handle": 3, "comment": "private operator annotation", "expr": [{"jump": {"target": "DOCKER-USER"}}]}},
+                            {"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"drop": None}]}}]}
+        nft["nftables"].extend({"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"accept": None}]}} for _ in range(150))
+        iptables = '*filter\n:FORWARD DROP [0:0]\n-A FORWARD -j DOCKER-USER\n-A FORWARD -m comment --comment "private operator annotation" -j DROP\nCOMMIT\n'
+        def execute(command):
+            if command[0].endswith("nft"):
+                return json.dumps(nft)
+            if command[0].endswith("tables-save"):
+                return iptables
+            if command[0].endswith("sysctl"):
+                return "1\n"
+            if command[0].endswith("getent"):
+                return "192.0.2.10 STREAM fixture\n"
+            if command[0].endswith("ip") and "address" in command:
+                return json.dumps([{"ifname": "eth0", "operstate": "UP", "mtu": 1500, "flags": ["UP"], "address": "00:11:22:33:44:55", "broadcast": "ff:ff:ff:ff:ff:ff",
+                                    "addr_info": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"}, {"family": "inet6", "local": "fe80::1"}]}])
+            if command[0].endswith("ip") and "-j" in command:
+                return "[]"
+            return ""
+        with mock.patch.object(installer, "tool", side_effect=lambda name: "/usr/bin/" + name), \
+             mock.patch.object(installer, "run", side_effect=execute) as command, \
+             mock.patch.object(installer, "kernel_support", return_value={"wireguard": "unverified"}):
+            result = installer.inventory("vpn.example.invalid", "192.0.2.10")
+        self.assertTrue(result["readOnly"])
+        self.assertFalse(result["endpointMappingVerified"])
+        self.assertFalse(result["productionTunnelsVerified"])
+        self.assertNotIn("private operator annotation", json.dumps(result))
+        self.assertNotIn("00:11:22:33:44:55", json.dumps(result))
+        self.assertNotIn("ff:ff:ff:ff:ff:ff", json.dumps(result))
+        self.assertEqual(result["addresses"]["value"][0]["addresses"], [{"local": "192.0.2.10", "prefixlen": 24, "scope": "global"}])
+        rules = result["nftables"]["value"]["nftables"]
+        self.assertGreater(len(rules), 128)
+        self.assertEqual(rules[0]["chain"]["policy"], "drop")
+        self.assertEqual(rules[0]["chain"]["prio"], 0)
+        self.assertEqual(rules[1]["rule"]["expr"], [{"jump": {"target": "DOCKER-USER"}}])
+        self.assertEqual(result["iptables"]["value"][-2], ["-A", "FORWARD", "-j", "DROP"])
+        self.assertTrue(all("add" not in call.args[0] and "delete" not in call.args[0] and "-w" not in call.args[0] for call in command.call_args_list))
+
+    def test_kernel_probe_uses_dry_run_and_unknown_never_means_absent(self):
+        def execute(command):
+            if command[0].endswith("modprobe"):
+                self.assertIn("--dry-run", command)
+                self.assertIn("--ignore-install", command)
+                raise AdapterError("native_command_failed")
+            if command[-1] == "wireguard":
+                return "(builtin)\n"
+            raise AdapterError("native_command_failed")
+        with mock.patch.object(installer.Path, "exists", return_value=False), \
+             mock.patch.object(installer, "tool", side_effect=lambda name: "/usr/bin/" + name), \
+             mock.patch.object(installer, "run", side_effect=execute):
+            self.assertEqual(installer.kernel_support({"wireguard", "ppp_generic"}), {"ppp_generic": "unverified", "wireguard": "builtin"})
+
+    def test_preflight_failure_precedes_all_persistent_installation_writes(self):
+        with mock.patch.object(installer, "validate_prerequisites", side_effect=AdapterError("native_dependency_missing")), \
+             mock.patch.object(installer, "create_directory") as create, mock.patch.object(installer, "atomic_write") as write, \
+             mock.patch.object(installer, "run") as command:
+            with self.assertRaises(AdapterError):
+                installer.apply({"assignments": {}, "nativeStateDirectory": "/var/lib/native", "stateDirectory": "/var/lib/control"}, Path("/root/control.json"))
+            create.assert_not_called()
+            write.assert_not_called()
+            command.assert_not_called()
+
+    def test_runtime_service_wrong_command_cannot_prove_readiness(self):
+        adapter = native.NativeAdapter("/var/lib/jupiter-router-tunnel/native")
+        a = assignment("sstp")
+        with mock.patch.object(native, "tool", return_value="/usr/bin/systemctl"), \
+             mock.patch.object(native, "run", return_value="ActiveState=active\nMainPID=123\n"), \
+             mock.patch.object(native.os, "stat", return_value=types.SimpleNamespace(st_ino=99)), \
+             mock.patch("builtins.open", mock.mock_open(read_data=b"/usr/sbin/unrelated\0-c\0/etc/unrelated.conf\0")):
+            with self.assertRaises(AdapterError) as caught:
+                adapter._service(a, "sstp")
+            self.assertEqual(caught.exception.code, "protocol_service_unavailable")
+
+    def test_runtime_listener_requires_namespace_address_and_daemon_pid(self):
+        adapter = native.NativeAdapter("/var/lib/native")
+        a = assignment("sstp")
+        with mock.patch.object(native, "tool", return_value="/usr/bin/ss"), \
+             mock.patch.object(adapter, "_in_namespace", return_value='LISTEN 0 128 100.127.250.2:4443 0.0.0.0:* users:(("accel-pppd",pid=123,fd=9))\n'):
+            adapter._listener(a, "tcp", 4443, 123)
+            with self.assertRaises(AdapterError):
+                adapter._listener(a, "tcp", 4443, 124)
+        with mock.patch.object(native, "tool", return_value="/usr/bin/ss"), \
+             mock.patch.object(adapter, "_in_namespace", return_value='LISTEN 0 128 127.0.0.1:4443 0.0.0.0:* users:(("accel-pppd",pid=123,fd=9))\n'):
+            with self.assertRaises(AdapterError):
+                adapter._listener(a, "tcp", 4443, 123)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

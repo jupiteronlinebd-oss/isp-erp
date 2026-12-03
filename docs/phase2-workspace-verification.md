@@ -1,10 +1,11 @@
 # Phase 2 network/client workspace and API-only command verification
 
-Verification date: 3 December 2026. This is the pre-publication candidate record,
-based on live Phase 1 commit `a0e8567dbe4a2eb46c84a31a77d9e9d6ddd7ca93`.
-Publication, complete Oracle QA and live activation need their own exact-SHA
-receipts. This document does not claim those future results or establish a new
-lifetime freeze.
+Verification date: 3 December 2026. The mobile Client List correction is live at
+`c4a63a33497818f2e33f2f3ac05ba9eaf34177b8`, with the exact Oracle and production
+receipts recorded below. The earlier candidate sections retain their historical
+scope. The current API-only verification, live preview and Oracle VPN host
+follow-up is based on that live commit and is not yet a production release.
+No new lifetime freeze is established by this record.
 
 ## Preserved baseline
 
@@ -56,7 +57,11 @@ reporting success. Enable verifies the enabled secret state. Bounded teardown
 retries are reads only. No production customer was selected for a disruptive
 test; native verification used disposable CHRs and an actual isolated PPPoE peer.
 
-## Local validation
+## Historical candidate validation before the resume follow-up
+
+This table records the earlier candidate and its fixtures. Later resume changes
+are qualified separately below; these native and browser results do not certify
+the expanded bootstrap, private gateway or live preview implementation.
 
 | Lane | Result |
 | --- | --- |
@@ -93,9 +98,11 @@ explicitly unavailable until a real matching server receipt exists.
 
 A tunnel address alone does not route Cloudflare Workers to RFC1918 endpoints.
 The installed gateway still needs actual API/API-SSL/HTTPS/SNMP paths and the
-corresponding direct/private failover integration. A NAT-only router without a
-confirmed hardware identity also needs its approved enrollment path before a
-tunnel ticket can be issued. Authentication does not become source-IP based.
+corresponding direct/private failover integration. The resume branch adds signed
+private API/API-SSL/HTTPS relays and scoped one-use tunnel bootstrap for an unseen
+NAT-only router. Known hardware pins remain enforced; bootstrap never invents an
+observed identity or RouterOS version. These new paths still require installed
+host and native acceptance evidence. Authentication does not become source-IP based.
 
 The [provisioner contract and activation plan](phase2-router-tunnel-contract.md)
 describe the required authenticated, tenant-isolated, narrowly privileged host
@@ -137,13 +144,13 @@ discard, double clicks and HTTP 403 erasure. See the
 source hashes. These synthetic browser checks and the passing follow-up local
 TypeScript/build checks do not substitute for the next full Oracle run.
 
-## Second candidate findings and final bounded browser verification
+## Historical second candidate findings and bounded browser verification
 
 The second published candidate, `3523f9dc6bc9d61380d0a6c003c0b68df6c5d9f4`,
 failed the complete Oracle roster qualification on 3 December 2026 at
 10:32:29 Asia/Dhaka (`04:32:29 UTC`). It was not activated in production.
-The current follow-up retains the release gate; the results below do not claim
-a complete Oracle pass or production activation.
+That follow-up retained the release gate; the historical results below did not
+claim a complete Oracle pass or production activation.
 
 An actual 390px browser run reproduced the remaining Network failure:
 the card grid had a 358px client width and a 364px scroll width. An empty
@@ -170,12 +177,13 @@ timeout, unmount and late-response cleanup remains in place.
 | Calls and runtime errors | Zero production ERP requests, zero production router calls, zero executed non-fixture requests, and zero page errors in all ten cases. Repository fonts are supplied locally; non-fixture requests are blocked. |
 | Integrated local validation | TypeScript and production build PASS for the follow-up. The 67-boundary and 14-file baseline guards retain their accepted hashes. |
 
-The [final bounded browser receipt](phase2-browser-final-receipt.json) records
-the baseline SHA, per-case results and current source SHA-256 hashes. Both
-Network and Client List Light/Dark static previews were regenerated from the
-current actual components; those inert previews are separate from the browser
-interaction evidence. The mandatory complete Oracle release qualification and
-independent live-SHA verification remain outstanding for the follow-up.
+The [bounded browser receipt](phase2-browser-final-receipt.json) records
+the baseline SHA, per-case results and source SHA-256 hashes captured by the
+historical runs. Network and Client List Light/Dark static previews were
+regenerated from the actual components at that stage; those inert previews are
+separate from the browser interaction evidence. Complete Oracle qualification
+and independent live-SHA verification were still outstanding at that point;
+the later exact mobile-correction release is recorded separately below.
 
 ## Focused Client List Oracle diagnostics
 
@@ -228,4 +236,136 @@ or non-fixture traffic. The follow-up is recorded in
 [the browser receipt](phase2-browser-final-receipt.json).
 
 Local integrated typecheck/build and the 67-boundary/14-file guards pass.
-The next exact-SHA Oracle qualification and live activation remain required.
+
+### Exact mobile correction Oracle release receipt
+
+The existing fail-fast Oracle publisher qualified commit
+`c4a63a33497818f2e33f2f3ac05ba9eaf34177b8` and activated it on 3 December 2026
+at **12:09:44 Asia/Dhaka** (`06:09:44 UTC`). These results apply to that commit,
+not to subsequent work on the resume branch.
+
+| Recorded stage | Evidence |
+| --- | --- |
+| TypeScript | Started `05:36:02 UTC`; the fail-fast lane advanced to regression at `05:37:07 UTC`. |
+| Focused Client List browser | 1536px Light passed at `05:52:51` (sequence 1633), 1536px Dark at `05:52:54` (1641), 390px Light at `05:52:56` (1649), 390px Dark at `05:52:58` (1657), all UTC. |
+| Production build | Started `06:07:39 UTC` (1708); the lane advanced to smoke at `06:08:40 UTC`, which passed at `06:08:47 UTC` (1710). |
+| Migrations and publish | Migrations passed `06:09:16 UTC` (1713); publish started `06:09:21 UTC` (1714); live passed `06:09:44 UTC` (1715). |
+| Worker deployment | Version 1335, ID `512b82be-2395-497a-a857-9e91f2a6e337`; deployment `b866764b-d80e-4591-a9d5-dfb93dad764d`, 100% traffic. |
+| Independent live check | `/api/dashboard` returned its expected unauthenticated 401 with the exact `c4a63a3…` source SHA at `12:33:20 UTC`. |
+
+The receipt source is the installation's existing Oracle deployment event audit
+for tenant `owner_standalone` and node
+`d42a48ef-6ffc-4c56-8e74-14e8b1ef46bc`, plus the Cloudflare deployment readback
+and unauthenticated production response header. The release and baseline guards
+were not modified to obtain the pass. The full placeholder now has a full-width
+mobile input; the original fit assertion remains intact.
+
+## Resume follow-up: API-only presence and Client Edit
+
+The Client Edit inventory guard and router-card presence now use the same
+current, successful direct-connection evidence. Recent API, API-SSL and
+HTTPS/REST tests, monitor polls and completed syncs can establish Online/Active
+without an Agent heartbeat. The direct-evidence window is 120 seconds. The
+existing 45-second Agent requirement for customer-edit verification and the
+card's existing Agent display window are preserved.
+
+Evidence is scoped to the current tenant, router and enabled mode, and must be
+newer than the applicable connection settings. Request start time determines
+ordering so an older request finishing late cannot override a newer failure.
+A failure wins an equal-time tie. Millisecond SQL-formatted timestamps preserve
+the frozen inventory reader's timestamp compatibility. Explicit OFF, expired
+proof, foreign scope and changed credentials/configuration remain rejected.
+
+The actual customer-edit route tests cover API-only, API-SSL-only and REST-only
+success, stale or revoked proof, later failures, conflicting request completion
+order and tenant/Branch/POP boundaries. Router-card/D1 cases cover the same
+presence decisions, including 95-second REST evidence that the legacy mode
+display otherwise labelled stale at 90 seconds. These are local handler tests;
+they do not claim a post-release edit of a production JOS-R5 customer.
+
+## Resume follow-up: explicit live interface preview and full Ping labels
+
+The All Devices and MikroTik cards now share an optional **Live 1s preview**.
+Opening it reads the selected router's interface names once; the operator must
+choose one running interface and press Start. The viewer then requests the
+existing allowlisted RouterOS `monitor-traffic ... once` measurement through an
+enabled API, API-SSL or HTTPS/REST route. It samples one interface on one router
+per browser page, sequentially, for at most 30 seconds and 30 requests. The target
+interval is one second; connection latency can make the observed cadence slower.
+
+Every plotted point is a validated, timestamped measurement. Real zero stays
+zero, and missing or invalid responses do not become measurements. This short
+history exists only in component memory. The normal persisted graph cadence,
+Oracle collector batching and Agent programs remain unchanged; Agent-only and
+SNMP-only devices do not acquire a fictitious direct sampling channel.
+
+The existing workspace authorization runs on every request. Tenant/router and
+Branch/POP authority, family/tab/mode visibility, monitoring/graph/pull settings,
+maintenance and existing destination/hardware checks remain enforced. Each read
+has an additional five-second ceiling and passes cancellation into the native
+socket or REST fetch without extending a shorter configured transport timeout.
+Starting another card, closing the view, hiding the page, changing scope,
+permission revocation or unmounting cancels the preview. This is one viewer per
+page, not a claim of a global cross-tab/server concurrency limit.
+
+The Ping & packet loss mini-widget now wraps the complete configured target
+name, including long hostnames, instead of clipping it to eight rems with an
+ellipsis. Latency/loss values retain their compact non-wrapping presentation.
+Actual-component Normal/Dark previews include a long synthetic hostname.
+
+Local validation for this follow-up:
+
+- `test-router-live-preview.cjs`: actual loader/reader, effective mode intersection,
+  invalid and revoked scopes, real zero, no D1 writes, bounded sampling,
+  no overlapping requests, immediate double-click protection, single active
+  router, late-response disposal, hidden/OFF/unmount cleanup and fixed errors PASS.
+- `test-phase2-network-ui.cjs`: existing assertions plus full Ping target text,
+  wrapped label rules and updated actual-component previews PASS.
+- `test-mikrotik-api-observations.cjs`: existing observation/failover regressions PASS.
+- `test-router-live-preview-browser.cjs`: added to the canonical discovered test
+  lane for 1536px/390px Normal/Dark layout and actual React interactions. This
+  executor has no usable Chromium binary; that browser entrypoint is pending
+  Oracle and is not reported passed from syntax checking or SSR.
+
+This follow-up still needs integrated qualification and exact live evidence.
+The separate production VPN provisioner and private management gateway gap above
+is not solved by the live traffic preview or by isolated CHR VPN tests.
+
+## Resume checkpoint: dedicated Oracle host and management relays
+
+The resume source now includes the signed host controller, encrypted durable
+state, tenant-specific native namespaces and four protocol adapters, bounded
+private API/API-SSL and HTTPS/REST relays, explicit profile retirement, and a
+separate dependency/installation plan. New NAT-only routers can obtain a scoped
+one-use tunnel bootstrap without an invented hardware identity. Existing known
+hardware pins remain mandatory when present. An unknown observed RouterOS version
+stays unknown; an OpenVPN compatibility selection is an installation target.
+
+The final local `npm run typecheck` and `npm run build` completed successfully on
+3 December 2026 after the product changes. The canonical 67-boundary and additional
+14-file guards passed again with their original hashes. Host regression results
+are 29 controller, 11 WebSocket gateway, 12 REST relay, 35 native/installer and
+16 dependency cases: 103 passing cases. The transport suites include actual local
+TLS/WebSocket exchanges; native installation uses isolated fixtures. These are
+not Oracle kernel, ARM64 daemon, public ingress or RouterOS handshake receipts.
+
+Actual ERP handler/component tests cover API-only Client Edit and card presence,
+native and REST error propagation, bridge signatures and scope, original customer
+writers over private relays, bootstrap redemption, retirement reconciliation,
+and the explicit live traffic preview. The new browser suite and expanded native
+CHR onboarding cases have not run in this executor, which lacks usable Chromium
+and QEMU binaries. Their release assertions remain intact and pending Oracle.
+
+The owner confirmed `vpn.jupiterbd.net` and `130.210.35.101`. Cloudflare accepted
+and read back the DNS-only A record with TTL 300. This establishes the DNS
+configuration only; public propagation, OCI ingress, certificates, signing-key
+enrollment, service installation and the four actual handshakes remain pending.
+No package, existing Oracle service, firewall rule or production router was
+changed by these local host tests. The protected publisher still owns release.
+
+The [resume verification receipt](phase2-resume-verification.json) identifies
+local source hashes and separates these checks from the live mobile correction.
+The pinned owner-terminal review helper stages a verified source archive and
+collects privileged inventory plus a dependency plan. Its report is required to
+construct the actual installation configuration; it performs no installation.
+The resume branch must not be presented as a completed production VPN release.

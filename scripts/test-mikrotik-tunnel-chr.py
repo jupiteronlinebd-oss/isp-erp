@@ -54,7 +54,7 @@ def run_import(guest,name,expect_failure=False):
         safe=" ".join(detail)[-200:]
         safe=re.sub(r'"[^"\n]*"', '"[redacted]"',safe)
         raise AssertionError("Generated "+name+" rejected: "+safe) from None
-    assert not expect_failure,"Foreign hardware installer must be rejected"
+    assert not expect_failure,"Mismatched hardware/version installer must be rejected"
     assert "configuration applied" in result.lower(),"RouterOS did not confirm the configuration import"
 
 
@@ -120,6 +120,10 @@ def main():
             # Hardware mismatch must abort before creating any interface.
             run_import(client,'foreign.rsc',expect_failure=True)
             assert marker(client,'[:len [/interface find where name="fixture-wireguard"]]')=='0'
+            # Actual unknown-hardware bootstrap runs before any known-identity
+            # WireGuard import. No Agent installation is involved.
+            run_import(client,'bootstrap-wireguard.rsc')
+            assert marker(client,'[:len [/interface find where name="fixture-wireguard"]]')=='1'
             for protocol in ('wireguard','l2tp','sstp','openvpn'):
                 print('IMPORT '+protocol,flush=True);run_import(client,protocol+'.rsc');run_import(client,protocol+'.rsc')
                 assert marker(client,'[:len [/interface find where name="fixture-'+protocol+'"]]')=='1',"Reinstall must not duplicate interfaces"
@@ -137,12 +141,31 @@ def main():
                     break
                 time.sleep(1)
             assert len(verified)==4,'Native tunnel handshakes missing: '+','.join(p for p in ('wireguard','l2tp','sstp','openvpn') if p not in verified)
+            # Exercise the exact unknown-identity/password-TLS generated script
+            # after proving the selected-certificate path. The compatibility
+            # rejection must happen before changing the existing interface.
+            before_certificate=marker(client,'[/interface ovpn-client get [find where name="fixture-openvpn"] certificate]')
+            run_import(client,'bootstrap-wrong-version.rsc',expect_failure=True)
+            assert marker(client,'[/interface ovpn-client get [find where name="fixture-openvpn"] certificate]')==before_certificate
+            gateway.command('/interface ovpn-server server set [find where name=fixture-ovpn] require-client-certificate=no')
+            client.command('/interface ovpn-client disable [find where name="fixture-openvpn"]')
+            run_import(client,'bootstrap-openvpn.rsc');run_import(client,'bootstrap-openvpn.rsc')
+            assert marker(client,'[/interface ovpn-client get [find where name="fixture-openvpn"] certificate]')=='none',"Password-TLS bootstrap must clear the previous client certificate"
+            assert marker(client,'[/interface ovpn-client get [find where name="fixture-openvpn"] verify-server-certificate]')=='true',"Password authentication must retain server certificate verification"
+            assert marker(client,'[:len [/interface find where name="fixture-openvpn"]]')=='1'
+            bootstrap_verified=False;deadline=time.monotonic()+60
+            while time.monotonic()<deadline:
+                if marker(client,'[/interface get [find where name="fixture-openvpn"] running]')=='true' and marker(client,'[/ping address=10.77.20.1 interface=fixture-openvpn count=1]')=='1':
+                    bootstrap_verified=True;break
+                time.sleep(1)
+            assert bootstrap_verified,"Unknown-hardware OpenVPN password-over-verified-TLS bootstrap did not establish a real private tunnel"
+            print('VERIFIED unknown-hardware WireGuard and OpenVPN password-TLS bootstrap; mismatched version rejected',flush=True)
             assert marker(client,'[:len [/system script find]]')=='2',"No ERP scheduled script may be added"
             assert marker(client,'[:len [/system scheduler find]]')=='2',"No ERP scheduler may be added"
             for name in ('jos-erp-router-agent','jos-erp-telemetry-heartbeat'):
                 assert marker(client,'[/system script get [find where name="'+name+'"] source]')==':return',"Existing sentinel scripts must remain unchanged"
             receipt={"result":"passed","routeros":"7.24.5","environment":"two disposable restricted QEMU CHRs","verified":verified,
-                     "checks":["actual generated imports","real private tunnel ping","strict certificate verification","idempotent reimport","foreign hardware rejection","existing script/scheduler sentinels preserved"],
+                     "checks":["actual generated imports","real private tunnel ping","strict certificate verification","idempotent reimport","foreign hardware rejection","unknown-hardware WireGuard bootstrap","unknown-hardware OpenVPN password-over-verified-TLS bootstrap","declared version mismatch rejected before writes","existing script/scheduler sentinels preserved"],
                      "routeros_v6_native_tested":False,"production_provisioner_installed":False,"production_router_calls":0,
                      "completed_at":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
             if args.output:

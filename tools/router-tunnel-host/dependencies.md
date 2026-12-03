@@ -1,0 +1,119 @@
+# Reviewed host dependency installation
+
+`dependencies.py` supplies the one-time Ubuntu 24.04 Noble ARM64 dependency step used before `installer.py`. It is separate from daily ERP operations. Neither the controller nor an ERP request can invoke this installer.
+
+The implementation and its offline safety tests are ready for review. **No production package installation, ARM64 build, service activation, or real VPN acceptance is established by these tests.** The dependency manifest deliberately records `nativeTunnelAcceptance: "not_performed"`.
+
+## Exact source pin
+
+| Field | Reviewed value |
+| --- | --- |
+| Upstream release | accel-ppp 1.15.0, published 2026-10-29 10:06:34 UTC |
+| Commit | `d80cdc61e82f7beb578f6c8232644f508ec95bb5` |
+| GitHub commit verification | `verified: true`, `reason: valid`; verified at 2026-10-29 10:05:09 UTC |
+| Archive | `https://codeload.github.com/accel-ppp/accel-ppp/tar.gz/d80cdc61e82f7beb578f6c8232644f508ec95bb5` |
+| Archive bytes | 1,988,602 |
+| SHA-256 | `509c07f828cce069cd8b1d763ae43676014269007ce48dcf3bf571caf0133440` |
+
+The checksum was computed from the official immutable commit archive. The upstream release has no separately published checksum asset; this is a reviewed local pin, not a claim that the publisher signed this SHA-256. The installer never resolves `master`, follows a moving tag, or replaces the pin from a network response. Source changes require a new reviewed code change and new package plan.
+
+Primary sources checked during implementation:
+
+- [Official release metadata](https://api.github.com/repos/accel-ppp/accel-ppp/releases/tags/1.15.0).
+- [Release tag points to the exact commit](https://api.github.com/repos/accel-ppp/accel-ppp/git/ref/tags/1.15.0).
+- [Commit and signature verification metadata](https://api.github.com/repos/accel-ppp/accel-ppp/git/commits/d80cdc61e82f7beb578f6c8232644f508ec95bb5).
+- [Pinned build instructions](https://github.com/accel-ppp/accel-ppp/blob/d80cdc61e82f7beb578f6c8232644f508ec95bb5/README.md) and [pinned CMake configuration](https://github.com/accel-ppp/accel-ppp/blob/d80cdc61e82f7beb578f6c8232644f508ec95bb5/CMakeLists.txt).
+- [APT index-target interface and authenticated index semantics](https://sources.debian.org/src/apt/3.0.4/doc/acquire-additional-files.md).
+- [Ubuntu Noble invoke-rc.d policy handling](https://manpages.ubuntu.com/manpages/noble/man8/invoke-rc.d.8.html) and [deb-systemd-invoke policy handling](https://manpages.ubuntu.com/manpages/noble/man1/deb-systemd-invoke.1p.html).
+
+## Prepare the concrete review bundle
+
+Run the reviewed, root-owned script from the supplied host bundle with the host's `/usr/bin/python3`. The directory must be new. This phase reads the system and downloads public artifacts into that directory; it does not change package state, refresh APT, execute source builds, create service masks, or start services.
+
+```sh
+sudo /usr/bin/python3 -I -B tools/router-tunnel-host/dependencies.py plan --bundle /var/tmp/router-tunnel-dependencies-review
+```
+
+The plan contains the installer's own source hash, the exact missing-package graph, installed versions that will be preserved, every new `.deb` checksum, the upstream source pin, the temporary service-policy decision, the newly introduced generic unit names, and the exact build flags. It emits `planSha256`, calculated over the canonical JSON plan.
+
+The bundle also contains the verified `.deb` files, the pinned source archive, and readable copies and hashes of the packages' maintainer scripts. This makes the package action concrete and reviewable before privileged installation.
+
+The requested distro packages are:
+
+| Purpose | Packages |
+| --- | --- |
+| Native protocol implementations | `openvpn`, `charon-systemd`, `strongswan-swanctl`, `libstrongswan-standard-plugins`, `wireguard-tools` |
+| Network/kernel tools | `iproute2`, `nftables`, `kmod`, `openssl` |
+| Controller and WebSocket transport | `python3-cryptography`, `python3-wsproto`, `python3-h11` |
+| Pinned accel source build | `build-essential`, `cmake`, `libssl-dev`, `libpcre2-dev` |
+
+Only missing packages and their necessary dependencies enter the installation graph. `--no-install-recommends`, `--no-remove`, and `--no-upgrade` are used in the read-only APT simulation. Any proposed change to an installed package is rejected, even if it would be a security upgrade. Such a change needs a separate reviewed maintenance step; this dependency installer does not broaden its scope automatically.
+
+Package versions are taken from the host's existing APT metadata and are pinned into the reviewed plan. The standard-library resolver uses `apt-get indextargets` and `apt-helper cat-file`, accepting authenticated Ubuntu Noble/Noble Updates/Noble Security ARM64 or architecture-independent package records. Public downloads come from the official Ubuntu ports archive and must match those records' exact SHA-256 and size. A missing/stale candidate is a refusal; the script does not run `apt-get update`. `python3-apt` importability is reported but is not a prerequisite.
+
+Source and global APT overrides that bypass authentication or permit weak/insecure repositories are rejected for every accepted true form (`true`, `yes`, `on`, `1`). A signed-cache flag cannot override this check. The actual data archive of each missing package is also checked for collisions: an existing file or symlink at any new payload path is a refusal, and an existing directory must have the exact expected ownership and permissions. This protects manually installed binaries even when dpkg reports the corresponding package as absent. These checks run again before installation.
+
+## Apply the reviewed plan once
+
+After inspecting the exact plan and maintainer scripts, use its actual emitted hash:
+
+```sh
+sudo /usr/bin/python3 -I -B tools/router-tunnel-host/dependencies.py apply --bundle /var/tmp/router-tunnel-dependencies-review --approve-sha256 REVIEWED_PLAN_SHA256
+```
+
+`apply` checks root ownership, the hash, package state, APT/dpkg configuration, the dependency graph, artifact bytes, package contents, maintainer-script hashes, the service policy, destinations, and the build identity again. It refuses replay of a bundle with an `apply-started.json` marker. It acquires the package frontend lock and rechecks state immediately before dispatch.
+
+The reviewed `.deb` closure is installed directly with `dpkg`. This avoids executing ambient APT restart hooks. Unknown dpkg command hooks and overrides require review. No package upgrade, uninstall, `apt-get -f install`, automatic repair, or existing service stop/restart/disable occurs in this workflow.
+
+### Service protection
+
+The temporary `/usr/sbin/policy-rc.d` guard returns 101 to deny package-triggered service actions. An existing exact deny-all policy is retained byte-for-byte and is never rewritten. A custom policy, a policy symlink, unsafe ownership, or a policy change causes a refusal before installation. If the script creates the guard, it removes only its own unchanged inode/content in `finally`; it never removes an administrator's replacement.
+
+The plan derives unit names from the reviewed new packages' data archives. Each must be absent and inactive before installation. Only those new generic units receive persistent masks, so a later reboot cannot unexpectedly start a generic OpenVPN or strongSwan daemon in the host namespace. Existing service files, the Oracle collector, CHR, and unrelated units are not mask targets. The dedicated tenant services installed later have different names and run in their own network namespaces.
+
+On a partial package failure, the new masks remain in place and the temporary policy is restored. The script does not remove packages or attempt a second installation automatically. Inspect the private bundle's start/completion markers and the actual package state, then review a recovery action limited to this installation's resources. An incomplete dpkg state is a hard gate for a new plan.
+
+### Source build protection
+
+The source archive is checked before extraction. Paths, types, duplicates, sizes, and links are validated. The upstream archive's internal header links are resolved only inside the exact archive and materialized as regular files. No archive link is installed.
+
+All configure/build/staged-install commands run under an unused non-root UID/GID, without supplemental groups, with `no-new-privs`, in a new empty network namespace. The account is not added to the host. The script tests that isolation before package dispatch. Build concurrency is bounded at two jobs.
+
+The build disables IPoE/VLAN/PPPoSEQ kernel drivers and optional RADIUS, shaper, Lua, SNMP and PostgreSQL modules. It does not install or replace a host kernel module. OpenSSL is a mandatory upstream dependency in 1.15.0; an unsupported `CRYPTO` selector is not invented. The source's low-level MD4 and DES operations are checked with compiled known vectors, and the OpenSSL legacy MD4 command is separately checked.
+
+The private installation prefix is:
+
+```text
+/opt/jupiterbd/router-tunnel/deps/accel-ppp/d80cdc61e82f7beb578f6c8232644f508ec95bb5
+```
+
+Only the daemon, CLI, shared modules and L2TP dictionaries are copied from the unprivileged staged result. Files must be regular, without links or special permission bits, and binaries/modules must be ELF64 little-endian ARM64. The daemon's module path and RPATH are compiled to this private prefix. There is no `make install` or upstream installation script running as root against `/usr`, and no generic accel service is created.
+
+## Manifest consumed by the native installer
+
+The final root-owned manifest is written only after package readback, crypto checks, the build, and the private-file checks succeed:
+
+```text
+/opt/jupiterbd/router-tunnel/deps/dependencies.json
+```
+
+Set `dependencyManifestFile` in the reviewed native installation configuration to that path. The manifest includes:
+
+- `binaries.accelDaemon`, `binaries.accelCmd`, `binaries.openvpn`, `binaries.charonSystemd`: exact absolute paths and SHA-256.
+- `accelFiles: {path, files}`: the private prefix and every relative installed file's SHA-256, including the L2TP dictionaries.
+- `accelModules: {path, files}`: module directory and per-module SHA-256.
+- `python.cryptography`, `python.wsproto`, `python.h11`: observed imported distribution version plus exact installed distro package/version. Unexpected local Python shadow packages are rejected.
+- `strongswanPlugins: {path, files}`: hashes of the required AES/GMP/HMAC/KDF, random/nonce, SHA1/SHA2, kernel-netlink, socket-default and VICI shared plugins. Missing or non-ARM64 plugins prevent publication of the manifest.
+- The package list, immutable upstream source metadata, reviewed plan hash, service masks, and installation time.
+
+The manifest has a maximum private payload of 256 files / 128 MiB. The native installer and readiness checks consume the hashes rather than guessing executable locations or mixing this build with an older accel installation.
+
+## Verification performed during implementation
+
+```sh
+python3 scripts/test-router-tunnel-host-dependencies.py
+```
+
+The offline suite covers the actual plan/apply orchestration against a fake host: exact package graph, no upgrades/removals/replay, signed-cache requirements, artifact and review drift, foreign service collisions, policy preservation and cleanup, failure masks, source-link containment, unprivileged build arguments, architecture checks, and manifest readback. It makes no real package, namespace, or service changes.
+
+The pinned upstream source was additionally extracted, configured, compiled and installed into a temporary `DESTDIR` as a local unprivileged x86_64 process. The exact flags produced the required five shared modules and all L2TP dictionaries; the low-level OpenSSL MD4/DES known vectors passed. This verifies the source/build layout and crypto API usage. It does not replace the pending Noble ARM64 build and real protocol acceptance on the selected host.
