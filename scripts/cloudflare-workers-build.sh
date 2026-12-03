@@ -14,6 +14,21 @@ export VITE_JUPITERBD_RELEASE_SHA="$release_sha"
 echo "Checking ERP release $release_sha"
 node --version
 python3 --version
+
+# Owner-approved alternative runner for the offline, synthetic VPN/REST
+# regression. This does not replace Oracle ARM64/native CHR qualification.
+(
+  set -Eeuo pipefail
+  rest_env=$(mktemp -d)
+  trap 'rm -rf -- "$rest_env"' EXIT
+  python3 -m venv "$rest_env/venv"
+  rest_python="$rest_env/venv/bin/python"
+  "$rest_python" -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --no-deps \
+    cryptography==46.0.4 wsproto==1.3.2 h11==0.16.0 cffi==2.0.0 pycparser==3.0
+  "$rest_python" -I -m pip check
+  echo "Running mandatory offline VPN/REST regression"
+  "$rest_python" -I scripts/test-router-tunnel-host-rest.py
+)
 node -e 'if(Number(process.versions.node.split(".")[0])!==22)throw Error("Node 22 required")'
 npm install --include=optional --no-audit --no-fund
 npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
