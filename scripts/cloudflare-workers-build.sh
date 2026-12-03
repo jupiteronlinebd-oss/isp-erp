@@ -30,6 +30,7 @@ npm run test:appearance
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
+node scripts/test-central-overview.cjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py

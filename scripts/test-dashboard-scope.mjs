@@ -40,6 +40,7 @@ for(const [file,names] of [
   ['app/lib/customer-branch-scope.server.ts',['STAFF_CUSTOMER_SCOPE_SQL']],
   ['app/lib/daily-billing-preflight.ts',['dhakaCalendarDate','addUtcCalendarDays']]
 ]){const module=await load(file);if(module.status!=='evaluated')await module.evaluate();for(const name of names)context[name]=module.namespace[name];}
+context.readCentralOverview=async()=>null; // Covered separately with two installation identities.
 context.getStaffSession=async()=>principal;
 context.hasPermission=(actor,key)=>actor?.permissions.some(p=>p==='*'||p===key);
 const source=fs.readFileSync('app/routes/_index.tsx','utf8');

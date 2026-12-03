@@ -1,3 +1,5 @@
+import {readCentralOverview} from "../lib/central-overview.server";
+import {CentralOverview} from "../components/CentralOverview";
 import { AppearanceShortcut, useAppearanceShortcutVisible } from "../components/ThemeAppearanceProvider";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -238,6 +240,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   `).bind(todayDhaka,...scopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
   const canPunchAttendance=scopeAdmin || hasPermission(session,"hrm.attendance.self");
   return {
+    centralOverview:scopeAdmin?await readCentralOverview(env,session).catch(()=>null):null,
     expiringClients,
     todayCollection,
     optical, popExpenses, readPopExpenses,
@@ -1016,6 +1019,7 @@ export default function DashboardPage() {
         <button type="button" className="jbd-settings-gear" onClick={()=>setSettingsTab("cards")} popoverTarget="dashboard-card-settings" aria-label={tr("Dashboard settings")} title={tr("Dashboard settings")}>⚙</button>
       </div>
     </header>
+    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"}/>}
     <DashboardCardRows order={sharedLayout.order}>
     <CardRow className="jbd-attendance-row">
       {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>

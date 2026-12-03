@@ -1,3 +1,4 @@
+import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
@@ -1858,6 +1859,7 @@ export default {
         const report = await readDailyBillingPreflight(env.DB, new Date(event.scheduledTime));
         console.info("JupiterBD daily billing preflight (no mutations)", report);
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"daily-preflight"));
         console.error("JupiterBD daily preflight failed; customer records unchanged",
           error instanceof Error ? error.message : String(error));
       }
@@ -1904,6 +1906,7 @@ export default {
       try {
         await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"monthly-billing"));
         console.error("Scheduled monthly billing failed", error);
       }
       try {
