@@ -28,6 +28,12 @@ native=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
 
 
+# Disposable CHR admin fixture only: deterministic mixed-case letters, digits
+# and a symbol, without characters needing RouterOS quoted-string escaping.
+# Never reuse this public test password for a production router.
+FIXTURE_ADMIN_PASSWORD = "ChrTunnelFixture7!2026"
+
+
 def marker(guest,expression):
     result=guest.command(':put ("VALUE:" . '+expression+')')
     found=re.search(r"(?m)^VALUE:([^\n]+)$",result)
@@ -164,8 +170,8 @@ def main():
         password=secrets.token_urlsafe(18);ipsec=secrets.token_urlsafe(24)
         try:
             print("START disposable RouterOS v7 gateway and v"+str(client_major)+" client for tunnel verification",flush=True)
-            gateway=native.Guest(args.qemu,image,nic,f"socket,id=pppoe,listen=127.0.0.1:{link}","11");guests.append(gateway);gateway.login(secrets.token_urlsafe(18))
-            client=BootstrapGuest(args.qemu,client_image,nic,f"socket,id=pppoe,connect=127.0.0.1:{link}","12");guests.append(client);client.login(secrets.token_urlsafe(18),client_major)
+            gateway=native.Guest(args.qemu,image,nic,f"socket,id=pppoe,listen=127.0.0.1:{link}","11");guests.append(gateway);gateway.login(FIXTURE_ADMIN_PASSWORD)
+            client=BootstrapGuest(args.qemu,client_image,nic,f"socket,id=pppoe,connect=127.0.0.1:{link}","12");guests.append(client);client.login(FIXTURE_ADMIN_PASSWORD,client_major)
             for guest,label,private in ((gateway,"Tunnel-Gateway-Fixture","198.18.7.1"),(client,"Tunnel-Client-Fixture","198.18.7.2")):
                 guest.command('/system identity set name='+label)
                 guest.command('/ip address add address=10.0.2.19/24 interface=ether1')
