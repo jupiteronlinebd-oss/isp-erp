@@ -1,13 +1,14 @@
 {
   "baselineCommit": "c4a63a33497818f2e33f2f3ac05ba9eaf34177b8",
-  "checkpointParentCommit": "53d0e9307d57dec76c46a162ac525de5182704d2",
+  "checkpointParentCommit": "235a5ec6e30bd43d319ad492e2962406ab90e16e",
   "controllerPublicTlsPreparation": {
     "artifact": "phase2-oracle-control-tls.json",
     "certificateIssued": true,
     "certificateSignatureVerified": true,
     "csrSignatureAndPublicKeyVerified": true,
     "globalZoneTlsMode": "full",
-    "hostCertificateInstalled": false,
+    "hostCertificateInstallationEvidence": "Owner activation reached the existing installer and Oracle QA after the protected control-certificate action returned successfully; live controller TLS was not tested.",
+    "hostCertificateInstalled": true,
     "hostnameDnsConfigured": true,
     "hostnameStrictTlsConfigured": true,
     "productionTunnelsVerified": false,
@@ -323,6 +324,12 @@
     ],
     "logsSha256": {
       "phase2-app-regressions-final.log": "e50b4f8966177af66021f935ed622e54d1c6cab1eae239d9d562630e3b5b3335",
+      "phase2-chr-login-activation.log": "a0e7124e0d4df95b1466c71f97f9421486043534bb8427bf247f41d0f1103da5",
+      "phase2-chr-login-before.log": "6f5e3725fd315f05b08cdd6807d0ee4ded6d24ebff5ec6f989ef1b8b3396d536",
+      "phase2-chr-login-build.log": "d982251afd06f8252d9dc1d43324548ecf97c53ffabdb2db65bfa1c12793721c",
+      "phase2-chr-login-client-browser.log": "f23db6ef7a4ce8a57c58490973554aa89400f361952c57889fb6b0a958895824",
+      "phase2-chr-login-fixture.log": "014c4afb18c03b233e3c5677a9ffa3d8ec72697eeb9b805fa4df629ec780b9d1",
+      "phase2-chr-login-typecheck.log": "7edae9f378fd68b1ca320b1bbd5436a523b26f8255ebceb3e923a0ee707604c5",
       "phase2-client-browser-final.log": "f23db6ef7a4ce8a57c58490973554aa89400f361952c57889fb6b0a958895824",
       "phase2-client-edit-final.log": "a7dfa9d216bb05e641ad11c1b975495f064d5186085a521d6f02fc0d660391c6",
       "phase2-frozen-final.log": "88c5db65653bfd875587fe6aa0145ad48d1a755fc27cf9bbf8fd7acd12df1160",
@@ -423,9 +430,56 @@
       }
     ]
   },
+  "nativeConsoleQualificationRecovery": {
+    "applicationSourceChangedFromParent": false,
+    "correction": [
+      "Use the same first-boot console helper for API and tunnel guests, including an evaluated split-literal readiness marker before credential commands",
+      "Keep strict native/v7 7.24.5 and explicitly selected v6.49.x version checks, command limits, error rejection, immutable factory images and disposable restricted guests",
+      "Keep login/credential EOF and timeout fatal while suppressing raw credential-bearing PTY exception context"
+    ],
+    "currentNativeOracleRunCompleted": false,
+    "currentNativeOracleRunRequired": true,
+    "failedAtUtc": "2026-12-03T18:27:41Z",
+    "failedCommit": "235a5ec6e30bd43d319ad492e2962406ab90e16e",
+    "ownerJournal": {
+      "callSite": "test-mikrotik-tunnel-chr.py:177 -> login:65 -> test-mikrotik-native-chr.py:128",
+      "credentialDataStored": false,
+      "entrypoint": "scripts/test-mikrotik-tunnel-chr.py",
+      "error": "Disposable CHR rejected a fixture credential command",
+      "rawRouterOsErrorExposed": false,
+      "service": "jupiter-oracle-qa.service",
+      "stage": "BootstrapGuest.login before any VPN server setup or generated tunnel import"
+    },
+    "productionTunnelsVerified": false,
+    "regression": {
+      "checks": [
+        "stale prompt/error framing",
+        "split marker echo is not a readiness reply",
+        "real credential rejection remains fatal without retry",
+        "credential and readiness EOF/timeout redaction",
+        "native and tunnel version pins"
+      ],
+      "entrypoint": "scripts/test-mikrotik-native-fixture.py",
+      "environment": "Real local pexpect PTY subprocesses with synthetic first-boot dialogue; no QEMU or RouterOS execution",
+      "existingFactoryMethods": 4,
+      "newLoginSubcases": 19,
+      "oldCandidateReproduction": "The parent tunnel login reproduces the same assertion and call-site lines for synthetic v7 and v6 stale startup output; the original native login passes the same case",
+      "result": "pass",
+      "testMethods": 9
+    },
+    "releaseGateBypassed": false,
+    "requiredLocalGates": {
+      "npm run build": "pass",
+      "npm run typecheck": "pass",
+      "scripts/test-mikrotik-pppoe-freeze.mjs": "pass: 67 protected boundaries",
+      "scripts/test-oracle-reviewed-activation.py": "pass: 20 cases",
+      "scripts/test-phase2-client-workspace-browser.cjs": "pass: desktop/mobile Light/Dark, four cases",
+      "scripts/test-router-tunnel-bootstrap-fixture.cjs": "pass: v6/v7 generation only"
+    }
+  },
   "pendingForResumeSource": [
     "Owner runs the new exact-commit protected activation command; Oracle executes the full unchanged regression discovery including GPG/portable/CHR acceptance",
-    "Existing CSR controller transport certificate installation on Oracle and exact candidate main/live-SHA verification through the canonical release lane",
+    "Exact candidate main/live-SHA verification through the canonical release lane; the completed existing-CSR certificate enrollment is revalidated and reused on retry",
     "ERP node enrollment and corrected real Oracle missing-package plan; UI displays the actual signed dependencyPlanSha256 and exact apply command",
     "Reviewed ARM64 package installation, pinned accel-ppp build, isolated native firewall/services and signed readiness readback",
     "Independent external UDP/protocol acceptance and actual supported RouterOS v6/v7 native copied-command handshakes",
@@ -551,7 +605,7 @@
     "transportAuthentication": "Verified HTTPS plus reciprocal Ed25519 messages; not TLS client-certificate authentication"
   },
   "schemaVersion": 2,
-  "scope": "Final local verification of the SaaS VPN node release source. Required typecheck, production build and desktop/mobile Client List browser checks passed. Oracle privileged activation, full canonical qualification, native installation and production handshakes remain unperformed for this checkpoint. Historical owner reports are retained below.",
+  "scope": "SaaS VPN release plus a targeted Oracle QA console-login recovery. Full local typecheck, production build and desktop/mobile Client List browser checks passed again. Owner Oracle QA for the parent reached the native tunnel suite and failed during the disposable client login; the current native recovery still requires exact-commit Oracle qualification. Native VPN installation and production handshakes remain pending. Earlier local and owner evidence is retained.",
   "sourceSha256": {
     "README.md": "fb7d7614f4a83d516c3e91e69f88610dd5f8150d1e36df3d282b9e12f620a312",
     "app/components/MikrotikWorkspace.tsx": "71418c90d429207f25ed90200463e23920b88ec651d585609116c83b007a7075",
@@ -648,9 +702,11 @@
     "scripts/test-customer-nid-form-actions.mjs": "8709332e2b12bf82db95bb5a63db77e3a679432f29bad92ef61cda3ac22016a7",
     "scripts/test-mikrotik-direct-operations.cjs": "fc534c8d636d9cb75b597cdcebff171b31326eb665c0af6daf62247c7b635173",
     "scripts/test-mikrotik-native-api.cjs": "e9abe413e1b8950991a22f90124a585c0369c73c2bbcb712780f4fe9d5c5ef58",
+    "scripts/test-mikrotik-native-chr.py": "7bd9978483892ec4755fd18fbc7526474abb226527c5ac81f2d87ebca33dae12",
+    "scripts/test-mikrotik-native-fixture.py": "c9e3901b66afe5b8f9d348417591e1a82b6061b310e4d516e30da21630d31467",
     "scripts/test-mikrotik-phase1-ui.cjs": "e17e9eb41028d901b9d73eeab9bf1e795df0790cd5f5e041bddb5c8e7c825339",
     "scripts/test-mikrotik-tunnel-browser.cjs": "20cc4a85c21f4c466d4d6e1ea058d3c7bca6d449887d8d93aa61e4afe6f05c22",
-    "scripts/test-mikrotik-tunnel-chr.py": "ba96655da7e06a832a255211c43899fcfb532c083026a53c02fcd84f0764aff0",
+    "scripts/test-mikrotik-tunnel-chr.py": "916e04d86b8d85e0a7b5857b25226b635ac8ccf0961b45e3c14a928c5e262c67",
     "scripts/test-mikrotik-tunnel.cjs": "a8e1c95f7b997d4c33c95af494510826c26b2a53deed0b4ccfcf532e641e30aa",
     "scripts/test-mikrotik-workspace.cjs": "42f75f36bd21d647b041f02b3220a1ddd51f1fdf3114b8510101bcd5ca67fca0",
     "scripts/test-oracle-auto-deploy.py": "c87d7f429a792eb22b0bb5476c87150cd90c04f685e235a8372c846d849c6308",
@@ -699,5 +755,5 @@
     "tools/router-tunnel-host/rest.py": "92b7d421122f53158f661044937bd0ebcc597f8943829dd6a47cdeaf0d770086",
     "workers/app.ts": "1e9ee9d9ca6cb71809bc72e12345fea8da5af029fe68f9d7d3b7eecadab64a39"
   },
-  "verifiedDate": "2026-12-03"
+  "verifiedDate": "2026-12-04"
 }

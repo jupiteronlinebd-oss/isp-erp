@@ -54,16 +54,7 @@ def public_trust(path):
 class BootstrapGuest(native.Guest):
     """Keep the original bounded transport; permit only the requested test major."""
     def login(self,password,major=7):
-        guest=self.process;guest.expect(r"(?i)login:");guest.send("admin+ct\r");guest.expect(r"(?i)password:");guest.send("\r")
-        for _ in range(10):
-            step=guest.expect([self.prompt,r"(?i)\[y/n\]",r"(?i)(?:new|repeat)[^\r\n]*password\s*[:>]",r"(?i)press enter"])
-            if step==0:
-                break
-            guest.send(("n" if step==1 else password if step==2 else "")+"\r")
-        else:
-            raise AssertionError("Disposable CHR did not finish initial setup")
-        self.command('/user set [find where name="admin"] password="'+password+'"',sensitive=True)
-        version=self.command(':put [/system resource get version]')
+        version=self._login_console(password)
         found=re.search(r"(?m)^([67]\.[0-9.]+)(?:\s|$)",version)
         assert found and (found.group(1)=="7.24.5" if major==7 else found.group(1).startswith("6.49.")),"Unexpected pristine CHR client version"
         self.version=found.group(1)
