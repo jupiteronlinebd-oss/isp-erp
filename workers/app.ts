@@ -1621,6 +1621,9 @@ export default {
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
     if(path==="/api/collector/node" && request.method==="POST") publicPaths.add(path); // Enrolled node or single-use POP enrollment credential.
     if(path==="/downloads/collector-node.py" && request.method==="GET") publicPaths.add(path); // Fixed shipped source; contains no node or enrollment credential.
+    if(path==="/api/network/vpn-nodes/enroll" && request.method==="POST") publicPaths.add(path); // Tenant-scoped, expiring single-use enrollment grant.
+    if(path==="/api/network/vpn-nodes/host-report" && request.method==="POST") publicPaths.add(path); // Fresh, tenant-bound signature from the enrolled host response key.
+    if(["/downloads/vpn-node-bootstrap.py","/downloads/vpn-node-bundle.json"].includes(path) && ["GET","HEAD"].includes(request.method)) publicPaths.add(path); // Exact checksum-pinned public source only.
     if(path==="/api/network/devices/collector" && request.method==="POST") publicPaths.add(path); // Existing mapped per-agent bearer authentication and tenant checks run inside this route.
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,

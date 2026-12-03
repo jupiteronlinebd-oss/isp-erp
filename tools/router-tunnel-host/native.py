@@ -61,7 +61,7 @@ for _dependency in ("control", "firewall"):
         _module = importlib.util.module_from_spec(_spec)
         sys.modules[_dependency] = _module
         _spec.loader.exec_module(_module)
-from control import AdapterError, Observation
+from control import AdapterError, Observation, installer_trust_enrolled_at
 from firewall import FirewallError, FirewallManager, System as FirewallSystem
 
 PROTOCOLS = ("wireguard", "l2tp", "sstp", "openvpn")
@@ -425,14 +425,17 @@ def _public_certificates(data: bytes, maximum: int):
     return certificates
 
 
-def _current_certificate(certificate) -> bool:
-    moment = dt.datetime.now(dt.timezone.utc)
+def _certificate_valid_at(certificate, moment: dt.datetime) -> bool:
     begins = getattr(certificate, "not_valid_before_utc", None)
     ends = getattr(certificate, "not_valid_after_utc", None)
     if begins is None or ends is None:
         begins = certificate.not_valid_before.replace(tzinfo=dt.timezone.utc)
         ends = certificate.not_valid_after.replace(tzinfo=dt.timezone.utc)
     return begins <= moment < ends
+
+
+def _current_certificate(certificate) -> bool:
+    return _certificate_valid_at(certificate, dt.datetime.now(dt.timezone.utc))
 
 
 def public_ca_certificates(data: bytes) -> list[dict]:
@@ -466,7 +469,7 @@ def installer_trust_material(assignment: dict) -> dict | None:
     if settings is None:
         return None
     try:
-        if not isinstance(settings, dict) or set(settings) != {"origin", "certificateFile", "caFiles"}:
+        if not isinstance(settings, dict) or set(settings) not in ({"origin", "certificateFile", "caFiles"}, {"origin", "certificateFile", "caFiles", "receiptFile"}):
             raise ValueError("Installer trust enrollment is invalid.")
         origin = settings["origin"]
         if not isinstance(origin, str) or len(origin) > 512:
@@ -493,16 +496,24 @@ def installer_trust_material(assignment: dict) -> dict | None:
             raise ValueError("Installer CA enrollment is invalid.")
         certificates = []
         trusted = []
+        ca_material = {}
         for filename in ca_files:
             path = safe_path(filename)
-            values = public_ca_certificates(protected_file(path, limit=4096))
+            data = protected_file(path, limit=4096)
+            values = public_ca_certificates(data)
             if len(values) != 1 or any(item["sha256"] == values[0]["sha256"] for item in certificates):
                 raise ValueError("Installer CA enrollment is invalid.")
             certificates.extend(values)
             trusted.extend(("-trusted", str(path)))
+            ca_material[path] = data
         chain_path = safe_path(settings["certificateFile"])
-        leaf = _public_certificates(protected_file(chain_path, limit=4 * 4096), 4)[0]
-        if not _current_certificate(leaf) or ExtendedKeyUsageOID.SERVER_AUTH not in leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
+        chain_data = protected_file(chain_path, limit=4 * 4096)
+        leaf = _public_certificates(chain_data, 4)[0]
+        enrolled_at = installer_trust_enrolled_at(settings, chain_data, ca_material,
+                                                   lambda path: protected_file(path, secret=True, limit=8192),
+                                                   now=dt.datetime.now(dt.timezone.utc))
+        valid_leaf = _certificate_valid_at(leaf, enrolled_at) if enrolled_at is not None else _current_certificate(leaf)
+        if not valid_leaf or ExtendedKeyUsageOID.SERVER_AUTH not in leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
             raise ValueError("Installer certificate purpose or validity is invalid.")
         san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         if verify_option == "-verify_ip":
@@ -512,10 +523,11 @@ def installer_trust_material(assignment: dict) -> dict | None:
             matches = any(endpoint == name or name.startswith("*.") and endpoint.endswith(name[1:]) and len(endpoint.split(".")) == len(name.split(".")) for name in names)
         if not matches:
             raise ValueError("Installer certificate does not cover its origin.")
-        run([tool("openssl"), "verify", "-purpose", "sslserver", verify_option, endpoint, "-no-CAfile", "-no-CApath", "-no-CAstore",
+        at_time = ["-attime", str(int(enrolled_at.timestamp()))] if enrolled_at is not None else []
+        run([tool("openssl"), "verify", *at_time, "-purpose", "sslserver", verify_option, endpoint, "-no-CAfile", "-no-CApath", "-no-CAstore",
              *trusted, "-untrusted", str(chain_path), str(chain_path)])
         return {"origin": origin, "certificates": certificates}
-    except (AdapterError, OSError, ValueError, TypeError, KeyError, x509.ExtensionNotFound):
+    except (AdapterError, OSError, ValueError, TypeError, KeyError, RecursionError, x509.ExtensionNotFound):
         fail("bootstrap_trust_unverified")
 
 
@@ -877,6 +889,54 @@ class NativeAdapter:
             except (AdapterError, OSError, ValueError, KeyError):
                 continue
         return supported
+
+    def node_health(self, assignment: dict) -> list[dict]:
+        """Read actual installed handlers without inventing a router identity.
+
+        Native readiness is separate from public ingress and full router
+        authentication. Only aggregate counts cross this public boundary.
+        """
+        result = []
+        for protocol in PROTOCOLS:
+            if protocol not in assignment.get("protocols", {}):
+                continue
+            settings = protocol_settings(assignment, protocol)
+            listeners = [{"transport": "udp" if protocol in ("wireguard", "l2tp") else "tcp", "port": settings["port"]}]
+            if protocol == "l2tp":
+                listeners += [{"transport": "udp", "port": 500}, {"transport": "udp", "port": 4500}]
+            sessions = {"active": None, "observed": False, "basis": "recent-handshake-180s" if protocol == "wireguard" else "connected-session"}
+            item = {"protocol": protocol, "ready": False, "code": "protocol_service_unavailable", "listeners": listeners, "sessions": sessions}
+            try:
+                self._ready(assignment, protocol, None)
+                item.update(ready=True, code="verified")
+            except AdapterError as error:
+                item["code"] = error.code
+            except (OSError, ValueError, KeyError):
+                pass
+            if item["ready"]:
+                try:
+                    if protocol == "wireguard":
+                        output = self._in_namespace(assignment, [tool("wg"), "show", settings.get("interface", "jrtwg0"), "latest-handshakes"])
+                        stamps, seen = [], set()
+                        for line in output.splitlines():
+                            fields = line.split("\t")
+                            if len(fields) != 2 or len(base64.b64decode(fields[0], validate=True)) != 32 or fields[0] in seen or not fields[1].isdigit():
+                                fail("native_observation_failed", "unknown")
+                            seen.add(fields[0]); stamps.append(int(fields[1]))
+                        moment = time.time()
+                        active = sum(1 for stamp in stamps if 0 <= moment - stamp <= 180)
+                    else:
+                        rows = self._sessions(assignment, protocol)
+                        active = len(rows) if protocol == "openvpn" else sum(1 for row in rows if row["protocol"] == protocol and row["state"] == "active")
+                    if active > 1000000:
+                        fail("native_observation_failed", "unknown")
+                    sessions.update(active=active, observed=True)
+                except (AdapterError, OSError, ValueError, KeyError):
+                    # A failed count is unknown, never a fabricated zero. It
+                    # does not invalidate the independent listener readback.
+                    pass
+            result.append(item)
+        return result
 
     def capability_metadata(self, assignment: dict, router_id: int, available: list[str]) -> dict:
         """Project only protocols whose current native readiness was verified."""

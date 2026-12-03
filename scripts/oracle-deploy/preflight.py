@@ -15,10 +15,14 @@ REVIEWED = (
     "2026-12-09-collector-host-control.sql",
     "2026-12-02-collector-automation.sql",
     "2026-12-02-mikrotik-agent-operations.sql",
+    "2026-12-03-vpn-node-registry.sql",
+    "2026-12-03-vpn-node-authorities.sql",
 )
 REVIEWED_SHA256 = {
     "2026-12-02-collector-automation.sql": "f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
     "2026-12-02-mikrotik-agent-operations.sql": "692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
+    "2026-12-03-vpn-node-registry.sql": "1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
+    "2026-12-03-vpn-node-authorities.sql": "1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c",
 }
 
 def request(path, sql=None):
@@ -53,7 +57,7 @@ def main():
         raise ValueError("Unverified live or candidate revision")
     git=["git","-c","safe.directory="+str(checkout),"-C",str(checkout)]
     subprocess.run([*git,"merge-base","--is-ancestor",old,new],check=True)
-    # These are the two separately reviewed additions to the installed bundle.
+    # These are the separately reviewed additions to the installed bundle.
     # Check committed bytes even when a ledger row already exists.
     for name, digest in REVIEWED_SHA256.items():
         source = subprocess.check_output([*git,"cat-file","blob",new+":migrations/"+name])
@@ -78,6 +82,8 @@ def main():
                 "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
         request("/d1/database/"+db+"/query",
                 "SELECT s.revision,r.capture_id,h.rule_ids,d.status,o.session_incarnation,a.uptime_seconds FROM network_config_backup_schedules s,network_config_backup_schedule_runs r,collector_host_alert_settings h,collector_host_alert_deliveries d,mikrotik_agent_command_metadata o,mikrotik_agent_session_observations a LIMIT 0")
+        request("/d1/database/"+db+"/query",
+                "SELECT n.configuration_sha256,n.secrets_ciphertext,p.scope,s.subnet_start,g.token_hash,g.consumed_at_ms,a.private_key_ciphertext,d.challenge,f.node_id,r.nonce FROM vpn_nodes n,vpn_node_port_claims p,vpn_node_network_claims s,vpn_node_enrollment_grants g,vpn_node_authorities a,vpn_node_diagnostics d,vpn_node_defaults f,vpn_node_host_reports r LIMIT 0")
 
 if __name__ == "__main__":
     main()

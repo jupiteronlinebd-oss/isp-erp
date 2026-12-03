@@ -9,6 +9,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import ast
 import base64
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -94,6 +95,8 @@ class EnrollmentTests(unittest.TestCase):
         cls.ca = make_ca(cls.ca_key, "Fixture system root", cls.now)
         cls.other_ca = make_ca(cls.other_ca_key, "Fixture system root", cls.now)
         cls.leaf = make_leaf(cls.leaf_key, cls.ca, cls.ca_key, cls.now)
+        cls.control_key = serialization.load_pem_private_key((cls.base / "control.key.pem").read_bytes(), password=None)
+        cls.control_leaf = make_leaf(cls.control_key, cls.ca, cls.ca_key, cls.now, host="control.example.test")
 
     @classmethod
     def tearDownClass(cls):
@@ -123,6 +126,15 @@ class EnrollmentTests(unittest.TestCase):
 
     def trust_system(self, **kwargs):
         return TranscriptSystem(pem(self.ca), pem(self.leaf), **kwargs)
+
+    def control_inputs(self, leaf=None, ca=None):
+        certificate, authority = self.root / "issued-control.pem", self.root / "issued-ca.pem"
+        certificate.write_bytes(pem(leaf or self.control_leaf))
+        authority.write_bytes(pem(ca or self.ca))
+        return certificate, authority
+
+    def control_install(self, **kwargs):
+        return e.install_control_certificate(self.identity, *self.control_inputs(), owner=OWNER, now=self.now, **kwargs)
 
     def test_fresh_identity_has_only_protected_expected_files(self):
         self.assertEqual(stat.S_IMODE(self.identity.stat().st_mode), 0o700)
@@ -262,7 +274,8 @@ class EnrollmentTests(unittest.TestCase):
         system = self.trust_system()
         result = e.acquire_erp_trust(self.identity, owner=OWNER, system=system, now=self.now)
         trust = result["installerTrust"]
-        self.assertEqual(set(trust), {"origin", "certificateFile", "caFiles"})
+        self.assertEqual(set(trust), {"origin", "certificateFile", "caFiles", "receiptFile"})
+        self.assertEqual(trust["receiptFile"], str(Path(result["snapshotDirectory"]) / "receipt.json"))
         self.assertEqual(trust["origin"], PUBLIC["erpOrigin"])
         self.assertEqual(len(trust["caFiles"]), 1)
         self.assertEqual(Path(trust["caFiles"][0]).read_bytes(), pem(self.ca))
@@ -344,6 +357,159 @@ class EnrollmentTests(unittest.TestCase):
         self.error("invalid_public_spec", e.decode_json, b'{"schemaVersion":1,"schemaVersion":1}')
         self.error("invalid_public_spec", e.decode_json, b'{"schemaVersion":NaN}')
         self.error("invalid_public_spec", e.decode_json, b" " * 32769)
+
+    def test_control_certificate_verifies_real_chain_and_preserves_every_identity_file(self):
+        before = {p.name: p.read_bytes() for p in self.identity.iterdir()}
+        system = TranscriptSystem(b"", b"")
+        result = self.control_install(certificate_sha256=self.control_leaf.fingerprint(hashes.SHA256()).hex(),
+                                      ca_sha256=self.ca.fingerprint(hashes.SHA256()).hex(), system=system)
+        self.assertEqual(result["kind"], "router-tunnel-public-control-certificate")
+        self.assertEqual(result["action"], "installed")
+        for flag in ("activated", "keysRotated", "servicesStarted"):
+            self.assertFalse(result[flag])
+        self.assertEqual(result["csrSha256"], self.initial_report["controlTls"]["csrSha256"])
+        self.assertEqual(result["controlTls"], {"tlsServerName": "control.example.test", "tlsCertificateFile": str(self.identity / "control.crt.pem"),
+                         "tlsPrivateKeyFile": str(self.identity / "control.key.pem"), "tlsCaFile": str(self.identity / "control-ca.pem")})
+        self.assertEqual((self.identity / "control.crt.pem").read_bytes(), pem(self.control_leaf))
+        self.assertEqual((self.identity / "control-ca.pem").read_bytes(), pem(self.ca))
+        for name in ("control.crt.pem", "control-ca.pem", "control-tls-receipt.json"):
+            info = (self.identity / name).stat()
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+            self.assertEqual(info.st_nlink, 1)
+        receipt = json.loads((self.identity / "control-tls-receipt.json").read_bytes())
+        self.assertEqual(receipt["state"], "complete")
+        self.assertEqual(before, {name: (self.identity / name).read_bytes() for name in before})
+        e.identity_report(self.identity, owner=OWNER)
+        self.assertEqual([call[0] for call in system.calls], ["verify"])
+        for option in ("-no-CAfile", "-no-CApath", "-no-CAstore", "-trusted", "-verify_hostname"):
+            self.assertIn(option, system.calls[0])
+        self.assertNotIn(b"PRIVATE KEY", e.canonical(result))
+        self.assertNotIn((self.identity / "l2tp-ipsec.psk").read_bytes().strip(), e.canonical(result))
+
+    def test_identical_completed_control_certificate_repeat_writes_nothing(self):
+        self.control_install()
+        before = {str(p.relative_to(self.identity)): (p.read_bytes(), p.stat().st_mtime_ns) for p in self.identity.rglob("*") if p.is_file()}
+        with mock.patch.object(e.Directory, "write", side_effect=AssertionError("must not write")), \
+                mock.patch.object(e, "create_vpn_certificates", side_effect=AssertionError("must not rotate")):
+            result = self.control_install()
+        self.assertEqual(result["action"], "already_present")
+        self.assertEqual(before, {str(p.relative_to(self.identity)): (p.read_bytes(), p.stat().st_mtime_ns) for p in self.identity.rglob("*") if p.is_file()})
+
+    def test_control_certificate_wrong_key_fails_before_any_enrollment_file(self):
+        issued = make_leaf(self.leaf_key, self.ca, self.ca_key, self.now, host="control.example.test")
+        self.error("control_certificate_key_mismatch", e.install_control_certificate, self.identity, *self.control_inputs(issued), owner=OWNER)
+        self.assertFalse((self.identity / "control-tls-receipt.json").exists())
+        self.assertEqual(list(self.identity.glob("control-tls-stage-*")), [])
+
+    def test_control_certificate_requires_exact_san_expiry_and_server_auth(self):
+        for extra in ({"host": "wrong.example.test"}, {"host": "*.example.test"}, {"expired": True}, {"server_auth": False}):
+            with self.subTest(extra=extra):
+                leaf = make_leaf(self.control_key, self.ca, self.ca_key, self.now, **{"host": "control.example.test", **extra})
+                self.error("public_trust_unverified", e.install_control_certificate, self.identity, *self.control_inputs(leaf), owner=OWNER)
+                self.assertFalse((self.identity / "control.crt.pem").exists())
+        self.assertEqual(list(self.identity.glob("control-tls-stage-*")), [])
+
+    def test_control_certificate_rejects_bad_pins_and_non_certificate_data(self):
+        for field in ("certificate_sha256", "ca_sha256"):
+            self.error("certificate_pin_invalid", self.control_install, **{field: "not-a-digest"})
+            self.error("certificate_pin_mismatch", self.control_install, **{field: "0" * 64})
+        certificate, ca = self.control_inputs()
+        certificate.write_bytes(pem(self.control_leaf) + b"PRIVATE DATA")
+        self.error("public_trust_unverified", e.install_control_certificate, self.identity, certificate, ca, owner=OWNER)
+        self.assertFalse((self.identity / "control.crt.pem").exists())
+
+    def test_control_certificate_same_subject_wrong_ca_fails_real_openssl_verify(self):
+        system = TranscriptSystem(b"", b"")
+        self.error("public_trust_unverified", e.install_control_certificate, self.identity,
+                   *self.control_inputs(ca=self.other_ca), owner=OWNER, system=system)
+        self.assertEqual([call[0] for call in system.calls], ["verify"])
+        self.assertFalse((self.identity / "control-tls-receipt.json").exists())
+        self.assertFalse((self.identity / "control.crt.pem").exists())
+
+    def test_control_certificate_rejects_unsafe_sources_without_modifying_identity(self):
+        certificate, ca = self.control_inputs()
+        link = self.root / "certificate-link.pem"
+        link.symlink_to(certificate)
+        self.error("unsafe_destination", e.install_control_certificate, self.identity, link, ca, owner=OWNER)
+        link.unlink()
+        os.link(ca, link)
+        self.error("unsafe_destination", e.install_control_certificate, self.identity, certificate, ca, owner=OWNER)
+        link.unlink()
+        certificate.chmod(0o666)
+        self.error("unsafe_destination", e.install_control_certificate, self.identity, certificate, ca, owner=OWNER)
+        self.assertFalse((self.identity / "control.crt.pem").exists())
+
+    def test_control_certificate_changed_csr_or_private_key_cannot_enroll(self):
+        original = (self.identity / "control.csr.pem").read_bytes()
+        (self.identity / "control.csr.pem").write_bytes(original + b"\n")
+        self.error("identity_changed", self.control_install)
+        (self.identity / "control.csr.pem").write_bytes(original)
+        values = e.identity_material(self.identity, OWNER)[1]
+        values["control.key.pem"] = e.pem_key(self.leaf_key)
+        self.error("identity_changed", e._control_identity, PUBLIC, values)
+        self.assertFalse((self.identity / "control.crt.pem").exists())
+
+    def test_control_certificate_invalid_csr_signature_is_refused(self):
+        values = e.identity_material(self.identity, OWNER)[1]
+        csr = x509.load_pem_x509_csr(values["control.csr.pem"])
+        der = bytearray(csr.public_bytes(serialization.Encoding.DER))
+        der[-1] ^= 1
+        values["control.csr.pem"] = x509.load_der_x509_csr(bytes(der)).public_bytes(serialization.Encoding.PEM)
+        self.error("identity_changed", e._control_identity, PUBLIC, values)
+
+    def test_control_certificate_concurrent_enrollment_stops_before_writes(self):
+        with e.Directory(self.identity, OWNER) as directory:
+            fcntl.flock(directory.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                self.error("certificate_enrollment_busy", self.control_install)
+            finally:
+                fcntl.flock(directory.fd, fcntl.LOCK_UN)
+        self.assertFalse((self.identity / "control.crt.pem").exists())
+
+    def test_control_certificate_partial_publication_is_preserved_and_not_replayed(self):
+        real_publish = e._publish_control_file
+        def interrupted(stage, directory, name):
+            if name == "control-ca.pem":
+                raise OSError("fixture publication interruption")
+            return real_publish(stage, directory, name)
+        with mock.patch.object(e, "_publish_control_file", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                self.control_install()
+        self.assertEqual((self.identity / "control.crt.pem").read_bytes(), pem(self.control_leaf))
+        self.assertFalse((self.identity / "control-ca.pem").exists())
+        self.assertEqual(json.loads((self.identity / "control-tls-receipt.json").read_bytes())["state"], "incomplete")
+        self.error("control_certificate_incomplete", self.control_install)
+        self.assertFalse((self.identity / "control-ca.pem").exists())
+        e.identity_report(self.identity, owner=OWNER)
+
+    def test_control_certificate_conflicting_publication_is_never_overwritten(self):
+        real_publish = e._publish_control_file
+        foreign = b"foreign protected certificate content\n"
+        def collision(stage, directory, name):
+            if name == "control-ca.pem":
+                directory.write(name, foreign)
+            return real_publish(stage, directory, name)
+        with mock.patch.object(e, "_publish_control_file", side_effect=collision):
+            self.error("control_certificate_conflict", self.control_install)
+        self.assertEqual((self.identity / "control-ca.pem").read_bytes(), foreign)
+        self.assertEqual(json.loads((self.identity / "control-tls-receipt.json").read_bytes())["state"], "incomplete")
+
+    def test_control_certificate_complete_existing_mismatch_is_not_replaced(self):
+        self.control_install()
+        first = (self.identity / "control.crt.pem").read_bytes()
+        other = make_leaf(self.control_key, self.ca, self.ca_key, self.now, host="control.example.test")
+        self.error("control_certificate_conflict", e.install_control_certificate, self.identity, *self.control_inputs(other), owner=OWNER)
+        self.assertEqual((self.identity / "control.crt.pem").read_bytes(), first)
+        (self.identity / "control-ca.pem").write_bytes(pem(self.other_ca))
+        self.error("control_certificate_conflict", self.control_install)
+
+    def test_control_certificate_cli_dispatches_pinned_public_inputs(self):
+        output = io.StringIO()
+        with mock.patch.object(e.os, "geteuid", return_value=0), mock.patch.object(e, "install_control_certificate", return_value={"ok": True}) as install, redirect_stdout(output):
+            self.assertEqual(e.main(["control-certificate", "--directory", "/fixture", "--certificate-file", "/issued.pem", "--ca-file", "/authority.pem",
+                                    "--certificate-sha256", "a" * 64, "--ca-sha256", "b" * 64]), 0)
+        install.assert_called_once_with(Path("/fixture"), Path("/issued.pem"), Path("/authority.pem"), certificate_sha256="a" * 64, ca_sha256="b" * 64)
+        self.assertEqual(json.loads(output.getvalue()), {"ok": True})
 
     def test_cli_requires_root_before_reading_spec_or_mutating(self):
         output = io.StringIO()

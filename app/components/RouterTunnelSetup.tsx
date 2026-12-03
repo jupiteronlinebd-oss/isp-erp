@@ -3,12 +3,14 @@ import {Link} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {tunnelProtocols,validateTunnelConfig,type OpenvpnCompatibility,type TunnelConfig,type TunnelProtocol,type TunnelReceipt,type TunnelListener} from "../lib/mikrotik-tunnel";
 import "./router-tunnel-setup.css";
+import type {RouterVpnNodeOption} from "../lib/vpn-node-routing.server";
 
 type TunnelView={
   routerId:number;pool:{cidr:string;gateway:string;revision:number}|null;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;identityConfirmed:boolean;routerOsVersion:string|null;ipBindingEnabled:boolean;
+  nodeChoices?:{nodes:RouterVpnNodeOption[];nextCursor:string|null};selectedNodeId?:string|null;selectedNode?:RouterVpnNodeOption|null;defaultNodeId?:string|null;nodePoolManaged?:boolean;mayManageNodes?:boolean;
   provider:{available:boolean;protocols:TunnelProtocol[];reason:string|null;installerTrustReady:boolean;installerCaFingerprints:string[];
     listeners:(Omit<TunnelListener,"serverTrust">&{serverCaFingerprints:string[]})[]};
-  profile:{revision:number;config:TunnelConfig;pool?:{cidr:string;gateway:string};address:string;publicKey:string;username:string;secretConfigured:boolean;
+  profile:{revision:number;nodeId?:string|null;config:TunnelConfig;pool?:{cidr:string;gateway:string};address:string;publicKey:string;username:string;secretConfigured:boolean;
     state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed"|"retiring"|"retire_unconfirmed"|"retired";receipt:TunnelReceipt|null;retirement?:{checkedAt:string;code:string}|null;updatedAt:string}|null;
 };
 const protocolPorts:Record<TunnelProtocol,number>={wireguard:51820,l2tp:1701,sstp:443,openvpn:1194};
@@ -47,7 +49,9 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     const epoch=life.current.epoch,controller=new AbortController();requests.current.add(controller);
     let parsed:{installer?:unknown}|null=null;
     try{
-      const response=await fetch(endpoint,{method:operation?"POST":"GET",credentials:"same-origin",cache:"no-store",signal:controller.signal,
+      const nodeQuery=!operation&&Object.hasOwn(input,"nodeId")?"&node_id="+encodeURIComponent(String(input.nodeId??"")):"";
+      const cursorQuery=!operation&&typeof input.nodesCursor==="string"?"&nodes_cursor="+encodeURIComponent(input.nodesCursor):"";
+      const response=await fetch(endpoint+nodeQuery+cursorQuery,{method:operation?"POST":"GET",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         ...(operation?{headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,...input})}:{})});
       if(!live(epoch))return;
       if([401,403,404].includes(response.status)){access.current={routerId,mayEdit:false,mayInstall:false};clearSecrets();setView(null);clearTicket();throw Error("Tunnel access is unavailable. Sign in and reopen the selected router.");}
@@ -57,21 +61,25 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
       const succeeded=response.ok&&result.success===true;
       if(!succeeded&&(!result.provider||result.routerId!==routerId))throw Error(result.error??"Tunnel setup request failed.");
       if(result.routerId!==routerId||!result.provider||!Array.isArray(result.provider.protocols))throw Error("Tunnel response did not match the selected router.");
+      if(input.nodesCursor){setView(current=>current&&result.nodeChoices?{...current,nodeChoices:{...result.nodeChoices,nodes:[...(current.nodeChoices?.nodes??[]).filter(old=>!result.nodeChoices!.nodes.some(item=>item.id===old.id)),...result.nodeChoices.nodes]}}:current);return;}
       const p=result.profile,receipt=p?.receipt;
       const next:TunnelView={routerId:result.routerId,pool:result.pool?{cidr:result.pool.cidr,gateway:result.pool.gateway,revision:result.pool.revision}:null,
+        nodeChoices:result.nodeChoices,selectedNodeId:result.selectedNodeId??null,selectedNode:result.selectedNode??null,defaultNodeId:result.defaultNodeId??null,nodePoolManaged:result.nodePoolManaged===true,mayManageNodes:result.mayManageNodes===true,
         mayEdit:result.mayEdit===true,mayInstall:result.mayEdit===true&&result.mayInstall===true,mayManagePool:result.mayEdit===true&&result.mayManagePool===true,identityConfirmed:result.identityConfirmed,
         routerOsVersion:result.routerOsVersion,ipBindingEnabled:result.ipBindingEnabled===true,provider:{available:result.provider.available,protocols:[...result.provider.protocols],reason:result.provider.reason,
           installerTrustReady:result.provider.installerTrustReady===true,installerCaFingerprints:result.provider.installerCaFingerprints??[],
           listeners:(result.provider.listeners??[]).map(item=>({protocol:item.protocol,endpoint:item.endpoint,port:item.port,serverPublicKey:item.serverPublicKey,
             openvpnCompatibility:item.openvpnCompatibility,auth:item.auth,allowPasswordTls:item.allowPasswordTls,serverCaFingerprints:item.serverCaFingerprints??[]}))},
-        profile:p&&result.pool?{revision:p.revision,config:validateTunnelConfig(p.config,p.pool??result.pool),pool:p.pool,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:p.secretConfigured,
+        profile:p&&result.pool?{revision:p.revision,nodeId:p.nodeId??null,config:validateTunnelConfig(p.config,p.pool??result.pool),pool:p.pool,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:p.secretConfigured,
           state:p.state,updatedAt:p.updatedAt,receipt:receipt?{tenantId:receipt.tenantId,routerId:receipt.routerId,generation:receipt.generation,address:receipt.address,protocol:receipt.protocol,
             state:receipt.state,checkedAt:receipt.checkedAt,code:receipt.code,transports:[...receipt.transports]}:null,
           retirement:p.state==="retired"&&p.retirement?{checkedAt:p.retirement.checkedAt,code:p.retirement.code}:null}:null};
       access.current={routerId,mayEdit:next.mayEdit,mayInstall:next.mayInstall};
       if(!next.mayEdit)clearSecrets();
       setView(next);setPool({cidr:next.pool?.cidr??"",gateway:next.pool?.gateway??""});
-      const c=next.profile?.config??blank(routerId);setConfig(c.protocol==="openvpn"?{...c,openvpnCompatibility:c.openvpnCompatibility??observedCompatibility(next.routerOsVersion)}:c);
+      const base=next.profile?.config??blank(routerId),listener=(!next.profile||next.profile.state==="retired"&&next.profile.nodeId!==next.selectedNodeId)&&next.selectedNodeId?next.provider.listeners.find(item=>item.protocol===base.protocol):null;
+      const c=listener?{...base,endpoint:listener.endpoint,port:listener.port,serverPublicKey:listener.serverPublicKey??""}:base;
+      setConfig(c.protocol==="openvpn"?{...c,openvpnCompatibility:c.openvpnCompatibility??observedCompatibility(next.routerOsVersion)}:c);
       setNetworks(next.profile?.state==="retired"&&next.profile.pool?.cidr!==next.pool?.cidr?next.pool?.cidr??"":c.managementCidrs.join("\n")||next.pool?.cidr||"");
       if(succeeded&&next.mayInstall&&result.installer&&typeof result.installer.line==="string"&&result.installer.line.length<=24576&&result.installer.expires>Date.now()){
         ticket.current={line:result.installer.line,expires:result.installer.expires};setTicketRevision(v=>v+1);
@@ -99,13 +107,15 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     event.preventDefault();if(!view)return;
     const form=new FormData(event.currentTarget),s=(key:string)=>String(form.get(key)??"");
     await call("save",{revision:view.profile?.revision??0,poolRevision:view.pool?.revision??0,
+      ...(view.nodeChoices?{nodeId:view.selectedNodeId??null}:{}),
       config:{...config,serverPublicKey:config.protocol==="wireguard"?config.serverPublicKey:"",clientCertificate:["sstp","openvpn"].includes(config.protocol)?config.clientCertificate:"",
         managementCidrs:networks.split(/[\n,]+/).map(v=>v.trim()).filter(Boolean)},
       ...(config.protocol!=="wireguard"?{username:s("username"),password:s("password")}:{ }),...(config.protocol==="l2tp"?{ipsecSecret:s("ipsecSecret")}:{})},
     t("Configuration saved and a private address reserved. Server activation is verified separately."));
   }
   function changeProtocol(protocol:TunnelProtocol){
-    setConfig(c=>{const {openvpnCompatibility,...other}=c;return {...other,protocol,port:c.port===protocolPorts[c.protocol]?protocolPorts[protocol]:c.port,
+    setConfig(c=>{const {openvpnCompatibility,...other}=c,listener=view?.selectedNodeId?view.provider.listeners.find(item=>item.protocol===protocol):null;return {...other,protocol,port:listener?.port??(c.port===protocolPorts[c.protocol]?protocolPorts[protocol]:c.port),
+      ...(listener?{endpoint:listener.endpoint,...(protocol==="wireguard"?{serverPublicKey:listener.serverPublicKey??""}:{})}:{}),
       ...(protocol==="openvpn"?{openvpnCompatibility:openvpnCompatibility??observedCompatibility(view?.routerOsVersion)}:{})};});clearSecrets();clearTicket();
   }
   const p=view?.profile,canPrepare=!!view?.provider.available&&view.provider.protocols.includes(config.protocol),profileEditable=!p||["prepared","retired"].includes(p.state);
@@ -120,10 +130,18 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     {error&&<div role="alert" className="router-tunnel-alert" data-kind="error">{t(error)}</div>}
     {notice&&<div role="status" className="router-tunnel-alert" data-kind="success">{notice}</div>}
     {busy==="loading"&&!view?<p className="router-tunnel-loading" role="status"><span className="router-tunnel-spinner"/>{t("Loading tunnel settings…")}</p>:!view?<button type="button" onClick={()=>void call()} data-menu-key="network-tunnel-retry">{t("Reload settings")}</button>:<>
+      {view.nodeChoices&&<section className="router-tunnel-pool" data-section-key="router-tunnel-vpn-node"><label>{t("VPN node")}<select className="w-full min-w-0" data-field-key="tunnel-vpn-node" value={view.selectedNodeId??""} disabled={!!busy||!view.mayEdit||!!p&&p.state!=="retired"} onChange={e=>{clearSecrets();clearTicket();void call(undefined,{nodeId:e.target.value||null});}}>
+        <option value="">{t("Existing installation backend")}</option>
+        {view.selectedNode&&!view.nodeChoices.nodes.some(item=>item.id===view.selectedNode!.id)&&<option value={view.selectedNode.id}>{view.selectedNode.name}</option>}
+        {view.nodeChoices.nodes.map(item=><option key={item.id} value={item.id} disabled={item.lifecycle!=="active"}>{item.name}{view.defaultNodeId===item.id?" · "+t("Default for new tunnels"):""}{item.lifecycle!=="active"?" · "+t(item.lifecycle):""}</option>)}
+      </select></label><p className="router-tunnel-help">{t("The saved node stays attached to this tunnel. Changing the default affects new tunnels only.")}</p>
+        {view.nodeChoices.nextCursor&&<button type="button" disabled={!!busy} data-menu-key="network-tunnel-more-nodes" onClick={()=>void call(undefined,{nodesCursor:view.nodeChoices!.nextCursor,nodeId:view.selectedNodeId??null})}>{t("Load more VPN nodes")}</button>}
+        {view.mayManageNodes&&<Link to="/network/vpn-nodes" data-menu-key="network-tunnel-manage-nodes">{t("Manage VPN nodes")}</Link>}
+      </section>}
       {!view.provider.available&&<div className="router-tunnel-alert" data-kind="setup"><strong>{t("VPN server setup required")}</strong><p>{t(view.provider.reason??"A verified VPN server is not available.")}</p><p>{t("Save the pool and router settings here. Connect scripts become available after the matching server peer is verified.")} <Link to="/network/collector/ubuntu">{t("Backend setup")}</Link></p></div>}
       {view.provider.available&&!view.provider.installerTrustReady&&<div className="router-tunnel-alert" data-kind="setup"><strong>{t("Public certificate enrollment required")}</strong><p>{t("The approved server needs the current public certificate chain and CA for this ERP hostname. Connect commands become available after that enrollment is verified; no ERP private key is needed.")}</p></div>}
       <details className="router-tunnel-pool" open={!view.pool||undefined}><summary>{t("Private address pool")}{view.pool&&<span>{view.pool.cidr} · {t("Gateway")} {view.pool.gateway}</span>}</summary>
-        {view.mayEdit&&<form onSubmit={e=>{e.preventDefault();void call("save_pool",{pool,revision:view.pool?.revision??0},t("Private pool saved. Addresses will be reserved automatically."));}}>
+        {view.nodePoolManaged?<p className="router-tunnel-help">{t("This private pool comes from the selected VPN node. Router addresses are assigned automatically from that pool.")}</p>:view.mayEdit&&<form onSubmit={e=>{e.preventDefault();void call("save_pool",{pool,revision:view.pool?.revision??0,...(view.nodeChoices?{nodeId:view.selectedNodeId??null}:{})},t("Private pool saved. Addresses will be reserved automatically."));}}>
           <fieldset disabled={!!busy||!view.mayManagePool}><div className="router-tunnel-fields"><label>{t("Private IPv4 pool")}<input data-field-key="tunnel-pool-cidr" value={pool.cidr} onChange={e=>setPool({...pool,cidr:e.target.value})} placeholder="10.10.1.0/24" required autoComplete="off"/></label>
             <label>{t("Server tunnel gateway")}<input data-field-key="tunnel-pool-gateway" value={pool.gateway} onChange={e=>setPool({...pool,gateway:e.target.value})} placeholder="10.10.1.1" required autoComplete="off"/></label></div>
             {view.mayManagePool&&<button type="submit" data-menu-key="network-tunnel-save-pool">{busy==="save_pool"?<><span className="router-tunnel-spinner"/>{t("Saving…")}</>:t("Save private pool")}</button>}

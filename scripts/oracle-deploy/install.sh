@@ -41,6 +41,8 @@ verify_reviewed_release_sql() {
   done <<'REVIEWED_SQL'
 f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea 2026-12-02-collector-automation.sql
 692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd 2026-12-02-mikrotik-agent-operations.sql
+1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a 2026-12-03-vpn-node-registry.sql
+1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c 2026-12-03-vpn-node-authorities.sql
 REVIEWED_SQL
 }
 stage="verifying reviewed migration digests"
@@ -107,7 +109,8 @@ stage="installing the reviewed D1 migration bundle"
 bundle="$lib/schema"
 for file in scripts/collector-release-plan.py scripts/mikrotik/collector-vault.py scripts/oracle-deploy/migrate.py \
   migrations/2026-11-29-staff-session-d1-authority.sql migrations/2026-11-29-staff-passkey-recovery.sql migrations/2026-12-09-collector-host-control.sql \
-  migrations/2026-12-02-collector-automation.sql migrations/2026-12-02-mikrotik-agent-operations.sql; do
+  migrations/2026-12-02-collector-automation.sql migrations/2026-12-02-mikrotik-agent-operations.sql \
+  migrations/2026-12-03-vpn-node-registry.sql migrations/2026-12-03-vpn-node-authorities.sql; do
   install -d -m 0755 "$bundle" "$bundle/scripts" "$bundle/$(dirname "$file")"
   git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:$file" > "$bundle/$file.new"
   chmod 0644 "$bundle/$file.new"

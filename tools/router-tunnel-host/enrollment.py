@@ -11,6 +11,11 @@ then stages public certificates in a fresh snapshot. It neither requests HTTP
 content nor changes an installed assignment. Raw openssl s_client output can
 contain TLS session material: it is bounded in memory and NEVER logged/returned.
 
+``control-certificate`` installs an already issued public certificate and its CA
+against the unchanged host-local CSR/key. It verifies a protected public snapshot
+offline before exclusive publication. An interrupted publication is preserved for
+explicit recovery; a completed identical repeat does not rewrite any file.
+
 Compatible with the installed Python cryptography 41.0.7 API.
 """
 from __future__ import annotations
@@ -19,6 +24,7 @@ import argparse
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -499,6 +505,150 @@ def validate_leaf(certificate, hostname: str, now: datetime):
         fail("public_trust_unverified")
 
 
+def _control_identity(spec: dict, values: dict[str, bytes]) -> tuple[str, str, bytes]:
+    """Only the original, signed CSR and its matching private key may enroll."""
+    try:
+        hostname = origin(spec["controlOrigin"])[0]
+        csr = x509.load_pem_x509_csr(values["control.csr.pem"])
+        key = serialization.load_pem_private_key(values["control.key.pem"], password=None)
+        if (not isinstance(key, rsa.RSAPrivateKey) or key.key_size < 3072 or not csr.is_signature_valid or
+                list(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value) != [san_name(hostname)] or
+                ExtendedKeyUsageOID.SERVER_AUTH not in csr.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value):
+            fail("identity_changed")
+        public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        if csr.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != public:
+            fail("identity_changed")
+        return hostname, hashlib.sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest(), public
+    except (ValueError, TypeError, KeyError, x509.ExtensionNotFound):
+        fail("identity_changed")
+
+
+def _verify_control_chain(system: OpenSSLSystem, hostname: str, certificate: Path, ca: Path):
+    option = "-verify_ip" if isinstance(san_name(hostname), x509.IPAddress) else "-verify_hostname"
+    result = system.run(["verify", "-purpose", "sslserver", option, hostname, "-no-CAfile", "-no-CApath", "-no-CAstore",
+                         "-trusted", str(ca), "-untrusted", str(certificate), str(certificate)])
+    if result.returncode != 0:
+        fail("public_trust_unverified")
+
+
+def _replace_control_receipt(directory: Directory, previous: dict, value: dict):
+    name = "control-tls-receipt.json"
+    if protected_file(directory.path / name, directory.owner) != canonical(previous) + b"\n":
+        fail("control_certificate_conflict")
+    pending = "control-tls-receipt-" + secrets.token_hex(8) + ".pending"
+    directory.write(pending, canonical(value) + b"\n")
+    os.replace(pending, name, src_dir_fd=directory.fd, dst_dir_fd=directory.fd)
+    os.fsync(directory.fd)
+
+
+def _publish_control_file(stage: Directory, directory: Directory, name: str):
+    # link() exposes a complete fsynced file and atomically refuses an existing
+    # destination. Remove only our staging link afterwards; a crash leaves a
+    # non-complete receipt and is never silently repaired/replayed.
+    try:
+        os.link(name, name, src_dir_fd=stage.fd, dst_dir_fd=directory.fd, follow_symlinks=False)
+    except FileExistsError:
+        fail("control_certificate_conflict")
+    os.fsync(directory.fd)
+    os.unlink(name, dir_fd=stage.fd)
+    os.fsync(stage.fd)
+
+
+def install_control_certificate(path: Path, certificate_file: Path, ca_file: Path, *, owner: int = 0,
+                                certificate_sha256: str | None = None, ca_sha256: str | None = None,
+                                system: OpenSSLSystem | None = None, now: datetime | None = None) -> dict:
+    """Enroll public TLS files without rotating identity or activating a service."""
+    for pin in (certificate_sha256, ca_sha256):
+        if pin is not None and (type(pin) is not str or not HEX.fullmatch(pin)):
+            fail("certificate_pin_invalid")
+    now = now or datetime.now(timezone.utc)
+    system = system or OpenSSLSystem()
+    with Directory(path, owner) as directory:
+        try:
+            fcntl.flock(directory.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("certificate_enrollment_busy")
+        try:
+            spec, values = identity_material(path, owner)
+            hostname, csr_digest, public = _control_identity(spec, values)
+            certificates = parse_certificates(protected_file(safe_path(certificate_file), owner, private=False, limit=16384), 4)
+            authorities = parse_certificates(protected_file(safe_path(ca_file), owner, private=False, limit=4096), 1)
+            leaf, authority = certificates[0], authorities[0]
+            validate_leaf(leaf, hostname, now)
+            try:
+                if list(leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value) != [san_name(hostname)]:
+                    fail("public_trust_unverified")
+            except x509.ExtensionNotFound:
+                fail("public_trust_unverified")
+            if leaf.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != public:
+                fail("control_certificate_key_mismatch")
+            if not all(current_ca(item, now) for item in [*certificates[1:], authority]):
+                fail("public_trust_unverified")
+            for item, pin in ((leaf, certificate_sha256), (authority, ca_sha256)):
+                if pin is not None and item.fingerprint(hashes.SHA256()).hex() != pin:
+                    fail("certificate_pin_mismatch")
+            payloads = {"control.crt.pem": b"".join(pem.public_bytes(serialization.Encoding.PEM) for pem in certificates),
+                        "control-ca.pem": authority.public_bytes(serialization.Encoding.PEM)}
+            files = {name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()}
+            binding = {"schemaVersion": 1, "kind": "router-tunnel-control-certificate", "specSha256": hashlib.sha256(canonical(spec)).hexdigest(),
+                       "csrSha256": csr_digest, "files": files}
+            names = [*payloads, "control-tls-receipt.json"]
+            present = [os.path.lexists(path / name) for name in names]
+            if any(present):
+                if not all(present):
+                    fail("control_certificate_incomplete")
+                receipt = decode_json(protected_file(path / "control-tls-receipt.json", owner))
+                if type(receipt) is not dict or receipt.get("state") != "complete":
+                    fail("control_certificate_incomplete")
+                if any(receipt.get(name) != value for name, value in binding.items()):
+                    fail("control_certificate_conflict")
+                for name, data in payloads.items():
+                    if protected_file(path / name, owner, limit=16384) != data:
+                        fail("control_certificate_conflict")
+                _verify_control_chain(system, hostname, path / "control.crt.pem", path / "control-ca.pem")
+                action = "already_present"
+            else:
+                # Use protected immutable snapshots for OpenSSL: input files can
+                # be replaced by an operator without changing what we verified.
+                with Directory(path / ("control-tls-stage-" + secrets.token_hex(8)), owner, create=True) as stage:
+                    for name, data in payloads.items():
+                        stage.write(name, data)
+                    _verify_control_chain(system, hostname, stage.path / "control.crt.pem", stage.path / "control-ca.pem")
+                    # Recheck the exact immutable identity before the first
+                    # published TLS file; identity receipts are never modified.
+                    if identity_material(path, owner) != (spec, values):
+                        fail("identity_changed")
+                    receipt = {**binding, "state": "publishing", "createdAt": iso(now), "stageDirectory": str(stage.path)}
+                    directory.write("control-tls-receipt.json", canonical(receipt) + b"\n")
+                    try:
+                        for name in payloads:
+                            _publish_control_file(stage, directory, name)
+                        for name, data in payloads.items():
+                            if protected_file(path / name, owner, limit=16384) != data:
+                                fail("control_certificate_conflict")
+                        complete = {**receipt, "state": "complete"}
+                        _replace_control_receipt(directory, receipt, complete)
+                    except BaseException:
+                        try:
+                            _replace_control_receipt(directory, receipt, {**receipt, "state": "incomplete"})
+                        except BaseException:
+                            pass
+                        raise
+                action = "installed"
+            if identity_material(path, owner) != (spec, values):
+                fail("identity_changed")
+            for name, data in payloads.items():
+                if protected_file(path / name, owner, limit=16384) != data:
+                    fail("control_certificate_conflict")
+            return {"schemaVersion": 1, "kind": "router-tunnel-public-control-certificate", "directory": str(path), "action": action,
+                    "checkedAt": iso(now), "csrSha256": csr_digest, "certificate": certificate_summary(leaf), "authority": certificate_summary(authority),
+                    "controlTls": {"tlsServerName": hostname, "tlsCertificateFile": str(path / "control.crt.pem"),
+                                   "tlsPrivateKeyFile": str(path / "control.key.pem"), "tlsCaFile": str(path / "control-ca.pem")},
+                    "activated": False, "keysRotated": False, "servicesStarted": False}
+        finally:
+            fcntl.flock(directory.fd, fcntl.LOCK_UN)
+
+
 def acquire_erp_trust(path: Path, *, owner: int = 0, system: OpenSSLSystem | None = None, now: datetime | None = None) -> dict:
     """Stage a fresh public snapshot; never alter an installed assignment."""
     spec, _ = identity_material(path, owner)
@@ -545,7 +695,8 @@ def acquire_erp_trust(path: Path, *, owner: int = 0, system: OpenSSLSystem | Non
             ca = selected.public_bytes(serialization.Encoding.PEM)
             directory.write("erp-ca.pem", ca)
             result = {"schemaVersion": 1, "kind": "router-tunnel-public-installer-trust", "checkedAt": iso(now), "snapshotDirectory": str(snapshot),
-                      "installerTrust": {"origin": spec["erpOrigin"], "certificateFile": str(snapshot / "erp-chain.pem"), "caFiles": [str(snapshot / "erp-ca.pem")]},
+                      "installerTrust": {"origin": spec["erpOrigin"], "certificateFile": str(snapshot / "erp-chain.pem"), "caFiles": [str(snapshot / "erp-ca.pem")],
+                                         "receiptFile": str(snapshot / "receipt.json")},
                       "leaf": certificate_summary(certificates[0]), "certificates": [certificate_summary(selected)], "activated": False}
             directory.write("public-report.json", canonical(result) + b"\n")
             receipt.update(state="complete", files={"erp-chain.pem": hashlib.sha256(chain).hexdigest(), "erp-ca.pem": hashlib.sha256(ca).hexdigest()})
@@ -569,6 +720,12 @@ def main(argv: list[str] | None = None) -> int:
     for command in ("report", "erp-trust"):
         item = commands.add_parser(command)
         item.add_argument("--directory", required=True)
+    certificate = commands.add_parser("control-certificate", help="Enroll an issued public controller certificate against the preserved CSR/key")
+    certificate.add_argument("--directory", required=True)
+    certificate.add_argument("--certificate-file", required=True)
+    certificate.add_argument("--ca-file", required=True)
+    certificate.add_argument("--certificate-sha256")
+    certificate.add_argument("--ca-sha256")
     args = parser.parse_args(argv)
     try:
         if os.geteuid() != 0:
@@ -578,6 +735,9 @@ def main(argv: list[str] | None = None) -> int:
             result = initialize(validate_spec(decode_json(protected_file(safe_path(args.spec), private=False, limit=8192))), directory)
         elif args.command == "report":
             result = identity_report(directory)
+        elif args.command == "control-certificate":
+            result = install_control_certificate(directory, safe_path(args.certificate_file), safe_path(args.ca_file),
+                                                 certificate_sha256=args.certificate_sha256, ca_sha256=args.ca_sha256)
         else:
             result = acquire_erp_trust(directory)
         print(canonical(result).decode("ascii"))

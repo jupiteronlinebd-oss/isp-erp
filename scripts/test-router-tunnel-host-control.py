@@ -217,6 +217,37 @@ class HostConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             control.validate_host_config(self.config)
 
+    def test_receipted_installer_enrollment_is_bound_and_validated_before_state(self):
+        self.tls()
+        assignment = self.config["assignments"]["fixture-tenant"]
+        chain = self.owned_file("erp-chain.pem", Path(self.config["tlsCertificateFile"]).read_bytes())
+        ca = self.owned_file("erp-ca.pem", Path(self.config["tlsCaFile"]).read_bytes())
+        moment = control.datetime.now(control.timezone.utc)
+        receipt = {"schemaVersion": 1, "kind": "router-tunnel-public-trust", "state": "complete", "origin": "https://control.example.test",
+                   "checkedAt": moment.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                   "files": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (chain, ca)}}
+        receipt_path = self.owned_file("receipt.json", control.canonical(receipt))
+        assignment["installerTrust"] = {"origin": receipt["origin"], "certificateFile": str(chain), "caFiles": [str(ca)], "receiptFile": str(receipt_path)}
+        control.validate_host_config(self.config)
+        self.assertFalse(Path(self.config["stateDirectory"]).exists())
+        baseline = deepcopy(assignment["installerTrust"])
+        for change in ({"receiptFile": str(self.root / "missing.json")}, {"receiptFile": None}, {"receiptFile": "relative/receipt.json"},
+                       {"certificateFile": self.config["tlsCertificateFile"]}, {"caFiles": [self.config["tlsCaFile"]]}):
+            assignment["installerTrust"] = {**baseline, **change}
+            with self.subTest(change=change), self.assertRaises((ValueError, OSError)):
+                control.validate_host_config(self.config)
+        assignment["installerTrust"] = baseline
+        for change in ({"state": "incomplete"}, {"origin": "https://other.example.test"},
+                       {"files": {**receipt["files"], "erp-chain.pem": "0" * 64}}):
+            receipt_path.write_bytes(control.canonical({**receipt, **change}))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                control.validate_host_config(self.config)
+            self.assertFalse(Path(self.config["stateDirectory"]).exists())
+        receipt_path.write_bytes(control.canonical(receipt))
+        receipt_path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            control.validate_host_config(self.config)
+
 
 class FixtureAdapter:
     """Explicit offline side-effect/readback model, not a native capability test."""
@@ -340,6 +371,56 @@ class ControlTests(unittest.TestCase):
                     self.close_all()
                     self.state = str(Path(self.tmp.name) / ("state-" + protocol))
                     self.host = self.make_controller()
+
+    def test_node_health_is_signed_tenant_scoped_and_bound_without_router_identity(self):
+        body = {"schemaVersion": 1, "tenantId": "fixture-tenant", "nodeId": "fixture-node", "configurationSha256": "d" * 64,
+                "challenge": "fixture-probe-challenge-0123456789"}
+        self.assertEqual(self.send("node-health", body)["body"]["code"], "node_enrollment_mismatch")
+        self.host.assignments["fixture-tenant"]["nodeEnrollment"] = {"nodeId": body["nodeId"], "configurationSha256": body["configurationSha256"]}
+        observations = []
+        for protocol, setting in assignment()["protocols"].items():
+            listeners = [{"transport": "udp" if protocol in ("wireguard", "l2tp") else "tcp", "port": setting["port"]}]
+            if protocol == "l2tp":
+                listeners += [{"transport": "udp", "port": 500}, {"transport": "udp", "port": 4500}]
+            observations.append({"protocol": protocol, "ready": True, "code": "verified", "listeners": listeners,
+                                 "sessions": {"active": 0, "observed": True, "basis": "recent-handshake-180s" if protocol == "wireguard" else "connected-session"}})
+        self.adapter.node_health = mock.Mock(return_value=observations)
+        reply = self.send("node-health", body)
+        self.assertEqual(reply["status"], 200)
+        self.assertTrue(reply["body"]["ready"])
+        self.assertEqual(reply["body"]["challenge"], body["challenge"])
+        self.assertEqual(reply["body"]["configurationSha256"], body["configurationSha256"])
+        self.assertEqual(reply["body"]["hostId"], "fixture-host")
+        self.assertNotIn("routerId", reply["body"])
+        self.assertNotIn(PASSWORD, json.dumps(reply))
+        self.assertEqual(self.adapter.node_health.call_count, 1)
+        for change in ({"nodeId": "other-node"}, {"configurationSha256": "e" * 64}):
+            self.assertEqual(self.send("node-health", {**body, **change})["body"]["code"], "node_enrollment_mismatch")
+        for change in ({"schemaVersion": True}, {"routerId": 17}, {"challenge": "short"}):
+            self.assertEqual(self.send("node-health", {**body, **change})["body"]["code"], "invalid_request")
+        with self.assertRaises(control.ControlError) as denied:
+            self.send("node-health", {**body, "tenantId": "second-tenant"})
+        self.assertEqual(denied.exception.code, "tenant_not_authorized")
+        self.assertEqual(self.adapter.node_health.call_count, 1, "Invalid bindings never call the native adapter")
+
+    def test_node_health_rejects_invented_ports_secrets_or_session_observations(self):
+        body = {"schemaVersion": 1, "tenantId": "fixture-tenant", "nodeId": "fixture-node", "configurationSha256": "d" * 64,
+                "challenge": "fixture-probe-challenge-0123456789"}
+        scoped = self.host.assignments["fixture-tenant"]
+        scoped["protocols"] = {"wireguard": scoped["protocols"]["wireguard"]}
+        scoped["nodeEnrollment"] = {"nodeId": body["nodeId"], "configurationSha256": body["configurationSha256"]}
+        base = {"protocol": "wireguard", "ready": False, "code": "wireguard_identity_mismatch", "listeners": [{"transport": "udp", "port": 51888}],
+                "sessions": {"active": None, "observed": False, "basis": "recent-handshake-180s"}}
+        self.adapter.node_health = mock.Mock(return_value=[base])
+        reply = self.send("node-health", body)
+        self.assertEqual(reply["status"], 200); self.assertFalse(reply["body"]["ready"])
+        variants = [{**base, "password": PASSWORD}, {**base, "listeners": [{"transport": "udp", "port": 1234}]},
+                    {**base, "ready": True}, {**base, "sessions": {"active": 0, "observed": True, "basis": "recent-handshake-180s"}}]
+        for item in variants:
+            self.adapter.node_health.return_value = [item]
+            result = self.send("node-health", body)
+            self.assertEqual(result["body"]["code"], "adapter_unconfirmed")
+            self.assertNotIn(PASSWORD, json.dumps(result))
 
     def test_native_request_context_spans_prepare_and_independent_readback_once(self):
         entered, active = [], []

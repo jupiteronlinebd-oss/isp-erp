@@ -26,7 +26,11 @@ def tar(entries, compressed=False):
     with tarfile.open(fileobj=out, mode="w:gz" if compressed else "w:") as archive:
         for name, value in entries.items():
             item = tarfile.TarInfo(name)
-            if isinstance(value, tuple):
+            if isinstance(value, dict):
+                item.type = tarfile.DIRTYPE
+                item.mode, item.uid, item.gid = value.get("mode", 0o755), value.get("uid", 0), value.get("gid", 0)
+                archive.addfile(item)
+            elif isinstance(value, tuple):
                 item.type = tarfile.SYMTYPE
                 item.linkname = value[0]
                 archive.addfile(item)
@@ -56,6 +60,7 @@ class Fixture(d.System):
         self.matching_headers = False
         self.units = {"openvpn": "openvpn.service", "charon-systemd": "strongswan.service"}
         self.extra_package_path = None
+        self.extra_package_directories = {}
         self.trusted = "yes"
         self.origin = "Ubuntu"
         self.index = self.root / "Packages.fixture"
@@ -124,7 +129,8 @@ class Fixture(d.System):
                 fields.update(self.package_field_overrides.get(name, {}))
                 return "".join(key + ": " + value + "\n" for key, value in fields.items()).encode()
             if argv[1] == "--fsys-tarfile":
-                entries = {"./usr/lib/systemd/system/" + self.units[name]: b"[Service]\nExecStart=/usr/sbin/fixture\n"} if name in self.units else {"./usr/include/openssl/ssl.h": b"reviewed header\n"}
+                entries = dict(self.extra_package_directories)
+                entries.update({"./usr/lib/systemd/system/" + self.units[name]: b"[Service]\nExecStart=/usr/sbin/fixture\n"} if name in self.units else {"./usr/include/openssl/ssl.h": b"reviewed header\n"})
                 if name == "openvpn": entries["./usr/sbin/openvpn"] = elf()
                 if self.extra_package_path:
                     entries[self.extra_package_path] = b"forbidden override"
@@ -699,6 +705,169 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(f.mutations(), [])
         self.assertEqual(list(f.mask.iterdir()), [])
         self.assertFalse(f.policy.exists())
+
+    def test_dpkg_preserves_protected_directory_metadata_that_differs_from_archive(self):
+        f = self.fixture()
+        parent = f.hostroot / "usr"
+        shared = parent / "share"
+        shared.mkdir(parents=True)
+        parent.chmod(0o751)
+        shared.chmod(0o750)
+        f.extra_package_directories = {"./usr/": {"mode": 0o755}, "./usr/share/": {"mode": 0o755}}
+        before = {str(path): path.stat() for path in (parent, shared)}
+        bundle, result = f.plan()
+        for item in result["plan"]["newPackages"]:
+            differences = {value["path"]: value for value in item["review"]["preservedDirectoryDifferences"]}
+            self.assertEqual(differences["/usr"]["current"]["mode"], "0751")
+            self.assertEqual(differences["/usr/share"]["current"]["mode"], "0750")
+            self.assertEqual(differences["/usr/share"]["archive"]["mode"], "0755")
+        d.apply(f, bundle, result["planSha256"])
+        for path in (parent, shared):
+            self.assertEqual(path.stat(), before[str(path)])
+
+    def test_directory_refusals_include_all_packages_and_exact_public_metadata(self):
+        f = self.fixture()
+        parent = f.hostroot / "usr"
+        parent.mkdir()
+        parent.chmod(0o775)
+        f.extra_package_directories = {"./usr/": {"mode": 0o755}}
+        with self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            f.plan()
+        conflicts = caught.exception.directory_conflicts
+        self.assertEqual({item["package"] for item in conflicts}, {"openvpn", "charon-systemd"})
+        self.assertTrue(all(item["path"] == "/usr" and item["reason"] == "writable_directory" for item in conflicts))
+        self.assertTrue(all(item["current"]["mode"] == "0775" and item["archive"]["mode"] == "0755" for item in conflicts))
+        self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o775)
+        self.assertEqual(f.mutations(), [])
+        self.assertFalse((f.root / "review/plan.json").exists())
+        self.assertFalse(caught.exception.conflicts_truncated)
+
+    def test_sticky_writable_directory_is_not_a_generic_payload_bypass(self):
+        f = self.fixture()
+        shared = f.hostroot / "tmp"
+        shared.mkdir()
+        shared.chmod(0o1777)
+        f.extra_package_directories = {"./tmp/": {"mode": 0o1777}}
+        f.extra_package_path = "./tmp/new-file"
+        with self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            f.plan()
+        self.assertTrue(all(item["path"] == "/tmp" and item["reason"] == "writable_directory" for item in caught.exception.directory_conflicts))
+        self.assertEqual(f.mutations(), [])
+
+    def test_directory_owner_and_file_ancestors_are_rejected(self):
+        f = self.fixture()
+        parent = f.hostroot / "usr"
+        parent.mkdir()
+        f.extra_package_directories = {"./usr/": {"mode": 0o755}}
+        original = Path.lstat
+        def wrong_owner(path):
+            info = original(path)
+            if path == parent:
+                data = list(info)
+                data[4] = os.geteuid() + 1
+                return os.stat_result(data)
+            return info
+        with patch.object(Path, "lstat", wrong_owner), self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            f.plan()
+        self.assertTrue(all(item["reason"] == "owner_mismatch" for item in caught.exception.directory_conflicts))
+        self.assertEqual(f.mutations(), [])
+        parent.rmdir()
+        parent.write_bytes(b"existing administrator file")
+        review = d.DirectoryReview({"name": "openvpn", "version": "2.0-1"})
+        review.capture(d.PurePosixPath("usr"))
+        with self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            review.finish()
+        self.assertEqual(caught.exception.directory_conflicts[0]["reason"], "not_directory")
+        self.assertEqual(parent.read_bytes(), b"existing administrator file")
+
+    def test_standard_usrmerge_alias_is_preserved_and_target_drift_refused(self):
+        f = self.fixture()
+        (f.hostroot / "usr/lib").mkdir(parents=True)
+        alias = f.hostroot / "lib"
+        alias.symlink_to("usr/lib")
+        f.extra_package_directories = {"./lib/": {"mode": 0o755}}
+        f.extra_package_path = "./lib/new-module.so"
+        bundle, result = f.plan()
+        for item in result["plan"]["newPackages"]:
+            paths = {entry["path"]: entry for entry in item["review"]["existingDirectories"]}
+            self.assertEqual(paths["/lib"]["target"], "usr/lib")
+            self.assertEqual(paths["/usr/lib"]["type"], "directory")
+        d.assert_preserved_directories(result["plan"]["newPackages"])
+        alias.unlink()
+        alias.symlink_to("usr")
+        with self.assertRaises(d.PackageDirectoryRefusal):
+            d.apply(f, bundle, result["planSha256"])
+        self.assertEqual(f.mutations(), [])
+
+    def test_implicit_untrusted_ancestor_and_arbitrary_symlink_are_refused(self):
+        f = self.fixture()
+        (f.hostroot / "usr").mkdir()
+        foreign = f.root / "foreign"
+        foreign.mkdir()
+        (f.hostroot / "usr/local").symlink_to(foreign)
+        f.extra_package_path = "./usr/local/new-package-file"
+        with self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            f.plan()
+        self.assertTrue(all(item["path"] == "/usr/local" and item["reason"] == "symlink_target_requires_review" for item in caught.exception.directory_conflicts))
+        self.assertEqual(list(foreign.iterdir()), [])
+        self.assertEqual(f.mutations(), [])
+
+    def test_usrmerge_alias_cannot_hide_additional_symlink_traversal(self):
+        f = self.fixture()
+        (f.hostroot / "usr/lib").mkdir(parents=True)
+        (f.hostroot / "lib").symlink_to("tmp/../usr/lib")
+        f.extra_package_directories = {"./lib/": {"mode": 0o755}}
+        with self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            f.plan()
+        self.assertTrue(all(item["path"] == "/lib" and item["reason"] == "symlink_target_requires_review" for item in caught.exception.directory_conflicts))
+        self.assertEqual(f.mutations(), [])
+
+    def test_reviewed_directory_drift_is_rejected_before_package_dispatch(self):
+        f = self.fixture()
+        parent = f.hostroot / "usr"
+        parent.mkdir()
+        parent.chmod(0o750)
+        bundle, result = f.plan()
+        parent.chmod(0o751)
+        with self.assertRaisesRegex(d.Refusal, "package_review_changed"):
+            d.apply(f, bundle, result["planSha256"])
+        self.assertEqual(f.mutations(), [])
+
+    def test_package_maintainer_directory_change_prevents_manifest_and_replay(self):
+        f = self.fixture()
+        parent = f.hostroot / "usr"
+        parent.mkdir()
+        parent.chmod(0o750)
+        bundle, result = f.plan()
+        original = f.run
+        def altered(argv, **kwargs):
+            output = original(argv, **kwargs)
+            if argv[0] == "/usr/bin/dpkg" and "--install" in argv:
+                parent.chmod(0o751)
+            return output
+        with patch.object(f, "run", side_effect=altered), self.assertRaises(d.PackageDirectoryRefusal) as caught:
+            d.apply(f, bundle, result["planSha256"])
+        self.assertTrue(any(item["reason"] == "reviewed_directory_changed" and item["path"] == "/usr" for item in caught.exception.directory_conflicts))
+        self.assertFalse(f.manifest_path.exists())
+        self.assertTrue((bundle / "apply-started.json").exists())
+        self.assertFalse(f.policy.exists())
+
+    def test_directory_public_error_is_bounded_and_omits_raw_paths_and_errors(self):
+        conflicts = []
+        for index in range(100):
+            review = d.DirectoryReview({"name": "openvpn", "version": "2.0-1"})
+            review.issue(d.PurePosixPath("private\ncredential-" + str(index)), "metadata_unreadable")
+            review.conflicts[0]["package"] = "fixture-" + str(index)
+            conflicts.extend(review.conflicts)
+        error = d.PackageDirectoryRefusal(conflicts)
+        output = io.StringIO()
+        with patch.object(d, "diagnose_resolution", side_effect=error), redirect_stderr(output):
+            self.assertEqual(d.main(["diagnose"]), 1)
+        public = json.loads(output.getvalue())
+        self.assertTrue(public["directoryConflictsTruncated"])
+        self.assertLess(len(json.dumps(public["directoryConflicts"])), 32768)
+        self.assertNotIn("credential", output.getvalue())
+        self.assertEqual(public["directoryConflicts"][0]["path"], "[non-displayable package path]")
 
     def test_new_package_cannot_override_policy_or_existing_systemd_configuration(self):
         f = self.fixture()

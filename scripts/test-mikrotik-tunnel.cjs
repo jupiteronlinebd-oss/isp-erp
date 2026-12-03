@@ -68,7 +68,8 @@ async function save(f,id=7,protocol='wireguard'){
 }
 function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings WHERE key LIKE ?").get('mikrotik.tunnel.profile.v1.%.'+id);return {key:row.key,value:JSON.parse(row.value)};}
 
-(async()=>{
+module.exports={fixture,identity,profile,config,pool,tenant,origin,actor,auth,workspace,visibility,enterprise,handle};
+if(require.main===module)(async()=>{
   assert.deepEqual(pure.validateTunnelPool(pool),pool);
   for(const invalid of [{cidr:'0.0.0.0/0',gateway:'1.1.1.1'},{cidr:'203.0.113.0/24',gateway:'203.0.113.1'},{cidr:'10.77.20.1/24',gateway:'10.77.20.1'},{...pool,gateway:'10.77.20.255'},{...pool,gateway:'10.77.21.1'}])assert.throws(()=>pure.validateTunnelPool(invalid));
   assert.equal(pure.nextTunnelAddress(pool,[]),'10.77.20.2');assert.equal(pure.nextTunnelAddress(pool,['10.77.20.2','10.77.20.3']),'10.77.20.4');

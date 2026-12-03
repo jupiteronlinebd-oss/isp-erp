@@ -44,13 +44,16 @@ let active:{stop:(message:string)=>void}|null=null;
  * a transport is slow. No browser storage, synthetic points or background loop. */
 export function startRouterLivePreview(options:Options,runtime?:Partial<Runtime>){
   if(!Number.isSafeInteger(options.routerId)||options.routerId<1||!validName(options.interfaceName))throw new Error("Select a router and one interface.");
-  const clock:Runtime={now:Date.now,request:fetch,visible:()=>document.visibilityState==="visible",schedule:setTimeout,cancel:clearTimeout,...runtime};
+  // Native browser fetch/timer functions reject an arbitrary object receiver.
+  // Invoke these callbacks directly so both browser functions and injected
+  // runtime implementations retain their intended standalone calling contract.
+  const {now,request,visible,schedule,cancel}:Runtime={now:Date.now,request:fetch,visible:()=>document.visibilityState==="visible",schedule:setTimeout,cancel:clearTimeout,...runtime};
   active?.stop("Stopped because another router preview started.");
-  const controller=new AbortController(),deadline=clock.now()+livePreviewDurationMs;
+  const controller=new AbortController(),deadline=now()+livePreviewDurationMs;
   let next:ReturnType<typeof setTimeout>|undefined,expiry:ReturnType<typeof setTimeout>|undefined,ended=false,count=0,lastAt:number|null=null;
   function finish(message:string,error?:LivePreviewError){
     if(ended)return;ended=true;controller.abort();
-    if(next!==undefined)clock.cancel(next);if(expiry!==undefined)clock.cancel(expiry);
+    if(next!==undefined)cancel(next);if(expiry!==undefined)cancel(expiry);
     if(active===owner)active=null;
     options.onEnd(message,error);
   }
@@ -58,24 +61,24 @@ export function startRouterLivePreview(options:Options,runtime?:Partial<Runtime>
   const current=()=>!ended&&active===owner&&!controller.signal.aborted;
   async function sample(){
     if(!current())return;
-    if(!clock.visible()){finish("Paused while this page is hidden.");return;}
-    if(clock.now()>=deadline||count>=30){finish("30-second preview finished.");return;}
-    const started=clock.now();count++;
+    if(!visible()){finish("Paused while this page is hidden.");return;}
+    if(now()>=deadline||count>=30){finish("30-second preview finished.");return;}
+    const started=now();count++;
     try{
       const url="/api/mikrotik/workspace?tab=routers&router_id="+options.routerId+"&live_traffic=sample&interface="+encodeURIComponent(options.interfaceName);
-      const value=await previewJson(await clock.request(url,{signal:controller.signal,credentials:"same-origin",cache:"no-store"}));
+      const value=await previewJson(await request(url,{signal:controller.signal,credentials:"same-origin",cache:"no-store"}));
       if(!current())return;
       if(!validPreviewSample(value,options.routerId,options.interfaceName))throw new LivePreviewError("The router returned an invalid live traffic sample.");
       const at=observationTime(value.traffic.observed_at)!;
       if(lastAt===null||at>lastAt){lastAt=at;options.onSample(value);}
       if(!current())return;
-      if(clock.now()>=deadline||count>=30){finish("30-second preview finished.");return;}
-      next=clock.schedule(()=>{next=undefined;void sample();},Math.max(0,livePreviewTargetMs-(clock.now()-started)));
+      if(now()>=deadline||count>=30){finish("30-second preview finished.");return;}
+      next=schedule(()=>{next=undefined;void sample();},Math.max(0,livePreviewTargetMs-(now()-started)));
     }catch(error){
       if(current())finish("Live preview stopped.",error instanceof LivePreviewError?error:new LivePreviewError("Live traffic could not be read. Check the selected connection."));
     }
   }
-  expiry=clock.schedule(()=>finish("30-second preview finished."),livePreviewDurationMs);
+  expiry=schedule(()=>finish("30-second preview finished."),livePreviewDurationMs);
   void sample();
   return (message="Live preview stopped.")=>finish(message);
 }

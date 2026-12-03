@@ -16,8 +16,18 @@ This directory supplies the authenticated host controller, native Linux protocol
 | `installer.py` | Read-only host inventory and installation plan; explicit one-time creation of dedicated namespaces, firewall tables and services. |
 | `firewall.py` | Owned narrow INPUT/FORWARD rules for an observed iptables-nft host; isolated semantic probe, ordered readback and ownership-bound cleanup. |
 | `enrollment.py` | Fresh protected host identities, public controller CSR, a separate VPN CA and verified public ERP certificate enrollment. No secret upload or activation. |
+| `onboard.py` | Release-pinned tenant/node enrollment, protected identity reuse, exact host review and explicit apply. It never replaces an existing controller installation. |
+| `ingress.py` | Bounded public-protocol diagnostics from an independent machine. Owner-imported observations do not become authenticated external acceptance. |
 
 An ERP request cannot choose an executable, shell command, network namespace, host file, arbitrary destination or tenant assignment. API/API-SSL/REST commands, router credentials, identity checks and permitted customer operations remain in the existing ERP transport code. Existing direct modes and Router Agent availability are independent of this optional VPN provider.
+
+## SaaS UI enrollment
+
+For a new tenant-managed backend, start at **Network → VPN Nodes**. Save the node's public hostname/address, controller HTTPS origin and ports, host identity, namespace and private pool. The UI issues a single-use enrollment token and a command pinned to this ERP release's bootstrap and source bundle. The token is pasted at a hidden terminal prompt; host private keys remain protected locally.
+
+`onboard.py prepare` enrolls the public identity, captures ERP trust and network evidence, and prepares the exact missing-package review. Its signed public report appears under **Enroll host** with package provenance, hashes and the actual dependency-plan apply command. `apply` rechecks those artifacts and trusted controller transport TLS before installing the dedicated native services. Run the signed controller/ingress check in the UI afterward, then activate the node and optionally select it for new router tunnels. Defaults never move an existing saved profile.
+
+This automatic path currently supports Ubuntu 24.04 ARM64 and the first dedicated controller installation on a host. It does not overwrite an existing controller to add a second node. Scoped ERP identity certificates do not themselves provide publicly trusted controller HTTPS, and local native readiness does not prove public UDP reachability. See [VPN Nodes: tenant administration and host onboarding](../../docs/vpn-node-onboarding.md) for the complete operational workflow, optional OCI/diagnostic imports and live acceptance still required. The owner-terminal review and manual configuration reference below remain available for an explicitly reviewed deployment.
 
 ## First owner-terminal action: review preparation
 
@@ -83,13 +93,22 @@ Each assignment contains `tenantId`, a unique namespace matching `jrt-[a-z0-9-]{
 | `hostAddress`, `namespaceAddress` | Distinct usable addresses from one dedicated unused `/30` link subnet. It must not overlap the tenant pool or an existing host route. |
 | `hostInterface`, `namespaceInterface` | Distinct dedicated interface names with no existing host collision. |
 
-An assignment may also contain `installerTrust: {origin, certificateFile, caFiles}`.
+An assignment may also contain `installerTrust: {origin, certificateFile, caFiles}`
+and an explicit `receiptFile` from the completed public trust enrollment.
 The origin is the exact HTTPS ERP origin used by its one-use import endpoint.
 `certificateFile` contains the verified public leaf/chain and `caFiles` contains
 one or two separately protected public CA certificates. Native readback verifies
-the hostname, validity, server-auth purpose and chain before publishing those
-CA certificates as signed capability metadata. This does not use or require an
-ERP private TLS key.
+the hostname, server-auth purpose and chain before publishing those CA
+certificates as signed capability metadata. With a configured enrollment
+receipt, the saved chain is verified at its original successful enrollment time,
+and the exported CA is checked against the current time. The protected completed
+receipt must bind the exact origin and snapshot bytes; a missing or altered
+explicit receipt cannot fall back to the manual path. Existing manual
+three-field assignments continue to require a currently valid saved chain.
+The actual RouterOS HTTPS fetch always validates the live certificate. Ordinary
+leaf renewal under the enrolled CA therefore does not invalidate a completed
+trust enrollment; a changed or expired CA still requires a new reviewed trust
+snapshot. This does not use or require an ERP private TLS key.
 
 Each protocol policy has an exact `endpoint` and `port`. Additional fields are:
 
@@ -140,6 +159,24 @@ origin using the protected operating-system trust bundle, verifies the public
 chain independently and writes a new public snapshot. It does not request HTTP
 content or persist the raw TLS transcript. A failed refresh preserves earlier
 identity/trust files and does not activate a partial snapshot.
+
+`control-certificate` installs an issued public controller certificate and its
+explicit CA against that existing identity. It validates the protected identity
+manifest, CSR signature and public key, exact hostname, server-auth purpose,
+certificate validity and local trust chain. The owner batch pins both DER
+SHA-256 fingerprints. Only the new public `control.crt.pem`, `control-ca.pem`
+and separate completion receipt are created; existing private identity files
+are not rewritten. An identical completed replay performs readback only.
+Conflicting or partial certificate state is preserved for explicit recovery.
+
+The owner preparation helper accepts an optional repository-relative public TLS
+JSON artifact after the repository path. That file is included in the same
+commit-pinned archive and independent archive checksum as the preparation
+programs. It must match the requested host/control origin and the existing CSR.
+The helper runs certificate staging independently of the missing-package plan,
+retains all stage receipts, and starts no controller or VPN service. Its dependency
+summary includes exact public artifact hashes/URLs, maintainer-script hashes,
+new service names and bounded preserved-directory differences for review.
 
 Signed capabilities bind the approved listener endpoint, port, WireGuard public
 key and public CA fingerprints to the tenant/router. The actual copied one-line

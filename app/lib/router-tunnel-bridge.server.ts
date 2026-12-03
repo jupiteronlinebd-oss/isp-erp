@@ -2,7 +2,11 @@
  * cannot choose a host, key or tenant assignment. The existing service binding
  * remains supported; this adapter supplies its same small fetch contract. */
 export type TunnelProvider={fetch(request:Request):Promise<Response>};
-export type TunnelBridgeEnv={ROUTER_TUNNEL_PROVISIONER?:Fetcher;ROUTER_TUNNEL_BRIDGE_CONFIG?:string};
+export type TunnelBridgeEnv=Partial<import("./auth.server").AuthEnv>&{NID_ENCRYPTION_KEY?:string;ROUTER_TUNNEL_PROVISIONER?:Fetcher;ROUTER_TUNNEL_BRIDGE_CONFIG?:string};
+export type TunnelNodeBinding={tenantId:string;nodeId:string;configurationSha256:string};
+export type PublicProtocolReadiness={protocol:"wireguard"|"l2tp"|"sstp"|"openvpn";ready:boolean;code:string;
+  listeners:{transport:"tcp"|"udp";port:number}[];sessions:{active:number|null;observed:boolean;basis:"recent-handshake-180s"|"connected-session"}};
+export type VpnNodeControllerProbe={health:import("./vpn-nodes").VpnNodeHealth;protocols:PublicProtocolReadiness[];code:string;error?:string};
 type Connection={tenantIds:string[];hostId:string;keyId:string;endpoint:string;privateKeyPkcs8:string;responseKeys:{keyId:string;publicKey:string}[]};
 type SignedRequest={schemaVersion:1;hostId:string;keyId:string;timestamp:string;nonce:string;operation:string;path:string;body:Record<string,unknown>};
 const paths=new Set(["capabilities","enrollment","prepare","status","retire"].map(operation=>"/v1/router-tunnels/"+operation));
@@ -137,10 +141,75 @@ async function signedFetch(raw:string,request:Request):Promise<Response>{
     return new Response(JSON.stringify(receipt),{status:response.status,headers});
   }catch{return deny(502,"The signed VPN server receipt could not be verified. Check its status before trying another operation.","bridge_receipt_unverified");}
 }
-export function approvedTunnelProvisioner(env:TunnelBridgeEnv):TunnelProvider|null{
+async function nodeConnection(env:TunnelBridgeEnv,binding:TunnelNodeBinding,requireActive=true){
+  if(!env.DB||!identifier(binding.tenantId)||!identifier(binding.nodeId)||!/^[a-f0-9]{64}$/.test(binding.configurationSha256))throw Error("Invalid VPN node binding.");
+  const {loadVpnNodePrivate}=await import("./vpn-nodes.server");
+  const {node,secrets}=await loadVpnNodePrivate(env as import("./vpn-nodes.server").VpnNodeEnv,binding.tenantId,binding.nodeId);
+  if(node.tenantId!==binding.tenantId||node.id!==binding.nodeId||node.configurationSha256!==binding.configurationSha256||
+    (requireActive?node.lifecycle!=="active":node.lifecycle==="disabled")||!node.enrollment||!Number.isFinite(Date.parse(node.enrollment.certificateExpiresAt))||Date.parse(node.enrollment.certificateExpiresAt)<=Date.now()||!secrets||
+    secrets.requestKeyId!==node.enrollment.requestKeyId||secrets.responseKeyId!==node.enrollment.responseKeyId||secrets.responsePublicKey!==node.enrollment.responsePublicKey)
+    throw Error("VPN node identity or configuration is unavailable.");
+  const connection=configured(JSON.stringify({schemaVersion:1,connections:[{tenantIds:[node.tenantId],hostId:node.hostId,keyId:secrets.requestKeyId,
+    endpoint:node.controlOrigin,privateKeyPkcs8:secrets.requestPrivateKeyPkcs8,responseKeys:[{keyId:secrets.responseKeyId,publicKey:secrets.responsePublicKey}]}]}))[0];
+  return{node,connection};
+}
+async function gatewayConnection(env:TunnelBridgeEnv,tenantId:string,binding?:TunnelNodeBinding){
+  if(binding){if(binding.tenantId!==tenantId)throw Error("VPN tenant mismatch.");return(await nodeConnection(env,binding)).connection;}
+  if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG)return null;
+  return configured(env.ROUTER_TUNNEL_BRIDGE_CONFIG).find(item=>item.tenantIds.includes(tenantId))??null;
+}
+export async function assertTunnelNodeBinding(env:TunnelBridgeEnv,binding:TunnelNodeBinding){await nodeConnection(env,binding);}
+export function approvedTunnelProvisioner(env:TunnelBridgeEnv,binding?:TunnelNodeBinding):TunnelProvider|null{
+  if(binding)return{fetch:async request=>{
+    try{const {connection}=await nodeConnection(env,binding);return await signedFetch(JSON.stringify({schemaVersion:1,connections:[connection]}),request);}
+    catch{return deny(409,"The selected VPN node is inactive, expired or changed. Verify its saved identity and configuration.","node_binding_unavailable");}
+  }};
   if(env.ROUTER_TUNNEL_PROVISIONER)return env.ROUTER_TUNNEL_PROVISIONER;
   if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG)return null;
   return {fetch:request=>signedFetch(env.ROUTER_TUNNEL_BRIDGE_CONFIG!,request)};
+}
+
+/** Only a nonce-bound signed controller response can attest native readiness.
+ * HTTPS success and host readiness do not assert external UDP reachability. */
+export async function probeVpnNodeController(env:TunnelBridgeEnv,expected:import("./vpn-nodes").VpnNode,challenge:string):Promise<VpnNodeControllerProbe>{
+  const health:import("./vpn-nodes").VpnNodeHealth={checkedAt:new Date().toISOString(),configurationRevision:expected.configurationRevision,
+    configurationSha256:expected.configurationSha256,hostId:expected.hostId,version:"router-tunnel-host-v1",signatureVerified:false,tlsVerified:false,
+    hostReady:false,externalIngressVerified:false,ingressEvidenceSha256:null};
+  try{
+    if(!/^[A-Za-z0-9_-]{16,128}$/.test(challenge))throw Error();
+    const {node,connection}=await nodeConnection(env,{tenantId:expected.tenantId,nodeId:expected.id,configurationSha256:expected.configurationSha256},false);
+    if(node.configurationRevision!==expected.configurationRevision)throw Error();
+    const scope={schemaVersion:1,tenantId:node.tenantId,nodeId:node.id,configurationSha256:node.configurationSha256,challenge};
+    const signed=await signRequest(connection,"/v1/router-tunnels/node-health",scope);
+    const response=await fetch(connection.endpoint+signed.unsigned.path,{method:"POST",redirect:"error",headers,body:canonicalTunnelJson(signed.signed),signal:AbortSignal.timeout(15000)});
+    health.tlsVerified=true;
+    if(!response.headers.get("content-type")?.toLowerCase().startsWith("application/json")){await response.body?.cancel();throw Error();}
+    const receipt=await verifyResponse(connection,signed,response.status,await boundedBody(response));
+    if(!response.ok)return{health,protocols:[],code:"controller_rejected",error:"The signed controller rejected this node enrollment or configuration. Review its host assignment."};
+    if(!fields(receipt,[...Object.keys(scope),"hostId","checkedAt","version","ready","protocols"])||
+      Object.entries(scope).some(([key,value])=>receipt[key]!==value)||receipt.hostId!==node.hostId||receipt.version!=="router-tunnel-host-v1"||
+      typeof receipt.ready!=="boolean"||typeof receipt.checkedAt!=="string"||!Array.isArray(receipt.protocols))throw Error();
+    const age=Date.now()-Date.parse(receipt.checkedAt);if(!Number.isFinite(age)||age< -5000||age>60000)throw Error();
+    const expectedProtocols=[...new Set(node.allowedPorts.filter(port=>port.protocol!=="controller").map(port=>port.protocol.startsWith("l2tp_")?"l2tp":port.protocol))];
+    if(receipt.protocols.length!==expectedProtocols.length||receipt.protocols.length>4)throw Error();
+    const seen=new Set<string>(),protocols:PublicProtocolReadiness[]=[];
+    for(const value of receipt.protocols){
+      if(!record(value)||!fields(value,["protocol","ready","code","listeners","sessions"])||typeof value.protocol!=="string"||!expectedProtocols.includes(value.protocol as "wireguard"|"l2tp"|"sstp"|"openvpn")||seen.has(value.protocol)||
+        typeof value.ready!=="boolean"||typeof value.code!=="string"||! /^[a-z][a-z0-9_]{0,95}$/.test(value.code)||value.ready!==(value.code==="verified")||!Array.isArray(value.listeners)||
+        !record(value.sessions)||!fields(value.sessions,["active","observed","basis"])||typeof value.sessions.observed!=="boolean"||
+        value.sessions.basis!==(value.protocol==="wireguard"?"recent-handshake-180s":"connected-session")||
+        !(value.sessions.active===null||Number.isSafeInteger(value.sessions.active)&&Number(value.sessions.active)>=0&&Number(value.sessions.active)<=1000000)||
+        value.sessions.observed!==(value.sessions.active!==null)||!value.ready&&value.sessions.observed)throw Error();
+      const listeners=node.allowedPorts.filter(port=>value.protocol==="l2tp"?port.protocol.startsWith("l2tp_"):port.protocol===value.protocol).map(({transport,port})=>({transport,port}));
+      if(value.protocol==="l2tp")listeners.push({transport:"udp",port:1701});
+      if(value.listeners.length!==listeners.length)throw Error();const checked=new Set<string>();
+      for(const listener of value.listeners){if(!record(listener)||!fields(listener,["transport","port"])||!listeners.some(port=>port.transport===listener.transport&&port.port===listener.port)||checked.has(listener.transport+":"+listener.port))throw Error();checked.add(listener.transport+":"+listener.port);}
+      seen.add(value.protocol);protocols.push(value as unknown as PublicProtocolReadiness);
+    }
+    if(receipt.ready!==(protocols.length>0&&protocols.every(protocol=>protocol.ready)))throw Error();
+    health.checkedAt=receipt.checkedAt;health.signatureVerified=true;health.hostReady=receipt.ready;
+    return{health,protocols,code:receipt.ready?"controller_ready":"native_setup_incomplete",...(!receipt.ready?{error:"The controller identity is verified. One or more native VPN services still require setup."}:{})};
+  }catch{return{health,protocols:[],code:"controller_unverified",error:"The controller TLS connection or signed node-health receipt could not be verified."};}
 }
 
 export type TunnelStreamScope={schemaVersion:1;tenantId:string;routerId:number;profileId:string;generation:string;transport:"api"|"api_ssl";port:number;serverName:string;timeoutMs:number};
@@ -168,14 +237,14 @@ class PrivateGatewayError extends Error{}
 export const isPrivateGatewayError=(error:unknown):error is Error=>error instanceof PrivateGatewayError;
 export const privateGatewayFailure=(code:string)=>new PrivateGatewayError(Object.hasOwn(privateGatewayMessages,code)?privateGatewayMessages[code]:"The private router gateway could not be verified. Check the tunnel connection.");
 export type TunnelRestScope=Omit<TunnelStreamScope,"transport">&{transport:"direct_rest";path:string;method:string;authorization:string;body:string|null};
-export async function relayTunnelRest(env:TunnelBridgeEnv,scope:TunnelRestScope,address:string,signal?:AbortSignal):Promise<Response>{
+export async function relayTunnelRest(env:TunnelBridgeEnv,scope:TunnelRestScope,address:string,signal?:AbortSignal,binding?:TunnelNodeBinding):Promise<Response>{
   signal?.throwIfAborted();
   let response:Response|undefined;
   try{
-    if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG||scope.transport!=="direct_rest"||!scope.path.startsWith("/rest/")||scope.path.length>2053||/[\u0000-\u0020\u007f#]/.test(scope.path)||
+    if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG&&!binding||scope.transport!=="direct_rest"||!scope.path.startsWith("/rest/")||scope.path.length>2053||/[\u0000-\u0020\u007f#]/.test(scope.path)||
       !["GET","POST","PUT","PATCH","DELETE"].includes(scope.method)||!/^Basic [A-Za-z0-9+/]+=*$/.test(scope.authorization)||scope.authorization.length>4096||
       !(scope.body===null||typeof scope.body==="string"&&scope.body.length<=8192))throw Error();
-    const connection=configured(env.ROUTER_TUNNEL_BRIDGE_CONFIG).find(item=>item.tenantIds.includes(scope.tenantId));if(!connection)throw Error();
+    const connection=await gatewayConnection(env,scope.tenantId,binding);if(!connection)throw Error();
     const signed=await signRequest(connection,"/v1/router-tunnels/rest",scope),wire=canonicalTunnelJson(signed.signed);
     if(bytes.encode(wire).byteLength>32768)throw Error();
     response=await fetch(connection.endpoint+signed.unsigned.path,{method:"POST",redirect:"error",headers,body:wire,
@@ -202,15 +271,15 @@ export async function relayTunnelRest(env:TunnelBridgeEnv,scope:TunnelRestScope,
 /** The host supplies only a scoped byte transport. RouterOS authentication,
  * identity verification and every read/write allowlist stay in the existing
  * native API adapter; no host-side PPP command implementation is introduced. */
-export async function connectTunnelNative(env:TunnelBridgeEnv,scope:TunnelStreamScope,address:string,signal?:AbortSignal):Promise<TunnelNativeSocket>{
+export async function connectTunnelNative(env:TunnelBridgeEnv,scope:TunnelStreamScope,address:string,signal?:AbortSignal,binding?:TunnelNodeBinding):Promise<TunnelNativeSocket>{
   signal?.throwIfAborted();
   const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-  if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG||scope.schemaVersion!==1||!identifier(scope.tenantId)||!Number.isSafeInteger(scope.routerId)||scope.routerId<1||
+  if(!env.ROUTER_TUNNEL_BRIDGE_CONFIG&&!binding||scope.schemaVersion!==1||!identifier(scope.tenantId)||!Number.isSafeInteger(scope.routerId)||scope.routerId<1||
     !uuid.test(scope.profileId)||!uuid.test(scope.generation)||!["api","api_ssl"].includes(scope.transport)||!Number.isInteger(scope.port)||scope.port<1||scope.port>65535||
     typeof scope.serverName!=="string"||scope.serverName.length>253||(scope.transport==="api"?scope.serverName!=="":!/^[A-Za-z0-9_.:-]+$/.test(scope.serverName))||
     !Number.isInteger(scope.timeoutMs)||scope.timeoutMs<500||scope.timeoutMs>15000)
     throw Error("The private router gateway is not configured.");
-  const connection=configured(env.ROUTER_TUNNEL_BRIDGE_CONFIG).find(item=>item.tenantIds.includes(scope.tenantId));
+  const connection=await gatewayConnection(env,scope.tenantId,binding);
   if(!connection)throw Error("The private router gateway is not configured.");
   let socket:WebSocket|undefined;
   const handshake=new AbortController(),handshakeTimer=setTimeout(()=>handshake.abort(),scope.timeoutMs);

@@ -146,7 +146,7 @@ class MigrationTest(unittest.TestCase):
                 "collector_host_alert_deliveries","mikrotik_agent_session_observations","mikrotik_agent_command_metadata"}
         indexes={"network_config_backup_schedule_due","nms_collector_host_open_alert","mikrotik_agent_kick_session_once",
                  "mikrotik_agent_operation_customer"}
-        statements=list(release.planner.statements(release.planner.RELEASE[-2]))+list(release.planner.statements(release.planner.RELEASE[-1]))
+        statements=[stmt for file in ("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql") for stmt in release.planner.statements(file)]
         objects={release.planner.CREATE.match(stmt).group(2):stmt for stmt in statements}
         self.assertEqual(set(objects),tables|indexes)
         self.run_release()
@@ -179,6 +179,42 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchone())
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
+    def test_vpn_additions_upgrade_existing_bundle_and_preserve_enrollment(self):
+        for filename in release.planner.RELEASE[:5]:
+            for statement in release.planner.statements(filename):
+                self.db.cx.execute(statement)
+            self.db.cx.execute("INSERT INTO d1_migrations(name) VALUES(?)",(filename,))
+        self.db.cx.commit()
+        before=self.db.execute("SELECT * FROM customers").fetchall()
+        self.run_release()
+        self.assertEqual(self.db.batches,1)
+        self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
+        expected_tables={"vpn_nodes","vpn_node_port_claims","vpn_node_network_claims","vpn_node_enrollment_grants",
+                         "vpn_node_authorities","vpn_node_diagnostics","vpn_node_defaults","vpn_node_host_reports"}
+        actual_tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'vpn_%'")}
+        self.assertEqual(actual_tables,expected_tables)
+        self.db.cx.execute("INSERT INTO vpn_nodes(tenant_id,id,config_json,host_id,public_address,configuration_sha256,change_id,created_at_ms,updated_at_ms,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           ("tenant-fixture","node-a","{}","host-a","192.0.2.1","a"*64,"change-a",1,1,1))
+        self.db.cx.execute("INSERT INTO vpn_node_authorities VALUES(?,?,?,?,?,?)",("tenant-fixture","public-cert","b"*64,"encrypted-test-key",100,1))
+        self.db.cx.execute("INSERT INTO vpn_node_defaults VALUES(?,?,?,?)",("tenant-fixture","node-a",1,1))
+        self.db.cx.execute("INSERT INTO vpn_node_host_reports VALUES(?,?,?,?,?,?,?)",("tenant-fixture","node-a","a"*64,"response-a",1,"nonce","{}"))
+        self.db.cx.commit()
+        snapshot="\n".join(self.db.cx.iterdump())
+        self.run_release()
+        self.assertEqual("\n".join(self.db.cx.iterdump()),snapshot)
+        self.assertEqual(self.db.batches,1)
+        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchone())
+
+    def test_vpn_conflicting_objects_hold_before_export(self):
+        for name in ("vpn_nodes","vpn_node_enrollment_grants","vpn_node_authorities","vpn_node_host_reports"):
+            with self.subTest(table=name):
+                self.db.cx.execute("CREATE TABLE "+name+"(id TEXT)")
+                with self.assertRaisesRegex(ValueError,"Existing object differs: "+name):
+                    self.run_release()
+                self.db.cx.execute("DROP TABLE "+name)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
     def test_new_table_conflicts_reject_without_submission(self):
         names=("network_config_backup_schedules","network_config_backup_schedule_runs","collector_host_alert_settings",
                "collector_host_alert_deliveries","mikrotik_agent_session_observations","mikrotik_agent_command_metadata")
@@ -197,7 +233,7 @@ class MigrationTest(unittest.TestCase):
                ("nms_collector_host_open_alert","nms_alert_events","rule_id"),
                ("mikrotik_agent_kick_session_once","mikrotik_agent_command_metadata","command_id"),
                ("mikrotik_agent_operation_customer","mikrotik_agent_command_metadata","command_id"))
-        source={release.planner.CREATE.match(stmt).group(2):stmt for file in release.planner.RELEASE[-2:] for stmt in release.planner.statements(file)}
+        source={release.planner.CREATE.match(stmt).group(2):stmt for file in ("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql") for stmt in release.planner.statements(file)}
         for name,table,column in pairs:
             with self.subTest(index=name):
                 self.db.cx.execute("DROP INDEX "+name)
@@ -249,7 +285,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM nms_alert_events").fetchone(),(5,))
 
     def test_new_ledger_without_schema_is_rejected(self):
-        for filename in release.planner.RELEASE[-2:]:
+        for filename in release.planner.RELEASE[3:]:
             with self.subTest(file=filename):
                 self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(filename,))
                 with self.assertRaisesRegex(ValueError,"Ledger/schema mismatch for "+filename):
@@ -261,6 +297,8 @@ class MigrationTest(unittest.TestCase):
         expected={
             "2026-12-02-collector-automation.sql":"f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
             "2026-12-02-mikrotik-agent-operations.sql":"692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
+            "2026-12-03-vpn-node-registry.sql":"1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
+            "2026-12-03-vpn-node-authorities.sql":"1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c",
         }
         self.assertEqual(release.planner.REVIEWED_SHA256,expected)
         for name,digest in expected.items():
@@ -276,7 +314,7 @@ class MigrationTest(unittest.TestCase):
 
 
 class IsolatedRestoreTest(unittest.TestCase):
-    def test_actual_restore_and_five_file_rehearsal_twice(self):
+    def test_actual_restore_and_reviewed_bundle_rehearsal_twice(self):
         db=Database()
         self.addCleanup(db.cx.close)
         original=db.execute("SELECT * FROM nms_alert_events").fetchall()
@@ -299,7 +337,7 @@ class IsolatedRestoreTest(unittest.TestCase):
                 self.assertFalse(cx.execute("PRAGMA foreign_key_check").fetchone())
                 self.assertEqual(cx.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
                 self.assertEqual(cx.execute("SELECT * FROM nms_alert_events").fetchall(),original)
-                self.assertEqual(cx.execute("SELECT count(*) FROM d1_migrations").fetchone(),(5,))
+                self.assertEqual(cx.execute("SELECT count(*) FROM d1_migrations").fetchone(),(len(release.planner.RELEASE),))
             self.assertEqual(db.execute("SELECT count(*) FROM d1_migrations").fetchone(),(0,))
 
 

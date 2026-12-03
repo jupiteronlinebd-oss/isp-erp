@@ -75,7 +75,7 @@ MAX_BODY = 32768
 MAX_SAFE_INTEGER = 9007199254740991
 PROTOCOLS = ("wireguard", "l2tp", "sstp", "openvpn")
 TRANSPORTS = ("api", "api_ssl", "direct_rest", "snmp")
-OPERATIONS = ("capabilities", "prepare", "status", "retire", "enrollment", "connect", "rest")
+OPERATIONS = ("capabilities", "prepare", "status", "retire", "enrollment", "connect", "rest", "node-health")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
@@ -92,6 +92,7 @@ ERRORS = {
     "request_expired": (401, "The tunnel request is outside its allowed time window."),
     "tenant_not_authorized": (403, "This signing key is not authorized for the requested tenant."),
     "host_mismatch": (403, "The request belongs to another registered host."),
+    "node_enrollment_mismatch": (409, "This tenant assignment is not enrolled for the requested VPN node configuration."),
     "replay_conflict": (409, "The request nonce was already used for different content."),
     "request_unconfirmed": (409, "A prior request was interrupted; use a fresh signed status request."),
     "host_busy": (503, "The host is completing another scoped operation."),
@@ -183,6 +184,7 @@ class Observation:
 class Adapter(Protocol):
     def capabilities(self, assignment: dict, router_id: int) -> list[str]: ...
     def capability_metadata(self, assignment: dict, router_id: int, available: list[str]) -> dict: ...
+    def node_health(self, assignment: dict) -> list[dict]: ...
     def l2tp_enrollment(self, assignment: dict, router_id: int) -> str: ...
     def prepare(self, assignment: dict, profile: dict) -> None: ...
     def observe(self, assignment: dict, profile: dict) -> Observation: ...
@@ -495,6 +497,47 @@ def public_ca_projection(value: Any) -> dict:
     return {"certificates": result}
 
 
+def installer_trust_enrolled_at(settings: dict, chain_data: bytes, ca_material: Mapping[Path, bytes],
+                               read_receipt: Callable[[Path], bytes], *, now: datetime | None = None) -> datetime | None:
+    """Bind historical chain verification to a completed protected snapshot.
+
+    Callers read public certificate files and the private receipt through their
+    protected-file boundary. A saved ERP leaf is enrollment evidence, not the
+    certificate used for a later HTTPS fetch. Manual trust remains current-time.
+    """
+    if "receiptFile" not in settings:
+        return None
+    value = settings["receiptFile"]
+    if type(value) is not str or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", value) or ".." in Path(value).parts or str(Path(value)) != value:
+        raise ValueError("Installer trust receipt path is invalid.")
+    receipt_path = Path(value)
+    expected_chain, expected_ca = receipt_path.parent / "erp-chain.pem", receipt_path.parent / "erp-ca.pem"
+    if receipt_path.name != "receipt.json" or Path(settings["certificateFile"]) != expected_chain or set(ca_material) != {expected_ca}:
+        raise ValueError("Installer trust receipt paths do not match their snapshot.")
+    try:
+        receipt = load_json(read_receipt(receipt_path))
+    except ControlError:
+        raise ValueError("Installer trust receipt is invalid.") from None
+    if (set(receipt) != {"schemaVersion", "kind", "state", "origin", "checkedAt", "files"} or
+            type(receipt["schemaVersion"]) is not int or receipt["schemaVersion"] != 1 or
+            receipt["kind"] != "router-tunnel-public-trust" or receipt["state"] != "complete" or receipt["origin"] != settings["origin"]):
+        raise ValueError("Installer trust receipt is not completed for this origin.")
+    checked_at = receipt["checkedAt"]
+    if type(checked_at) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", checked_at):
+        raise ValueError("Installer trust receipt time is invalid.")
+    moment = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+    if moment > (now or datetime.now(timezone.utc)):
+        raise ValueError("Installer trust receipt time is in the future.")
+    files = receipt["files"]
+    if type(files) is not dict or set(files) != {"erp-chain.pem", "erp-ca.pem"}:
+        raise ValueError("Installer trust receipt files are invalid.")
+    for name, data in (("erp-chain.pem", chain_data), ("erp-ca.pem", ca_material[expected_ca])):
+        digest = files[name]
+        if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest) or not hmac.compare_digest(digest, hashlib.sha256(data).hexdigest()):
+            raise ValueError("Installer trust receipt no longer matches its public files.")
+    return moment
+
+
 def installer_enrollment_config(assignment: dict) -> None:
     """Validate protected public-only inputs before the controller creates state.
 
@@ -506,7 +549,7 @@ def installer_enrollment_config(assignment: dict) -> None:
     settings = assignment.get("installerTrust")
     if settings is None:
         return
-    if type(settings) is not dict or set(settings) != {"origin", "certificateFile", "caFiles"} or type(settings["origin"]) is not str:
+    if type(settings) is not dict or set(settings) not in ({"origin", "certificateFile", "caFiles"}, {"origin", "certificateFile", "caFiles", "receiptFile"}) or type(settings["origin"]) is not str:
         raise ValueError("Invalid public installer enrollment.")
     parsed = urlsplit(settings["origin"])
     if (len(settings["origin"]) > 512 or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or
@@ -515,6 +558,7 @@ def installer_enrollment_config(assignment: dict) -> None:
             any(type(path) is not str or not Path(path).is_absolute() or ".." in Path(path).parts for path in [settings["certificateFile"], *settings["caFiles"]])):
         raise ValueError("Invalid public installer enrollment.")
     certificates = []
+    ca_material = {}
     for path in settings["caFiles"]:
         raw = _safe_file(Path(path), private=False, owner=0, limit=4096)
         cert = x509.load_pem_x509_certificate(raw)
@@ -522,6 +566,7 @@ def installer_enrollment_config(assignment: dict) -> None:
         if raw.strip() != pem.encode().strip():
             raise ValueError("Installer CA file must contain one public certificate.")
         certificates.append({"pem": pem, "sha256": cert.fingerprint(hashes.SHA256()).hex()})
+        ca_material[Path(path)] = raw
     public_ca_projection({"certificates": certificates})
     chain = _safe_file(Path(settings["certificateFile"]), private=False, owner=0, limit=4 * 4096)
     expression = rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
@@ -530,6 +575,19 @@ def installer_enrollment_config(assignment: dict) -> None:
         raise ValueError("Installer leaf chain must contain public certificates only.")
     for block in blocks:
         x509.load_pem_x509_certificate(block)
+    installer_trust_enrolled_at(settings, chain, ca_material, lambda path: _safe_file(path, private=True, owner=0, limit=8192))
+
+
+def node_enrollment(assignment: dict) -> dict | None:
+    """Optional node registry binding; old per-router assignments remain usable."""
+    if "nodeEnrollment" not in assignment:
+        return None
+    value = assignment["nodeEnrollment"]
+    if (type(value) is not dict or set(value) != {"nodeId", "configurationSha256"} or
+            type(value["nodeId"]) is not str or not ID.fullmatch(value["nodeId"]) or
+            type(value["configurationSha256"]) is not str or not SHA256.fullmatch(value["configurationSha256"])):
+        raise ValueError("Invalid tenant VPN node enrollment.")
+    return value
 
 
 def validate_host_config(config: dict) -> HostConfiguration:
@@ -556,6 +614,7 @@ def validate_host_config(config: dict) -> HostConfiguration:
                 not set(assignment["protocols"]) <= set(PROTOCOLS) or any(type(item) is not dict for item in assignment["protocols"].values())):
             raise ValueError("Invalid tenant namespace policy.")
         namespaces.add(assignment["namespace"])
+        node_enrollment(assignment)
         installer_enrollment_config(assignment)
     for name in ("stateDirectory", "nativeStateDirectory"):
         value = config.get(name)
@@ -650,6 +709,7 @@ class Controller:
                     any(type(setting) is not dict for setting in assignment["protocols"].values())):
                 raise ValueError("Each tenant requires its own validated namespace assignment.")
             namespaces.add(assignment["namespace"])
+            node_enrollment(assignment)
         if not self.keys or any(not ID.fullmatch(k) or not isinstance(v, TrustedKey) or not v.tenant_ids or not v.tenant_ids <= self.assignments.keys() for k, v in self.keys.items()):
             raise ValueError("Request keys require explicit configured tenant scopes.")
         self.aead = AESGCM(storage_key)
@@ -1033,7 +1093,52 @@ class Controller:
         except Exception:
             raise ControlError("bootstrap_trust_unverified") from None
 
+    def _node_health(self, body: dict) -> dict:
+        if (set(body) != {"schemaVersion", "tenantId", "nodeId", "configurationSha256", "challenge"} or
+                type(body["schemaVersion"]) is not int or body["schemaVersion"] != 1 or
+                type(body["nodeId"]) is not str or not ID.fullmatch(body["nodeId"]) or
+                type(body["configurationSha256"]) is not str or not SHA256.fullmatch(body["configurationSha256"]) or
+                type(body["challenge"]) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", body["challenge"])):
+            raise ControlError("invalid_request")
+        assignment = self.assignments[body["tenantId"]]
+        binding = node_enrollment(assignment)
+        if binding is None or binding["nodeId"] != body["nodeId"] or not hmac.compare_digest(binding["configurationSha256"], body["configurationSha256"]):
+            raise ControlError("node_enrollment_mismatch")
+        method = getattr(self.adapter, "node_health", None)
+        if not callable(method):
+            raise ControlError("adapter_unconfirmed")
+        observed = method(deepcopy(assignment))
+        if type(observed) is not list or len(observed) != len(assignment["protocols"]):
+            raise ControlError("adapter_unconfirmed")
+        protocols, seen = [], set()
+        for item in observed:
+            if (type(item) is not dict or set(item) != {"protocol", "ready", "code", "listeners", "sessions"} or
+                    type(item["protocol"]) is not str or item["protocol"] not in assignment["protocols"] or item["protocol"] in seen or
+                    type(item["ready"]) is not bool or type(item["code"]) is not str or
+                    item["code"] not in ({"verified"} | set(ERRORS)) or item["ready"] != (item["code"] == "verified")):
+                raise ControlError("adapter_unconfirmed")
+            protocol = item["protocol"]; seen.add(protocol)
+            setting = assignment["protocols"][protocol]
+            expected = [{"transport": "udp" if protocol in ("wireguard", "l2tp") else "tcp", "port": setting["port"]}]
+            if protocol == "l2tp":
+                expected += [{"transport": "udp", "port": 500}, {"transport": "udp", "port": 4500}]
+            sessions = item["sessions"]
+            if (item["listeners"] != expected or type(sessions) is not dict or set(sessions) != {"active", "observed", "basis"} or
+                    type(sessions["observed"]) is not bool or
+                    sessions["basis"] != ("recent-handshake-180s" if protocol == "wireguard" else "connected-session") or
+                    sessions["active"] is not None and (type(sessions["active"]) is not int or not 0 <= sessions["active"] <= 1000000) or
+                    sessions["observed"] != (sessions["active"] is not None) or not item["ready"] and sessions["observed"]):
+                raise ControlError("adapter_unconfirmed")
+            # Reconstruct the public result rather than forwarding an adapter
+            # object that may accidentally contain account/namespace secrets.
+            protocols.append({"protocol": protocol, "ready": item["ready"], "code": item["code"], "listeners": expected,
+                              "sessions": {"active": sessions["active"], "observed": sessions["observed"], "basis": sessions["basis"]}})
+        return {**body, "hostId": self.host_id, "checkedAt": iso_time(self.clock()), "version": "router-tunnel-host-v1",
+                "ready": bool(protocols) and all(item["ready"] for item in protocols), "protocols": protocols}
+
     def _operate(self, operation: str, body: dict) -> dict:
+        if operation == "node-health":
+            return self._node_health(body)
         profile = validate_profile(body, operation)
         assignment = self.assignments[profile["tenantId"]]
         if operation == "capabilities":

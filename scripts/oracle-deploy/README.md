@@ -21,8 +21,10 @@ After exact-commit Oracle QA, the timer checks the live binding, release ancestr
 3. `2026-12-09-collector-host-control.sql`
 4. `2026-12-02-collector-automation.sql`
 5. `2026-12-02-mikrotik-agent-operations.sql`
+6. `2026-12-03-vpn-node-registry.sql`
+7. `2026-12-03-vpn-node-authorities.sql`
 
-The two additions are pinned in the trusted installer, preflight and schema planner. They add the automatic-backup/host-alert storage and typed MikroTik operation/session metadata; they do not enable schedules, alerts or router operations. The installer checks the committed bytes before replacing installed release tools. The schema service also compares every reviewed SQL file in the qualified commit against the root-installed bundle. Unreviewed pending SQL, changed historical migrations, incompatible parent tables, conflicting object definitions and duplicate unresolved host alerts hold the release. See the login and recovery acceptance steps in [Ubuntu Collector operations](../../docs/ubuntu-collector-operations.md).
+The additions are pinned in the trusted installer, preflight and schema planner. They add the automatic-backup/host-alert storage, typed MikroTik operation/session metadata, and tenant-scoped VPN node registry, resource claims, one-use grants, encrypted certificate authorities and diagnostic receipts. They do not enable schedules, alerts, router operations or VPN services. The installer checks the committed bytes before replacing installed release tools. The schema service also compares every reviewed SQL file in the qualified commit against the root-installed bundle. Unreviewed pending SQL, changed historical migrations, incompatible parent tables, conflicting object definitions and duplicate unresolved host alerts hold the release. The post-migration readback checks the new VPN columns as well as the existing collector/session schema. See the login and recovery acceptance steps in [Ubuntu Collector operations](../../docs/ubuntu-collector-operations.md).
 
 | Added migration | Reviewed SHA-256 |
 | --- | --- |
@@ -37,32 +39,11 @@ The host executes the root-installed supervisor under `/usr/local/lib/jupiter-or
 
 ## Activate this reviewed bundle on Ubuntu
 
-An existing authorized owner terminal on the Ubuntu host must run the trusted installer. Updating main or pressing **Deploy Now** does not replace the privileged migration bundle. There is no Collector action that runs an arbitrary installer as root. The following command uses the existing `/opt/jupiterbd/isp-erp` checkout and its owner credentials; it fetches over HTTPS and does not check out, reset, stash or discard the owner's work. Replace `REPLACE_WITH_APPROVED_40_HEX_SHA` with the final reviewed commit that includes this release-lane update. The earlier application-only candidate is not sufficient.
+An existing authorized owner terminal on the Ubuntu host must run the trusted installer. Updating main or pressing **Deploy Now** does not replace the privileged migration bundle. There is no Collector action that runs an arbitrary installer as root. Use the release-specific command supplied with its exact commit and independent activation-helper/archive SHA-256 values. It uses the existing `/opt/jupiterbd/isp-erp` checkout and its owner credentials without checking out, resetting, stashing or discarding the owner's work.
 
-```bash
-(
-  set -Eeuo pipefail
-  release_repo=/opt/jupiterbd/isp-erp
-  release_sha=REPLACE_WITH_APPROVED_40_HEX_SHA
-  release_ref=refs/heads/feat/collector-network-completion-20261202
-  release_url=https://github.com/jupiteronlinebd-oss/isp-erp.git
-  release_account=4cef4754dcb4078128b3ce8bc10269a8
-  [[ $release_sha =~ ^[0-9a-f]{40}$ ]]
-  [[ $(git -C "$release_repo" rev-parse --is-inside-work-tree) == true ]]
-  git -C "$release_repo" -c protocol.allow=never -c protocol.https.allow=always \
-    fetch --no-tags "$release_url" refs/heads/main
-  release_main=$(git -C "$release_repo" rev-parse --verify 'FETCH_HEAD^{commit}')
-  git -C "$release_repo" -c protocol.allow=never -c protocol.https.allow=always \
-    fetch --no-tags "$release_url" "$release_ref"
-  [[ $(git -C "$release_repo" rev-parse --verify 'FETCH_HEAD^{commit}') == "$release_sha" ]]
-  git -C "$release_repo" merge-base --is-ancestor "$release_main" "$release_sha"
-  release_dir=$(mktemp -d /tmp/jupiter-oracle-release.XXXXXXXX)
-  trap 'rm -rf -- "$release_dir"' EXIT
-  chmod 0700 "$release_dir"
-  git -C "$release_repo" archive --format=tar "$release_sha" | tar -xf - -C "$release_dir"
-  sudo bash "$release_dir/scripts/oracle-deploy/install.sh" "$release_sha" --account-id "$release_account"
-)
-```
+The command checks the activation helper's bytes while copying them into fresh root-owned staging, then executes `activate-reviewed.py`. That wrapper verifies the bounded source archive, Git commit, allowed file paths and independent checksum before extracting into its own root-owned directory. It then invokes `install.sh` with the exact commit and supplied Cloudflare account ID. An optional public controller certificate artifact is installed first, only when it matches the existing protected identity and CSR. The wrapper starts the existing deployment service after the trusted installer succeeds; it does not implement another publisher or treat service completion as a release receipt.
+
+For the current VPN-enabled release's archive contents and deployment-specific setup, see [Oracle VPN node release](../../docs/oracle-vpn-node-release.md). Generic ISP node enrollment remains in the [VPN node onboarding guide](../../docs/vpn-node-onboarding.md).
 
 Review the exact commit before this privileged step. The installer preserves existing credentials, serializes against the release service, installs the fixed root-owned bundle and retains the existing service identities and permissions. When the candidate is ahead of main, it runs exact-commit isolated Oracle QA before attempting a normal fast-forward push through the checkout owner's configured Git origin. GitHub branch protection remains in force; a protected or diverged main must be resolved through the authorized review/merge process. When the candidate is already main, the timer still requires exact-commit QA and the schema gates before publication. The activation command does not establish a remote shell or use the PowerShell bootstrap.
 

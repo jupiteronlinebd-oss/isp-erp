@@ -145,6 +145,35 @@ class AdapterCases(unittest.TestCase):
             call()
         self.assertEqual(caught.exception.code, code)
 
+    def test_node_health_reads_real_handler_and_aggregate_sessions_without_router_or_secret(self):
+        a = assignment("all")
+        self.adapter.handshakes = {CLIENT: int(time.time()) - 15, PUBLIC: 0}
+        sessions = {"l2tp": [{"username": "PRIVATE_ACCOUNT", "protocol": "l2tp", "state": "active"},
+                             {"username": "OTHER_PRIVATE_ACCOUNT", "protocol": "l2tp", "state": "finish"}],
+                    "sstp": [], "openvpn": [{"username": "PRIVATE_OPENVPN_ACCOUNT"}]}
+        with mock.patch.object(self.adapter, "_ready", wraps=self.adapter._ready) as readiness, mock.patch.object(self.adapter, "_sessions", side_effect=lambda _, protocol: sessions[protocol]):
+            result = self.adapter.node_health(a)
+        self.assertEqual([call.args[2] for call in readiness.call_args_list], [None] * 4)
+        self.assertTrue(all(item["ready"] for item in result))
+        self.assertEqual([item["sessions"]["active"] for item in result], [1, 1, 0, 1])
+        self.assertEqual(result[0]["sessions"]["basis"], "recent-handshake-180s")
+        self.assertEqual(result[1]["listeners"], [{"transport": "udp", "port": 1701}, {"transport": "udp", "port": 500}, {"transport": "udp", "port": 4500}])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertTrue(all(command[:2] == ["/usr/bin/wg", "show"] for command in self.adapter.commands))
+
+    def test_node_health_never_turns_missing_native_evidence_into_ready_or_zero_sessions(self):
+        with mock.patch.object(self.adapter, "_ready", side_effect=AdapterError("namespace_network_unverified")):
+            result = self.adapter.node_health(assignment())
+        self.assertFalse(result[0]["ready"])
+        self.assertEqual(result[0]["code"], "namespace_network_unverified")
+        self.assertEqual(result[0]["sessions"]["active"], None)
+        self.assertEqual(self.adapter.commands, [])
+        with mock.patch.object(self.adapter, "_in_namespace", return_value="private-key-looking-text\tnot-a-timestamp"):
+            result = self.adapter.node_health(assignment())
+        self.assertTrue(result[0]["ready"], "An independently verified handler remains ready when only its count is unavailable")
+        self.assertFalse(result[0]["sessions"]["observed"])
+        self.assertIsNone(result[0]["sessions"]["active"])
+
     def test_wireguard_actual_peer_route_and_handshake_are_distinct(self):
         a, p = assignment(), profile()
         self.assertEqual(self.adapter.observe(a, p).state, "absent")
@@ -379,6 +408,7 @@ class PublicTrustCases(unittest.TestCase):
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fixture public bootstrap CA")])
         now = native.dt.datetime.now(native.dt.timezone.utc)
+        self.now = now
         self.ca_builder = (x509.CertificateBuilder().subject_name(self.ca_name).issuer_name(self.ca_name).public_key(self.key.public_key())
                            .serial_number(x509.random_serial_number()).not_valid_before(now - native.dt.timedelta(days=1)).not_valid_after(now + native.dt.timedelta(days=7)))
         self.ca = (self.ca_builder.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -411,6 +441,28 @@ class PublicTrustCases(unittest.TestCase):
         self.enterContext(mock.patch.object(native, "protected_file", side_effect=read))
         self.enterContext(mock.patch.object(native, "tool", side_effect=executable))
 
+    def enrolled_fixture(self, checked_at=None):
+        chain, ca, receipt_path = self.root / "erp-chain.pem", self.root / "erp-ca.pem", self.root / "receipt.json"
+        chain.write_bytes(self.chain_path.read_bytes())
+        ca.write_bytes(self.ca_path.read_bytes())
+        receipt = {"schemaVersion": 1, "kind": "router-tunnel-public-trust", "state": "complete", "origin": self.a["installerTrust"]["origin"],
+                   "checkedAt": (checked_at or self.now).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                   "files": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (chain, ca)}}
+        receipt_path.write_bytes(native.canonical(receipt))
+        enrolled = copy.deepcopy(self.a)
+        enrolled["installerTrust"].update(certificateFile=str(chain), caFiles=[str(ca)], receiptFile=str(receipt_path))
+        return enrolled, receipt, receipt_path
+
+    def clock_at(self, moment):
+        real_datetime = native.dt.datetime
+
+        class Clock(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return moment.astimezone(tz) if tz is not None else moment.replace(tzinfo=None)
+
+        return mock.patch.object(native.dt, "datetime", Clock)
+
     def test_public_bootstrap_chain_is_verified_and_only_ca_pem_and_der_digest_escape(self):
         with mock.patch.object(native, "run", wraps=native.run) as command:
             result = native.installer_trust_material(self.a)
@@ -423,6 +475,131 @@ class PublicTrustCases(unittest.TestCase):
         for flag in ("-no-CAfile", "-no-CApath", "-no-CAstore", "-trusted", "-verify_hostname"):
             self.assertIn(flag, argv)
         self.assertNotIn(str(self.key_path), argv)
+        self.assertNotIn("-attime", argv, "Manual three-field enrollment retains current-time chain verification")
+
+    def test_receipted_snapshot_survives_leaf_expiry_but_manual_trust_does_not(self):
+        enrolled, receipt, _ = self.enrolled_fixture()
+        with self.clock_at(self.now + native.dt.timedelta(days=2)), mock.patch.object(native, "run", wraps=native.run) as command:
+            result = native.installer_trust_material(enrolled)
+            with self.assertRaises(AdapterError) as caught:
+                native.installer_trust_material(self.a)
+        self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+        self.assertEqual(result["origin"], receipt["origin"])
+        self.assertEqual(result["certificates"][0]["sha256"], self.ca.fingerprint(self.hashes.SHA256()).hex())
+        command.assert_called_once()
+        argv = command.call_args.args[0]
+        self.assertEqual(argv[argv.index("-attime") + 1], str(int(self.now.timestamp())))
+        self.assertNotIn("-no_check_time", argv)
+        self.assertNotIn("receiptFile", json.dumps(result))
+        self.assertNotIn(str(self.root), json.dumps(result))
+
+    def test_expired_current_ca_is_never_exported_using_historical_receipt(self):
+        enrolled, _, _ = self.enrolled_fixture()
+        with self.clock_at(self.now + native.dt.timedelta(days=8)), mock.patch.object(native, "run") as command:
+            with self.assertRaises(AdapterError) as caught:
+                native.installer_trust_material(enrolled)
+        self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+        command.assert_not_called()
+
+    def test_real_openssl_accepts_expired_leaf_and_intermediate_only_at_verified_enrollment(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = self.x509.Name([self.x509.NameAttribute(NameOID.COMMON_NAME, "Fixture rotating intermediate")])
+        intermediate = (self.x509.CertificateBuilder().subject_name(name).issuer_name(self.ca_name).public_key(key.public_key())
+                        .serial_number(self.x509.random_serial_number()).not_valid_before(self.now - native.dt.timedelta(hours=2))
+                        .not_valid_after(self.now - native.dt.timedelta(minutes=5))
+                        .add_extension(self.x509.BasicConstraints(ca=True, path_length=0), critical=True).sign(self.key, self.hashes.SHA256()))
+        leaf = (self.x509.CertificateBuilder().subject_name(self.leaf.subject).issuer_name(name).public_key(self.leaf_key.public_key())
+                .serial_number(self.x509.random_serial_number()).not_valid_before(self.now - native.dt.timedelta(hours=1))
+                .not_valid_after(self.now - native.dt.timedelta(minutes=10))
+                .add_extension(self.x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(self.x509.SubjectAlternativeName([self.x509.DNSName("erp.example.invalid")]), critical=False)
+                .add_extension(self.x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False).sign(key, self.hashes.SHA256()))
+        self.chain_path.write_bytes(leaf.public_bytes(self.serialization.Encoding.PEM) + intermediate.public_bytes(self.serialization.Encoding.PEM))
+        enrolled, _, _ = self.enrolled_fixture(self.now - native.dt.timedelta(minutes=30))
+        with mock.patch.object(native, "run", wraps=native.run) as command:
+            result = native.installer_trust_material(enrolled)
+        self.assertEqual(result["certificates"][0]["sha256"], self.ca.fingerprint(self.hashes.SHA256()).hex())
+        argv = command.call_args.args[0]
+        position = argv.index("-attime")
+        current_time_argv = argv[:position] + argv[position + 2:]
+        with self.assertRaises(AdapterError):
+            native.run(current_time_argv)
+
+    def test_receipt_time_must_be_past_and_within_leaf_validity(self):
+        for moment in (self.now + native.dt.timedelta(seconds=60), self.now - native.dt.timedelta(hours=2)):
+            enrolled, _, _ = self.enrolled_fixture(moment)
+            with self.subTest(time=moment), mock.patch.object(native, "run") as command:
+                with self.assertRaises(AdapterError) as caught:
+                    native.installer_trust_material(enrolled)
+                self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+                command.assert_not_called()
+
+    def test_receipt_cannot_fall_back_on_missing_invalid_or_changed_evidence(self):
+        enrolled, receipt, receipt_path = self.enrolled_fixture()
+        variants = []
+        for key, value in (("state", "incomplete"), ("kind", "another-proof"), ("schemaVersion", True),
+                           ("origin", "https://other.example.invalid"), ("checkedAt", "2026-01-01T00:00:00+00:00"),
+                           ("checkedAt", "2026-99-99T00:00:00Z"), ("files", {**receipt["files"], "unreviewed": "0" * 64})):
+            variants.append(native.canonical({**receipt, key: value}))
+        for name in receipt["files"]:
+            variants.append(native.canonical({**receipt, "files": {**receipt["files"], name: "0" * 64}}))
+        variants += [b"{}", b"[]", b"not-json", native.canonical({**receipt, "extra": True}),
+                     native.canonical(receipt)[:-1] + b',"state":"complete"}',
+                     native.canonical({**receipt, "checkedAt": float("nan")})]
+        for raw in variants:
+            receipt_path.write_bytes(raw)
+            with self.subTest(receipt=raw[:50]), mock.patch.object(native, "run") as command:
+                with self.assertRaises(AdapterError) as caught:
+                    native.installer_trust_material(enrolled)
+                self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+                command.assert_not_called()
+        receipt_path.unlink()
+        with self.assertRaises(AdapterError) as caught:
+            native.installer_trust_material(enrolled)
+        self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+
+    def test_receipt_binds_actual_chain_ca_bytes_and_snapshot_paths(self):
+        for field in ("certificateFile", "caFiles"):
+            enrolled, _, _ = self.enrolled_fixture()
+            filename = enrolled["installerTrust"][field]
+            path = Path(filename[0] if isinstance(filename, list) else filename)
+            # Even a harmless PEM whitespace edit must match the enrolled bytes.
+            path.write_bytes(path.read_bytes() + b"\n")
+            with self.subTest(field=field), mock.patch.object(native, "run") as command:
+                with self.assertRaises(AdapterError) as caught:
+                    native.installer_trust_material(enrolled)
+                self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+                command.assert_not_called()
+        for field, path in (("certificateFile", str(self.chain_path)), ("caFiles", [str(self.ca_path)])):
+            enrolled, _, _ = self.enrolled_fixture()
+            enrolled["installerTrust"][field] = path
+            with self.subTest(field=field), self.assertRaises(AdapterError):
+                native.installer_trust_material(enrolled)
+
+    def test_historical_receipt_does_not_replace_signature_or_hostname_verification(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        for wrong_name in (False, True):
+            enrolled, receipt, receipt_path = self.enrolled_fixture()
+            if wrong_name:
+                enrolled["installerTrust"]["origin"] = "https://other.example.invalid"
+                receipt["origin"] = enrolled["installerTrust"]["origin"]
+            else:
+                # Matching subject and a refreshed receipt hash cannot turn a
+                # different signing key into proof for the enrolled leaf.
+                other_key = ec.generate_private_key(ec.SECP256R1())
+                ca = (self.x509.CertificateBuilder().subject_name(self.ca_name).issuer_name(self.ca_name).public_key(other_key.public_key())
+                      .serial_number(self.x509.random_serial_number()).not_valid_before(self.now - native.dt.timedelta(days=1))
+                      .not_valid_after(self.now + native.dt.timedelta(days=7))
+                      .add_extension(self.x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(other_key, self.hashes.SHA256()))
+                ca_path = Path(enrolled["installerTrust"]["caFiles"][0])
+                ca_path.write_bytes(ca.public_bytes(self.serialization.Encoding.PEM))
+                receipt["files"][ca_path.name] = hashlib.sha256(ca_path.read_bytes()).hexdigest()
+            receipt_path.write_bytes(native.canonical(receipt))
+            with self.subTest(wrong_name=wrong_name), self.assertRaises(AdapterError) as caught:
+                native.installer_trust_material(enrolled)
+            self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
 
     def test_wrong_origin_or_untrusted_signer_cannot_become_bootstrap_evidence(self):
         bad = copy.deepcopy(self.a)

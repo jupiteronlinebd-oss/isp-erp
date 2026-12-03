@@ -113,6 +113,24 @@ class PackageChangeRefusal(Refusal):
         self.package_changes = changes
 
 
+class PackageDirectoryRefusal(Refusal):
+    """Only bounded package identities and filesystem metadata are public."""
+
+    def __init__(self, conflicts, *, truncated=False):
+        super().__init__("package_directory_requires_review")
+        unique = {}
+        for item in conflicts:
+            key = canonical({field: item.get(field) for field in ("package", "path", "reason", "current")})
+            unique.setdefault(key, item)
+        self.directory_conflicts = []
+        for item in unique.values():
+            candidate = self.directory_conflicts + [item]
+            if len(candidate) > 64 or len(canonical(candidate)) > 24000:
+                break
+            self.directory_conflicts = candidate
+        self.conflicts_truncated = truncated or len(unique) > len(self.directory_conflicts)
+
+
 class UnsafeDestination(Refusal):
     """Bounded filesystem metadata explains a refusal without raw errors."""
 
@@ -563,30 +581,143 @@ def package_artifacts(system: System, changes: list[dict]):
     return sorted(found.values(), key=lambda item: item["name"])
 
 
+# Existing directory aliases supported by Ubuntu's merged-/usr layout. An
+# arbitrary administrator-created link needs review even when it is root-owned.
+DIRECTORY_ALIASES = {"bin": "usr/bin", "sbin": "usr/sbin", "lib": "usr/lib", "lib64": "usr/lib64",
+                     "var/run": "run", "var/lock": "run/lock"}
+
+
+def public_package_path(path):
+    value = "/" + str(path).lstrip("/") if str(path) != "." else "/"
+    return value if len(value) <= 512 and re.fullmatch(r"/[A-Za-z0-9_+.,:@%/=-]*", value) else "[non-displayable package path]"
+
+
+def directory_metadata(info):
+    kind = "directory" if stat.S_ISDIR(info.st_mode) else "symlink" if stat.S_ISLNK(info.st_mode) else "other"
+    return {"type": kind, "uid": info.st_uid, "gid": info.st_gid, "mode": format(stat.S_IMODE(info.st_mode), "04o"),
+            "device": info.st_dev, "inode": info.st_ino}
+
+
+class DirectoryReview:
+    """Snapshot protected ancestors and directories that dpkg leaves in place.
+
+    Dpkg 1.22.6's tarobject() returns for an existing directory before applying
+    archive ownership/mode. Comparing those two modes as if unpack would chmod
+    the directory is incorrect. Retain the host metadata instead, and check it
+    again before and after dispatch. No chmod/chown or directory replacement is
+    part of this review.
+    """
+
+    def __init__(self, record):
+        self.record, self.snapshots, self.cache, self.conflicts = record, {}, {}, []
+        self.issue_keys = set()
+
+    def issue(self, path, reason, info=None, archive=None, expected=None):
+        item = {"package": self.record["name"], "version": self.record["version"],
+                "path": public_package_path(path), "reason": reason}
+        if info is not None:
+            item["current"] = directory_metadata(info)
+        if archive is not None:
+            item["archive"] = {"uid": archive.uid, "gid": archive.gid, "mode": format(archive.mode, "04o")}
+        if expected is not None:
+            item["reviewed"] = expected
+        # Each package/ancestor refusal is emitted once even when thousands of
+        # files share it. All packages can still be inspected in the same plan.
+        key = (item["path"], reason)
+        if key not in self.issue_keys:
+            self.issue_keys.add(key)
+            self.conflicts.append(item)
+
+    def capture(self, path: PurePosixPath, archive=None):
+        key = path.as_posix()
+        if key in self.cache:
+            # An ancestor may first be encountered through a file member; add
+            # its exact archive metadata when a later directory entry exists.
+            if archive is not None:
+                for issue in self.conflicts:
+                    if issue["path"] == public_package_path(path) and "archive" not in issue:
+                        issue["archive"] = {"uid": archive.uid, "gid": archive.gid, "mode": format(archive.mode, "04o")}
+            return self.cache[key]
+        if len(self.cache) >= 16384:
+            fail("package_directory_inventory_exceeded")
+        self.cache[key] = None
+        if path.parts and self.capture(path.parent) is None:
+            return None
+        target = PACKAGE_ROOT.joinpath(*path.parts)
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            self.issue(path, "metadata_unreadable", archive=archive)
+            return None
+        if info.st_uid != OWNER:
+            self.issue(path, "owner_mismatch", info, archive)
+            return None
+        shown_path = public_package_path(path)
+        if shown_path.startswith("["):
+            self.issue(path, "path_requires_review", info, archive)
+            return None
+        state = {"path": shown_path} | directory_metadata(info)
+        if stat.S_ISLNK(info.st_mode):
+            expected = DIRECTORY_ALIASES.get(key)
+            try:
+                link = os.readlink(target)
+            except OSError:
+                self.issue(path, "symlink_unreadable", info, archive)
+                return None
+            # Require the actual standard link spelling, not merely a lexical
+            # normalization that could hide traversal through another symlink.
+            allowed = {"/" + expected, posixpath.relpath(expected, path.parent.as_posix())} if expected else set()
+            if link not in allowed or self.capture(PurePosixPath(expected)) is None:
+                self.issue(path, "symlink_target_requires_review", info, archive)
+                return None
+            state["target"] = link
+        elif not stat.S_ISDIR(info.st_mode):
+            self.issue(path, "not_directory", info, archive)
+            return None
+        elif info.st_mode & 0o022:
+            # Even a sticky directory cannot safely authorize new package
+            # paths below it. Do not silently broaden this to shared paths.
+            self.issue(path, "writable_directory", info, archive)
+            return None
+        self.snapshots[key] = state
+        self.cache[key] = state
+        return state
+
+    def finish(self):
+        if self.conflicts:
+            raise PackageDirectoryRefusal(self.conflicts)
+        return [self.snapshots[key] for key in sorted(self.snapshots)]
+
+
 def inspect_deb(system: System, file: Path, record: dict, controls: Path | None):
     info = list(stanzas(system.text(["/usr/bin/dpkg-deb", "--field", str(file)])))
     if len(info) != 1 or any(info[0].get(field) != record[field] for field in ("version", "architecture")) or info[0].get("package") != record["name"]:
         fail("package_identity_mismatch")
     raw = system.run(["/usr/bin/dpkg-deb", "--fsys-tarfile", str(file)], limit=512 * 1024 * 1024, timeout=120)
     units, init_scripts, payload = set(), set(), []
+    directories = DirectoryReview(record)
+    preserved_differences = []
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for member in archive:
             path = PurePosixPath(member.name.removeprefix("./"))
             if path.is_absolute() or ".." in path.parts:
                 fail("package_path_invalid")
             target = PACKAGE_ROOT.joinpath(*path.parts)
+            current = directories.capture(path if member.isdir() else path.parent, member if member.isdir() else None)
             if not member.isdir():
                 # Dpkg will overwrite an unowned manually installed file even
                 # when this package is absent. New dependencies cannot acquire
                 # an existing payload path implicitly (including symlinks).
-                if target.exists() or target.is_symlink():
+                if current is not None and (target.exists() or target.is_symlink()):
                     fail("package_payload_collision")
-            elif target.exists() or target.is_symlink():
-                if not target.is_dir():
-                    fail("package_payload_collision")
-                current = target.stat()
-                if current.st_uid != member.uid or current.st_gid != member.gid or stat.S_IMODE(current.st_mode) != member.mode:
-                    fail("package_directory_change_requires_review")
+            elif current is not None:
+                # Dpkg skips this directory entry, preserving administrator
+                # metadata. Record the difference; do not chmod it to the tar.
+                archive_metadata = {"uid": member.uid, "gid": member.gid, "mode": format(member.mode, "04o")}
+                if current["type"] == "symlink" or any(current[field] != archive_metadata[field] for field in archive_metadata):
+                    preserved_differences.append({"path": public_package_path(path), "current": current, "archive": archive_metadata})
             payload.append({"path": path.as_posix(), "type": member.type.decode("ascii"), "mode": member.mode, "uid": member.uid, "gid": member.gid})
             if len(path.parts) >= 4 and path.parts[:3] in (("usr", "lib", "systemd"), ("usr", "share", "systemd")) or len(path.parts) >= 3 and path.parts[:2] == ("lib", "systemd"):
                 if "user" in path.parts and not member.isdir():
@@ -614,7 +745,26 @@ def inspect_deb(system: System, file: Path, record: dict, controls: Path | None)
                 new_file(controls / (record["name"] + "." + name), data)
             hashes[name] = sha(data)
     return {"units": sorted(units), "initScripts": sorted(init_scripts), "maintainerScripts": hashes,
+            "existingDirectories": directories.finish(), "preservedDirectoryDifferences": preserved_differences,
             "payloadEntries": len(payload), "payloadSha256": sha(canonical(payload))}
+
+
+def assert_preserved_directories(packages):
+    conflicts = []
+    for record in packages:
+        review = DirectoryReview(record)
+        for expected in record["review"]["existingDirectories"]:
+            path = PurePosixPath(expected["path"].lstrip("/"))
+            current = review.capture(path)
+            if current != expected:
+                try:
+                    info = PACKAGE_ROOT.joinpath(*path.parts).lstat() if current is not None else None
+                except OSError:
+                    info = None
+                review.issue(path, "reviewed_directory_changed", info, expected=expected)
+        conflicts.extend(review.conflicts)
+    if conflicts:
+        raise PackageDirectoryRefusal(conflicts)
 
 
 def assert_new_services(system: System, units: list[str], init_scripts: list[str]):
@@ -689,15 +839,23 @@ def make_plan(system: System, bundle: Path):
         (bundle / "packages").mkdir(mode=0o700)
         (bundle / "maintainer-scripts").mkdir(mode=0o700)
     system.download(SOURCE["archiveUrl"], SOURCE["archiveSha256"], SOURCE["archiveBytes"], bundle / "accel-source.tar.gz")
-    units, scripts = set(), set()
+    units, scripts, directory_conflicts = set(), set(), []
+    directory_conflicts_truncated = False
     for record in artifacts:
         target = bundle / record["file"]
         if matching is None or record["name"] != matching["name"]:
             system.download(record["url"], record["sha256"], record["bytes"], target)
-        review = inspect_deb(system, target, record, bundle / "maintainer-scripts")
+        try:
+            review = inspect_deb(system, target, record, bundle / "maintainer-scripts")
+        except PackageDirectoryRefusal as error:
+            directory_conflicts.extend(error.directory_conflicts)
+            directory_conflicts_truncated |= error.conflicts_truncated
+            continue
         record["review"] = review
         units.update(review["units"])
         scripts.update(review["initScripts"])
+    if directory_conflicts:
+        raise PackageDirectoryRefusal(directory_conflicts, truncated=directory_conflicts_truncated)
     assert_new_services(system, sorted(units), sorted(scripts))
     plan = {"schemaVersion": 1, "kind": "router-tunnel-dependency-plan", "systemReadOnly": True,
             "installerSha256": sha(safe_file(Path(__file__).resolve(), limit=1024 * 1024)),
@@ -977,6 +1135,7 @@ def apply(system: System, bundle: Path, approved: str):
         if sha(canonical(inventory(system))) != plan["packageStateSha256"] or policy_snapshot() != plan["policy"]:
             fail("host_state_changed")
         assert_new_services(system, plan["serviceMasks"], plan["initScripts"])
+        assert_preserved_directories(plan["newPackages"])
         system.run(["/usr/bin/unshare", "--net", "--", "/usr/bin/setpriv", "--reuid=" + str(plan["buildUid"]), "--regid=" + str(plan["buildUid"]), "--clear-groups", "--no-new-privs", "--", "/usr/bin/true"], timeout=10)
         new_file(bundle / "apply-started.json", canonical({"planSha256": approved, "automaticReplay": False}) + b"\n")
         # Only units from NEW, reviewed packages can receive these persistent
@@ -986,6 +1145,7 @@ def apply(system: System, bundle: Path, approved: str):
         with policy_guard(plan["policy"]):
             if plan["newPackages"]:
                 system.run(["/usr/bin/dpkg", "--force-confdef", "--force-confold", "--install", *[str(bundle / item["file"]) for item in plan["newPackages"]]], timeout=1200, env=PACKAGE_ENV)
+        assert_preserved_directories(plan["newPackages"])
         after = inventory(system)
         for name, record in before.items():
             if record["status"] == "installed" and after.get(name) != record:
@@ -1034,6 +1194,9 @@ def main(argv=None):
             result["destination"] = error.destination
         if isinstance(error, PackageChangeRefusal):
             result["packageChanges"] = error.package_changes
+        if isinstance(error, PackageDirectoryRefusal):
+            result["directoryConflicts"] = error.directory_conflicts
+            result["directoryConflictsTruncated"] = error.conflicts_truncated
         print(json.dumps(result), file=sys.stderr)
         return 1
     except Exception:
