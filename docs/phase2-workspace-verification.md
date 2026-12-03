@@ -176,3 +176,28 @@ Network and Client List Light/Dark static previews were regenerated from the
 current actual components; those inert previews are separate from the browser
 interaction evidence. The mandatory complete Oracle release qualification and
 independent live-SHA verification remain outstanding for the follow-up.
+
+## Focused Client List Oracle diagnostics
+
+Candidate `0dbac5d37746649faaffe2d06975799e8dadcfea` passed the full roster
+browser and collector browser suites in Oracle. Its fail-fast regression lane
+then stopped at `scripts/test-phase2-client-workspace-browser.cjs` at
+`2026-12-03 04:56:35 UTC`, without production activation. The receipt did not
+include the failing assertion. The preceding native API and tunnel entrypoints
+had completed successfully before this later test was reached.
+
+All four focused cases also passed a closer isolated browser reproduction that
+loads the actual `index.html`, raw `app.js` and separately served font assets.
+This uses an intercepted synthetic HTTPS origin; it does not reproduce Oracle's
+Node HTTP listener, installed browser/system fonts or screenshot file writes.
+No specific Oracle root cause is claimed from that pass.
+
+The test-only follow-up retains all assertions and the existing launch options.
+It waits for font readiness and two animation frames before measuring geometry,
+and records bounded viewport/theme/checkpoint metadata through the already
+installed Oracle event helper. Geometry failures include only validated numeric
+dimensions. Arbitrary error text, page contents, credentials and request data
+are excluded from these ERP receipts. The local fixture report also records its
+current checkpoint. Production application sources, protected guards and the
+publisher are unchanged by this diagnostic follow-up; complete Oracle
+qualification and independent live verification are still required.
