@@ -30,7 +30,10 @@ checkpoint_phases = frozenset({"legacy-monitor", "canonical-install", "canonical
                                "sessions-5000", "canonical-overlap", "canonical-monitor-graph",
                                "canonical-cleanup", "canonical-seed-600", "canonical-initial-import",
                                "canonical-foreign-token", "canonical-monitor-prefix", "canonical-reinstall",
-                               "overlap-first-poll", "overlap-competitor", "overlap-job-cleanup"})
+                               "overlap-first-poll", "overlap-competitor", "overlap-job-cleanup",
+                               "overlap-protocol-check", "graph-flow-ready", "graph-monitor-run",
+                               "graph-protocol-check", "graph-heartbeat", "graph-sample", "graph-positive-rates",
+                               "graph-transport-check"})
 active_checkpoint = None
 
 
@@ -176,6 +179,9 @@ class CanonicalFixture:
         self.monitor_events = []
         self.discovery_events = []
         self.graph_enabled = False
+        self.graph_flow_active = False
+        self.graph_flow_requests = 0
+        self.graph_flow_bytes = 0
         self.hold_next_poll = False
         self.poll_entered = threading.Event()
         self.poll_release = threading.Event()
@@ -399,21 +405,37 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
             except AssertionError as error:
                 self.fixture_failure(error)
             return
-        if self.path != "/traffic-stream":
+        if self.path not in {"/traffic-stream", "/canonical-traffic-stream"}:
             return super().do_GET()
+        canonical_flow = self.path == "/canonical-traffic-stream"
         chunk = bytes(4096)
         self.send_response(200)
-        blocks = 800
+        # The legacy flow remains unchanged. The canonical input has a nominal
+        # 180-second, 1,800-chunk duration, covering its existing 90-second launch
+        # deadline, new 20-second measured warmup, and unchanged 60-second call.
+        blocks = 1800 if canonical_flow else 800
         self.send_header("Content-Length", str(blocks * len(chunk)))
         self.end_headers()
+        if canonical_flow:
+            with canonical_fixture.lock:
+                canonical_fixture.graph_flow_requests += 1
+                canonical_fixture.graph_flow_active = True
         stream_started.set()
-        for _ in range(blocks):
-            try:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                return
-            time.sleep(0.1)
+        try:
+            for _ in range(blocks):
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                if canonical_flow:
+                    with canonical_fixture.lock:
+                        canonical_fixture.graph_flow_bytes += len(chunk)
+                time.sleep(0.1)
+        finally:
+            if canonical_flow:
+                with canonical_fixture.lock:
+                    canonical_fixture.graph_flow_active = False
 
     def do_POST(self):
         if self.path.startswith("/api/"):
@@ -573,6 +595,52 @@ def require_rejection(line, timeout=90):
     wrapped = ':onerror fixtureRejected in={ ' + line + '; :put ("FIXTURE-" . "UNEXPECTED-SUCCESS") } do={ :put ("FIXTURE-" . "EXPECTED-REFUSAL") }'
     result = execute_console(wrapped, timeout=timeout)
     assert "FIXTURE-EXPECTED-REFUSAL" in result and "FIXTURE-UNEXPECTED-SUCCESS" not in result, "Foreign installer input must throw before altering existing programs"
+
+
+def graph_counters(timeout):
+    # UART-only reads cannot create the Ethernet traffic this test measures.
+    line = ':put ("fixture-flow-bytes=" . [/interface get ether1 rx-byte] . "," . [/interface get ether1 tx-byte])'
+    assert len(line.encode("utf-8")) <= maximum_serial_bytes and "/tool fetch" not in line
+    result = command(line, timeout=timeout)
+    values = re.search(r"fixture-flow-bytes=(\d+),(\d+)", result)
+    assert values, "Typed native Ethernet byte counters are available"
+    return tuple(map(int, values.groups()))
+
+
+def require_graph_flow(initial_counters):
+    # A received HTTP header is not evidence that the guest has received a
+    # sustained body. Observe two real positive rate windows and byte growth;
+    # never seed the canonical monitor's jupiterTrafficRx/Tx globals.
+    deadline = time.monotonic() + 20
+    line = '/interface monitor-traffic ether1 once do={ :put ("fixture-flow-rate=" . $"rx-bits-per-second" . "," . $"tx-bits-per-second") }'
+    assert len(line.encode("utf-8")) <= maximum_serial_bytes and "/tool fetch" not in line
+    previous = initial_counters
+    positive_windows = 0
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        result = command(line, timeout=remaining)
+        rates = re.search(r"fixture-flow-rate=(\d+),(\d+)", result)
+        assert rates, "Typed native Ethernet rates are available"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        current = graph_counters(timeout=remaining)
+        if time.monotonic() >= deadline:
+            break
+        with canonical_fixture.lock:
+            assert canonical_fixture.graph_flow_requests == 1 and canonical_fixture.graph_flow_active, "The exact canonical traffic input remains active"
+            body_written = canonical_fixture.graph_flow_bytes >= 4 * 4096
+        if body_written and int(rates[1]) > 0 and current[0] - initial_counters[0] >= 4 * 4096 and current[0] > previous[0] and current[1] > previous[1]:
+            positive_windows += 1
+        else:
+            positive_windows = 0
+        if positive_windows == 2:
+            return
+        previous = current
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    raise AssertionError("Canonical fixture did not establish two sustained positive Ethernet rate windows")
 
 
 try:
@@ -902,25 +970,54 @@ try:
     else:
         raise AssertionError("Owned canonical fixture job did not finish")
     checkpoint("overlap-job-cleanup", "passed")
+    checkpoint("overlap-protocol-check", "started")
+    with canonical_fixture.lock:
+        assert not canonical_fixture.errors, canonical_fixture.errors
+    checkpoint("overlap-protocol-check", "passed")
     checkpoint("canonical-overlap", "passed")
     checkpoint("canonical-monitor-graph", "started")
     with canonical_fixture.lock:
         canonical_fixture.graph_enabled = True
         earlier_traffic = sum(event["event_type"] == "traffic_sample" for event in canonical_fixture.monitor_events)
+    checkpoint("graph-flow-ready", "started")
+    initial_counters = graph_counters(timeout=8)
+    readiness_files = serial_file_count
     stream_started.clear()
-    command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
+    command(':execute { /tool fetch url=http://10.0.2.100/canonical-traffic-stream output=none }')
     assert stream_started.wait(8), "Canonical graph fixture traffic did not start"
+    require_graph_flow(initial_counters)
+    assert serial_file_count == readiness_files, "Graph readiness must not generate HTTP helper-file traffic"
+    # Keep audit subprocesses outside the active measurement window. A local
+    # phase assignment still identifies a failing monitor invocation exactly.
+    active_checkpoint = "graph-monitor-run"
     command(f"/system script run {monitor_name}", timeout=60)
     with canonical_fixture.lock:
+        assert canonical_fixture.graph_flow_active, "The known traffic input covers the entire monitor invocation"
+    checkpoint("graph-flow-ready", "passed")
+    checkpoint("graph-monitor-run", "passed")
+    checkpoint("graph-protocol-check", "started")
+    with canonical_fixture.lock:
         assert not canonical_fixture.errors, canonical_fixture.errors
+    checkpoint("graph-protocol-check", "passed")
+    checkpoint("graph-heartbeat", "started")
+    with canonical_fixture.lock:
         assert canonical_fixture.monitor_events, "The installed monitoring script must reach its authenticated fixture"
         traffic = [event for event in canonical_fixture.monitor_events if event["event_type"] == "traffic_sample"]
+    checkpoint("graph-heartbeat", "passed")
+    checkpoint("graph-sample", "started")
+    with canonical_fixture.lock:
         assert len(traffic) > earlier_traffic, "The actual canonical graph:true callback must emit a typed traffic sample"
+    checkpoint("graph-sample", "passed")
+    checkpoint("graph-positive-rates", "started")
+    with canonical_fixture.lock:
         assert traffic[-1]["rx_bps"] > 0 or traffic[-1]["tx_bps"] > 0, "Known fixture traffic must not be replaced by fabricated all-zero rates"
+    checkpoint("graph-positive-rates", "passed")
     print("Canonical overlap return and independently authenticated graph:true monitoring with real typed Ethernet rates passed", flush=True)
+    checkpoint("graph-transport-check", "started")
     require_output(':put ("fixture-console-files=" . [:len [/file find where name~"^fixture-console-"]])', "fixture-console-files=0")
     assert serial_file_count > 0 and observed_serial_bytes <= maximum_serial_bytes, "Long native programs use bounded fixture-file transport"
     print(f"Serial-safe fixture transport passed: {serial_file_count} file-backed programs; maximum UART command {observed_serial_bytes} bytes", flush=True)
+    checkpoint("graph-transport-check", "passed")
     checkpoint("canonical-monitor-graph", "passed")
 except pexpect.ExceptionPexpect:
     checkpoint(active_checkpoint, "failed")
