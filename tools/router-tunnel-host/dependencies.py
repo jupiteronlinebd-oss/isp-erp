@@ -84,6 +84,14 @@ class Refusal(Exception):
     """Only fixed codes escape command, package and network failures."""
 
 
+class PackageChangeRefusal(Refusal):
+    """Validated package identities explain a refusal without raw APT output."""
+
+    def __init__(self, changes):
+        super().__init__("package_upgrade_or_reinstall_refused")
+        self.package_changes = changes
+
+
 class UnsafeDestination(Refusal):
     """Bounded filesystem metadata explains a refusal without raw errors."""
 
@@ -341,41 +349,123 @@ def policy_snapshot():
     return {"state": "preserve_deny_101", "sha256": sha(data), "mode": stat.S_IMODE(POLICY.stat().st_mode)}
 
 
-def parse_simulation(output: str, records: dict):
-    changes = []
+def inspect_simulation(output: str, records: dict):
+    changes, existing, removals, configured = [], [], [], []
     for line in output.splitlines():
         if line.startswith(("Remv ", "Purg ")):
-            fail("package_removal_refused")
+            parts = line.split()
+            if len(parts) < 2 or len(parts[1]) > 128 or not NAME.fullmatch(parts[1]):
+                fail("apt_simulation_unverified")
+            removals.append(parts[1].split(":")[0])
+            continue
+        if line.startswith("Conf "):
+            parts = line.split()
+            if len(parts) < 2 or len(parts[1]) > 128 or not NAME.fullmatch(parts[1]):
+                fail("apt_simulation_unverified")
+            configured.append(parts[1].split(":")[0])
+            continue
         if not line.startswith("Inst "):
             continue
         match = re.fullmatch(r"Inst ([^ ]+) (?:\[([^\]]+)\] )?\(([^ ()]+) .+\)", line)
-        if not match or not NAME.fullmatch(match[1]) or not VERSION.fullmatch(match[3]):
+        if not match or len(match[1]) > 128 or not NAME.fullmatch(match[1]) or len(match[3]) > 128 or not VERSION.fullmatch(match[3]) or match[2] and (len(match[2]) > 128 or not VERSION.fullmatch(match[2])):
             fail("apt_simulation_unverified")
         name = match[1].split(":")[0]
-        if match[2] or installed_record(records, name):
-            fail("package_upgrade_or_reinstall_refused")
+        installed = installed_record(records, name)
+        if installed and (not isinstance(installed.get("version"), str) or len(installed["version"]) > 128 or not VERSION.fullmatch(installed["version"])):
+            fail("dpkg_state_unverified")
+        if match[2] or installed:
+            existing.append({"name": name, "installedVersion": installed["version"] if installed else match[2],
+                             "proposedVersion": match[3], "simulationPreviousVersion": match[2]})
+        else:
+            changes.append({"name": name, "version": match[3]})
+    actions = changes + existing
+    if len(actions) > 128 or len({entry["name"] for entry in actions}) != len(actions) or len(removals) > 128 or len(configured) > 256:
+        fail("package_graph_unverified")
+    names = {entry["name"] for entry in actions}
+    return {"newPackages": sorted(changes, key=lambda entry: entry["name"]),
+            "existingPackageChanges": sorted(existing, key=lambda entry: entry["name"]),
+            "removals": sorted(set(removals)), "extraReconfigurations": sorted(set(configured) - names)}
+
+
+def parse_simulation(output: str, records: dict):
+    review = inspect_simulation(output, records)
+    if review["removals"]:
+        fail("package_removal_refused")
+    if review["existingPackageChanges"]:
+        raise PackageChangeRefusal(review["existingPackageChanges"])
+    for item in review["newPackages"]:
+        name = item["name"]
         if any(records.get(key, {}).get("status") == "config-files" for key in (name, name + ":arm64", name + ":all")):
             fail("previous_package_configuration_requires_review")
-        changes.append({"name": name, "version": match[3]})
-    if len(changes) > 128 or len({entry["name"] for entry in changes}) != len(changes):
-        fail("package_graph_unverified")
-    names = {entry["name"] for entry in changes}
-    for line in output.splitlines():
-        if line.startswith("Conf ") and line.split()[1].split(":")[0] not in names:
-            fail("existing_package_reconfiguration_refused")
-    return sorted(changes, key=lambda entry: entry["name"])
+    if review["extraReconfigurations"]:
+        fail("existing_package_reconfiguration_refused")
+    return review["newPackages"]
+
+
+def simulation_command(missing):
+    return ["/usr/bin/apt-get", "--simulate", "--no-install-recommends", "--no-remove", "--no-upgrade",
+            "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false",
+            "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "install", *missing]
 
 
 def resolve(system: System, records: dict):
     missing = [name for name in REQUIRED if not installed_record(records, name)]
     if not missing:
         return []
-    output = system.text(["/usr/bin/apt-get", "--simulate", "--no-install-recommends", "--no-remove", "--no-upgrade",
-                          "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false", "install", *missing], timeout=90)
+    output = system.text(simulation_command(missing), timeout=90)
     changes = parse_simulation(output, records)
     if not set(missing) <= {entry["name"] for entry in changes}:
         fail("package_graph_incomplete")
     return changes
+
+
+def diagnose_resolution(system: System):
+    """Read the failing graph only: no download, bundle, APT refresh or install."""
+    host = platform_info(system)
+    records = inventory(system)
+    apt_configuration()
+    missing = [name for name in REQUIRED if not installed_record(records, name)]
+    output = system.text(simulation_command(missing), timeout=90) if missing else ""
+    review = inspect_simulation(output, records)
+    code = None
+    try:
+        changes = parse_simulation(output, records)
+        if not set(missing) <= {item["name"] for item in changes}:
+            fail("package_graph_incomplete")
+    except Refusal as error:
+        code = str(error)
+    # Only public package/version/dependency fields leave this boundary. APT
+    # source URLs, credentials, hooks, raw diagnostics and descriptions do not.
+    names = sorted(set(missing) | {item["name"] for item in review["existingPackageChanges"]})
+    if len(names) > 64:
+        fail("package_graph_unverified")
+    available = []
+    if names:
+        metadata = system.text(["/usr/bin/apt-cache", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "show", *names], timeout=60)
+        for item in stanzas(metadata):
+            if item.get("package") not in names or item.get("architecture") not in ("arm64", "all"):
+                continue
+            if len(item.get("version", "")) > 128 or not VERSION.fullmatch(item.get("version", "")):
+                fail("apt_metadata_invalid")
+            public = {key: item[key] for key in ("package", "version", "architecture")}
+            for key in ("depends", "pre-depends", "breaks", "conflicts", "provides"):
+                value = item.get(key)
+                if value is not None:
+                    if len(value) > 4096:
+                        fail("apt_metadata_invalid")
+                    value = re.sub(r"[ \t\n]+", " ", value).strip()
+                    if not re.fullmatch(r"[A-Za-z0-9+.:~_|,<=>()\[\] /-]+", value) or "://" in value:
+                        fail("apt_metadata_invalid")
+                    public[key] = value
+            available.append(public)
+            if len(available) > 256:
+                fail("package_graph_unverified")
+    if inventory(system) != records:
+        fail("package_state_changed")
+    return {"schemaVersion": 1, "kind": "router-tunnel-dependency-resolution-diagnostic", "systemReadOnly": True,
+            "platform": host, "allowedMissingOnlyPlan": code is None, "refusalCode": code,
+            "missingRequired": missing, "simulation": review, "availablePackages": available,
+            "automaticAptRefresh": False, "packageInstallationPerformed": False, "nativeTunnelAcceptance": "not_performed"}
 
 
 def package_artifacts(system: System, changes: list[dict]):
@@ -841,20 +931,26 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     plan = commands.add_parser("plan", help="read host state and prepare a new public-artifact review bundle")
     plan.add_argument("--bundle", type=Path, required=True)
+    commands.add_parser("diagnose", help="read only the package graph and report bounded package/version conflicts")
     install = commands.add_parser("apply", help="install exactly a reviewed plan once; no automatic replay")
     install.add_argument("--bundle", type=Path, required=True)
     install.add_argument("--approve-sha256", required=True)
     args = parser.parse_args(argv)
     try:
-        if not args.bundle.is_absolute():
-            fail("absolute_bundle_required")
-        result = make_plan(System(), args.bundle) if args.action == "plan" else apply(System(), args.bundle, args.approve_sha256)
+        if args.action == "diagnose":
+            result = diagnose_resolution(System())
+        else:
+            if not args.bundle.is_absolute():
+                fail("absolute_bundle_required")
+            result = make_plan(System(), args.bundle) if args.action == "plan" else apply(System(), args.bundle, args.approve_sha256)
         print(json.dumps(result, sort_keys=True, indent=2))
         return 0
     except Refusal as error:
         result = {"ok": False, "code": str(error), "nativeTunnelAcceptance": "not_performed"}
         if isinstance(error, UnsafeDestination):
             result["destination"] = error.destination
+        if isinstance(error, PackageChangeRefusal):
+            result["packageChanges"] = error.package_changes
         print(json.dumps(result), file=sys.stderr)
         return 1
     except Exception:

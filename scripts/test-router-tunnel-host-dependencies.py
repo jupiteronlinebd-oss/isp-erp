@@ -287,6 +287,77 @@ class DependencyTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         return Fixture(self, directory.name)
 
+    def test_upgrade_refusal_reports_every_validated_package_without_raw_sources(self):
+        records = {"openssl": {"status": "installed", "version": "3.0.13-0ubuntu3.4"},
+                   "libssl3t64:arm64": {"status": "installed", "version": "3.0.13-0ubuntu3.4"}}
+        output = ("Inst openssl [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.18 private://hidden [arm64])\n"
+                  "Inst libssl-dev (3.0.13-0ubuntu3.18 private://hidden [arm64])\n"
+                  "Inst libssl3t64:arm64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.18 private://hidden [arm64])\n"
+                  "Conf openssl (3.0.13-0ubuntu3.18 Ubuntu [arm64])\n")
+        with self.assertRaises(d.PackageChangeRefusal) as raised:
+            d.parse_simulation(output, records)
+        self.assertEqual([item["name"] for item in raised.exception.package_changes], ["libssl3t64", "openssl"])
+        self.assertEqual(raised.exception.package_changes[0]["installedVersion"], "3.0.13-0ubuntu3.4")
+        self.assertEqual(raised.exception.package_changes[0]["proposedVersion"], "3.0.13-0ubuntu3.18")
+        self.assertNotIn("private", json.dumps(raised.exception.package_changes))
+        with self.assertRaises(d.PackageChangeRefusal):
+            d.parse_simulation("Inst openssl (3.0.13-0ubuntu3.4 Ubuntu [arm64])", records)
+
+    def test_diagnostic_is_read_only_bounded_and_retains_no_apt_urls_or_descriptions(self):
+        f = self.fixture()
+        f.custom_simulation = ("Inst openssl [1.0-1] (2.0-1 private://hidden [arm64])\n"
+                               "Inst openvpn (2.0-1 private://hidden [arm64])\n"
+                               "Inst charon-systemd (2.0-1 private://hidden [arm64])")
+        original = f.run
+        def run(argv, **kwargs):
+            if argv[0] == "/usr/bin/apt-cache" and "show" in argv:
+                f.calls.append((argv, kwargs))
+                return ("Package: openssl\nVersion: 2.0-1\nArchitecture: arm64\nDepends: libssl3t64 (= 2.0-1),\n libc6 (>= 2.38)\n"
+                        "Filename: private://secret/source\nDescription: hidden details\n\n"
+                        "Package: openvpn\nVersion: 2.0-1\nArchitecture: arm64\nDepends: libc6 (>= 2.38)\n\n").encode()
+            return original(argv, **kwargs)
+        with patch.object(f, "run", side_effect=run), patch.object(f, "download") as download, patch.object(Path, "mkdir") as mkdir:
+            result = d.diagnose_resolution(f)
+        self.assertFalse(result["allowedMissingOnlyPlan"])
+        self.assertEqual(result["refusalCode"], "package_upgrade_or_reinstall_refused")
+        self.assertTrue(result["systemReadOnly"])
+        self.assertFalse(result["packageInstallationPerformed"])
+        self.assertEqual(result["simulation"]["existingPackageChanges"][0]["name"], "openssl")
+        self.assertEqual(result["availablePackages"][0]["depends"], "libssl3t64 (= 2.0-1), libc6 (>= 2.38)")
+        self.assertFalse(any(word in json.dumps(result) for word in ("private://", "secret", "hidden details")))
+        self.assertTrue(all(argv[0] in ("/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/apt-get", "/usr/bin/apt-cache") for argv, _ in f.calls))
+        self.assertTrue(all("--simulate" in argv for argv, _ in f.calls if argv[0] == "/usr/bin/apt-get"))
+        self.assertTrue(all("Dir::Cache::pkgcache=" in argv and "Dir::Cache::srcpkgcache=" in argv for argv, _ in f.calls if argv[0] in ("/usr/bin/apt-get", "/usr/bin/apt-cache")))
+        download.assert_not_called()
+        mkdir.assert_not_called()
+        self.assertEqual(f.mutations(), [])
+
+    def test_diagnostic_rejects_unbounded_or_non_version_package_fields(self):
+        for output in ("Inst openssl [https://secret] (2.0 Ubuntu [arm64])", "Inst " + "a" * 129 + " (2.0 Ubuntu [arm64])",
+                       "Inst openssl (" + "1" * 129 + " Ubuntu [arm64])", "Conf https://secret (2.0 Ubuntu [arm64])"):
+            with self.subTest(output=output[:40]), self.assertRaises(d.Refusal):
+                d.inspect_simulation(output, {})
+        with self.assertRaisesRegex(d.Refusal, "package_graph_unverified"):
+            d.inspect_simulation("\n".join("Inst package-" + str(i) + " (2.0 Ubuntu [arm64])" for i in range(129)), {})
+
+    def test_cli_upgrade_error_includes_specific_public_package_versions(self):
+        error = d.PackageChangeRefusal([{"name": "openssl", "installedVersion": "1.0", "proposedVersion": "2.0", "simulationPreviousVersion": "1.0"}])
+        output = io.StringIO()
+        with patch.object(d, "make_plan", side_effect=error), redirect_stderr(output):
+            self.assertEqual(d.main(["plan", "--bundle", "/var/tmp/new-review"]), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["code"], "package_upgrade_or_reinstall_refused")
+        self.assertEqual(report["packageChanges"], error.package_changes)
+
+    def test_diagnostic_cli_needs_no_bundle_and_never_calls_plan_or_apply(self):
+        output = io.StringIO()
+        with patch.object(d, "diagnose_resolution", return_value={"systemReadOnly": True}) as diagnose, patch.object(d, "make_plan") as plan, patch.object(d, "apply") as apply, redirect_stdout(output):
+            self.assertEqual(d.main(["diagnose"]), 0)
+        diagnose.assert_called_once()
+        plan.assert_not_called()
+        apply.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue()), {"systemReadOnly": True})
+
     def test_official_pin_is_immutable_and_no_unpinned_source_or_kernel_build(self):
         self.assertEqual(d.COMMIT, "d80cdc61e82f7beb578f6c8232644f508ec95bb5")
         self.assertEqual(d.SOURCE["archiveSha256"], "509c07f828cce069cd8b1d763ae43676014269007ce48dcf3bf571caf0133440")

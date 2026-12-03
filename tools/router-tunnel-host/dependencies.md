@@ -49,6 +49,16 @@ The requested distro packages are:
 
 Only missing packages and their necessary dependencies enter the installation graph. `--no-install-recommends`, `--no-remove`, and `--no-upgrade` are used in the read-only APT simulation. Any proposed change to an installed package is rejected, even if it would be a security upgrade. Such a change needs a separate reviewed maintenance step; this dependency installer does not broaden its scope automatically.
 
+An upgrade/reinstallation refusal includes bounded `packageChanges` with the actual package name, installed version, proposed version and previous version reported by the simulation. It does not print raw APT output, repository URLs or credentials. The owner's second read-only review of commit `1996a1afb1b5e90fd908f4319f43142c7be4851c` reached this guard; the old fixed error did not identify the affected packages. That report establishes no package installation and does not establish which package caused the conflict.
+
+To inspect that conflict without repeating inventory, downloading artifacts or creating a review directory, run the reviewed script's diagnostic action:
+
+```sh
+sudo /usr/bin/python3 -I -B tools/router-tunnel-host/dependencies.py diagnose
+```
+
+The diagnostic uses the same simulation flags and package-state checks. It reports missing requirements, proposed existing-package changes and only public package/version/dependency fields from the existing APT cache. It never refreshes APT, installs packages, prepares a bundle, changes services, or treats an unapproved upgrade as an allowed plan. Use the returned concrete graph to choose a compatible missing-only dependency solution or a separately reviewed maintenance action.
+
 Package versions are taken from the host's existing APT metadata and are pinned into the reviewed plan. The standard-library resolver uses `apt-get indextargets` and `apt-helper cat-file`, accepting authenticated Ubuntu Noble/Noble Updates/Noble Security ARM64 or architecture-independent package records. Public downloads come from the official Ubuntu ports archive and must match those records' exact SHA-256 and size. A missing/stale candidate is a refusal; the script does not run `apt-get update`. `python3-apt` importability is reported but is not a prerequisite.
 
 Source and global APT overrides that bypass authentication or permit weak/insecure repositories are rejected for every accepted true form (`true`, `yes`, `on`, `1`). A signed-cache flag cannot override this check. The actual data archive of each missing package is also checked for collisions: an existing file or symlink at any new payload path is a refusal, and an existing directory must have the exact expected ownership and permissions. This protects manually installed binaries even when dpkg reports the corresponding package as absent. These checks run again before installation.
