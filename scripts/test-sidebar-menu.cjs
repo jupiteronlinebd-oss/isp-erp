@@ -164,15 +164,27 @@ for(const [bookmark,target] of [
 for(const [bookmark,active,targetCount] of [
   ["/network/traffic-analytics","/network/traffic-analytics",3],
   ["/network/online-clients?q=abc","/network/online-clients",3],
-  ["/modules/network?router_id=7","/network/olt-router-discovery",6],
+  ["/modules/network?router_id=7","/network/olt-router-discovery",7],
+  ["/network/vpn-nodes","/network/vpn-nodes",7],
   ["/network/olt-snmp-monitoring","/network/olt-snmp-monitoring",3],
   ["/network#olt-topology-details","/network/ftth-gis",3],
   ["/network/ftth-gis","/network/ftth-gis",3],
-  ["/modules/mikrotik/telemetry/setup","/modules/mikrotik",6],
+  ["/modules/mikrotik/telemetry/setup","/modules/mikrotik",7],
 ]){
   for(const lang of ["en","bn"]){
     const tabs=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(NetworkWorkspaceNav,{items:defaults,allowed:()=>true,role:"super_admin",permissions:["*"],lang})));
     assert.equal((tabs.match(/href=/g)||[]).length,targetCount,bookmark);
+    if(targetCount===7){
+      const actual=Array.from(tabs.matchAll(/href="([^"]+)"/g),m=>m[1]);
+      assert.deepEqual(actual.slice().sort(),[
+        "/network/devices","/modules/mikrotik","/modules/switches",
+        "/modules/olts","/network/olt-switch","/network/olt-router-discovery",
+        "/network/vpn-nodes"
+      ].sort(),bookmark+" exact approved device tabs");
+      const restricted=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:["/modules/mikrotik"]},React.createElement(NetworkWorkspaceNav,{items:defaults,allowed:path=>path!=="/network/vpn-nodes",role:"super_admin",permissions:["*"],lang})));
+      assert.equal((restricted.match(/href=/g)||[]).length,6,"Denied VPN node tab is omitted");
+      assert.ok(!restricted.includes('href="/network/vpn-nodes"'),"Denied VPN node link is absent");
+    }
     const selected=Array.from(tabs.matchAll(/<a\b[^>]*aria-current="page"[^>]*>/g),m=>m[0]);
     assert.equal(selected.length,1,bookmark);
     assert.ok(selected[0].includes('href="'+active+'"'),bookmark);

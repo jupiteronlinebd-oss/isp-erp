@@ -1,0 +1,53 @@
+import {useEffect,useState} from "react";
+import {Link} from "react-router";
+import type {Counts,readCentralOverview} from "../lib/central-overview.server";
+type Overview=NonNullable<Awaited<ReturnType<typeof readCentralOverview>>>;
+export function CentralOverview({initial,bn}:{initial:Overview;bn:boolean}){
+ const [data,setData]=useState<Overview|null>(initial);
+ useEffect(()=>{
+  setData(initial);
+  let active=true,pending=false;
+  const controller=new AbortController();
+  async function refresh(){
+   if(pending||document.hidden)return;pending=true;
+   try{
+    const r=await fetch("/api/dashboard?view=central-overview",{credentials:"same-origin",cache:"no-store",signal:controller.signal,headers:{Accept:"application/json"}});
+    const next:Overview|null=r.ok?await r.json():null;
+    if(active)setData(next?.asOf?next:null);
+   }catch{if(active)setData(null);}finally{pending=false;}
+  }
+  const timer=window.setInterval(refresh,60000);
+  document.addEventListener("visibilitychange",refresh);
+  return ()=>{active=false;controller.abort();window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+ },[initial]);
+ if(!data)return null;
+ const t=(en:string,bengali:string)=>bn?bengali:en;
+ const n=(x:number|null|undefined)=>x==null?t("Unavailable","তথ্য পাওয়া যায়নি"):x.toLocaleString(bn?"bn-BD":"en-BD",{maximumFractionDigits:2});
+ const money=(x:number|null|undefined)=>x==null?n(x):"৳ "+n(x);
+ const clock=(x:number)=>new Intl.DateTimeFormat(bn?"bn-BD":"en-BD",{timeZone:"Asia/Dhaka",day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}).format(x);
+ const business=[
+ ...(data.customers===undefined?[]:[[t("Total customers","মোট গ্রাহক"),n(data.customers?.total)],[t("Active accounts","সক্রিয় অ্যাকাউন্ট"),n(data.customers?.active)],[t("Expired accounts","মেয়াদোত্তীর্ণ অ্যাকাউন্ট"),n(data.customers?.expired)]]),
+ ...(data.cash===undefined?[]:[[t("Collected today","আজকের কালেকশন"),money(data.cash?.today)],[t("Collected this month","চলতি মাসের কালেকশন"),money(data.cash?.month)]]),
+ ...(data.debt===undefined?[]:[[t("Outstanding invoices","বকেয়া বিল"),money(data.debt?.amount)]])
+ ];
+ const health:([string,Counts|null|undefined])[]=[["MikroTik",data.routers],["OLT",data.olt],[t("VPN / Tunnel REST","VPN / টানেল REST"),data.tunnels],[t("Enrolled collectors","নিবন্ধিত কালেক্টর"),data.collector]];
+ const alerts:[string,string][]=[];
+ if(data.routers && data.routers.stale+data.routers.offline>0)alerts.push([t("Review MikroTik sync","MikroTik সিঙ্ক দেখুন")+" · "+n(data.routers.stale+data.routers.offline),"/modules/mikrotik"]);
+ if(data.collector?.offline)alerts.push([t("Check collector heartbeats","কালেক্টরের হার্টবিট দেখুন")+" · "+n(data.collector.offline),data.canOpenCollector?"/network/collector":""]);
+ if(data.spikes?.total)alerts.push([t("Open PON offline incidents","একসঙ্গে গ্রাহক অফলাইনের ঘটনা")+" · "+n(data.spikes.total),"/network/nms"]);
+ const sources:[string,Overview["paybill"],string][]=[[t("Pay Bill verification or settlement","পে বিল যাচাই বা নিষ্পত্তি"),data.paybill,"/settings/payments"],[t("Daily billing preflight","দৈনিক বিলিং প্রাক্‌যাচাই"),data.preflight,"/billing/list"],[t("Monthly billing job","মাসিক বিল তৈরির কাজ"),data.monthly,"/billing/list"]];
+ for(const [name,event,to] of sources)if(event?.stamp)alerts.push([name+" · "+clock(event.stamp),to]);
+ const hasNetwork=health.some(([,v])=>v!==undefined);
+ const hasAlerts=data.routers!==undefined||data.collector!==undefined||data.spikes!==undefined||sources.some(([,v])=>v!==undefined);
+ const unavailable=data.spikes===null||data.routers===null||data.collector===null||sources.some(([,v])=>v===null);
+ return <section className="jbd-panel central-overview" data-erp-style="dashboard-central-overview" aria-labelledby="overview-heading">
+  <style>{`.central-overview .overview-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:1rem}.central-overview dl{margin:0}.central-overview dl div{padding:.35rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}.central-overview .overview-business dl div{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}.central-overview dd{margin:0;font-weight:600}.central-overview a{text-decoration:underline;color:inherit}.central-overview small{display:block}`}</style>
+  <div className="jbd-panel-head"><h2 id="overview-heading">{t("Central overview","ব্যবসার সারাংশ ও সতর্কতা")}</h2></div>
+  <small>{t("Updated","সর্বশেষ হালনাগাদ")} {clock(data.asOf)} · {t("Dhaka time","ঢাকা সময়")}</small>
+  <div className="overview-groups">
+   {business.length>0&&<div className="overview-business"><h3>{t("Business summary","ব্যবসার সারাংশ")}</h3><dl>{business.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></div>}
+   {hasNetwork&&<div><h3>{t("Network health","নেটওয়ার্কের অবস্থা")}</h3><dl>{health.filter(([,v])=>v!==undefined).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v?[[t("Online","অনলাইন"),n(v.online)],[t("Offline","অফলাইন"),n(v.offline)],[t("Stale","পুরোনো তথ্য"),n(v.stale)],[t("Unknown","অজানা"),n(v.unknown)]].map(x=>x.join(" ")).join(" · "):n(null)}</dd></div>)}</dl></div>}
+   {hasAlerts&&<div aria-live="polite"><h3>{t("Actionable alerts","করণীয় সতর্কতা")}</h3>{alerts.length?<ul>{alerts.map(([s,to])=><li key={s}>{to?<Link to={to}>{s}</Link>:s}</li>)}</ul>:<p>{t("No alerts reported by the available sources.","যে উৎসগুলোর তথ্য পাওয়া গেছে, সেগুলোতে সতর্কতা নেই।")}</p>}{unavailable&&<small>{t("Some alert sources are unavailable.","কিছু সতর্কতার তথ্য পাওয়া যায়নি।")}</small>}{sources.some(([,v])=>v!==undefined)&&<small>{t("Job and payment alerts cover recorded failures in the past 24 hours.","বিলিং কাজ ও পেমেন্টের সতর্কতায় গত ২৪ ঘণ্টার রেকর্ড করা ব্যর্থতা দেখায়।")}</small>}</div>}
+  </div>
+ </section>;
+}

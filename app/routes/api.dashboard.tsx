@@ -1,4 +1,5 @@
 import type { LoaderFunctionArgs } from "react-router";
+import {readCentralOverview} from "../lib/central-overview.server";
 import { getDashboardStats } from "../lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -19,6 +20,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const isAdmin = session.role === "admin" || session.role === "super_admin";
   const canRead = (...keys: string[]) => isAdmin || keys.some(key => hasPermission(session, key));
   try {
+    if(new URL(request.url).searchParams.get("view")==="central-overview"){
+      try {
+        const overview=await readCentralOverview(env,session);
+        return Response.json(overview,{status:overview?200:404,headers:privateHeaders});
+      } catch (error) {
+        if (error instanceof Response && error.status === 403) {
+          return Response.json({ success: false, error: "Installation identity mismatch" }, { status: 403, headers: privateHeaders });
+        }
+        if (error instanceof Response && error.status === 503) {
+          return Response.json({ success: false, error: "Installation temporarily unavailable", retryable: true }, { status: 503, headers: privateHeaders });
+        }
+        throw error;
+      }
+    }
     const stats = await getDashboardStats(env.DB, session, {
       customers: canRead("customers.view"),
       invoices: canRead("billing.view"),

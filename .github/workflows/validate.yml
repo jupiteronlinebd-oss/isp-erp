@@ -37,6 +37,12 @@ jobs:
           python3 --version
       - name: Install dependencies
         run: npm install --include=optional
+      - name: Verify ERP overview, package scopes, public billing and shared kiosk
+        run: |
+          node scripts/test-central-overview.cjs
+          node scripts/test-expired-portal.cjs
+          node scripts/test-shared-browser-kiosk.mjs
+          python3 scripts/test-package-tariff-flows.py
       - name: Verify HRM weekly-off calendar and isolated migration
         run: npm run test:hrm-weekly-off
       - name: Verify customer offline queue migration and audit

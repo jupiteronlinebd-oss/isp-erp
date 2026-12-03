@@ -94,7 +94,7 @@ class SyntheticRouter(ThreadingHTTPServer):
 
     def __init__(self, context):
         super().__init__(("127.0.0.1", 0), SyntheticRouterHandler)
-        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        self.context = context
         self.records = []
         self.status = 200
         self.payload = b'[{"version":"7.16.2","board-name":"fixture"}]'
@@ -105,6 +105,14 @@ class SyntheticRouter(ThreadingHTTPServer):
         self.reached, self.release = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.025}, daemon=True)
         self.thread.start()
+
+    def get_request(self):
+        conn, address = super().get_request()
+        try:
+            return self.context.wrap_socket(conn, server_side=True, do_handshake_on_connect=False), address
+        except Exception:
+            conn.close()
+            raise
 
     def handle_error(self, *args):
         pass
@@ -162,15 +170,19 @@ class RestTests(unittest.TestCase):
         body.update(overrides)
         return self.fixture.request("rest", body)
 
-    def send(self, request=None):
+    def send(self, request=None, *, client_timeout=3):
         request = request or self.request()
-        connection = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=client_timeout)
         try:
             connection.request("POST", rest.PATH, body=control.canonical(request), headers={"Content-Type": "application/json"})
-            response = connection.getresponse()
-            raw = response.read()
-            headers = dict(response.getheaders())
-            return response.status, headers, raw, request
+            # Content-Length completes the body before the relay's finally block
+            # releases the lease. Keep a reader on the same socket through peer
+            # EOF (bounded by the connection timeout) before inspecting state.
+            with connection.sock.makefile("rb", buffering=0) as peer, connection.getresponse() as response:
+                raw = response.read()
+                headers = dict(response.getheaders())
+                self.assertEqual(peer.read(1), b"", "expected the relay to close the connection")
+                return response.status, headers, raw, request
         finally:
             connection.close()
 
@@ -301,7 +313,10 @@ class RestTests(unittest.TestCase):
     def test_actual_chunked_response_limit_is_enforced_without_content_length(self):
         self.router.mode = "chunked"
         self.router.payload = b"x" * (rest.MAX_RESPONSE + 1)
-        result = self.send()
+        # The client must be able to receive the signed byte-limit rejection
+        # even when transferring 16 MiB takes longer than our usual 3 seconds.
+        request = self.request()
+        result = self.send(request, client_timeout=request["body"]["timeoutMs"] / 1000 + 3)
         self.assertEqual(self.verify(result)["code"], "private_rest_response_limit")
         self.assertEqual(result[0], 502)
         self.assertLess(len(result[2]), 4096)
@@ -347,6 +362,7 @@ class RestTests(unittest.TestCase):
         thread = threading.Thread(target=invoke, daemon=True)
         thread.start()
         self.assertTrue(self.router.reached.wait(2))
+        self.assertEqual(self.host.db.execute("SELECT COUNT(*) FROM streams").fetchone()[0], 1)
         self.assertEqual(self.fixture.send("retire", fixture.public(fixture.profile()))["body"]["state"], "retired")
         thread.join(2)
         self.assertFalse(thread.is_alive())

@@ -373,11 +373,13 @@ export function BranchWorkspace(data: WorkspaceData) {
     },
   ] as const;
   const [statusFilter, setStatus] = useState("");
+  const [modeFilter, setModeFilter] = useState("");
   function selectTab(next: typeof tab) {
     setTab(next);
     setQuery("");
     setFilter("");
     setStatus("");
+    setModeFilter("");
   }
   const selected =
     tab === "branches" ? branches : tab === "pops" ? pops : scopes;
@@ -385,6 +387,7 @@ export function BranchWorkspace(data: WorkspaceData) {
     (r) =>
       (!branchFilter || String(r.branch_id ?? "") === branchFilter) &&
       (!statusFilter || r.status === statusFilter) &&
+      (tab !== "pops" || !modeFilter || (r.pop_mode ?? "own") === modeFilter) &&
       [
         r.name,
         r.branch_code,
@@ -529,6 +532,10 @@ export function BranchWorkspace(data: WorkspaceData) {
                 ))}
               </select>
             )}
+            {tab === "pops" && <select aria-label={t("POP mode")} value={modeFilter} onChange={e=>setModeFilter(e.target.value)}>
+              <option value="">{language==="bn"?"সব ধরনের POP":"All POP modes"}</option>
+              {Object.entries(popModes).map(([mode,label])=><option key={mode} value={mode}>{t(label)}</option>)}
+            </select>}
             {tab !== "scopes" && (
               <select
                 aria-label={t("Status")}

@@ -6,7 +6,7 @@ import {legacyPolicy,validPolicy} from "./mikrotik-workspace";
 import {effectiveRouterPolicy,deviceOverrides} from "./device-visibility.server";
 import {parseCollection,effectiveInventoryCollectionSql} from "./mikrotik-collection.server";
 import {collectionAllowedSql} from "./collector-policy.server";
-import {routerConnectionState,routerTimestamp,type ConnectionObservation} from "./router-card";
+import {ROUTER_CONNECTION_MAX_AGE_MS,routerConnectionState,routerTimestamp,type ConnectionObservation} from "./router-card";
 
 export async function headquarters(db:D1Database,actor:StaffSession){
  return ["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
@@ -31,7 +31,8 @@ export async function networkPolicy(db:D1Database,submission?:{form:FormData;pac
  policy.fields=policy.fields.filter(f=>!hidden.has(f==="mikrotik_router_id"?"package_server":f));
  return policy;
 }
-export async function networkInventory(db:D1Database,actor:StaffSession){
+type EvidenceState="online"|"offline"|"stale"|"unknown";
+async function inventorySources(db:D1Database,actor:StaffSession,requiredTenant?:string){
  const all=await headquarters(db,actor);
  const scope=all?"1":"EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))";
  const args=all?[]:[actor.staffId];
@@ -40,6 +41,7 @@ export async function networkInventory(db:D1Database,actor:StaffSession){
  const tables=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('reseller_wallet_installation','mikrotik_managed_routers','mikrotik_router_agent_tokens','mikrotik_router_connection_modes','mikrotik_sync_policy','mikrotik_sync_health','mikrotik_sync_monitor','mikrotik_sync_snapshots','network_workspace_visibility','network_ingest_routers')").all<{name:string}>()).results.map(row=>row.name));
  const columns=(await db.prepare("PRAGMA table_info(erp_mikrotik_routers)").all<{name:string}>()).results;
  const tenant=tables.has("reseller_wallet_installation")?(await db.prepare("SELECT tenant_id FROM reseller_wallet_installation WHERE singleton=1").first<{tenant_id:string}>())?.tenant_id??null:null;
+ if(requiredTenant && tenant!==requiredTenant)throw Error("Router installation not verified");
  const tenantSql=tables.has("reseller_wallet_installation")?"(SELECT tenant_id FROM reseller_wallet_installation WHERE singleton=1)":"NULL";
  const owned=tables.has("mikrotik_managed_routers")?` AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.id AND owner.tenant_id IS NOT ${tenantSql})`:"";
  const disabled=tenant&&tables.has("network_workspace_visibility")?await deviceOverrides(db,tenant,actor.role):[];
@@ -57,7 +59,7 @@ export async function networkInventory(db:D1Database,actor:StaffSession){
    ${tables.has("network_ingest_routers")?effectiveInventoryCollectionSql:`CASE WHEN ${collectionAllowedSql("inventory","r.id")} THEN (SELECT value FROM settings WHERE key='network.mikrotik.collection.inventory.'||r.id) ELSE '{"discovery":false,"ping":false,"graph":false,"monitoring":false}' END`} collection
    FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope}${owned} ORDER BY r.name`).bind(...args).all<EvidenceRow>();
   return {results:rows.results.map(row=>{
-   const result={id:row.id,name:row.name,online:0};
+   const result={id:row.id,name:row.name,online:0,state:"unknown" as EvidenceState,tunnel:null as EvidenceState|null};
    if(tables.has("reseller_wallet_installation")&&!tenant||disabled.includes("family.mikrotik"))return result;
    const legacy:Legacy[]=JSON.parse(row.legacy),saved:unknown=row.policy?JSON.parse(row.policy):null;
    if(row.policy&&!validPolicy(saved))return result;
@@ -68,15 +70,23 @@ export async function networkInventory(db:D1Database,actor:StaffSession){
    // A changed endpoint or policy must be checked again. Policy writers update
    // the legacy preference timestamps in the same transaction.
    const boundary=[row.updated_at,...legacy.map(mode=>mode.updated_at)].filter((value):value is string=>Number.isFinite(routerTimestamp(value))).sort((a,b)=>routerTimestamp(b)-routerTimestamp(a))[0];
-   result.online=Number(policy.routes.some(route=>{
-    if(!route.enabled)return false;
-    if(route.key==="outbound_agent")return routerConnectionState([{at:row.agent_seen,verified:true}],{maxAge:45000}).status==="Active";
+   const states:EvidenceState[]=[];
+   for(const route of policy.routes){
+    if(!route.enabled)continue;
+    if(route.key==="outbound_agent"){
+     const observation=routerConnectionState([{at:row.agent_seen,verified:true}],{maxAge:45000});
+     states.push(observation.status==="Active"?"online":observation.seen?"stale":"unknown");continue;
+    }
     const mode=legacy.find(mode=>mode.mode_key===route.key),check=health.find(check=>check.mode===route.key);
     const observations:ConnectionObservation[]=[{at:check?.checked_at,verified:check?.status==="verified"},{at:mode?.last_checked_at,verified:mode?.health_status==="connected"}];
     if(collection.monitoring&&monitor?.mode===route.key)observations.push({at:monitor.checkedAt,startedAt:monitor.startedAt,verified:true});
     if(collection.discovery&&snapshot?.mode===route.key)observations.push({at:snapshot.checkedAt,verified:true});
-    return routerConnectionState(observations,{notBefore:boundary}).status==="Active";
-   }));
+    const observation=routerConnectionState(observations,{notBefore:boundary});
+    const state=observation.status==="Active"?"online":!observation.seen?"unknown":Date.now()-routerTimestamp(observation.seen)>ROUTER_CONNECTION_MAX_AGE_MS?"stale":"offline";
+    states.push(state);if(route.key==="tunnel_rest")result.tunnel=state;
+   }
+   result.state=states.includes("online")?"online":states.includes("stale")?"stale":states.length&&states.every(s=>s==="offline")?"offline":"unknown";
+   result.online=Number(result.state==="online");
    return result;
   })};
  };
@@ -87,9 +97,17 @@ export async function networkInventory(db:D1Database,actor:StaffSession){
    return {results:[] as {router_id:number;profile_name:string}[]};
   }
  };
+ return {routersForScope,profilesForScope};
+}
+export async function routerOverview(db:D1Database,actor:StaffSession,tenant:string){
+ const {routersForScope}=await inventorySources(db,actor,tenant);
+ return (await routersForScope()).results;
+}
+export async function networkInventory(db:D1Database,actor:StaffSession){
+ const {routersForScope,profilesForScope}=await inventorySources(db,actor);
  const [routers,profiles,packages]=await Promise.all([
   routersForScope(),profilesForScope(),
   customerPackages(db,actor)
  ]);
- return {routers:routers.results,profiles:profiles.results,packages:packages.results};
+ return {routers:routers.results.map(({id,name,online})=>({id,name,online})),profiles:profiles.results,packages:packages.results};
 }

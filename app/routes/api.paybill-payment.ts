@@ -1,3 +1,4 @@
+import {noteOverviewFailure} from "../lib/overview-failures.server";
 import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal} from "../lib/payment-tenant-policy.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
@@ -73,6 +74,8 @@ export async function action({request,context}:ActionFunctionArgs){
     env.PAYBILL_PAYMENT_AUTH_CONTRACT!=="exact-header-v1"||
     (environment!=="sandbox"&&environment!=="live")||!env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY)
   return reply(503,"Provider payment authentication not configured");
+ let authorizedLive=false;
+ const reportFailure=()=>{if(authorizedLive)context.cloudflare.ctx?.waitUntil(noteOverviewFailure(env,"paybill"));};
  const row=payload as Record<string,string>;
  const provider=path==="/api/bkash-billpayment"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
  const policy=await readPaymentPolicy(env);
@@ -111,11 +114,13 @@ export async function action({request,context}:ActionFunctionArgs){
   }
   if(candidates.length!==1)return reply(401,"Unauthorized");
   const {verification,identity}=candidates[0];
-  if(verification.kind==="rejected")return reply(verification.status,verification.reason);
+  // A unique candidate has already passed the server-owned merchant credentials.
+  authorizedLive=identity.environment==="live";
+  if(verification.kind==="rejected"){if(verification.status>=500)reportFailure();return reply(verification.status,verification.reason);}
   // Explicit dedicated issuer merchants only. Never route a SaaS payment into
   // ISP customer matching, and never substitute browser data for verification.
   const commercial=await settleCommercialPaybill(env as CommercialPaybillEnv,identity,claim,verification);
-  if(commercial)return commercial.status===200?received():reply(commercial.status,commercial.message);
+  if(commercial){if(commercial.status>=500)reportFailure();return commercial.status===200?received():reply(commercial.status,commercial.message);}
   if((context as {commercialPaybillOnly?:boolean}).commercialPaybillOnly===true)return reply(403,"Dedicated commercial merchant required");
   // The installation owner confirms the aggregator's authenticated callback
   // contract. Only the explicit encrypted merchant Mode A, verified live
@@ -164,7 +169,7 @@ export async function action({request,context}:ActionFunctionArgs){
     transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
     verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
    });
-   if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial"))return reply(503,"Settlement not confirmed");
+   if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial")){reportFailure();return reply(503,"Settlement not confirmed");}
    return received();
   }
   if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
@@ -181,9 +186,10 @@ export async function action({request,context}:ActionFunctionArgs){
    .bind(identity.merchantId,claim.provider,claim.transaction_id,intake.customerId,Math.round(Number(claim.amount)*100)).all<{internal_order_id:string}>()).results||[];
   if(orders.length!==1)return reply(409,"Verified order binding required; reconciliation required");
   const settled=await settleMatchedProviderPayment(env,{...input,internalOrderId:orders[0].internal_order_id});
-  if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial"))return reply(503,"Settlement not confirmed");
+  if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial")){reportFailure();return reply(503,"Settlement not confirmed");}
   return received();
  }catch(error){
+  if(!(error instanceof SettlementError)||error.status>=500)reportFailure();
   if(error instanceof SettlementError)return reply(error.status,error.message);
   return reply(503,"Merchant verification or settlement temporarily unavailable");
  }

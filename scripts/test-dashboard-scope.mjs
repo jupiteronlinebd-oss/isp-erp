@@ -40,6 +40,7 @@ for(const [file,names] of [
   ['app/lib/customer-branch-scope.server.ts',['STAFF_CUSTOMER_SCOPE_SQL']],
   ['app/lib/daily-billing-preflight.ts',['dhakaCalendarDate','addUtcCalendarDays']]
 ]){const module=await load(file);if(module.status!=='evaluated')await module.evaluate();for(const name of names)context[name]=module.namespace[name];}
+context.readCentralOverview=async()=>null; // Covered separately with two installation identities.
 context.getStaffSession=async()=>principal;
 context.hasPermission=(actor,key)=>actor?.permissions.some(p=>p==='*'||p===key);
 const source=fs.readFileSync('app/routes/_index.tsx','utf8');
@@ -460,6 +461,44 @@ assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revisi
  assert.equal(assistantReads,2);assert.equal(calls.length,6);for(const call of calls)assert.deepEqual(call,[false,true]);
  console.log('PASS support loader: outage 503/no-store, no reads before auth, genuine 403, admin and super-admin, selected ticket, optional support assistant, no activity touch');
  }
+
+// Central overview: preserve explicit installation failure status without
+// exposing exception bodies, bypassing RBAC, or masking unknown server errors.
+{
+  let principal={role:'admin',permissions:['dashboard.view']};
+  let outage=false, overview=null, failure=null, reads=0, statsReads=0;
+  const context=vm.createContext({
+    Response,Request,URL,Headers,console:{error(){}},
+    getStaffSession:async()=>{if(outage)throw Error('secret');return principal;},
+    hasPermission:(actor,key)=>actor.permissions.includes(key),
+    readCentralOverview:async()=>{reads++;if(failure)throw failure;return overview;},
+    getDashboardStats:async()=>{statsReads++;return {customers:2};}
+  });
+  vm.runInContext(stripTypeScriptTypes(apiSource.slice(apiSource.indexOf('const privateHeaders')),{mode:'strip'}).replace('export async function loader','async function apiLoader')+'\nglobalThis.apiLoader=apiLoader;',context);
+  const call=()=>context.apiLoader({context:{cloudflare:{env:{DB:{}}}},request:new Request('https://erp.example.invalid/api/dashboard?view=central-overview')});
+  async function verify(status,error,retryable){
+    const r=await call();
+    assert.equal(r.status,status);
+    assert.equal(r.headers.get('Cache-Control'),'no-store');
+    assert.equal(r.headers.get('Vary'),'Cookie, Authorization');
+    const b=await r.json();
+    if(error)assert.equal(b.error,error);
+    if(retryable)assert.equal(b.retryable,true);
+    assert.doesNotMatch(JSON.stringify(b),/secret/);
+  }
+  outage=true;await verify(503,'Session verification temporarily unavailable',true);
+  outage=false;principal=null;await verify(401,'Authentication required');
+  principal={role:'staff',permissions:[]};await verify(403,'Dashboard view permission required');
+  assert.equal(reads,0);
+  principal={role:'admin',permissions:['dashboard.view']};await verify(404);
+  overview={enabled:true};await verify(200);
+  failure=Response.json({error:'secret'},{status:403});await verify(403,'Installation identity mismatch');
+  failure=Response.json({error:'secret'},{status:503});await verify(503,'Installation temporarily unavailable',true);
+  failure=Error('secret');await verify(500,'Internal Server Error');
+  failure=Response.json({error:'secret'},{status:418});await verify(500,'Internal Server Error');
+  failure=null;await verify(200);assert.equal(statsReads,0);
+  console.log('PASS central overview: 10 response cases, auth and privacy boundaries');
+}
 
 sqlite.close();
 console.log('PASS dashboard loader: Branch/POP/customer/network/staff isolation, Cash/Digital/Other, Dhaka boundary, null/error and negative RBAC');
