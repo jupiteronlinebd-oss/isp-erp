@@ -171,6 +171,7 @@ def main():
         for key, guest_port in (("api", 8728), ("api_ssl", 8729), ("rest", 443)):
             nic += f",hostfwd=tcp:127.0.0.1:{ports[key]}-10.0.2.19:{guest_port}"
         password = secrets.token_urlsafe(18)
+        read_only_password = secrets.token_urlsafe(18)
         client_password = secrets.token_urlsafe(18)
         session_password = secrets.token_urlsafe(18)
         try:
@@ -191,6 +192,8 @@ def main():
             router.command('/ip service set api disabled=no address="" port=8728')
             router.command('/ip service set api-ssl disabled=no address="" port=8729 certificate=fixture-api-server')
             router.command('/ip service set www-ssl disabled=no address="" port=443 certificate=fixture-api-server')
+            router.command('/user group add name=fixture-api-readonly policy=read,api,rest-api,test,sensitive')
+            router.command(f'/user add name=fixture-api-readonly group=fixture-api-readonly password="{read_only_password}"', sensitive=True)
             router.command('/ip pool add name=fixture-pool ranges=198.18.0.2-198.18.0.10')
             router.command('/ppp profile add name=fixture-profile local-address=198.18.0.1 remote-address=fixture-pool rate-limit=1M/1M')
             router.command('/queue simple add name=fixture-queue target=198.18.0.2/32 max-limit=2M/2M')
@@ -199,6 +202,7 @@ def main():
             client.command('/interface pppoe-client add name=fixture-client interface=ether2 service-name=phase1-fixture '
                 f'user=fixture-session password="{session_password}" add-default-route=no use-peer-dns=no disabled=no', sensitive=True)
             config = {"ports": ports, "host": "native.fixture.example", "username": "admin", "password": password,
+                "readOnlyUsername": "fixture-api-readonly", "readOnlyPassword": read_only_password,
                 "sessionPassword": session_password, "ca": str(directory / "ca.crt"), "expectedVersion": "7.24.5"}
             config_path = directory / "driver.json"
             config_path.write_text(json.dumps(config))

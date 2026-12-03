@@ -53,6 +53,10 @@ async function persistEndpoints(env:Env,input:RouterDraft,previous:Endpoints,ten
   for(const {key,enabled} of input.policy.routes){
     if(key==="outbound_agent"||!enabled||off.includes("mode."+key))continue;
     const v=input.endpoints[key];
+    // Open/selectable is not the same as configured. A new mode can await
+    // credentials without blocking unrelated configured paths or enrollment.
+    if(!v)continue;
+    if(!previous[key]&&[v.host,v.port,v.username,v.password,v.community].every(value=>typeof value==="string"&&!value.trim()))continue;
     if(!v||typeof v.host!=="string"||!routerEndpointHostValid(v.host.trim())||!/^\d{1,5}$/.test(String(v.port))||Number(v.port)<1||Number(v.port)>65535)return unavailable(400,"Enter a host and port for "+transports[key]+".");
     const host=v.host.trim().toLowerCase(),port=String(Number(v.port));
     if(secure(key)&&v.tlsVerify!==true)return unavailable(400,"Certificate verification is required for encrypted transports.");

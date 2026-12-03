@@ -52,6 +52,7 @@ async function migration(db,name){
  const pair=await parsed(call("POST",id,null,admin,true),200);assert.notEqual(pair.agent,pair.monitor);
  assert.match(pair.agent,/^josmt_[0-9a-f]{64}$/);assert.match(pair.monitor,/^[0-9a-f]{64}$/);
  const first=await parsed(call("GET",id),200);assert.equal(first.name,payload.name);assert.equal(first.pop_id,5);assert.equal(first.revision,1);
+ await require("./phase2-router-default-d1-cases.cjs")(db,call,parsed);
  assert.deepEqual(first.collection,payload.collection);
  await parsed(call("PATCH",id,{...first,collectionVersion:"stale",requestId:crypto.randomUUID()}),409);
  const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");

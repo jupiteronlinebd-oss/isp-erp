@@ -243,20 +243,34 @@ async function checkVisibility(page, name) {
   await page.locator('.list-columns>summary').click();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
-  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
+  assert.equal(await page.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
+  assert.equal(await page.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0,'Client List also restores its separate verified Network IP field');
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
 }
-async function checkRemoteIpLinks(page) {
+async function checkRemoteIpLinks(page, name) {
   const rows=page.locator('table.client-roster-table tbody>tr');
-  for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
-    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+  for(const [index,text,ip,href] of [[0,'rafiq1081','100.64.1.11','http://100.64.1.11/'],[2,'fatema3001','2001:db8::13','http://[2001:db8::13]/']]){
+    const link=rows.nth(index).locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await link.count(),1,'The username has exactly one verified remote-IP link');
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+    const networkLink=rows.nth(index).locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await networkLink.count(),name==='customers'?1:0);
+    if(name==='customers'){
+      assert.equal(await networkLink.innerText(),ip,'The separate Network field displays the verified current-session IP');
+      assert.equal(await networkLink.getAttribute('href'),href,'Both fields open the same verified session address');
+      assert.equal(await networkLink.getAttribute('data-ip-state'),'live');
+      assert.equal(await networkLink.getAttribute('target'),'_blank');
+      assert.equal(await networkLink.getAttribute('rel'),'noopener noreferrer');
+    }
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0);
+  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function assertConnectionFill(page,indicator,expected,message){
@@ -920,7 +934,7 @@ async function main() {
         const layout=await grid.evaluate(el=>({cols:getComputedStyle(el).gridTemplateColumns.split(' ').length,
           fits:el.scrollWidth<=el.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1,
           buttons:[...el.querySelectorAll('article footer button')].map(b=>b.getBoundingClientRect().height)}));
-        assert.equal(layout.cols,width>1000?2:1,'Device cards adapt to the workspace width');
+        assert.equal(layout.cols,1,'Every device occupies one full-width horizontal row at each viewport');
         assert.ok(layout.fits,'Card grid stays inside the viewport');
         if(width!==1536)assert.ok(layout.buttons.length>0&&layout.buttons.every(h=>h>=44),'Touch-friendly card actions');
         await page.screenshot({path:path.join(output,label+'-router-inventory.png')});
@@ -928,7 +942,8 @@ async function main() {
         const form=page.locator('dialog.mk-w-modal[open]');
         await add.click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
-        await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
+        const defaultModes=['API','API-SSL','HTTPS / REST','Router Agent','SNMP (read-only)','VPN / Tunnel'];
+        for(const mode of defaultModes)assert.equal(await form.getByRole('checkbox',{name:mode,exact:true}).isChecked(),true,mode+' starts enabled and selectable');
         const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
         assert.equal(await ping.isChecked(),true,'New router collection starts enabled');
         const discovery=form.getByRole('checkbox',{name:'Auto discovery',exact:true});
@@ -944,7 +959,10 @@ async function main() {
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         await form.waitFor({state:'hidden'});
         await add.click();
-        assert.equal(await form.getByRole('checkbox',{name:'API-SSL',exact:true}).isChecked(),false,'Cancel discards the draft');
+        await form.getByLabel('Router name',{exact:true}).waitFor();
+        assert.equal(await form.getByLabel('API-SSL port',{exact:true}).inputValue(),'','Cancel discards the unsaved endpoint port');
+        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),true,'Cancel restores the initial independent monitoring preference');
+        for(const mode of defaultModes)assert.equal(await form.getByRole('checkbox',{name:mode,exact:true}).isChecked(),true,mode+' remains enabled by default when a fresh draft opens');
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         await card.getByRole('button',{name:'Edit router',exact:true}).click();
         assert.equal(await form.getByLabel('API-SSL port',{exact:true}).inputValue(),'2207');
@@ -1104,7 +1122,7 @@ async function main() {
         await checkConnectionPills(page);
         // END owner-freeze: list-control-browser-check
         if(width===1440||width===390){
-          await checkRemoteIpLinks(page);
+          await checkRemoteIpLinks(page,name);
           await checkMenus(page,name,label);
           if(name==='monitoring')await checkMonitoringDetails(page);
           else await checkVisibility(page,name);
@@ -1291,7 +1309,7 @@ async function main() {
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
           assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
-          await checkRemoteIpLinks(page);
+          await checkRemoteIpLinks(page,name);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();

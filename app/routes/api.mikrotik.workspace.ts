@@ -46,7 +46,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const collection=await routerCollection(env.DB,"inventory",id);
   if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
   const db=env.DB;
-  if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection));
+  if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection,tenant));
   if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));
   const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
    FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
@@ -121,7 +121,7 @@ export async function action({request,context}:ActionFunctionArgs){
   if(mode==="test"){
     const row=await routerFor(db,id,tenant);if(!row)return unavailable(409,"Router unavailable.");
     const modes=(await modesFor(db,id,tenant)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
-    const results:string[]=[],verifications:{mode:string;status:string;identity_bound:boolean|null;diagnostic:string|null}[]=[];
+    const results:string[]=[],verifications:{mode:string;status:string;identity_bound:boolean|null;diagnostic:string|null;latency_ms:number|null}[]=[];
     for(const key of orderedPaths(policy,["api","snmp","api_ssl","direct_rest","tunnel_rest","outbound_agent"])){
       if(key==="snmp"){
         if(!((await routerCollection(db,"inventory",id)).monitoring))continue;
@@ -131,10 +131,12 @@ export async function action({request,context}:ActionFunctionArgs){
           await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms)
             VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL`)
             .bind(tenant,id,key,measure.checkedAt,measure.identity??null,measure.version??null,Date.now()-start).run();
+          verifications.push({mode:key,status:"verified",identity_bound:null,diagnostic:null,latency_ms:Date.now()-start});
           results.push(key+" verified "+(measure.identity??"by collector")+" "+measure.checkedAt);
         }catch{
           await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,datetime('now'),'unverified')
             ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL`).bind(tenant,id,key).run();
+          verifications.push({mode:key,status:"failed",identity_bound:null,diagnostic:"SNMP: verify exporter, credentials, target and sysName.",latency_ms:null});
           results.push("SNMP: verify exporter, credentials, target and sysName.");
         }
         continue;
@@ -164,7 +166,7 @@ export async function action({request,context}:ActionFunctionArgs){
       await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,datetime('now'),?,?,?,?,?,?,?)
         ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip`)
         .bind(tenant,id,key,reason?"failed":"verified",identity,version,latency,diagnostic,publicIp,tunnelIp).run();
-      verifications.push({mode:key,status:reason?"failed":"verified",identity_bound:identityBound,diagnostic});
+      verifications.push({mode:key,status:reason?"failed":"verified",identity_bound:identityBound,diagnostic,latency_ms:latency});
       results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms"+(identityBound===false?" · optional hardware metadata unavailable":""))));
     }
     return response({verifications,message:results.join(" / ")||"No synchronous probe is configured for the selected modes."});
@@ -172,7 +174,7 @@ export async function action({request,context}:ActionFunctionArgs){
   if(mode==="discover"){
     if(!profiles)return unavailable(403,"Profile access required.");
     const out=await discoverRouter(env,tenant,id,policy);
-    return response({message:out.count+" inventory records refreshed via "+out.transport+"."});
+    return response({...out,message:out.count+" inventory records refreshed via "+out.transport+"."});
   }
   const writeTab=["map","assign"].includes(mode)?"discovery":mode==="export"?"clients":["cancel","retry"].includes(mode)?"queue":"unmapped";
   requireTab(policy,writeTab);

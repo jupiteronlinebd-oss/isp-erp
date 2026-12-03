@@ -42,8 +42,26 @@ export type CustomerDirectoryFilters = {
   server?: string; protocol?: string; profile?: string; zone?: string; subZone?: string;
   box?: string; packageId?: string; clientType?: string; connectionType?: string;
   billingStatus?: string; connectionStatus?: string; internetState?: string; paymentStatus?: string; assignedTo?: string;
-  expireFrom?: string; expireTo?: string;
+  expireFrom?: string; expireTo?: string; routerId?: string; branchId?: string; popId?: string;
+  attention?: "expired_due" | "disabled" | "";
+  /** Server-resolved verified session matches; never accepted directly from a URL. */
+  verifiedSessionIds?: number[];
 };
+
+/** Shared read-only directory mapping. A name is never a router identifier;
+ * customer, package and device evidence must resolve to one active router in
+ * this installation. The outer query must still apply the staff scope. */
+export const CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL = `directory_router.id=COALESCE(
+  NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),
+  (SELECT device.router_id FROM customer_network_devices device
+    WHERE device.customer_id=c.id AND device.router_id IS NOT NULL AND device.status!='retired' LIMIT 1))
+  AND directory_router.is_active=1
+  AND NOT EXISTS(SELECT 1 FROM customer_network_devices conflict
+    WHERE conflict.customer_id=c.id AND conflict.router_id IS NOT NULL AND conflict.status!='retired'
+      AND conflict.router_id<>directory_router.id)
+  AND EXISTS(SELECT 1 FROM reseller_wallet_installation installation WHERE installation.singleton=1
+    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers managed
+      WHERE managed.router_id=directory_router.id AND managed.tenant_id<>installation.tenant_id))`;
 
 export async function getCustomersPaginated(
   db: D1Database,
@@ -68,6 +86,7 @@ export async function getCustomersPaginated(
   searchParams.push(...scope.args);
   if (term) {
     const pattern = `%${term}%`;
+    const verifiedIds = [...new Set(filters.verifiedSessionIds || [])].filter(id => Number.isSafeInteger(id) && id > 0);
     conditions.push(`(
       c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.client_code LIKE ? OR
       c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
@@ -82,9 +101,10 @@ export async function getCustomersPaginated(
         LEFT JOIN config_options ssz ON ssz.id = sb.parent_id
         LEFT JOIN config_options sz ON sz.id = ssz.parent_id
         WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
-      )
+      ) ${verifiedIds.length ? "OR c.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" : ""}
     )`);
     searchParams.push(...Array(27).fill(pattern));
+    if (verifiedIds.length) searchParams.push(JSON.stringify(verifiedIds));
   }
   if (safeStatus) { conditions.push("lower(trim(COALESCE(c.status,''))) = ?"); searchParams.push(safeStatus); }
 
@@ -104,6 +124,20 @@ export async function getCustomersPaginated(
     const value = String(filters[key] || "");
     if (/^\d+$/.test(value)) { conditions.push(`${column} = ?`); searchParams.push(Number(value)); }
   }
+  const routerFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
+    ["routerId", "directory_router.id"], ["branchId", "directory_router.branch_id"], ["popId", "directory_router.pop_id"],
+  ];
+  const networkConditions: string[] = [];
+  for (const [key, column] of routerFilters) {
+    const value = String(filters[key] || "");
+    if (/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) {
+      networkConditions.push(`${column}=?`); searchParams.push(Number(value));
+    }
+  }
+  if (networkConditions.length) conditions.push(`EXISTS(SELECT 1 FROM erp_mikrotik_routers directory_router
+    WHERE ${CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL} AND ${networkConditions.join(" AND ")})`);
+  if (filters.attention === "disabled") conditions.push("lower(trim(COALESCE(c.status,''))) IN ('blocked','deactivated')");
+  if (filters.attention === "expired_due") conditions.push("(date(c.expire_date)<date('now','+6 hours') OR COALESCE(inv.due,0)>0)");
   const assignedTo = String(filters.assignedTo || "").trim().slice(0, 150);
   if (assignedTo) {
     conditions.push("instr(';' || replace(replace(COALESCE(c.assigned_to,''),'; ',';'),', ',';') || ';',';' || ? || ';') > 0");

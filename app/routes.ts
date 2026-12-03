@@ -89,6 +89,7 @@ export default [
   route("api/network/devices","routes/api.network-devices.ts"),
   route("network/devices","routes/network-devices.tsx"),
   route("network/nms", "routes/nms.tsx"),
+  route("network/ftth-gis", "routes/network-ftth-gis.tsx"),
   route("network/olt-dashboard", "routes/network-olt-dashboard.tsx"),
   route("network/online-clients", "routes/network-online-clients.tsx"),
   route("network/olt-snmp-monitoring", "routes/network-olt-snmp-monitoring.tsx"),

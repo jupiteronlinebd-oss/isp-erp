@@ -24,21 +24,23 @@ import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from
 import { BrandIcon } from "../components/BrandIcon";
 import { BillingStatusAction } from "../components/BillingStatusAction";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
+import { ClientSecretToggle } from "../components/ClientSecretToggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 import { useEffect, useState } from "react";
 import "../styles/customers.css";
+import "../styles/customer-workspace.css";
 import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { getCustomersPaginated } from "../lib/db";
+import { CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL, getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { loadClientConnectionHistory, loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
+import { findVerifiedSessionCustomers, loadClientConnectionHistory, loadClientNetworkObservations, parseSessionSearch } from "../lib/online-client-monitoring.server";
 import { getSmsConfig } from "../lib/sms";
 
-const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#526777"} as const;
-const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,padding:9,border:"1px solid #d4e0e7",borderRadius:8,background:"#fff",fontSize:12};
+const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"var(--jos-muted,#526777)"} as const;
+const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,padding:9,border:"1px solid var(--jos-line,#d4e0e7)",borderRadius:8,background:"var(--jos-paper,#fff)",color:"var(--jos-ink,#142440)",fontSize:12};
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -54,7 +56,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const scopeArgs = adminScope ? [] : [session.staffId];
   const url = new URL(request.url);
 
-  const search = url.searchParams.get("q") || "";
+  const search = (url.searchParams.get("q") || "").trim().slice(0,100);
   const requestedStatus = (url.searchParams.get("status") || "").toLowerCase();
   const status = ["active", "inactive", "left", "blocked", "deactivated", "waiver"].includes(requestedStatus) ? requestedStatus : "";
   const uiTable=await tableSettings(db,"clients");
@@ -74,14 +76,26 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const filterInternet = hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage") && mayReadColumn("Internet ON/OFF");
   const canNetworkDetails = (adminScope || hasPermission(session,"network.nms.view")) && mayReadColumn("Server") && mayReadColumn("M.Status / Last Seen");
   const canFilterServer = mayReadColumn("Server");
+  const canSearchMac = canNetworkDetails && mayReadColumn("Device MAC / Serial");
+  const canRevealSecret = adminScope && hasPermission(session,"customers.update") && mayReadColumn("ID / PPPoE Username")
+    && layout.items.some(item=>item.id==="c1"&&item.enabled);
   const canFilterConnection = mayReadColumn("C.Status") && mayReadColumn("M.Status / Last Seen");
-  if ((clean("server") && !canFilterServer) || (clean("connection_status") && !canFilterConnection)) throw new Response("Filter permission required", {status:403});
+  if ((["server","router","branch","pop"].some(key=>clean(key)) && !canFilterServer) || (clean("connection_status") && !canFilterConnection)) throw new Response("Filter permission required", {status:403});
   if (sort === "due" && !mayReadColumn("Due")) throw new Response("Sort permission required", {status:403});
   const payment = clean("payment_status"), internet = clean("internet_state");
   if ((payment&&!filterPayments)||(internet&&!filterInternet)) throw new Response("Filter permission required",{status:403});
+  const attention = clean("attention");
+  if (attention && !["expired_due","disabled"].includes(attention)) throw new Response("Invalid client summary filter",{status:400});
+  if (attention==="expired_due" && (!filterPayments||!mayReadColumn("Expire Date"))) throw new Response("Filter permission required",{status:403});
+  const cleanId = (key:string) => {
+    const value=clean(key,16);
+    if(value&&(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value))))throw new Response("Invalid "+key+" filter",{status:400});
+    return value;
+  };
   const filters = {
     server: clean("server"), protocol: clean("protocol"), profile: clean("profile"),
-    zone: clean("zone",12), subZone: clean("sub_zone",12), box: clean("box",12), packageId: clean("package",12),
+    zone: cleanId("zone"), subZone: cleanId("sub_zone"), box: cleanId("box"), packageId: cleanId("package"),
+    routerId:cleanId("router"),branchId:cleanId("branch"),popId:cleanId("pop"),attention:attention as "expired_due"|"disabled"|"",
     clientType: clean("client_type"), connectionType: clean("connection_type"), billingStatus: clean("billing_status"),
     connectionStatus: clean("connection_status"), assignedTo: clean("assigned_to",150),
     paymentStatus:["paid","partial","unpaid"].includes(payment)?payment:"",
@@ -93,13 +107,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     Number(url.searchParams.get("page")) || 1
   );
 
-  const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status, filters, sort, direction, session);
+  // Reuse Monitoring's verified-session search, including its subscriber,
+  // router, ambiguity, freshness and staff checks. Never match a saved IP as live.
+  const sessionSearch=canNetworkDetails?parseSessionSearch(search,canSearchMac):null;
+  const verifiedSearch=sessionSearch?await findVerifiedSessionCustomers(db,sessionSearch,{staffId:session.staffId,allBranches:adminScope}):null;
+  const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status,
+    {...filters,verifiedSessionIds:verifiedSearch?.ids}, sort, direction, session);
   const { data: customerRows, pagination } = result;
   // Reuse the verified current-session reader for measured rates and sparklines.
   // It rechecks Branch/POP, router identity, duplicate usernames and sample age.
   const observations = canNetworkDetails ? await loadClientNetworkObservations(
     db, customerRows.map((row: any) => Number(row.id)),
-    { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true,
+    { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true, canSearchMac,
   ) : null;
   const connectionHistory = mayReadColumn("M.Status / Last Seen") ? await loadClientConnectionHistory(
     db, customerRows.map((row:any)=>Number(row.id)), {staffId:session.staffId,allBranches:adminScope},
@@ -111,13 +130,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Only the scoped current-session reader may supply a session start.
     return { ...row, online_since:history?.currentSessionStartedAt??null, ...(connectionHistory?{connection_history:history}:{}), live_traffic: observation ? {
       live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
+      live_pppoe_mac:canSearchMac&&observation.ip_state==="live"?observation.live_pppoe_mac:null,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
       rate_history: observation.rate_history || [],
     } : null };
   });
-  const [activeCount, dueCount, newCount, presence] = await Promise.all([
-    db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND c.status = 'active'" + scopeSql).bind(...scopeArgs).first<any>(),
+  const [activeCount, dueCount, newCount, presence, attentionCount] = await Promise.all([
+    db.prepare("SELECT COALESCE(SUM(lower(trim(COALESCE(c.status,'')))='active'),0) AS n, COALESCE(SUM(lower(trim(COALESCE(c.status,''))) IN ('blocked','deactivated')),0) AS disabled FROM customers c WHERE c.archived_at IS NULL" + scopeSql).bind(...scopeArgs).first<any>(),
     db.prepare(`SELECT COUNT(DISTINCT c.id) AS n
       FROM customers c
       JOIN invoices i ON i.customer_id = c.id
@@ -131,7 +151,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
             AND lower(py.payment_status) = 'completed'
         ), 0), 0) > 0 ${scopeSql}`).bind(...scopeArgs).first<any>(),
     db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND date(c.created_at) >= date('now', 'start of month')" + scopeSql).bind(...scopeArgs).first<any>(),
-    getCustomerPresenceCounts(db, session)
+    getCustomerPresenceCounts(db, session),
+    filterPayments&&mayReadColumn("Expire Date")?db.prepare(`SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL
+      AND (date(c.expire_date)<date('now','+6 hours') OR EXISTS(SELECT 1 FROM invoices i
+        WHERE i.customer_id=c.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+          AND i.amount>COALESCE((SELECT SUM(COALESCE(py.amount,0)+COALESCE(py.discount_amount,0)) FROM payments py
+            WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0)))${scopeSql}`).bind(...scopeArgs).first<any>():Promise.resolve(null),
   ]);
   const canNotify = Boolean(session && hasPermission(session,"billing.create_invoice"));
   const canPay = Boolean(session && hasPermission(session,"payments.create"));
@@ -149,7 +174,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     JOIN config_options b ON b.id=c.box_id AND b.category='box'
     WHERE b.parent_id=sz.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
   const packageScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.package_id=p.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
-  const [staffRows, boxRows, zoneRows, subZoneRows, packageRows, serverRows, protocolRows, profileRows, clientTypeRows, connectionRows, billingRows] = await Promise.all([
+  const directoryNetworkFrom=`FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+    JOIN erp_mikrotik_routers directory_router ON ${CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL}
+    LEFT JOIN branches directory_branch ON directory_branch.id=directory_router.branch_id
+    LEFT JOIN pops directory_pop ON directory_pop.id=directory_router.pop_id AND directory_pop.branch_id=directory_router.branch_id`;
+  const directoryNetworkFields=`directory_router.id,directory_router.name,directory_router.branch_id,directory_router.pop_id,
+    directory_branch.name AS branch_name,directory_pop.name AS pop_name`;
+  const [staffRows, boxRows, zoneRows, subZoneRows, packageRows, serverRows, protocolRows, profileRows, clientTypeRows, connectionRows, billingRows, directoryRouters] = await Promise.all([
     db.prepare(adminScope ? "SELECT id,name FROM staff WHERE is_active=1 ORDER BY name" : `SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
       SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
         ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
@@ -165,14 +196,35 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT DISTINCT c.client_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.client_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT DISTINCT c.connection_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.connection_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all<any>(),
+    canFilterServer?db.prepare(`SELECT DISTINCT ${directoryNetworkFields} ${directoryNetworkFrom}
+      WHERE c.archived_at IS NULL${scopeSql} ORDER BY directory_router.name,directory_router.id`).bind(...scopeArgs).all<any>():Promise.resolve({results:[]}),
   ]);
+
+  // Network badges are an enrichment of the authorized page, never an
+  // unrestricted inventory. Do not attach metadata behind a denied field.
+  if(canFilterServer){
+    const byId=new Map(data.map((row:any)=>[Number(row.id),row]));
+    for(let offset=0;offset<data.length;offset+=90){
+      const ids=data.slice(offset,offset+90).map((row:any)=>Number(row.id));
+      const networks=await db.prepare(`SELECT c.id AS customer_id,${directoryNetworkFields} ${directoryNetworkFrom}
+        WHERE c.id IN (${ids.map(()=>"?").join(",")}) AND c.archived_at IS NULL${scopeSql}`).bind(...ids,...scopeArgs).all<any>();
+      for(const network of networks.results||[])Object.assign(byId.get(Number(network.customer_id))||{}, {
+        directory_router_id:network.id,directory_router_name:network.name,branch_name:network.branch_name,pop_name:network.pop_name,
+      });
+    }
+  }
+  const networkOptions=directoryRouters.results||[];
+  const branchOptions=[...new Map(networkOptions.filter((row:any)=>row.branch_id&&row.branch_name).map((row:any)=>[Number(row.branch_id),{id:Number(row.branch_id),name:String(row.branch_name)}] as const)).values()];
+  const popOptions=[...new Map(networkOptions.filter((row:any)=>row.pop_id&&row.pop_name).map((row:any)=>[Number(row.pop_id),{id:Number(row.pop_id),branch_id:Number(row.branch_id),name:String(row.pop_name)}] as const)).values()];
 
   const listView = await listForStaff(db,session,"clients",data,layout,env);
   if (!mayReadColumn("M.Status / Last Seen")) for (const row of data) delete row.last_online_at;
   return {
     data,
     listView,
-    canFilterServer, canFilterConnection,
+    canFilterServer, canFilterConnection,canRevealSecret,canSearchMac,
+    networkSearchAvailable:verifiedSearch?.available!==false,
+    canFilterAttention:filterPayments&&mayReadColumn("Expire Date"),
     filterPayments,filterInternet,
     search,
     status,
@@ -187,8 +239,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       subZones: subZoneRows.results || [], packages: packageRows.results || [],
       servers: serverRows.results || [], protocols: protocolRows.results || [], profiles: profileRows.results || [],
       clientTypes: clientTypeRows.results || [], connectionTypes: connectionRows.results || [], billingStatuses: billingRows.results || [],
+      routers:networkOptions,branches:branchOptions,pops:popOptions,
     },
-    stats: { active: Number(activeCount?.n || 0), due: filterPayments ? Number(dueCount?.n || 0) : undefined, newThisMonth: Number(newCount?.n || 0), presence: canFilterConnection ? presence : {...presence, online:undefined, offline:undefined, unknown:undefined} },
+    stats: { active: Number(activeCount?.n || 0),disabled:Number(activeCount?.disabled||0),expiredDue:attentionCount?Number(attentionCount.n||0):undefined, due: filterPayments ? Number(dueCount?.n || 0) : undefined, newThisMonth: Number(newCount?.n || 0), presence: canFilterConnection ? presence : {...presence, online:undefined, offline:undefined, unknown:undefined} },
     canBulk: Boolean(session && hasPermission(session,"customers.update")),
     canSync: Boolean(session && hasPermission(session,"network.mikrotik.manage")),
     canNotify,
@@ -205,13 +258,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 const clientGroups:ListGroup[]=[
  {id:"identity",label:"Client / PPPoE / Code",columns:[2,1,0],secondary:[5,6]},
- {id:"contact",label:"Contact & Location",columns:[3,4],secondary:[7]},
+ {id:"contact",label:"Contact & Location",columns:[3,7,4]},
  {id:"package",label:"Package & Live Bandwidth",columns:[8]},
  {id:"payment",label:"Payment & Expiry",columns:[12,15,11],labels:[12,15],secondary:[13,14,16,17,21]},
- {id:"network",label:"Router / OLT / ONU",columns:[18],secondary:[9,10]},
+ {id:"network",label:"Router / POP / IP / MAC",columns:[18,10],secondary:[9]},
  {id:"control",label:"ON / OFF",columns:[23]},
  {id:"status",label:"Status",columns:[22]},
- {id:"actions",label:"Action",columns:[24]},
+ {id:"actions",label:"Quick Actions",columns:[24]},
 ];
 function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");const number=/^01\d{9}$/.test(digits)?"88"+digits:digits;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;}
 function CopyClientValue({label,value,remote}:{label:string;value?:string|null;remote?:{ip?:string|null;state?:string}}){
@@ -227,7 +280,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, canRevealSecret, canSearchMac, canFilterAttention, networkSearchAvailable, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
@@ -333,6 +386,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       ["client_type",filters.clientType],["connection_type",filters.connectionType],["billing_status",filters.billingStatus],
       ["connection_status",filters.connectionStatus],["assigned_to",filters.assignedTo],["expire_from",filters.expireFrom],["expire_to",filters.expireTo],
       ["payment_status",filters.paymentStatus],["internet_state",filters.internetState],
+      ["router",filters.routerId],["branch",filters.branchId],["pop",filters.popId],["attention",filters.attention],
     ];
     for (const [key,value] of entries) if (value) params.set(key,value);
     return params;
@@ -345,6 +399,21 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     }
     return "/customers?"+query.toString();
   }
+  const activeFilters=[
+    {key:"q",label:"Search",value:search},{key:"router",label:"Router",value:filters.routerId,name:filterOptions.routers?.find((row:any)=>String(row.id)===filters.routerId)?.name},
+    {key:"branch",label:"Branch",value:filters.branchId,name:filterOptions.branches?.find((row:any)=>String(row.id)===filters.branchId)?.name},
+    {key:"pop",label:"POP",value:filters.popId,name:filterOptions.pops?.find((row:any)=>String(row.id)===filters.popId)?.name},
+    {key:"zone",label:"Zone",value:filters.zone,name:filterOptions.zones.find((row:any)=>String(row.id)===filters.zone)?.name},
+    {key:"sub_zone",label:"Sub Zone",value:filters.subZone,name:filterOptions.subZones.find((row:any)=>String(row.id)===filters.subZone)?.name},
+    {key:"package",label:"Package",value:filters.packageId,name:filterOptions.packages.find((row:any)=>String(row.id)===filters.packageId)?.name},
+    {key:"status",label:"Status",value:status},{key:"connection_status",label:"Connection",value:filters.connectionStatus},
+    {key:"payment_status",label:"Payment",value:filters.paymentStatus},{key:"internet_state",label:"Internet",value:filters.internetState},
+    {key:"attention",label:"Summary",value:filters.attention,name:filters.attention==="disabled"?t("Disabled"):t("Expired / Due")},
+    {key:"server",label:"Server",value:filters.server},{key:"profile",label:"Profile",value:filters.profile},{key:"protocol",label:"Protocol",value:filters.protocol},
+    {key:"box",label:"Box",value:filters.box},{key:"assigned_to",label:"Assigned To",value:filters.assignedTo},
+    {key:"client_type",label:"Client Type",value:filters.clientType},{key:"connection_type",label:"Connection Type",value:filters.connectionType},
+    {key:"billing_status",label:"Billing Status",value:filters.billingStatus},{key:"expire_from",label:"Expiry from",value:filters.expireFrom},{key:"expire_to",label:"Expiry to",value:filters.expireTo},
+  ].filter(item=>Boolean(item.value));
   const pageWindowStart = Math.max(1, Math.min(page - 2, totalPages - 4));
   const pageWindowEnd = Math.min(totalPages, pageWindowStart + 4);
   const sortUrl = (key: string) => {
@@ -403,14 +472,14 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   };
 
   return (
-    <div className="customers-page">
+    <div className="customers-page customer-workspace" data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
       <div className="customer-header">
         <div className="roster-page-title">
           <h1>{t("Client List")}</h1>
-          <span className="roster-title-count">{t("Total")} {stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"} · {t("Online")} {stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"} · {t("Offline")} {stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</span>
+          <span className="roster-title-count">{t("Subscriber workspace")} · {t("Service, billing & network")}</span>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -429,26 +498,38 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
-      <section className="roster-kpis" aria-label={t("Customer Summary")}>
-        <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
-        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
-        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
-        <Link className="roster-kpi" to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">▤</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Running Clients")}</small></span></Link>
-        {filterPayments&&<Link className="roster-kpi" to={filterUrl({payment_status:"unpaid"})}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.due?.toLocaleString("en-BD")||"—"}</strong><small>{t("Clients With Due")}</small></span></Link>}
-        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>}
+      <section className="roster-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
+        <Link className="roster-kpi" data-menu-key="client-summary-total" data-tone="blue" aria-current={!activeFilters.length?"page":undefined} to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
+        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-online" data-tone="green" aria-current={filters.connectionStatus==="online"?"page":undefined} to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
+        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-offline" data-tone="red" aria-current={filters.connectionStatus==="offline"?"page":undefined} to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
+        <Link className="roster-kpi" data-menu-key="client-summary-active" data-tone="blue" aria-current={status==="active"?"page":undefined} to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">✓</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Active")}</small></span></Link>
+        {canFilterAttention&&<Link className="roster-kpi" data-menu-key="client-summary-attention" data-tone="amber" aria-current={filters.attention==="expired_due"?"page":undefined} to="/customers?attention=expired_due" title={t("Expired service date or unpaid invoice balance")}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.expiredDue?.toLocaleString("en-BD")??"—"}</strong><small>{t("Expired / Due")}</small></span></Link>}
+        <Link className="roster-kpi" data-menu-key="client-summary-disabled" data-tone="purple" aria-current={filters.attention==="disabled"?"page":undefined} to="/customers?attention=disabled" title={t("Blocked or deactivated client accounts")}><span className="roster-kpi-icon" aria-hidden="true">⊘</span><span><strong>{stats.disabled?.toLocaleString("en-BD")??"—"}</strong><small>{t("Disabled")}</small></span></Link>
       </section>
-      <nav className="roster-filterbar" aria-label={t("Client filters")}>
-        <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /></div>
-        <select aria-label={t("Area")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}</select>
-        <select aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+      <nav className="roster-filterbar" aria-label={t("Client filters")} data-erp-style="item:client-filters">
+        <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" key={search} defaultValue={search} maxLength={100} placeholder={t(canSearchMac?"Name / PPPoE / mobile / IP / MAC":canNetworkDetails?"Name / PPPoE / mobile / IP":"Name / code / PPPoE / mobile")} /></div>
+        {canFilterServer&&<select form="client-list-filters" name="router" aria-label={t("Router")} value={filters.routerId||""} onChange={e=>navigate(filterUrl({router:e.target.value}))}><option value="">{t("All Routers")}</option>{(filterOptions.routers||[]).filter((row:any)=>(!filters.branchId||String(row.branch_id)===filters.branchId)&&(!filters.popId||String(row.pop_id)===filters.popId)).map((row:any)=><option key={row.id} value={row.id}>{row.name} · #{row.id}</option>)}</select>}
+        <select form="client-list-filters" name="zone" aria-label={t("Zone")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All Zones")}</option>{filterOptions.zones.map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
+        <select form="client-list-filters" name="sub_zone" aria-label={t("Sub Zone")} value={filters.subZone} onChange={e=>navigate(filterUrl({sub_zone:e.target.value,box:""}))}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.filter((row:any)=>!filters.zone||String(row.parent_id)===filters.zone).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
+        {canFilterServer&&<select form="client-list-filters" name="branch" aria-label={t("Branch")} value={filters.branchId||""} onChange={e=>navigate(filterUrl({branch:e.target.value,pop:"",router:""}))}><option value="">{t("All Branches")}</option>{(filterOptions.branches||[]).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>}
+        {canFilterServer&&<select form="client-list-filters" name="pop" aria-label={t("POP")} value={filters.popId||""} onChange={e=>navigate(filterUrl({pop:e.target.value,router:""}))}><option value="">{t("All POPs")}</option>{(filterOptions.pops||[]).filter((row:any)=>!filters.branchId||String(row.branch_id)===filters.branchId).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>}
+        <select form="client-list-filters" name="package" aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
+        <select form="client-list-filters" name="status" aria-label={t("Customer Status")} value={status} onChange={e=>navigate(filterUrl({status:e.target.value,attention:""}))}><option value="">{t("All client statuses")}</option>{["active","inactive","left","blocked","deactivated","waiver"].map(value=><option key={value} value={value}>{localizedKnownStatus(value)}</option>)}</select>
         <div className="roster-tabs">
-          <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState?"page":undefined}>{t("All")}</Link>
-          {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
-          {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
-          {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
+          <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:"",attention:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState&&!filters.attention?"page":undefined}>{t("All")}</Link>
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
+          {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:"",attention:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
         </div>
         <ListColumns list="clients" view={listView}/>
       </nav>
+      <div className="client-workspace-context">
+        <span>{t("Matching clients")}: <strong>{total.toLocaleString("en-BD")}</strong>{activeFilters.length>0&&<> · {activeFilters.length} {t("filters")}</>}</span>
+        {canFilterConnection&&<Link data-menu-key="client-summary-unknown" to="/customers?connection_status=unknown" title={t("Unverified or stale")}>{t("Unknown / Stale Clients")}: {stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</Link>}
+        {revalidator.state!=="idle"&&<span role="status">{t("Refreshing…")}</span>}
+      </div>
+      {activeFilters.length>0&&<nav className="client-active-filters" aria-label={t("Active filters")}>{activeFilters.map(item=><Link key={item.key} data-menu-key={"client-remove-filter-"+item.key} to={filterUrl({[item.key]:"",...(item.key==="zone"?{sub_zone:"",box:""}:item.key==="sub_zone"?{box:""}:item.key==="branch"?{pop:"",router:""}:item.key==="pop"?{router:""}:{})})} aria-label={t("Remove filter")+": "+t(item.label)}>{t(item.label)}: {item.name||item.value}<span aria-hidden="true">×</span></Link>)}<Link className="client-clear-filters" data-menu-key="client-clear-filters" to="/customers">{t("Clear all")}</Link></nav>}
+      {networkSearchAvailable===false&&<p className="client-workspace-alert" role="status">{t("Verified IP / MAC search is temporarily unavailable. Text search remains available.")}</p>}
       <div className="customer-card">
         <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
           <details className="list-filters">
@@ -468,7 +549,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           {label:"Expiring Soon",params:{expire_from:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),expire_to:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(Date.now()+7*86400000))}}
         ] as const).filter(item=>canFilterConnection||!["Online","Offline"].includes(item.label)).map(item=>{
           const current=directoryParams(1);
-          ["page","connection_status","status","expire_from","expire_to"].forEach(key=>current.delete(key));
+          ["page","connection_status","status","expire_from","expire_to","attention"].forEach(key=>current.delete(key));
           if(item.label==="All"){current.delete("payment_status");current.delete("internet_state");}
           Object.entries(item.params).forEach(([key,value])=>current.set(key,value));
           const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo&&!filters.paymentStatus&&!filters.internetState:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
@@ -476,19 +557,14 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         })}
       </nav>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,marginTop:12}}>
-              <label style={filterLabel}>{t("Customer Status")}
-            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
-              </label>
-              <label style={filterLabel}>{t("Server")}<select disabled={!canFilterServer} name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
+              {canFilterServer&&<label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>}
               <label style={filterLabel}>{t("Protocol Type")}<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">{t("All Protocols")}</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Profile")}<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">{t("All Profiles")}</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>{t("Sub Zone")}<select name="sub_zone" defaultValue={filters.subZone} style={filterControl}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Box")}<select name="box" defaultValue={filters.box} style={filterControl}><option value="">{t("All Boxes")}</option>{filterOptions.boxes.map((x:any)=><option key={x.id} value={x.id}>{x.zone_name} / {x.sub_zone_name} / {x.name}</option>)}</select></label>
-              <label style={filterLabel}>{t("Package")}<select name="package" defaultValue={filters.packageId} style={filterControl}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((x:any)=><option key={x.id} value={x.id}>{x.name} · {x.speed_mbps} Mbps</option>)}</select></label>
               <label style={filterLabel}>{t("Client Type")}<select name="client_type" defaultValue={filters.clientType} style={filterControl}><option value="">{t("All Client Types")}</option>{filterOptions.clientTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Connection Type")}<select name="connection_type" defaultValue={filters.connectionType} style={filterControl}><option value="">{t("All Connection Types")}</option>{filterOptions.connectionTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Billing Status")}<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">{t("All Billing Statuses")}</option>{filterOptions.billingStatuses.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>{t("MikroTik Status")}<select disabled={!canFilterConnection} name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>
+              {canFilterConnection&&<label style={filterLabel}>{t("MikroTik Status")}<select name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>}
               <label style={filterLabel}>{t("Assigned To")}<select name="assigned_to" defaultValue={filters.assignedTo} style={filterControl}><option value="">{t("All Staff")}</option>{filterOptions.staff.map((x:any)=><option key={x.id} value={x.name}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Expire Date From")}<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>
               <label style={filterLabel}>{t("Expire Date To")}<input type="date" name="expire_to" defaultValue={filters.expireTo} style={filterControl}/></label>
@@ -496,7 +572,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <div className="list-tools"><button type="submit">{t("Apply Filters")}</button><Link to="/customers">{t("Clear")}</Link></div>
           </details>
           <input type="hidden" name="page" value="1"/>
-          {filters.zone&&<input type="hidden" name="zone" value={filters.zone}/>}
+          {filters.attention&&<input type="hidden" name="attention" value={filters.attention}/>}
           {filters.paymentStatus&&<input type="hidden" name="payment_status" value={filters.paymentStatus}/>}
           {filters.internetState&&<input type="hidden" name="internet_state" value={filters.internetState}/>}
           {sort!=="default"&&<input type="hidden" name="sort" value={sort}/>}<input type="hidden" name="dir" value={direction}/>
@@ -559,16 +635,16 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
-                    <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
+                    <td><div className="client-pppoe-line"><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{canRevealSecret&&sourceFieldVisible("c1")&&<ClientSecretToggle customerId={Number(customer.id)} allowed={canRevealSecret}/>}</div></td>
                     <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
                     <td>{customer.connection_type||"—"}</td>
-                    <td>{customer.present_address||customer.address||"—"}</td>
+                    <td><span className="client-address" title={customer.present_address||customer.address||undefined}>{customer.present_address||customer.address||"—"}</span></td>
                     <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span>{canShowNetworkDetails&&<div className="roster-bandwidth" data-list-col="c18"><div data-list-col="c19"><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div>{customer.connection_status==="online"&&customer.live_traffic?.is_fresh&&<ClientTrafficSparkline history={customer.live_traffic.rate_history||[]} compact/>}<ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="traffic" label={t("Live graph")}/></div></div>}</td>
                     <td>{customer.mikrotik_profile||"—"}</td>
-                    <td>{customer.device_serial||"—"}</td>
+                    <td><span className="client-device-id" title={t("Device MAC / Serial")}>{customer.device_serial||"—"}</span>{canShowNetworkDetails&&customer.live_traffic?.live_pppoe_mac&&<span className="client-live-address" data-list-col="c19">{t("Session MAC")}: {customer.live_traffic.live_pppoe_mac}</span>}</td>
                     <td><CustomerBillingSettings customerId={Number(customer.id)} customerName={customer.name} expiry={customer.expire_date} isVip={customer.is_vip===undefined?undefined:Number(customer.is_vip)===1} allowed={listView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="clients" variant="inline"><span className={"roster-expiry "+(customerRemainingDays(customer.expire_date).startsWith("Expired")?"expired":"")}>{t("Exp")}: {customer.expire_date?String(customer.expire_date).slice(0,10):"—"} {customer.expire_date&&`(${customerRemainingDays(customer.expire_date)})`}</span></CustomerBillingSettings></td>
                     <td><strong>{money(customer.monthly_bill)}</strong></td>
                     <td>{money(customer.received)}</td>
@@ -576,7 +652,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>
                     <td>{customer.last_payment||"—"}</td>
-                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span></td>
+                    <td><span className="roster-package" title={customer.directory_router_id?t("Router ID")+": "+customer.directory_router_id:undefined}>◉ {customer.directory_router_name||customer.server_name||t("Not assigned")}</span>{(customer.branch_name||customer.pop_name)&&<span className="client-router-location">{[customer.branch_name,customer.pop_name].filter(Boolean).join(" / ")}</span>}{canShowNetworkDetails&&<span className="client-live-address" data-list-col="c19"><CopyClientValue label="IP" value={customer.live_traffic?.live_pppoe_ip} remote={{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}}/></span>}</td>
                     <td>{!sourceFieldVisible("c23")&&canShowPresence&&<span data-list-col="c20"><ConnectionDuration presentation="status" status={customer.connection_status} since={customer.connection_status==="online"?customer.online_since:customer.connection_status==="offline"?customer.offline_since:undefined} history={customer.connection_history} neverLabel={t("Never connected")}/></span>}</td>
                     <td>{/* BEGIN owner-freeze: client-list-observed-badge */}{/* Connection status is displayed once in the Internet control column. */}{/* END owner-freeze: client-list-observed-badge */}</td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>

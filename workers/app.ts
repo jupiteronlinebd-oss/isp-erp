@@ -43,7 +43,8 @@ import {legacyApiSslSnapshot,legacyApiSslFence,legacyApiSslMetadata,legacyNewApi
 import {fetchCanonicalPppProfiles,refreshRouterProfiles} from "../app/lib/mikrotik-api-profiles.server";
 import {tenantForWorkspace,storedPolicy,optionalDispatchPolicy,workspacePolicy,runDueDiscovery} from "../app/lib/mikrotik-workspace.server";
 import {readRouterApi,apiSessionObservations,type ApiSessionObservation} from "../app/lib/mikrotik-api-observations.server";
-import {modesFor,routerFor,dispatchPppoe,queueCascade,withCustomerDispatch,routerTransportTenant,dispatchLeaseSeconds} from "../app/lib/mikrotik-cascade.server";
+import {handleRouterTunnel,handleRouterTunnelInstaller} from "../app/lib/mikrotik-tunnel.server";
+import {modesFor,routerFor,dispatchPppoe,queueCascade,withCustomerDispatch,routerTransportTenant,dispatchLeaseSeconds,routerOperationFailure,type PppoeDispatchFailure} from "../app/lib/mikrotik-cascade.server";
 function validateRouterHost(host:string):string {
   const value=host.trim().toLowerCase();
   if(!routerEndpointHostValid(value))throw new Error("Enter a valid router IP address or DNS name.");
@@ -310,21 +311,55 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
 
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const url=new URL(request.url),pingOnly=url.searchParams.get("view")==="ping",selected=url.searchParams.get("router_id");
+  if(selected!==null&&!/^[1-9][0-9]*$/.test(selected))return Response.json({success:false,error:"Invalid router selection."},{status:400});
+  const selectedId=selected===null?null:Number(selected);
+  if(selectedId!==null&&!Number.isSafeInteger(selectedId))return Response.json({success:false,error:"Invalid router selection."},{status:400});
+  const tenant=await tenantForWorkspace(env);
   const access=await hardwareAccess(env.DB,session),admin=access.head;
   const canMikrotik=admin||hasPermission(session,"network.mikrotik.view");
   const canOlt=admin||hasPermission(session,"network.olt.view");
   const canSwitch=admin||hasPermission(session,"network.switch.view");
-  const erpRows=canMikrotik?await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status,branch_id,pop_id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>():{results:[] as any[]};
+  const erpRows=canMikrotik?await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status,branch_id,pop_id FROM erp_mikrotik_routers r WHERE is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?) ORDER BY name").bind(tenant).all<any>():{results:[] as any[]};
   const visibleErp:any[]=[];
   for(const row of erpRows.results||[]){
     if(hardwareAllowed(access,"mikrotik.view",row.branch_id,row.pop_id))visibleErp.push(row);
   }
   const visibleErpIds=new Set(visibleErp.map(r=>Number(r.id)));
+  if(selectedId!==null&&!visibleErpIds.has(selectedId))return Response.json({success:false,error:"Router outside your permissions."},{status:403});
   const ingestRows=canMikrotik?await env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at, COALESCE((SELECT value FROM settings WHERE key='network.mikrotik.collection.inventory.'||r.mikrotik_router_id),(SELECT value FROM settings WHERE key='network.mikrotik.collection.telemetry.'||r.id)) AS collection_settings FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>():{results:[] as any[]};
-  const visibleRouters=(ingestRows.results||[]).filter((r:any)=>admin||(r.mikrotik_router_id!=null&&visibleErpIds.has(Number(r.mikrotik_router_id))));
+  const visibleRouters=(ingestRows.results||[]).filter((r:any)=>(r.mikrotik_router_id==null?admin:visibleErpIds.has(Number(r.mikrotik_router_id)))&&(selectedId===null||Number(r.mikrotik_router_id)===selectedId));
   const visibleRouterIds=visibleRouters.map((r:any)=>Number(r.id));
   const policies=new Map<number, ReturnType<typeof parseCollection>>(visibleRouters.filter(r=>r.is_active===1&&(r.mikrotik_router_id==null||visibleErpIds.has(Number(r.mikrotik_router_id)))).map(r=>[Number(r.id),parseCollection(r.collection_settings)]));
   const samplesFor=(rows:any[],feature:keyof ReturnType<typeof parseCollection>)=>rows.filter(row=>policies.get(Number(row.router_id))?.[feature]);
+  if(pingOnly){
+    // The selector uses inventory IDs; source telemetry IDs stay explicit in
+    // each sample. Reuse permissions and avoid loading unrelated traffic/maps.
+    const enabled:number[]=[];
+    for(const r of visibleRouters){if(r.is_active===1&&(await routerCollection(env.DB,"telemetry",Number(r.id))).ping)enabled.push(Number(r.id));}
+    const marks=enabled.map(()=>"?").join(",");
+    // Enumerate indexed target keys, then seek one latest sample per target.
+    // An outer history scan would repeat this lookup for every retained poll.
+    const pingRows=enabled.length?await env.DB.prepare(`WITH RECURSIVE targets(router_id,target_key) AS (
+      SELECT r.id,(SELECT MIN(p.target_key) FROM network_router_ping_samples p WHERE p.router_id=r.id)
+      FROM network_ingest_routers r WHERE r.id IN (${marks})
+      UNION ALL
+      SELECT t.router_id,(SELECT MIN(p.target_key) FROM network_router_ping_samples p
+        WHERE p.router_id=t.router_id AND p.target_key>t.target_key)
+      FROM targets t WHERE t.target_key IS NOT NULL
+    ), source AS (
+      SELECT p.* FROM targets t JOIN network_router_ping_samples p ON p.id=(SELECT s.id FROM network_router_ping_samples s
+        WHERE s.router_id=t.router_id AND s.target_key=t.target_key ORDER BY s.source_timestamp DESC,s.id DESC LIMIT 1)
+      UNION ALL
+      SELECT p.* FROM network_ingest_routers r CROSS JOIN network_ping_targets t
+      JOIN network_custom_ping_samples p ON p.id=(SELECT s.id FROM network_custom_ping_samples s
+        WHERE s.router_id=r.id AND s.target_key=t.target_key ORDER BY s.source_timestamp DESC,s.id DESC LIMIT 1)
+      WHERE r.id IN (${marks}) AND t.is_enabled=1
+        AND p.target_address=t.address AND julianday(p.source_timestamp)>=julianday(t.updated_at)
+    ) SELECT p.*,r.name AS router_name,r.mikrotik_router_id FROM source p JOIN network_ingest_routers r ON r.id=p.router_id
+      ORDER BY r.name,p.target_key LIMIT 500`).bind(...enabled,...enabled).all<any>():{results:[]};
+    return Response.json({success:true,routers:visibleRouters.map(({collection_settings,...router})=>router),erpRouters:visibleErp.map(({id,name})=>({id,name})),pingSamples:pingRows.results||[],selectedRouterId:selectedId},{headers:{"Cache-Control":"no-store"}});
+  }
   const deviceRows=await env.DB.prepare("SELECT id,name,type,device_type,ip_address,status,branch_id,pop_id FROM network_devices ORDER BY type,name").all<any>();
   const visibleDevices:any[]=[];
   for(const d of deviceRows.results||[]){
@@ -435,13 +470,22 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
 async function handlePacketLossHistory(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required"},{status:403});
  const url=new URL(request.url),limit=Math.min(200,Math.max(1,Number(url.searchParams.get("limit"))||100)),offset=Math.min(100000,Math.max(0,Number(url.searchParams.get("offset"))||0));
- const routerFilter=Number(url.searchParams.get("router")||0),target=String(url.searchParams.get("target")||"");
+ const routerRaw=url.searchParams.get("router"),inventoryRaw=url.searchParams.get("router_id");
+ if([routerRaw,inventoryRaw].some(value=>value!==null&&(!/^[1-9][0-9]*$/.test(value)||!Number.isSafeInteger(Number(value)))))return Response.json({success:false,error:"Invalid router selection"},{status:400});
+ const routerFilter=Number(routerRaw||0),inventoryFilter=Number(inventoryRaw||0),target=String(url.searchParams.get("target")||"");
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
  const allowedTargets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
  if(target&&!allowedTargets.includes(target)&&!/^custom_[0-9a-f]{24}$/.test(target))return Response.json({success:false,error:"Invalid target"},{status:400});
  if((from&&!/^\d{4}-\d{2}-\d{2}$/.test(from))||(to&&!/^\d{4}-\d{2}-\d{2}$/.test(to)))return Response.json({success:false,error:"Invalid date"},{status:400});
- const routers=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id").all<any>();
- const ids:number[]=[];for(const r of routers.results||[]){if(await networkBranchPopAllowed(env.DB,session,r.branch_id==null?null:Number(r.branch_id),r.pop_id==null?null:Number(r.pop_id)))ids.push(Number(r.id));}
+ const tenant=await tenantForWorkspace(env),access=await hardwareAccess(env.DB,session);
+ if(inventoryFilter){
+  const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
+  if(!selected||!hardwareAllowed(access,"mikrotik.view",selected.branch_id,selected.pop_id))return Response.json({success:false,error:"Router outside your permissions"},{status:403});
+ }
+ const routers=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=m.id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
+ const accessible=(routers.results||[]).filter(r=>(r.mikrotik_router_id==null?access.head:hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)));
+ if(routerFilter&&!accessible.some(r=>Number(r.id)===routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});
+ const ids:number[]=accessible.filter(r=>!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter).map(r=>Number(r.id));
  const emptyMeta={records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0};
  if(!ids.length)return Response.json({success:true,rows:[],summary:[],total:0,limit,offset,hourly:[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:emptyMeta},{headers:{"Cache-Control":"no-store"}});
  const where=["p.router_id IN ("+ids.map(()=>"?").join(",")+")","p.packet_loss>=1"],params:any[]=[...ids];
@@ -513,8 +557,6 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
   return response({success:false,error:"PPPoE username is not unique. Resolve the duplicate client mapping before ON/OFF."},409);
  const agentRouter=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
    .bind(mapping.router_id).first<{connection_mode:string}>();
- if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
-  return response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
  const configured=await modesFor(env.DB,mapping.router_id,tenant);
  const savedPolicy=await optionalDispatchPolicy(env,mapping.router_id);
  if(configured.length||savedPolicy||["direct_api","direct_api_ssl","api_ssl"].includes(agentRouter?.connection_mode??"")){
@@ -544,13 +586,20 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
      if(!accepted.ok)return accepted;
      const state=await accepted.clone().json() as {version:number;sync_state:string};
      if(state.sync_state==="synced")return accepted;
-     const beforeWrite=async()=>{
+     const beforeWrite=async(transport:string)=>{
        await assertLease();
        const currentSession=await getStaffSession(env as AuthEnv,request);
        if(!currentSession||currentSession.staffId!==session.staffId||!need.every(p=>hasPermission(currentSession,p)))throw response({success:false,error:"Your control permissions changed. Refresh before retrying."},403);
        await routerTransportTenant(env,router.id,tenant);
        const currentMapping=await linkedCustomerRouter(env.DB,customerId);
        if(!currentMapping||currentMapping.router_id!==router.id||!await networkBranchPopAllowed(env.DB,currentSession,currentMapping.branch_id,currentMapping.pop_id))throw response({success:false,error:"Client router mapping or permissions changed. Refresh before retrying."},409);
+       // The selected transport owns its mapping requirements. A legacy Agent
+       // inventory label must not block an API-only device mapping.
+       if(transport==="outbound_agent"){
+         const agentMapping=await env.DB.prepare("SELECT coalesce(nullif(c.mikrotik_router_id,0),nullif(p.mikrotik_router_id,0)) AS router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL")
+           .bind(customerId).first<{router_id:number|null}>();
+         if(Number(agentMapping?.router_id)!==router.id)throw response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
+       }
        const current=await env.DB.prepare(`SELECT 1 FROM customer_connection_control q JOIN customers c ON c.id=q.customer_id
          WHERE q.customer_id=? AND q.version=? AND q.desired_state=? AND q.requested_by_staff_id=?
          AND q.requested_pppoe_username=? AND trim(c.username)=q.requested_pppoe_username AND c.archived_at IS NULL
@@ -570,19 +619,27 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
            .bind(session.staffId,String(customerId),JSON.stringify({router_id:router.id,version:state.version,reason:detail})),
        ]);
      };
+     const failures:PppoeDispatchFailure[]=[];
      let outcome:"applied"|"queued"|"failed";
      try{
        outcome=await dispatchPppoe(env,router,configured,{customerId,username:pppoe.username,enabled:input.desired_state==="on",create:false},
-         ()=>queueCascade(env.DB,router.id,customerId),dispatchPolicy,{beforeWrite});
+         ()=>queueCascade(env.DB,router.id,customerId),dispatchPolicy,{beforeWrite,onFailure:failure=>failures.push(failure)});
        await assertLease();
      }catch(error){
-       await cancelUnconfirmed("Router authority or connection changed. Refresh before an explicit retry; automatic replay is blocked.");
+       const detail=routerOperationFailure(error)+" Refresh before an explicit retry; automatic replay is blocked.";
+       await cancelUnconfirmed(detail);
        if(error instanceof Response)throw error;
-       return response({success:false,error:"Router outcome is unconfirmed. Refresh before an explicit retry; automatic replay is blocked.",version:state.version,sync_state:"failed"},502);
+       return response({success:false,error:detail,version:state.version,sync_state:"failed"},502);
      }
      if(outcome==="failed"){
-       await cancelUnconfirmed("No enabled route confirmed this command. Refresh before an explicit retry; automatic replay is blocked.");
-       return response({success:false,error:"No enabled route confirmed this command",version:state.version,sync_state:"failed"},502);
+       const failure=failures.at(-1);
+       const labels:Record<string,string>={api:"API",api_ssl:"API-SSL",direct_rest:"HTTPS/REST",tunnel_rest:"VPN/Tunnel",outbound_agent:"Router Agent",policy:"Router policy"};
+       const detail=failure?(labels[failure.transport]??"Router")+": "+failure.message+
+         (/permission denied/.test(failure.message)?" The RouterOS API account needs write permission for PPPoE control.":"")+
+         (failure.mutationStarted?" The command outcome is unconfirmed. Refresh before an explicit retry; automatic replay is blocked.":" Check this route before retrying."):
+         "No configured enabled command route is available. Check its endpoint and credentials in Modes & Priorities.";
+       await cancelUnconfirmed(detail);
+       return response({success:false,error:detail,version:state.version,sync_state:"failed",transport:failure?.transport??null},502);
      }
      const next=outcome==="queued"?"pending":"synced";
      const detail=null;
@@ -600,6 +657,8 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
      return response({success:true,version:state.version,sync_state:next,error:detail});
    },leaseSeconds);
  }
+ if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
+  return response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
  const result=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version);
  if(result.ok && agentRouter?.connection_mode==="router_agent"){
    try{await enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId);}
@@ -1346,7 +1405,7 @@ function signInRedirect(request: Request, location: "/login" | "/client/login", 
 
 function requiredPermission(path: string, method: string): string | null {
   if(path==="/network/olt-switch"||path==="/network/olt-switch.data"||/^\/api\/olt-switches(?:\/|$)/.test(path))return null; // Route enforces category and location-specific hardware grants.
-  if (path === "/network/nms") return "network.nms.view";
+  if (path === "/network/nms" || path === "/network/ftth-gis") return "network.nms.view";
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
   if (path === "/api/backup-preflight") return "backup.view";
@@ -1408,7 +1467,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/network/traffic-graphs" || path === "/api/network-traffic-graphs") return null;
   if (path === "/api/network-ingest/ping-targets") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/api/network-ingest/routers" || path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
-  if (path === "/api/mikrotik/collection" || path === "/api/mikrotik/connection-modes") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
+  if (path === "/api/mikrotik/tunnel" || path === "/api/mikrotik/collection" || path === "/api/mikrotik/connection-modes") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/api/mikrotik/pppoe-agents") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/api/mikrotik/agent/admin") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/sync-selected-clients") return "network.mikrotik.manage";
@@ -1583,6 +1642,8 @@ export default {
       const {handleMikrotikInstaller}=await import("../app/lib/mikrotik-installer.server");
       return securityHeaders(await handleMikrotikInstaller(request,env,Number(publicMikrotikInstaller[1])));
     }
+    const publicTunnelInstaller=path.match(/^\/api\/mikrotik\/tunnel-install\/(\d+)$/);
+    if(publicTunnelInstaller)return securityHeaders(await handleRouterTunnelInstaller(request,env,Number(publicTunnelInstaller[1])));
     if(path==="/api/mikrotik/tasks/poll"||path==="/api/mikrotik/tasks/ack"){
       const poll=path.endsWith("/poll");
       if(!await import("../app/lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace")))return securityHeaders(new Response(null,{status:404}));
@@ -1723,6 +1784,7 @@ export default {
     }
     if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
+    if (path === "/api/mikrotik/tunnel") return securityHeaders(await handleRouterTunnel(request,env));
     if (path === "/api/mikrotik/webhook-keys") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleMikrotikWebhookKeyAdmin(request,env,staffSession)); }
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
     const routerSnmpInstallPath=path.match(/^\/api\/mikrotik\/routers\/(\d+)\/snmp-install$/);

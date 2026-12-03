@@ -1,0 +1,182 @@
+{
+  "recorded_at_utc": "2026-12-03T04:37:56.220Z",
+  "environment": "Cloudflare Browser Rendering Playwright; actual bundled components; synthetic fixture APIs",
+  "base_commit": "3523f9dc6bc9d61380d0a6c003c0b68df6c5d9f4",
+  "production_erp_requests": 0,
+  "production_router_calls": 0,
+  "non_fixture_requests_executed": 0,
+  "prior_candidate": {
+    "commit": "3523f9dc6bc9d61380d0a6c003c0b68df6c5d9f4",
+    "qualification": "failed",
+    "failed_at_utc": "2026-12-03T04:32:29Z",
+    "activated": false
+  },
+  "network": {
+    "status": "passed",
+    "elapsed_ms": 33266,
+    "reproduced_failure": "At390px an empty-telemetry :has selector overrode the narrow one-column container rule; grid clientWidth358, scrollWidth364. The matching narrow selector restores one column without clipping.",
+    "cases": [
+      {
+        "case": "network-reference-1536-light",
+        "status": "passed",
+        "width": 1536,
+        "theme": "light",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 32,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "network-reference-1536-dark",
+        "status": "passed",
+        "width": 1536,
+        "theme": "dark",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 32,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "network-reference-390-light",
+        "status": "passed",
+        "width": 390,
+        "theme": "light",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 44,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "network-reference-390-dark",
+        "status": "passed",
+        "width": 390,
+        "theme": "dark",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 44,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "network-reference-980-light",
+        "status": "passed",
+        "width": 980,
+        "theme": "light",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 44,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "network-reference-980-dark",
+        "status": "passed",
+        "width": 980,
+        "theme": "dark",
+        "grid_columns": 1,
+        "grid_fits": true,
+        "minimum_action_height": 44,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      }
+    ],
+    "assertions": [
+      "Native network-reference assertions retained",
+      "All six connection modes checked by default",
+      "Cancel resets unsaved port and monitoring preference",
+      "Saved custom port and advanced modal bounds/typography",
+      "Legacy HTTPS bookmark",
+      "Frozen controls/status badges, RTL and reduced motion",
+      "Monitoring column visibility and one scoped diagnostic read"
+    ]
+  },
+  "client": {
+    "status": "passed",
+    "reproduced_failure": "Setting native disabled on the focused reveal button caused blur/focusout and immediately concealed the pending reveal. aria-disabled/aria-busy retain focus while existing busy/pending guards prevent activation.",
+    "cases": [
+      {
+        "case": "client-workspace-1536-light",
+        "status": "passed",
+        "width": 1536,
+        "theme": "light",
+        "document_width": 1536,
+        "body_width": 1536,
+        "search_usable_width": 492,
+        "search_required_width": 214.7373046875,
+        "all_status_text_fits": true,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "client-workspace-1536-dark",
+        "status": "passed",
+        "width": 1536,
+        "theme": "dark",
+        "document_width": 1536,
+        "body_width": 1536,
+        "search_usable_width": 492,
+        "search_required_width": 214.7373046875,
+        "all_status_text_fits": true,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "client-workspace-390-light",
+        "status": "passed",
+        "width": 390,
+        "theme": "light",
+        "document_width": 390,
+        "body_width": 390,
+        "search_usable_width": 221,
+        "search_required_width": 214.7373046875,
+        "all_status_text_fits": true,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      },
+      {
+        "case": "client-workspace-390-dark",
+        "status": "passed",
+        "width": 390,
+        "theme": "dark",
+        "document_width": 390,
+        "body_width": 390,
+        "search_usable_width": 221,
+        "search_required_width": 214.7373046875,
+        "all_status_text_fits": true,
+        "page_errors": [],
+        "unexpected_external_attempts": []
+      }
+    ],
+    "assertions": [
+      "Complete focused Client List browser assertions",
+      "Exactly one filter value and one status/control per client",
+      "Explicit audited secret reveal and retained loading focus",
+      "Real focus loss erases the secret; none in local storage",
+      "Live uptime ticks; shared timer palette/font/width",
+      "Responsive search, filters and document fit"
+    ]
+  },
+  "source_sha256": {
+    "app/components/mikrotik-workspace.css": "5e4a67471f3fbb05a9956df15fa2f60372454f31882a3dfe9dc25765f7695504",
+    "app/components/MikrotikWorkspace.tsx": "fc9e50145668957b93b0372e73c5b5287225340bb59f7c4188d7ac773d928608",
+    "app/components/RouterCardReadings.tsx": "45de9e904106369c2434346e90558a0caffaa08bf94c4138466cad688253aaaf",
+    "app/components/RouterLiveReadings.tsx": "9c8bf94e4f4cb2f04587aa00def221c86ac124d9083375088da25f14800f1ae8",
+    "app/components/ClientSecretToggle.tsx": "39a185314d9341a2b5fd5cabb5e058bb8a3b5f2df621d1d882699da1848b5a12",
+    "app/routes/customers._index.tsx": "8776b957887503686ce267ef1e3c2bac1d6ca9f09dcff1691f5f33273d6ca926",
+    "app/styles/customer-workspace.css": "4af66e86c560037564eaebcf0faeda7d93da7217ef4c81fe27ea0b5781068499",
+    "scripts/test-client-roster-browser.cjs": "f07f0ac40730949b927b1ac78bac7ee93ffd43aebd6bd333a0326ae116dfae74",
+    "scripts/test-phase2-client-workspace-browser.cjs": "42b487bc0d0b9a5421ff95476e819cba8fec2c681d16f0b32f09bd33f24d5b06",
+    "scripts/test-client-secret-toggle.cjs": "34f55ac09a15c71cd341d7721f7996a4be2d125d49de4dbcfed76c8a4fcfa9f1",
+    "scripts/client-roster-preview.cjs": "4db5918040afb34d8a3998f67e7568e685167315d41b925103cc576d45e78548",
+    "scripts/fixtures/client-roster-preview.js": "5ce0ee6d03a0988c690b7914b787a073dbd1238c931b22eb7d49ebed4e7f27bb"
+  },
+  "release_gate": {
+    "full_oracle_pass_claimed": false,
+    "production_activation_claimed": false,
+    "local_integration": "Typecheck and production build passed; full Oracle qualification still required"
+  },
+  "limitation": "These ten bounded synthetic browser cases do not replace the mandatory complete Oracle, native RouterOS, collector, migration, recovery and production activation gates."
+}

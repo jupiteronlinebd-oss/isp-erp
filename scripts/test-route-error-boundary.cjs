@@ -153,7 +153,20 @@ assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
 
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
-assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network#olt-topology-details'));
+const oltSectionLinks=sectionLinks('staff',['network.olt.view']);
+assert.ok(oltSectionLinks.includes('/network/olt-dashboard'));
+assert.ok(!oltSectionLinks.includes('/network#olt-topology-details'),'The old bookmark remains supported without being a duplicate default menu');
+assert.ok(!oltSectionLinks.includes('/network/ftth-gis'),'OLT-only permission cannot link into the NMS-backed GIS API');
+assert.ok(sectionLinks('staff',['network.nms.view']).includes('/network/ftth-gis'));
+const opticalWorkspace=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,{initialEntries:['/network/olt-dashboard']},
+  React.createElement(networkNavModule.NetworkWorkspaceNav,{role:'staff',permissions:['network.olt.view'],allowed:()=>true,lang:'en'})));
+assert.match(opticalWorkspace,/href="\/network\/olt-dashboard"/);
+assert.match(opticalWorkspace,/href="\/network\/olt-snmp-monitoring"/);
+assert.doesNotMatch(opticalWorkspace,/href="\/network\/(?:ftth-gis|nms)"/);
+const catalogModule={exports:{}};
+Function('module','exports','require',require('esbuild').buildSync({entryPoints:['app/lib/ui-catalog.ts'],bundle:true,platform:'node',format:'cjs',packages:'external',write:false}).outputFiles[0].text)(catalogModule,catalogModule.exports,require);
+const networkCatalog=catalogModule.exports;
+assert.equal(networkCatalog.destinations[networkCatalog.routeKey('/network#olt-topology-details')].path,'/network#olt-topology-details','Existing bookmarked fragment stays in the route catalog');
 assert.ok(sectionLinks('admin',['*']).includes('/network/devices'));
 assert.equal(sectionLinks('admin',['*']).length,5);
 const workspaceMarkup=renderToStaticMarkup(React.createElement(require("react-router").MemoryRouter,{initialEntries:['/network/router-topology']},
@@ -862,7 +875,7 @@ void (async () => {
       if(name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
       if(name.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
-      if(name==='../components/UiText')return {};
+      if(name==='../components/UiText'||name==='../components/network-management-nav.css')return {};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -930,7 +943,7 @@ void (async () => {
     require(name){
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
-      if(name==='../lib/use-ui-language'||name==='../lib/traffic-graph')return {};
+      if(name==='../lib/use-ui-language'||name==='../lib/traffic-graph'||name==='../components/network-management-nav.css')return {};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);

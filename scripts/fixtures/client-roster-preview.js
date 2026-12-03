@@ -249,22 +249,23 @@ const Router={
   },[]);
   const submit=React.useCallback(async(body,options)=>{
    const url=options.action;window.__fixtureRequests.push({url,method:options.method.toUpperCase(),body});setState('submitting');
-   try{await new Promise(resolve=>setTimeout(resolve,20));setData(billingSettingsRequest(url,body));}finally{setState('idle');}
+   try{await new Promise(resolve=>setTimeout(resolve,20));setData(body?.intent==='reveal-secret'?{revealedSecret:'fixture-only-pppoe-secret'}:billingSettingsRequest(url,body));}finally{setState('idle');}
   },[]);
-  return{data,state,load,submit};
+  const reset=React.useCallback(()=>{setData(undefined);setState('idle');},[]);
+  return{data,state,load,submit,reset};
  }
 };
 const initialItems=__r('app/lib/list-layout.ts').initialItems;
-const options={staff:[],boxes:[],zones:[{id:1,name:'Sadhona'}],subZones:[],packages:[],servers:[],protocols:[],profiles:[],clientTypes:[],connectionTypes:[],billingStatuses:[]};
-const filters={server:'',protocol:'',profile:'',zone:'',subZone:'',box:'',packageId:'',clientType:'',connectionType:'',billingStatus:'',connectionStatus:'',assignedTo:'',paymentStatus:'',internetState:'',expireFrom:'',expireTo:''};
-const clients={listView:__savedRosterStates.defaultViews.clients,data:rows,filterPayments:true,filterInternet:true,search:'',status:'',page:1,total:5,totalPages:1,pageSize:10,limit:'10',sort:'default',direction:'asc',filters,filterOptions:options,stats:{active:5,due:2,newThisMonth:1,presence:{available:true,total:5,online:3,offline:1,unknown:1}},canBulk:true,canSync:true,canNotify:true,canPay:true,canBillingView:true,canNetworkDetails:true,smsConfigured:true,emailConfigured:false,staff:[],boxes:[]};
+const options={staff:[],boxes:[],zones:[{id:1,name:'Sadhona'}],subZones:[{id:2,name:'South',parent_id:1}],packages:[],servers:[],protocols:[],profiles:[],clientTypes:[],connectionTypes:[],billingStatuses:[],routers:[{id:51,name:'Demo Core',branch_id:1,pop_id:11}],branches:[{id:1,name:'Demo Branch'}],pops:[{id:11,branch_id:1,name:'Demo POP'}]};
+const filters={server:'',protocol:'',profile:'',zone:'',subZone:'',box:'',packageId:'',clientType:'',connectionType:'',billingStatus:'',connectionStatus:'',assignedTo:'',paymentStatus:'',internetState:'',expireFrom:'',expireTo:'',routerId:'',branchId:'',popId:'',attention:''};
+const clients={listView:__savedRosterStates.defaultViews.clients,data:rows,filterPayments:true,filterInternet:true,search:'',status:'',page:1,total:5,totalPages:1,pageSize:10,limit:'10',sort:'default',direction:'asc',filters,filterOptions:options,stats:{active:5,due:2,expiredDue:5,disabled:0,newThisMonth:1,presence:{available:true,total:5,online:3,offline:1,unknown:1}},canBulk:true,canSync:true,canNotify:true,canPay:true,canBillingView:true,canNetworkDetails:true,canRevealSecret:rootData.sessionRole==='super_admin',canSearchMac:true,canFilterAttention:true,networkSearchAvailable:true,smsConfigured:true,emailConfigured:false,staff:[],boxes:[]};
 const billing={listView:__savedRosterStates.defaultViews.billing,rows,summary:{},periodSummary:{total_clients:5,total_bills:5,billed_clients:5,paid_clients:3,unpaid_clients:1,partial_clients:1,due_clients:2,collected:2400,due:1000},currentPeriod:'2026-11',billingPeriod:'2026-11',f:{q:'',method:'',server:'',protocol:'',zone:'',sub:'',box:'',pkg:'',billing:'',payment:'',live:'',connection:'',client:'',status:'',from:'',to:''},total:5,pages:1,page:1,limit:10,showAll:false,sortKey:'default',sortDirection:'desc',servers:[],protocols:[],zones:[{id:1,name:'Sadhona'}],subs:[],boxes:[],packages:[],billings:[],connections:[],clients:[],staff:[],auditRows:[],canBulk:true,canPay:true,canSync:true,canNotify:true,canGenerate:true,canViewPayments:true,canEditPayment:true,canNetworkDetails:true,canSearchNetwork:true,networkSearchAvailable:true,canFilterMethod:true,canFilterPayment:true,smsConfigured:true,emailConfigured:false};
 Object.assign(clients,{canViewPayments:true,canEditPayment:true,canFilterServer:true,canFilterConnection:true});
 Object.assign(billing,{canFilterServer:true,canFilterConnection:true});
 if(savedState){
  const target=page==='customers'?clients:billing;
  target.listView=savedState.view;
- Object.assign(target,{canNetworkDetails:savedState.canReadNetwork,canSearchNetwork:savedState.canReadNetwork,networkSearchAvailable:savedState.canReadNetwork,canFilterServer:savedState.canReadNetwork,canFilterConnection:savedState.canReadNetwork,canPay:savedState.canReadFinance,canViewPayments:savedState.canReadFinance,canEditPayment:savedState.canReadFinance,canFilterPayment:savedState.canReadFinance,canFilterMethod:savedState.canReadFinance,filterPayments:savedState.canReadFinance,filterInternet:savedState.canReadNetwork});
+ Object.assign(target,{canNetworkDetails:savedState.canReadNetwork,canSearchNetwork:savedState.canReadNetwork,networkSearchAvailable:savedState.canReadNetwork,canFilterServer:savedState.canReadNetwork,canFilterConnection:savedState.canReadNetwork,canPay:savedState.canReadFinance,canViewPayments:savedState.canReadFinance,canEditPayment:savedState.canReadFinance,canFilterPayment:savedState.canReadFinance,canFilterMethod:savedState.canReadFinance,filterPayments:savedState.canReadFinance,filterInternet:savedState.canReadNetwork,canFilterAttention:savedState.canReadFinance,canSearchMac:savedState.canReadNetwork});
  if(savedState.canReadFinance)billing.periodSummary={total_clients:5,total_bills:4,billed_clients:4,paid_clients:2,unpaid_clients:1,partial_clients:1,due_clients:2,collected:1900,due:1000};
  else{billing.periodSummary={};billing.summary={};clients.stats={active:5,newThisMonth:1,presence:{available:false}};}
 }

@@ -1,0 +1,302 @@
+import {currentStaffPermissions,digestHex,getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
+import {hardwareAllowed} from "./hardware-permissions";
+import {installationTenant} from "./installation-identity.server";
+import {featureEnabled} from "./enterprise-controls.server";
+import {routerTransportTenant,type CascadeEnv} from "./mikrotik-cascade.server";
+import {routerAccess,workspacePolicy} from "./mikrotik-workspace.server";
+import {deviceOverrides,effectiveRouterPolicy} from "./device-visibility.server";
+import {encryptRouterPassword,decryptRouterPassword,routerTunnelCredentialScope} from "./mikrotik-credentials.server";
+import {readConfirmedRouterIdentity} from "./mikrotik-transport-identity.server";
+import {readNmsIngestBody} from "./nms-ingest-body.server.mjs";
+import {cidrRange} from "./ipam-prefix";
+import {
+  buildTunnelScript,nextTunnelAddress,tunnelInstallerLine,tunnelProtocols,tunnelText,
+  validateTunnelConfig,validateTunnelPool,validateTunnelSecrets,validTunnelReceipt,
+  type TunnelConfig,type TunnelIdentity,type TunnelPool,type TunnelProtocol,type TunnelReceipt,type TunnelSecrets,
+} from "./mikrotik-tunnel";
+
+export type TunnelEnv=AuthEnv & CascadeEnv & {
+  ERP_INSTALL_ORIGIN?:string;
+  // Installed through the normal approved host/bootstrap path. An absent binding
+  // never becomes a simulated server or an arbitrary host/root command.
+  ROUTER_TUNNEL_PROVISIONER?:Fetcher;
+};
+type PoolRecord=TunnelPool & {tenantId:string;revision:number};
+type Profile={
+  version:1;tenantId:string;routerId:number;profileId:string;generation:string;revision:number;
+  pool:TunnelPool;poolRevision:number;address:string;config:TunnelConfig;ciphertext:string;
+  publicKey:string;username:string;createdOperation:string|null;
+  state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed";
+  receipt:TunnelReceipt|null;ticketHash:string|null;ticketExpires:number;ticketIdentity:TunnelIdentity|null;
+  ticketActor:{staffId:number;issuedAt:number}|null;updatedAt:string;
+};
+type ProviderStatus={available:boolean;protocols:TunnelProtocol[];reason:string|null};
+type Context={tenant:string;routerId:number;actor:StaffSession;key:string;poolKey:string;leasePrefix:string;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;ipBindingEnabled:boolean;origin:string};
+const headers={"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
+const json=(value:unknown,status=200)=>Response.json(value,{status,headers});
+const fail=(status:number,error:string):never=>{throw json({success:false,error},status)};
+const own=`EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r ON r.id=?
+  WHERE i.singleton=1 AND i.tenant_id=? AND r.is_active=1
+  AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id))`;
+const freshTime=()=>new Date().toISOString();
+const randomToken=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,"0")).join("");
+const settingsRow=(db:D1Database,key:string)=>db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first<{value:string}>();
+function checkedOrigin(request:Request,env:TunnelEnv){
+  const url=new URL(request.url),origin=env.ERP_INSTALL_ORIGIN||url.origin;
+  if(url.protocol!=="https:"||url.origin!==origin||new URL(origin).origin!==origin)return fail(403,"Trusted HTTPS installation origin required.");
+  return origin;
+}
+async function keys(tenant:string,routerId:number){
+  const hash=await digestHex(tenant);
+  return {key:"mikrotik.tunnel.profile.v1."+hash+"."+routerId,poolKey:"mikrotik.tunnel.pool.v1."+hash,leasePrefix:"mikrotik.tunnel.lease.v1."+hash+"."};
+}
+async function access(request:Request,env:TunnelEnv,routerId:number,write:boolean):Promise<Context>{
+  if(!Number.isSafeInteger(routerId)||routerId<1)return fail(400,"Select a valid router.");
+  const actor=await getStaffSession(env,request,false,{throwOnError:true});if(!actor)return fail(401,"Sign in required.");
+  const ctx=await routerAccess(env,actor,routerId,write),off=await deviceOverrides(env.DB,ctx.tenant,actor.role);
+  const {policy}=await workspacePolicy(env.DB,ctx.tenant,routerId);
+  if(off.includes("family.mikrotik")||!effectiveRouterPolicy(policy,off).routes.some(r=>r.key==="tunnel_rest"&&r.enabled))return fail(404,"Tunnel setup is hidden for this router.");
+  const mayEdit=ctx.mayWrite&&hardwareAllowed(ctx.access,"mikrotik.edit",ctx.router.branch_id,ctx.router.pop_id)&&
+    (ctx.access.head||hasPermission(actor,"network.mikrotik.manage"))&&!off.includes("action.edit");
+  const mayInstall=mayEdit&&!off.includes("action.installer");
+  if(write&&!mayEdit)return fail(403,"Tunnel editing is unavailable for this router.");
+  return {tenant:ctx.tenant,routerId,actor,...await keys(ctx.tenant,routerId),mayEdit,mayInstall,
+    mayManagePool:mayEdit&&ctx.access.head&&["admin","super_admin"].includes(actor.role),ipBindingEnabled:policy.ipBinding?.enabled===true,origin:checkedOrigin(request,env)};
+}
+function parsePool(raw:string|null,tenant:string):PoolRecord|null{
+  if(!raw)return null;
+  const p=JSON.parse(raw) as PoolRecord;validateTunnelPool(p);
+  if(p.tenantId!==tenant||!Number.isSafeInteger(p.revision)||p.revision<1)throw Error("Invalid tunnel pool record.");
+  return p;
+}
+function parseProfile(raw:string|null,ctx:Pick<Context,"tenant"|"routerId">):Profile|null{
+  if(!raw)return null;
+  const p=JSON.parse(raw) as Profile;
+  if(p.version!==1||p.tenantId!==ctx.tenant||p.routerId!==ctx.routerId||!Number.isSafeInteger(p.revision)||p.revision<1||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(p.profileId)||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(p.generation)||
+    !["prepared","dispatching","server_ready","connected","unconfirmed","failed"].includes(p.state))throw Error("Invalid tunnel profile record.");
+  validateTunnelPool(p.pool);validateTunnelConfig(p.config,p.pool);
+  return p;
+}
+async function readProfile(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"key">){
+  const row=await settingsRow(env.DB,ctx.key);return {raw:row?.value??null,profile:parseProfile(row?.value??null,ctx)};
+}
+async function createdIdentity(env:TunnelEnv,tenant:string,routerId:number){
+  await routerTransportTenant(env,routerId,tenant);
+  return (await env.DB.prepare("SELECT created_operation FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?").bind(tenant,routerId).first<{created_operation:string|null}>())?.created_operation??null;
+}
+async function openSecrets(env:TunnelEnv,p:Profile){
+  const current=await createdIdentity(env,p.tenantId,p.routerId);
+  if(current!==p.createdOperation)return fail(409,"Router creation identity changed. Review the existing tunnel before continuing.");
+  const value=JSON.parse(await decryptRouterPassword(p.ciphertext,env.NID_ENCRYPTION_KEY,routerTunnelCredentialScope(p.tenantId,p.routerId,current,p.generation))) as TunnelSecrets;
+  validateTunnelSecrets(p.config.protocol,value);return value;
+}
+async function saveCas(env:TunnelEnv,ctx:Context,previous:string|null,next:Profile,action:string){
+  const [write]=await env.DB.batch([
+    env.DB.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
+      AND (SELECT value FROM settings WHERE key=?) IS ?
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE settings.value IS ?`)
+      .bind(ctx.key,JSON.stringify(next),ctx.routerId,ctx.tenant,ctx.key,previous,previous),
+    env.DB.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+      SELECT ?,?,'network','router',?,? WHERE changes()=1`).bind(ctx.actor.staffId,action,String(ctx.routerId),JSON.stringify({tenantId:ctx.tenant,revision:next.revision,protocol:next.config.protocol,address:next.address,state:next.state})),
+  ]);
+  if(write.meta.changes!==1)return fail(409,"Tunnel setup changed in another session. Refresh before trying again.");
+}
+async function providerJson(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"origin">,operation:"capabilities"|"prepare"|"status",body:Record<string,unknown>={}){
+  if(!env.ROUTER_TUNNEL_PROVISIONER)return fail(409,"No approved VPN server provisioner is installed. Configuration can be saved, but server activation is unavailable.");
+  const response=await env.ROUTER_TUNNEL_PROVISIONER.fetch(new Request(new URL("/v1/router-tunnels/"+operation,ctx.origin),{
+    method:"POST",redirect:"manual",headers:{"Content-Type":"application/json","Accept":"application/json"},
+    body:JSON.stringify({schemaVersion:1,tenantId:ctx.tenant,routerId:ctx.routerId,...body}),signal:AbortSignal.timeout(15000),
+  }));
+  if(!response.ok){await response.body?.cancel();return fail(502,"Tunnel provisioner HTTP "+response.status+". No connection was assumed.");}
+  if(!response.headers.get("content-type")?.startsWith("application/json")){await response.body?.cancel();return fail(502,"Tunnel provisioner returned an invalid content type.");}
+  const reader=response.body?.getReader();if(!reader)return fail(502,"Tunnel provisioner returned no receipt.");
+  const decoder=new TextDecoder(),chunks:string[]=[];let size=0;
+  try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>16384){await reader.cancel();return fail(502,"Tunnel provisioner receipt exceeded its limit.");}chunks.push(decoder.decode(part.value,{stream:true}));}chunks.push(decoder.decode());}
+  finally{reader.releaseLock();}
+  try{return JSON.parse(chunks.join("")) as Record<string,unknown>;}catch{return fail(502,"Tunnel provisioner returned invalid JSON.");}
+}
+async function providerStatus(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"origin">):Promise<ProviderStatus>{
+  if(!env.ROUTER_TUNNEL_PROVISIONER)return {available:false,protocols:[],reason:"No approved VPN server provisioner is installed on the registered backend."};
+  try{
+    const p=await providerJson(env,ctx,"capabilities"),protocols=p.protocols,age=Date.now()-Date.parse(String(p.checkedAt));
+    if(p.schemaVersion!==1||p.tenantId!==ctx.tenant||p.routerId!==ctx.routerId||!Array.isArray(protocols)||!protocols.length||new Set(protocols).size!==protocols.length||
+      !protocols.every(v=>typeof v==="string"&&Object.hasOwn(tunnelProtocols,v))||p.idempotent!==true||!Number.isFinite(age)||age< -5000||age>90000)
+      return {available:false,protocols:[],reason:"The VPN server capability receipt did not match this tenant and router."};
+    return {available:true,protocols:protocols as TunnelProtocol[],reason:null};
+  }catch{return {available:false,protocols:[],reason:"The VPN server provisioner did not provide a verified capability receipt."};}
+}
+async function view(env:TunnelEnv,ctx:Context){
+  const [{profile},pool,identity,provider]=await Promise.all([
+    readProfile(env,ctx),settingsRow(env.DB,ctx.poolKey),readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId),providerStatus(env,ctx),
+  ]);
+  const p=profile,receipt=p?.receipt&&validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})?p.receipt:null;
+  return {
+    success:true,routerId:ctx.routerId,pool:parsePool(pool?.value??null,ctx.tenant),mayEdit:ctx.mayEdit,mayInstall:ctx.mayInstall,mayManagePool:ctx.mayManagePool,provider,
+    identityConfirmed:!!identity,routerOsVersion:identity?.version??null,ipBindingEnabled:ctx.ipBindingEnabled,
+    profile:p?{revision:p.revision,config:p.config,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:!!p.ciphertext,
+      state:p.state==="connected"&&!receipt?"unconfirmed":p.state,receipt,updatedAt:p.updatedAt}:null,
+  };
+}
+async function savePool(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+  if(!ctx.mayManagePool)return fail(403,"Installation administrator access is required to change the shared private pool.");
+  const pool=validateTunnelPool(input.pool),prior=await settingsRow(env.DB,ctx.poolKey),record=parsePool(prior?.value??null,ctx.tenant);
+  if(input.revision!==(record?.revision??0))return fail(409,"The private pool changed. Refresh and try again.");
+  if(record?.cidr===pool.cidr&&record.gateway===pool.gateway)return;
+  if(await env.DB.prepare("SELECT 1 FROM settings WHERE key LIKE ? LIMIT 1").bind(ctx.leasePrefix+"%").first())return fail(409,"Existing tunnel addresses are reserved. Keep this pool until their approved retirement is complete.");
+  // Reuse the existing IPAM registry; tunnel reservations cannot overlap live
+  // customer/management subnets by accident. No IPAM row is rewritten.
+  const networks=await env.DB.prepare("SELECT network_cidr FROM ip_networks WHERE status<>'inactive'").all<{network_cidr:string}>(),range=cidrRange(pool.cidr)!;
+  if(networks.results.some(n=>{const r=cidrRange(n.network_cidr);return r?.bits===32&&r.start<=range.end&&r.end>=range.start;}))return fail(409,"This pool overlaps an existing IPAM network. Select an unused private subnet.");
+  const next:PoolRecord={...pool,tenantId:ctx.tenant,revision:(record?.revision??0)+1};
+  const [write]=await env.DB.batch([
+    env.DB.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
+      AND NOT EXISTS(SELECT 1 FROM settings WHERE key LIKE ?) AND (SELECT value FROM settings WHERE key=?) IS ?
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE settings.value IS ?`)
+      .bind(ctx.poolKey,JSON.stringify(next),ctx.routerId,ctx.tenant,ctx.leasePrefix+"%",ctx.poolKey,prior?.value??null,prior?.value??null),
+    env.DB.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+      SELECT ?,'router.tunnel.pool.saved','network','tenant',?,? WHERE changes()=1`).bind(ctx.actor.staffId,ctx.tenant,JSON.stringify(next)),
+  ]);
+  if(write.meta.changes!==1)return fail(409,"The private pool or its reservations changed. Refresh and try again.");
+}
+async function newSecrets(protocol:TunnelProtocol,input:Record<string,unknown>,previous:TunnelSecrets|null):Promise<TunnelSecrets>{
+  if(protocol==="wireguard"){
+    if(previous?.privateKey&&previous.publicKey)return previous;
+    const pair=await crypto.subtle.generateKey({name:"X25519"},true,["deriveBits"]) as CryptoKeyPair;
+    const jwk=await crypto.subtle.exportKey("jwk",pair.privateKey),b64=(v:string)=>v.replace(/-/g,"+").replace(/_/g,"/")+"=";
+    return {privateKey:b64(jwk.d!),publicKey:b64(jwk.x!)};
+  }
+  const field=(name:string,max:number)=>{const v=input[name];if(v===undefined||v==="")return undefined;if(!tunnelText(v,max))throw Error("Invalid tunnel credential field.");return v;};
+  const next={username:field("username",protocol==="openvpn"?27:128)??previous?.username??("router-"+crypto.randomUUID().replace(/-/g,"").slice(0,20)),password:field("password",protocol==="openvpn"?233:256)??previous?.password??randomToken(),
+    ...(protocol==="l2tp"?{ipsecSecret:field("ipsecSecret",256)??previous?.ipsecSecret}:{} )};
+  validateTunnelSecrets(protocol,next);return next;
+}
+async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+  const poolRow=await settingsRow(env.DB,ctx.poolKey),pool=parsePool(poolRow?.value??null,ctx.tenant);
+  if(!pool||input.poolRevision!==pool.revision)return fail(409,"Save or refresh the private tunnel pool first.");
+  const config=validateTunnelConfig(input.config,pool),{raw,profile:prior}=await readProfile(env,ctx);
+  if(input.revision!==(prior?.revision??0))return fail(409,"Tunnel configuration changed. Refresh and try again.");
+  // Reconfiguration of an already dispatched server peer needs the provisioner's
+  // explicit retirement workflow. Never silently orphan a live route/credential.
+  if(prior&&prior.state!=="prepared"&&prior.state!=="failed")return fail(409,"The existing server peer requires approved retirement before its configuration can be replaced.");
+  const createdOperation=await createdIdentity(env,ctx.tenant,ctx.routerId),generation=crypto.randomUUID(),profileId=prior?.profileId??crypto.randomUUID();
+  const oldSecrets=prior?await openSecrets(env,prior):null,secrets=await newSecrets(config.protocol,input,prior?.config.protocol===config.protocol?oldSecrets:null);
+  const ciphertext=await encryptRouterPassword(JSON.stringify(secrets),env.NID_ENCRYPTION_KEY,routerTunnelCredentialScope(ctx.tenant,ctx.routerId,createdOperation,generation));
+  const leases=(await env.DB.prepare("SELECT key FROM settings WHERE key LIKE ?").bind(ctx.leasePrefix+"%").all<{key:string}>()).results.map(r=>r.key.slice(ctx.leasePrefix.length));
+  for(let attempt=0;attempt<8;attempt++){
+    const allocated=prior?.address??nextTunnelAddress(pool,leases),leaseKey=ctx.leasePrefix+allocated;
+    const leaseValue=JSON.stringify({tenantId:ctx.tenant,routerId:ctx.routerId,profileId,address:allocated,pool:pool.cidr});
+    const next:Profile={version:1,tenantId:ctx.tenant,routerId:ctx.routerId,profileId,generation,revision:(prior?.revision??0)+1,pool:{cidr:pool.cidr,gateway:pool.gateway},poolRevision:pool.revision,
+      address:allocated,config,ciphertext,publicKey:secrets.publicKey??"",username:secrets.username??"",createdOperation,state:"prepared",receipt:null,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
+    const results=await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
+        AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?`)
+        .bind(leaseKey,leaseValue,ctx.routerId,ctx.tenant,ctx.poolKey,poolRow!.value,ctx.key,raw),
+      env.DB.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
+        AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE settings.value IS ?`)
+        .bind(ctx.key,JSON.stringify(next),ctx.routerId,ctx.tenant,ctx.poolKey,poolRow!.value,leaseKey,leaseValue,ctx.key,raw,raw),
+      env.DB.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+        SELECT ?,'router.tunnel.config.saved','network','router',?,? WHERE changes()=1`).bind(ctx.actor.staffId,String(ctx.routerId),JSON.stringify({tenantId:ctx.tenant,address:allocated,protocol:config.protocol,revision:next.revision})),
+    ]);
+    if(results[1].meta.changes===1)return;
+    if(prior||((await settingsRow(env.DB,ctx.key))?.value??null)!==raw)return fail(409,"Tunnel configuration changed. Refresh and try again.");
+    leases.push(allocated);
+  }
+  return fail(409,"Tunnel addresses are being reserved concurrently. Retry after refreshing.");
+}
+async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"status",input:Record<string,unknown>){
+  let {raw,profile:p}=await readProfile(env,ctx);if(!p)return fail(409,"Save the tunnel configuration first.");
+  if(input.revision!==p.revision)return fail(409,"Tunnel configuration changed. Refresh and try again.");
+  const capabilities=await providerStatus(env,ctx);
+  if(!capabilities.available||!capabilities.protocols.includes(p.config.protocol))return fail(409,capabilities.reason??"The installed provisioner does not support this protocol.");
+  if(operation==="prepare"&&p.state!=="prepared"&&p.state!=="failed")return fail(409,"This server operation already started. Refresh its verified status before continuing.");
+  let privateInput:Record<string,unknown>={};
+  if(operation==="prepare"){
+    const secrets=await openSecrets(env,p);
+    // The WireGuard private key stays encrypted in ERP and the router download.
+    // The server receives only its client's public key.
+    privateInput=p.config.protocol==="wireguard"?{clientPublicKey:secrets.publicKey}:{username:secrets.username,password:secrets.password,...(p.config.protocol==="l2tp"?{ipsecSecret:secrets.ipsecSecret}:{})};
+    const next:Profile={...p,state:"dispatching",revision:p.revision+1,updatedAt:freshTime(),ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null};
+    await saveCas(env,ctx,raw,next,"router.tunnel.prepare.started");p=next;raw=JSON.stringify(next);
+  }
+  try{
+    const identity=await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId);
+    const result=await providerJson(env,ctx,operation,{generation:p.generation,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,routerOsVersion:identity?.version??null,...privateInput});
+    if(!validTunnelReceipt(result,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol}))return fail(502,"The VPN server receipt did not match the current router configuration.");
+    const next:Profile={...p,state:result.state,receipt:result,revision:p.revision+1,updatedAt:freshTime(),
+      ...(result.state==="failed"?{ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null}:{})};
+    await saveCas(env,ctx,raw,next,"router.tunnel."+operation+".verified");
+  }catch(error){
+    if(operation==="prepare"){
+      const current=await readProfile(env,ctx);
+      if(current.raw===raw)await saveCas(env,ctx,raw,{...p,state:"unconfirmed",revision:p.revision+1,updatedAt:freshTime()},"router.tunnel.prepare.unconfirmed");
+    }
+    throw error;
+  }
+}
+async function issueTicket(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+  if(!ctx.mayInstall)return fail(403,"Tunnel installer is unavailable for this router.");
+  const {raw,profile:p}=await readProfile(env,ctx);if(!p||input.revision!==p.revision)return fail(409,"Refresh the current tunnel configuration.");
+  if(!p.receipt||!validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})||!["server_ready","connected"].includes(p.receipt.state))return fail(409,"Verify the matching server peer before generating its router installer.");
+  const identity=await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId);
+  if(!identity)return fail(409,"Run Test Connection to confirm this router's hardware identity before generating its installer.");
+  const secrets=await openSecrets(env,p);
+  buildTunnelScript({routerId:p.routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets,identity});
+  const token=randomToken(),issuedAt=Date.now(),expires=issuedAt+600000,next:Profile={...p,revision:p.revision+1,ticketHash:await digestHex(token),ticketExpires:expires,ticketIdentity:{kind:identity.kind,value:identity.value},ticketActor:{staffId:ctx.actor.staffId,issuedAt},updatedAt:freshTime()};
+  await saveCas(env,ctx,raw,next,"router.tunnel.ticket.created");
+  return {line:tunnelInstallerLine(ctx.origin,ctx.routerId,token,p.profileId),expires};
+}
+export async function handleRouterTunnel(request:Request,env:TunnelEnv):Promise<Response>{
+  try{
+    const url=new URL(request.url),id=Number(url.searchParams.get("router_id"));
+    if(request.method==="GET")return json(await view(env,await access(request,env,id,false)));
+    if(request.method!=="POST"||!isSameOrigin(request))return fail(403,"Same-origin POST required.");
+    if(!request.headers.get("content-type")?.startsWith("application/json"))return fail(415,"JSON required.");
+    const read=await readNmsIngestBody(request,8192);if(!read.ok||!read.body||typeof read.body!=="object"||Array.isArray(read.body))return fail(400,"Invalid tunnel request.");
+    const input=read.body as Record<string,unknown>,ctx=await access(request,env,id,true);let ticket:Awaited<ReturnType<typeof issueTicket>>|undefined;
+    try{
+      if(input.operation==="save_pool")await savePool(env,ctx,input);
+      else if(input.operation==="save")await saveProfile(env,ctx,input);
+      else if(input.operation==="prepare"||input.operation==="status")await updateProvider(env,ctx,input.operation,input);
+      else if(input.operation==="installer")ticket=await issueTicket(env,ctx,input);
+      else return fail(400,"Unknown tunnel operation.");
+    }catch(error){if(error instanceof Response)throw error;if(error instanceof Error&&/^(Enter |Use an aligned|Check |RouterOS L2TP|The management|WireGuard server|Select the existing|Invalid tunnel credential|L2TP requires|The tunnel address pool)/.test(error.message))return fail(400,error.message);throw error;}
+    return json({...await view(env,ctx),...(ticket?{installer:ticket}:{})});
+  }catch(error){if(error instanceof Response)return error;console.error("Router tunnel operation failed",error instanceof Error?error.name:"unknown");return json({success:false,error:"Tunnel setup could not be completed. No connection has been assumed."},503);}
+}
+export async function handleRouterTunnelInstaller(request:Request,env:TunnelEnv,routerId:number):Promise<Response>{
+  try{
+    if(request.method!=="GET")return fail(405,"Use GET to download the tunnel installer.");
+    const url=new URL(request.url);checkedOrigin(request,env);
+    if(url.search||!Number.isSafeInteger(routerId)||routerId<1)return fail(400,"Use the scoped installer URL; credentials belong in the Authorization header.");
+    const token=request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return fail(401,"Tunnel installation ticket required.");
+    if(!await featureEnabled(env,"mikrotik_workspace"))return fail(404,"Router workspace is unavailable.");
+    const tenant=await installationTenant(env);await routerTransportTenant(env,routerId,tenant);
+    const k=await keys(tenant,routerId),ctx={tenant,routerId,...k},read=await readProfile(env,ctx),p=read.profile;
+    if(!p||!p.ticketHash||p.ticketExpires<=Date.now()||p.ticketHash!==await digestHex(token))return fail(401,"Invalid or expired tunnel installation ticket.");
+    if(!["server_ready","connected"].includes(p.state))return fail(409,"The server peer is no longer ready for this installer.");
+    // A bearer download is still subject to the issuing operator's current
+    // account, router/location grant and visibility policy. No IP lock or
+    // interactive browser session is required on the MikroTik itself.
+    if(!p.ticketActor||!Number.isSafeInteger(p.ticketActor.staffId)||p.ticketActor.staffId<1||!Number.isSafeInteger(p.ticketActor.issuedAt)||
+      p.ticketActor.issuedAt<=0||p.ticketActor.issuedAt>p.ticketExpires)return fail(403,"Regenerate this installer with current router permissions.");
+    const staff=await env.DB.prepare(`SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,
+      COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?`)
+      .bind(p.ticketActor.staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
+    if(!staff||staff.is_active!==1||staff.login_enabled!==1||staff.revoked_after_ms>=p.ticketActor.issuedAt)return fail(403,"Tunnel installer permission is no longer available.");
+    const actor:StaffSession={staffId:staff.id,name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staff.id,staff.role)};
+    const grant=await routerAccess(env,actor,routerId,true);if(grant.tenant!==tenant)return fail(403,"Tunnel installer tenant mismatch.");
+    const {policy}=await workspacePolicy(env.DB,tenant,routerId),off=await deviceOverrides(env.DB,tenant,actor.role);
+    if(off.includes("action.edit")||off.includes("action.installer"))return fail(403,"Tunnel installer is disabled for this router.");
+    if(off.includes("family.mikrotik")||!effectiveRouterPolicy(policy,off).routes.some(r=>r.key==="tunnel_rest"&&r.enabled))return fail(403,"Tunnel mode is off.");
+    const identity=await readConfirmedRouterIdentity(env,tenant,routerId);if(!identity)return fail(409,"The router's confirmed hardware identity is unavailable.");
+    if(!p.ticketIdentity||p.ticketIdentity.kind!==identity.kind||p.ticketIdentity.value!==identity.value)return fail(409,"The confirmed router identity changed after this ticket was issued.");
+    const source=buildTunnelScript({routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets:await openSecrets(env,p),identity});
+    const next:Profile={...p,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
+    const write=await env.DB.prepare(`UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND ${own}`)
+      .bind(JSON.stringify(next),k.key,read.raw,routerId,tenant).run();
+    if(write.meta.changes!==1)return fail(409,"This ticket was already used or its configuration changed.");
+    return new Response(source,{headers:{...headers,"Content-Type":"text/plain; charset=utf-8","Content-Disposition":'attachment; filename="router-tunnel-'+routerId+'.rsc"'}});
+  }catch(error){if(error instanceof Response)return error;console.error("Router tunnel download failed",error instanceof Error?error.name:"unknown");return json({success:false,error:"Tunnel installer unavailable."},503);}
+}

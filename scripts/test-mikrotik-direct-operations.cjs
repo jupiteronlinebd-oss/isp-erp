@@ -53,6 +53,9 @@ async function main(){
  const policy=legacyPolicy([
   {mode_key:"direct_rest",enabled:1,priority:1},{mode_key:"tunnel_rest",enabled:1,priority:2},{mode_key:"outbound_agent",enabled:0,priority:3},
  ],false);
+ // This fixture exercises exactly two REST paths; absent production
+ // preferences now remain selectable/open without changing this scenario.
+ for(const route of policy.routes)route.enabled=["direct_rest","tunnel_rest"].includes(route.key);
  sql.prepare("INSERT INTO mikrotik_managed_routers VALUES(?,?,?)").run(tenant,1,creation);
  sql.prepare("INSERT INTO mikrotik_sync_policy(tenant_id,router_id,config_json) VALUES(?,?,?)").run(tenant,1,JSON.stringify(policy));
  for(const [mode,host,priority] of [["direct_rest","direct.fixture.example",1],["tunnel_rest","tunnel.fixture.example",2]]){

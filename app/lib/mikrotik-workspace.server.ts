@@ -210,7 +210,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     }
     const [claim]=await env.DB.batch(statements);
     if(!claim.meta.changes)return unavailable(409,"Another discovery finished first. Refresh the inventory.");
-    return {count:objects.length,transport:key};
+    return {count:objects.length,pppoe_count:counts.total,transport:key};
   }
   return unavailable(409,"No enabled discovery transport returned a complete inventory.");
 }

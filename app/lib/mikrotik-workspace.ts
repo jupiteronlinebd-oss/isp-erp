@@ -49,8 +49,13 @@ export function legacyPolicy(legacy: {mode_key:string;enabled:number;priority:nu
   for (const r of [...legacy].sort((a,b) => a.priority-b.priority)) {
     if (Object.hasOwn(transports,r.mode_key)) routes.push({key:r.mode_key as Transport,enabled:!!r.enabled});
   }
-  for (const key of Object.keys(transports) as Transport[]) {
-    if (!routes.some(r=>r.key===key)) routes.push({key,enabled:key===(nativeMode===true?"api_ssl":nativeMode)});
+  const preferred=nativeMode===true?"api_ssl":nativeMode;
+  const defaults=Object.keys(transports) as Transport[];
+  if (!routes.length && preferred) defaults.sort((a,b)=>Number(b===preferred)-Number(a===preferred));
+  for (const key of defaults) {
+    // A selectable mode is independent of endpoint readiness. Preserve an
+    // operator's explicit OFF choice; absent preferences start open.
+    if (!routes.some(r=>r.key===key)) routes.push({key,enabled:true});
   }
   return {routes,tabs:Object.keys(workspaceTabs) as WorkspaceTab[],metrics:Object.keys(metricLabels) as SyncPolicy["metrics"],
     pull:true,push:true,interval:null,retries:null};
