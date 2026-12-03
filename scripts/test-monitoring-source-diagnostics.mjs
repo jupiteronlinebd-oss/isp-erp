@@ -120,13 +120,13 @@ runInNewContext(ts.transpileModule(collectionSource,{
 }).outputText,{exports:collectionExports,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 let allFailed=false, collection=null, probes=0;
 const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
-const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
+const monitorDb={prepare(sql){return {bind(){return this},async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
   ?[{collection,id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
 runInNewContext(monitorCode,{
   exports:monitorExports,Response,Date,hardwareAccess:async()=>({head:true,grants:[]}),hardwareAllowed:()=>true,deviceRight:(kind,action)=>kind+"."+action,...collectionExports,
-  hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
+  hasPermission:()=>true,networkBranchPopAllowed:async()=>true,tenantForWorkspace:async()=>"owner_standalone",
   routerDefaultGateways:async()=>[],
-  routerPing:async(_host,_port,_user,_password,_timeout,target)=>{
+  routerPing:async(_env,_routerId,target)=>{
     probes++;
     if(allFailed||target.endsWith(".3"))throw new Error("Fixture transport failure, not an ICMP reply");
     const online=target.endsWith(".1");
@@ -154,7 +154,7 @@ assert.equal((await (await monitorExports.handle(...monitorArgs)).json()).mode,"
 assert.equal(probes,before,"Disabled router must not receive probes");
 
 // Empty successful API responses also lack measurement evidence. Evaluate the
-// real ping parser with a local socket double; no router or network is contacted.
+// real ping parser with a canonical read adapter double; no router or network is contacted.
 const pingStart=worker.indexOf("async function routerPing(");
 const pingEnd=worker.indexOf("async function routerDefaultGateways(",pingStart);
 assert.ok(pingStart>=0&&pingEnd>pingStart);
@@ -162,14 +162,15 @@ const pingExports={};let pingRows=[];
 runInNewContext(ts.transpileModule(worker.slice(pingStart,pingEnd)+"\nexports.ping=routerPing;",{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText,{
-  exports:pingExports,setTimeout,clearTimeout,
-  connect:()=>({readable:{getReader:()=>({})},writable:{getWriter:()=>({})},close(){}}),
-  RouterSentenceReader:class {},routerCommand:async(_writer,_reader,words)=>words[0]==="/ping"?pingRows:[]
+  exports:pingExports,
+  readRouterApi:async(_env,id,work)=>{assert.equal(id,7);return {value:await work(async path=>{assert.equal(path,"/ping?address=192.0.2.1&count=4");return pingRows})}}
 });
-await assert.rejects(pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1"),/no ping measurement/);
+await assert.rejects(pingExports.ping({},7,"192.0.2.1"),/no ping measurement/);
 pingRows=[{sent:"4",received:"0","packet-loss":"100"}];
-const offline=await pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1");
+const offline=await pingExports.ping({},7,"192.0.2.1");
 assert.equal(offline.online,false);assert.equal(offline.packet_loss,100);assert.equal(offline.sent,4);
+pingRows=[{}];await assert.rejects(pingExports.ping({},7,"192.0.2.1"),/incomplete ping measurements/);
+pingRows=[{sent:"4",received:"4","avg-rtt":"123us"}];assert.equal((await pingExports.ping({},7,"192.0.2.1")).latency_ms,0.123);
 const networkPage=readFileSync(new URL("../app/components/NetworkWorkspace.tsx",import.meta.url),"utf8");
 assert.ok(!networkPage.includes('p.online?'),"UI must distinguish false from an unavailable/null measurement");
 assert.ok(networkPage.includes('p.online===false?t("OFFLINE"):t("UNKNOWN")'));

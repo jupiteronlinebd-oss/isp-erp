@@ -6,7 +6,7 @@ import {hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.
 import {featureEnabled} from "./enterprise-controls.server";
 import {routerAccess,tenantForWorkspace,unavailable,workspacePolicy} from "./mikrotik-workspace.server";
 import {endpointUrl,modesFor,type CascadeEnv} from "./mikrotik-cascade.server";
-import {encryptRouterPassword,decryptRouterPassword,routerHostIsPublic} from "./mikrotik-credentials.server";
+import {encryptRouterPassword,decryptRouterPassword,routerEndpointHostValid,routerEndpointCredentialScope,routerCredentialEnvelopePresent} from "./mikrotik-credentials.server";
 import {validPolicy,transports} from "./mikrotik-workspace";
 import {emptyRouter,routerRoles,type EndpointKey,type RouterDraft,type EndpointDraft} from "./mikrotik-router-form";
 import {createMikrotikAgentToken,hashMikrotikToken} from "../../workers/lib/mikrotik-agent";
@@ -15,11 +15,10 @@ type Env=AuthEnv & CascadeEnv;
 type Endpoint=Omit<EndpointDraft,"password"|"community"|"hasSecret">&{cipher:string};
 type Endpoints=Partial<Record<EndpointKey,Endpoint>>;
 type Inventory={id:number;name:string;branch_id:number|null;pop_id:number|null;host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string};
-type Meta={role:RouterDraft["role"];endpoints_json:string;revision:number};
+type Meta={role:RouterDraft["role"];endpoints_json:string;revision:number;created_operation:string|null};
 const headers={"Cache-Control":"private, no-store"};
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers});
 const secure=(k:EndpointKey)=>["api_ssl","direct_rest","tunnel_rest"].includes(k);
-const hostValid=(host:string)=>host.length<=253&&/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(host);
 const clean=(s:unknown,length:number)=>typeof s==="string"&&s.length<=length&&!/[\u0000-\u001f\u007f]/.test(s);
 const own="EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?)";
 async function existing(env:Env,tenant:string,id:number){
@@ -27,11 +26,13 @@ async function existing(env:Env,tenant:string,id:number){
   const router=await db.prepare("SELECT id,name,branch_id,pop_id,host,port,username,password_ciphertext,timeout_seconds,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1 AND "+own)
     .bind(id,tenant).first<Inventory>();
   if(!router)return unavailable(403,"Router outside this installation.");
-  const meta=await db.prepare("SELECT role,endpoints_json,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<Meta>();
+  const meta=await db.prepare("SELECT role,endpoints_json,revision,created_operation FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<Meta>();
   const endpoints:Endpoints=meta?JSON.parse(meta.endpoints_json):{};
   // Read existing canonical direct credentials when adopting an inventory record.
-  if(!meta&&router.port>0&&router.host&&!router.host.endsWith(".invalid")){
-    endpoints.api_ssl={host:router.host,port:String(router.port),username:router.username,cipher:router.password_ciphertext,tlsVerify:true};
+  const legacyMode=["api","direct_api"].includes(router.connection_mode)?"api":["api_ssl","direct_api_ssl","router_agent"].includes(router.connection_mode)?"api_ssl":null;
+  if(!meta&&legacyMode&&router.port>0&&routerEndpointHostValid(router.host)&&router.username.trim()&&routerCredentialEnvelopePresent(router.password_ciphertext)){
+    const key=legacyMode;
+    endpoints[key]={host:router.host,port:String(router.port),username:router.username,cipher:router.password_ciphertext,tlsVerify:key==="api_ssl"};
   }
   if(!meta){for(const mode of await modesFor(db,id)){
     if(mode.mode_key==="outbound_agent"||!mode.endpoint_url)continue;
@@ -44,24 +45,25 @@ async function existing(env:Env,tenant:string,id:number){
   return {router,meta,endpoints,pref,collectionVersion};
 }
 function publicEndpoints(endpoints:Endpoints){
-  return Object.fromEntries(Object.entries(endpoints).map(([k,e])=>[k,{host:e.host,port:e.port,username:e.username,tlsVerify:e.tlsVerify,password:"",community:"",hasSecret:!!e.cipher}]));
+  return Object.fromEntries(Object.entries(endpoints).map(([k,e])=>[k,{host:e.host,port:e.port,username:e.username,tlsVerify:e.tlsVerify,password:"",community:"",hasSecret:routerCredentialEnvelopePresent(e.cipher)}]));
 }
-async function persistEndpoints(env:Env,input:RouterDraft,previous:Endpoints,off:string[]=[]){
+async function persistEndpoints(env:Env,input:RouterDraft,previous:Endpoints,tenant:string,id:number|null,createdOperation:string|null,off:string[]=[]){
   if(!input.endpoints||typeof input.endpoints!=="object"||Array.isArray(input.endpoints))return unavailable(400,"Invalid connection settings.");
   const out={...previous};
   for(const {key,enabled} of input.policy.routes){
     if(key==="outbound_agent"||!enabled||off.includes("mode."+key))continue;
     const v=input.endpoints[key];
-    if(!v||typeof v.host!=="string"||!hostValid(v.host.trim())||!/^\d{1,5}$/.test(String(v.port))||Number(v.port)<1||Number(v.port)>65535)return unavailable(400,"Enter a host and port for "+transports[key]+".");
+    if(!v||typeof v.host!=="string"||!routerEndpointHostValid(v.host.trim())||!/^\d{1,5}$/.test(String(v.port))||Number(v.port)<1||Number(v.port)>65535)return unavailable(400,"Enter a host and port for "+transports[key]+".");
     const host=v.host.trim().toLowerCase(),port=String(Number(v.port));
-    if(secure(key)&&(!routerHostIsPublic(host)||host.endsWith(".invalid")))return unavailable(400,"Use a reachable, certificate-verified HTTPS or API-SSL endpoint, or use the private collector.");
     if(secure(key)&&v.tlsVerify!==true)return unavailable(400,"Certificate verification is required for encrypted transports.");
     if(key!=="snmp"&&(!clean(v.username,128)||!v.username.trim()))return unavailable(400,"Enter a RouterOS username for "+transports[key]+".");
     const username=key==="snmp"?"":v.username.trim(),secret=key==="snmp"?v.community:v.password;
     if(!clean(secret,512))return unavailable(400,"Invalid credential.");
     const old=previous[key],reuse=old&&old.host.toLowerCase()===host&&old.port===port&&old.username===username;
-    if(!secret&&(!reuse||!old.cipher))return unavailable(400,"A new credential is required for "+transports[key]+".");
-    out[key]={host,port,username,tlsVerify:secure(key),cipher:secret?await encryptRouterPassword(secret,env.NID_ENCRYPTION_KEY):old!.cipher};
+    if(!secret&&(!reuse||!routerCredentialEnvelopePresent(old.cipher)))return unavailable(400,"A new credential is required for "+transports[key]+".");
+    const scope=key==="snmp"?undefined:routerEndpointCredentialScope(tenant,id,createdOperation,key);
+    if(!secret){try{await decryptRouterPassword(old!.cipher,env.NID_ENCRYPTION_KEY,scope);}catch{return unavailable(409,"Saved credential is unavailable for this router and transport. Enter it again.");}}
+    out[key]={host,port,username,tlsVerify:secure(key),cipher:secret?await encryptRouterPassword(secret,env.NID_ENCRYPTION_KEY,scope):old!.cipher};
   }
   return out;
 }
@@ -107,7 +109,7 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
   const input=await request.json().catch(()=>null) as RouterDraft&{tenant_id?:unknown;requestId?:string};
   if(!input||Object.hasOwn(input,"tenant_id")||!clean(input.name,80)||!input.name.trim()||!routerRoles.includes(input.role)||!validPolicy(input.policy)||!input.policy.routes.some(r=>r.enabled)||
     !Number.isSafeInteger(input.revision)||input.revision<0||!Number.isSafeInteger(input.policyRevision)||input.policyRevision<0||
-    !Number.isSafeInteger(input.timeout)||input.timeout!<1||input.timeout!>300||!input.requestId||!/^[a-f0-9-]{36}$/i.test(input.requestId))return unavailable(400,"Check router name, role, connection modes, timeout and settings.");
+    !Number.isSafeInteger(input.timeout)||input.timeout!<1||input.timeout!>300||!input.requestId||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.requestId))return unavailable(400,"Check router name, role, connection modes, timeout and settings.");
   const hasCollection=Object.hasOwn(input,"collection");
   if(hasCollection&&(!validCollection(input.collection)||!(input.collectionVersion===null||typeof input.collectionVersion==="string")))return unavailable(400,"Invalid monitoring settings.");
   if(input.role==="Branch"&&input.branch_id===null||input.role==="POP"&&input.pop_id===null)return unavailable(400,"Select the location for this router role.");
@@ -123,7 +125,8 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
       WHERE coalesce(c.mikrotik_router_id,p.mikrotik_router_id)=? AND c.archived_at IS NULL AND (c.branch_id IS NOT ? OR (? IS NOT NULL AND c.pop_id IS NOT ?))
       UNION ALL SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND status IN ('pending','claimed') LIMIT 1`).bind(id,input.branch_id,input.pop_id,input.pop_id,id).first())return unavailable(409,"Resolve assigned clients and queued tasks before moving this router.");
   }
-  const routes=await persistEndpoints(env,input,prev?.endpoints??{},off),name=input.name.trim(),op=crypto.randomUUID(),requestId=input.requestId;
+  const name=input.name.trim(),op=crypto.randomUUID(),requestId=input.requestId;
+  const routes=await persistEndpoints(env,input,prev?.endpoints??{},tenant,id,prev?.meta?.created_operation??(id===null?requestId:null),off);
   const ssl=routes.api_ssl,host=ssl?.host??previous?.host??crypto.randomUUID(),port=ssl?Number(ssl.port):previous?.port??0;
   const agent=input.policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled),connection=agent?"router_agent":previous?.connection_mode==="router_agent"?"api_ssl":previous?.connection_mode??"api_ssl";
   const ref="(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?)";
@@ -156,11 +159,17 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
   }
   const mapped=input.policy.routes.filter(r=>["direct_rest","tunnel_rest","outbound_agent"].includes(r.key));
   for(const [i,m] of mapped.entries()){
-    const endpoint=m.key==="outbound_agent"?null:routes[m.key as EndpointKey],url=endpoint?endpointUrl("https://"+endpoint.host+":"+endpoint.port+"/rest"):null;
+    const endpoint=m.key==="outbound_agent"?null:routes[m.key as EndpointKey],url=endpoint?endpointUrl("https://"+(endpoint.host.includes(":")&&!endpoint.host.startsWith("[")?"["+endpoint.host+"]":endpoint.host)+":"+endpoint.port+"/rest"):null;
     statements.push(db.prepare(`INSERT INTO mikrotik_router_connection_modes(router_id,mode_key,enabled,priority,endpoint_url,rest_username,rest_ciphertext)
       SELECT router_id,?,?,?,?,?,? FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=? ON CONFLICT(router_id,mode_key) DO UPDATE SET
       enabled=excluded.enabled,priority=excluded.priority,endpoint_url=coalesce(excluded.endpoint_url,endpoint_url),rest_username=coalesce(excluded.rest_username,rest_username),
-      rest_ciphertext=coalesce(excluded.rest_ciphertext,rest_ciphertext),is_active_route=CASE WHEN excluded.enabled=0 THEN 0 ELSE is_active_route END`)
+      rest_ciphertext=coalesce(excluded.rest_ciphertext,rest_ciphertext),
+      updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+      health_status=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN 'not_tested' ELSE health_status END,
+      is_active_route=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN 0 ELSE is_active_route END,
+      last_checked_at=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN NULL ELSE last_checked_at END,
+      latency_ms=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN NULL ELSE latency_ms END,
+      last_error=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN NULL ELSE last_error END`)
       .bind(m.key,Number(m.enabled),i+1,url,endpoint?.username??null,endpoint?.cipher??null,...b));
   }
   let issued=false;
