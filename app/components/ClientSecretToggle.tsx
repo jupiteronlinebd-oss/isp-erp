@@ -38,7 +38,10 @@ export function ClientSecretToggle({ customerId, allowed }: { customerId:number;
   }}>
     <button type="button" name="client_secret_reveal" data-menu-key="client-secret-reveal" aria-pressed={open}
       aria-label={t(open?"Hide PPPoE Secret":"Show PPPoE Secret")} title={t(open?"Hide PPPoE Secret":"Show PPPoE Secret")}
-      disabled={busy} onClick={()=>{
+      aria-disabled={busy||undefined} aria-busy={busy||undefined} onClick={()=>{
+        // Disabling a focused native button blurs it and would immediately
+        // conceal this request. Keep focus while guarding pending activation.
+        if(busy)return;
         if(open){conceal();return;}
         if(pending.current)return;
         pending.current=true;current.current.reset();setOpen(true);

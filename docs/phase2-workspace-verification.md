@@ -136,3 +136,43 @@ discard, double clicks and HTTP 403 erasure. See the
 [bounded browser receipt](phase2-browser-followup-receipt.json) for its scope and
 source hashes. These synthetic browser checks and the passing follow-up local
 TypeScript/build checks do not substitute for the next full Oracle run.
+
+## Second candidate findings and final bounded browser verification
+
+The second published candidate, `3523f9dc6bc9d61380d0a6c003c0b68df6c5d9f4`,
+failed the complete Oracle roster qualification on 3 December 2026 at
+10:32:29 Asia/Dhaka (`04:32:29 UTC`). It was not activated in production.
+The current follow-up retains the release gate; the results below do not claim
+a complete Oracle pass or production activation.
+
+An actual 390px browser run reproduced the remaining Network failure:
+the card grid had a 358px client width and a 364px scroll width. An empty
+telemetry panel activated a more specific `:has(...)` selector, which overrode
+the 550px container rule and left 190px + 133px columns. The four KPI blocks
+then overflowed the narrow metrics column. Adding that same empty-telemetry
+selector to the narrow rule restores one column. The overflow assertion stays
+unchanged; no clipping or reduced font/control sizes conceal the problem.
+
+The focused Client List browser also reproduced a native focus transition:
+clicking the secret eye focused the button, then assigning native `disabled`
+during the request caused `blur`/`focusout`. The existing conceal handler
+correctly cleared the reveal, so the requested secret could never remain visible.
+The button now retains focus with `aria-disabled` and `aria-busy`; the existing
+busy/pending guards still prevent repeated activation. A real focus change
+continues to conceal the secret, and the existing visibility, permission,
+timeout, unmount and late-response cleanup remains in place.
+
+| Actual browser lane | Result |
+| --- | --- |
+| Native Network reference section | Six PASS: 1536px, 390px and 980px, each in Light and Dark; 33.266 seconds total. |
+| Network preserved assertions | Grid fit, 44px mobile/touch actions, six default-open modes, Cancel draft reset, saved custom port, advanced modal bounds/typography, legacy HTTPS bookmark, frozen controls/status badges, RTL/reduced motion, column visibility and scoped diagnostics all PASS. |
+| Complete focused Client List | Four PASS: 1536px and 390px in Light and Dark, including retained secret-button focus, explicit reveal, real-blur erasure, no local-storage secret, ticking uptime, responsive filters/search and timer fit. |
+| Calls and runtime errors | Zero production ERP requests, zero production router calls, zero executed non-fixture requests, and zero page errors in all ten cases. Repository fonts are supplied locally; non-fixture requests are blocked. |
+| Integrated local validation | TypeScript and production build PASS for the follow-up. The 67-boundary and 14-file baseline guards retain their accepted hashes. |
+
+The [final bounded browser receipt](phase2-browser-final-receipt.json) records
+the baseline SHA, per-case results and current source SHA-256 hashes. Both
+Network and Client List Light/Dark static previews were regenerated from the
+current actual components; those inert previews are separate from the browser
+interaction evidence. The mandatory complete Oracle release qualification and
+independent live-SHA verification remain outstanding for the follow-up.

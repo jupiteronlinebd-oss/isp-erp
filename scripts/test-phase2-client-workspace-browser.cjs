@@ -3,6 +3,9 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),http=require("node:http"),os=require("node:os");
 const {chromium}=require("playwright"),{buildPreview}=require("./client-roster-preview.cjs");
 const root=path.resolve(__dirname,".."),output=path.join(root,"docs/phase2-client-workspace-preview");
+// The existing shell imports this stylesheet. Fulfill it locally with inert CSS;
+// no font request leaves the fixture, and every unexpected external URL fails.
+const fixtureFontStylesheet="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap";
 const buildDirectory=fs.mkdtempSync(path.join(os.tmpdir(),"jos-phase2-clients-"));
 async function main(){
  await buildPreview(buildDirectory);fs.mkdirSync(output,{recursive:true});
@@ -19,7 +22,7 @@ async function main(){
   for(const width of [1536,390])for(const theme of ["light","dark"]){
    const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1}),errors=[],external=[];
    page.on("pageerror",error=>errors.push(error.message));page.setDefaultTimeout(10000);
-   await page.route("**/*",route=>{if(new URL(route.request().url()).origin===origin)return route.continue();external.push(route.request().url());return route.abort();});
+   await page.route("**/*",route=>{if(new URL(route.request().url()).origin===origin)return route.continue();if(route.request().url()===fixtureFontStylesheet&&route.request().resourceType()==="stylesheet")return route.fulfill({status:200,contentType:"text/css",body:"/* Fixture font stylesheet; local appearance fonts remain available. */"});external.push(route.request().url());return route.abort();});
    await page.goto(origin+"/?page=customers&theme="+theme+"&scenario=connection-status");
    await page.locator('.j-shell[data-theme="'+theme+'"]').waitFor();const rows=page.locator(".client-roster-table tbody>tr");await rows.first().waitFor();
    assert.equal(await rows.count(),6);assert.equal(await page.locator(".roster-kpi").count(),6);
@@ -31,6 +34,7 @@ async function main(){
    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(row=>row.body?.intent==="reveal-secret").length),0,"Page load does not fetch secrets");
    const eye=rows.first().locator('[name="client_secret_reveal"]');await eye.click();await rows.first().locator(".client-secret-value").waitFor();
    assert.equal(await rows.first().locator(".client-secret-value").innerText(),"fixture-only-pppoe-secret");
+   assert.equal(await eye.evaluate(element=>document.activeElement===element),true,"The reveal eye retains focus while its request completes");
    const request=await page.evaluate(()=>window.__fixtureRequests.filter(row=>row.body?.intent==="reveal-secret"));
    assert.equal(request.length,1);assert.equal(request[0].url,"/customers/1/edit");assert.equal(request[0].method,"POST");
    await page.locator('input[name="q"][form="client-list-filters"]').focus();await page.waitForFunction(()=>!document.querySelector(".client-secret-value"));

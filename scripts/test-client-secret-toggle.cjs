@@ -24,7 +24,10 @@ const hidden=harness({customerId:17,allowed:false});assert.equal(hidden.tree,nul
 const fixture=harness();assert.equal(fixture.requests.length,0,"Mount/scroll never fetches a secret");assert.equal(fixture.code(),undefined);
 fixture.button().props.onClick();fixture.button().props.onClick();assert.equal(fixture.requests.length,1,"Immediate duplicate click submits once");fixture.render();
 assert.deepEqual(JSON.parse(JSON.stringify(fixture.requests[0])),{body:{intent:"reveal-secret"},options:{method:"post",action:"/customers/17/edit"}},"Reuses existing audited admin edit action");
-assert.equal(fixture.button().props.disabled,true);assert.equal([...fixture.timers.values()][0].delay,30000);
+assert.notEqual(fixture.button().props.disabled,true,"Pending reveal stays focusable so native disabled-button blur cannot conceal it");
+assert.equal(fixture.button().props["aria-disabled"],true);assert.equal(fixture.button().props["aria-busy"],true);
+fixture.button().props.onClick();fixture.render();assert.equal(fixture.requests.length,1,"Pending activation neither submits twice nor conceals the in-flight reveal");
+assert.equal(fixture.button().props["aria-pressed"],true);assert.equal([...fixture.timers.values()][0].delay,30000);
 const secret={revealedSecret:"disposable-fixture-only"};fixture.response(secret);assert.equal(fixture.code().props.children,secret.revealedSecret);
 fixture.blur();assert.equal(fixture.code(),undefined);assert.equal(secret.revealedSecret,undefined);assert.equal(fixture.fetcher.data,undefined);assert.equal(fixture.timers.size,0);
 const late={revealedSecret:"late-disposable-fixture-only"};fixture.response(late);assert.equal(fixture.code(),undefined);assert.equal(late.revealedSecret,undefined,"Late response after conceal is deleted");assert.equal(fixture.fetcher.data,undefined);
