@@ -59,6 +59,32 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  await agentHeartbeat();await observation(80000);
  assert.deepEqual((await observedCard()).counts,{total:null,online:5,offline:null,disabled:null},"Fresh authenticated polling must retain its deduplicated active count beyond the selected interval");
  assert.equal((await observedCard()).countsBasis,"sessions","Legacy raw sessions must not be labeled distinct local accounts");
+ // A dashboard heartbeat is not command/Kick authority and does not inherit
+ // the selected ten-second metric-refresh interval.
+ for(const age of [20000,70000,119000]){
+  await agentHeartbeat(age);const live=await observedCard();
+  assert.equal(live.states.outbound_agent,"Active","A current active credential keeps the dashboard route live for two minutes");
+  assert.equal(live.online,true);
+  if(age>45000)assert.equal(live.counts.online,null,"Dashboard liveness cannot loosen the separate session/count authority fence");
+ }
+ await agentHeartbeat(121000);const staleAgent=await observedCard();
+ assert.equal(staleAgent.states.outbound_agent,"Offline");assert.equal(staleAgent.online,false);
+ for(const [age,enabled] of [[-60000,1],[0,0]]){
+  await agentHeartbeat(age,enabled);const invalid=await observedCard();
+  assert.equal(invalid.states.outbound_agent,"Standby","Future timestamps and disabled credentials are unverified");
+  assert.notEqual(invalid.online,true);
+ }
+ await agentHeartbeat();assert.notEqual((await observedCard({tenant:"another"})).online,true,"A foreign installation cannot inherit the supplied source's heartbeat");
+ const telemetryId=(await db.prepare("INSERT INTO network_ingest_routers(name,mikrotik_router_id) VALUES('Isolated card telemetry',?) RETURNING id").bind(router).first()).id;
+ await agentHeartbeat(121000);
+ await db.prepare("INSERT INTO network_router_telemetry(router_id,received_at) VALUES(?,?)").bind(telemetryId,new Date(Date.now()-70000).toISOString()).run();
+ const monitored=await observedCard();
+ assert.equal(monitored.online,true,"Fresh monitoring evidence can certify overall router presence independently of the card interval");
+ assert.equal(monitored.states.outbound_agent,"Offline","Monitoring cannot certify a stale control-agent heartbeat");
+ assert.equal((await observedCard({monitoring:false})).online,false,"Disabled monitoring cannot supply router liveness");
+ await db.prepare("DELETE FROM network_router_telemetry WHERE router_id=?").bind(telemetryId).run();
+ await db.prepare("DELETE FROM network_ingest_routers WHERE id=?").bind(telemetryId).run();
+ await agentHeartbeat();
  await observation(330000);assert.equal((await observedCard()).counts.online,5,"Allow the next authenticated poll to refresh a five-minute observation");
  await observation(360000);assert.equal((await observedCard()).counts.online,null,"Expired observations cannot be revived by a fresh heartbeat");
  await observation(-60000);assert.equal((await observedCard()).counts.online,null,"Future observations are not fresh");

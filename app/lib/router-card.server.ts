@@ -13,6 +13,10 @@ type AgentSummary={total_pppoe:number;active_pppoe:number;disabled_pppoe:number;
 // selected measurement interval; a live authenticated agent is still required.
 const ACTIVE_OBSERVATION_MAX_AGE_MS=(5*60+45)*1000;
 const AGENT_SUMMARY_MAX_AGE_MS=120000;
+// Dashboard presence follows the authenticated poll/telemetry two-minute
+// heartbeat horizon. The separate 45-second command and session fences stay
+// in agentOnline; selecting a faster card refresh must not shorten liveness.
+const HEARTBEAT_MAX_AGE_MS=120000;
 const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
 export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
@@ -40,8 +44,17 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
   const health:Health[]=JSON.parse(row?.health??"[]").filter((h:Health)=>present(h.mode)).sort((a:Health,b:Health)=>ms(b.checked_at)-ms(a.checked_at));
   const states:Record<string,LinkStatus>={},polls:(string|null|undefined)[]=[];
   const fresh=(s:string|null|undefined)=>!!s&&(policy.interval?Date.now()-ms(s)>=0&&Date.now()-ms(s)<=policy.interval*1000:agentOnline(s));
+  const heartbeatFresh=(s:string|null|undefined)=>!!s&&Date.now()-ms(s)>=0&&Date.now()-ms(s)<=HEARTBEAT_MAX_AGE_MS;
   for(const r of policy.routes.filter(r=>r.enabled)){
     const mode=legacy.find(l=>l.mode_key===r.key),h=health.find(h=>h.mode===r.key);
+    if(r.key==="outbound_agent"){
+      // workspacePolicy exposes this timestamp only for an active agent key.
+      // Monitoring or discovery timestamps cannot certify control-agent health.
+      const check=row?newest(mode?.last_seen_at):null;
+      states[r.key]=heartbeatFresh(check)?"Active":check?"Offline":"Standby";
+      if(check)polls.push(check);
+      continue;
+    }
     const discovery=collection.discovery&&row?.transport===r.key?row.collected:null;
     const check=newest(discovery,h?.checked_at,monitor?.mode===r.key?monitor.checkedAt:null,mode?.last_seen_at,mode?.last_checked_at);
     const failed=!!check&&(h?.checked_at===check?h.status==="failed":mode?.last_checked_at===check&&["unreachable","disconnected"].includes(mode.health_status));
@@ -90,6 +103,6 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
       }
     }
   }
-  const online=Object.values(states).includes("Active")||fresh(seen)?true:seen||Object.values(states).includes("Offline")?false:null;
+  const online=Object.values(states).includes("Active")||heartbeatFresh(telemetry?.seen)?true:seen||Object.values(states).includes("Offline")?false:null;
   return {states,online,seen:policy.metrics.includes("poll")?seen:null,metrics:data,counts,countsBasis};
 }

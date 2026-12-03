@@ -159,14 +159,46 @@ function batchTransportLines():string[]{
  :local byteLength $6
  :local batchSummary $7
  :local batchProfiles $8
+:local postBatch do={
+ :local postApi $1
+ :local postHeaders $2
+ :local postBody $3
+ :local postPhase $4
+ :local downloaded
+ :onerror requestError in={
+  :set downloaded [/tool fetch url=($postApi . "/poll") http-method=post http-header-field=$postHeaders http-data=$postBody output=user as-value check-certificate=yes http-max-redirect-count=0]
+ } do={
+  :local detail [:tostr $requestError]
+  :local reason "transport_failed"
+  :foreach status in={400;401;403;404;409;413;429;500;502;503;504} do={
+   :if ([:typeof [:find $detail ("Status " . $status)]]="num") do={ :set reason ("http_" . $status) }
+  }
+  :if ([:typeof [:find $detail "timeout"]]="num") do={ :set reason "transport_timeout" }
+  :if (([:typeof [:find $detail "certificate"]]="num") || ([:typeof [:find $detail "SSL"]]="num")) do={ :set reason "tls_verification_failed" }
+  :if ([:typeof [:find $detail "resolve"]]="num") do={ :set reason "dns_resolution_failed" }
+  :if ([:typeof [:find $detail "not enough permissions"]]="num") do={ :set reason "routeros_permission_denied" }
+  :error ("pppoe_batch_" . $postPhase . "_" . $reason)
+ }
+ :local decoded
+ :onerror decodeError in={ :set decoded [:deserialize from=json value=($downloaded->"data") options=json.no-string-conversion] } do={ :error ("pppoe_batch_" . $postPhase . "_response_json_invalid") }
+ :return $decoded
+}
  :local rowCount [:len $batchRows]
  :if ($rowCount>50000) do={ :error "pppoe_batch_row_limit" }
- :local envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="begin";expected=$batchExpected}}
+ :local envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="begin";expected=$batchExpected;"defer_if_not_due"=true}}
  :if (($batchStream="sessions") && ([:len $batchSummary]>0)) do={ :set ($envelope->"pppoe_summary") $batchSummary }
  :local body [:serialize to=json value=$envelope options=json.no-string-conversion]
  :if ([$byteLength $body]>=48000) do={ :error "pppoe_batch_request_limit" }
- :local downloaded [/tool fetch url=($batchApi . "/poll") http-method=post http-header-field=$batchHeaders http-data=$body output=user as-value check-certificate=yes]
- :local reply [:deserialize from=json value=($downloaded->"data") options=json.no-string-conversion]
+ :local reply [$postBatch $batchApi $batchHeaders $body "begin"]
+ :local deferred ($reply->"sync_batch_deferred")
+ :if ([:typeof $deferred]!="nothing") do={
+  :local retrySeconds ($deferred->"retry_after_seconds")
+  :local maximumRetry 300
+  :if ($batchStream="sessions") do={ :set maximumRetry 30 }
+  :if ((($reply->"success")!=true) || ([:typeof ($reply->"sync_batch")]!="nothing") || ([:typeof ($reply->"commands")]!="nothing") || ([:typeof ($reply->"operations")]!="nothing") || (($deferred->"version")!=1) || (($deferred->"stream")!=$batchStream) || (($deferred->"phase")!="begin") || (($deferred->"reason")!="snapshot_not_due") || ([:typeof $retrySeconds]!="num")) do={ :error "pppoe_batch_deferral_unverified" }
+  :if (($retrySeconds<1) || ($retrySeconds>$maximumRetry)) do={ :error "pppoe_batch_deferral_unverified" }
+  :return $reply
+ }
  :local receipt ($reply->"sync_batch")
  :local generation ($receipt->"generation")
  :if ((($reply->"success")!=true) || (($receipt->"version")!=1) || (($receipt->"stream")!=$batchStream) || (($receipt->"phase")!="begin") || (($receipt->"next_offset")!=0) || (($receipt->"complete")!=false) || ([:typeof $generation]!="str") || ([:len $generation]!=36)) do={ :error "pppoe_batch_begin_unverified" }
@@ -174,37 +206,46 @@ function batchTransportLines():string[]{
  :local batchBytes 0
  :local batchPages 0
  :while ($offset<$rowCount) do={
-  :local stop ($offset+200)
-  :if ($stop>$rowCount) do={ :set stop $rowCount }
-  :local pageReady false
-  :while ($pageReady=false) do={
-   :local pageRows [:pick $batchRows $offset $stop]
-   :set envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="page";generation=$generation;offset=$offset;rows=$pageRows}}
-   :set body [:serialize to=json value=$envelope options=json.no-string-conversion]
-   :if ([$byteLength $body]<48000) do={ :set pageReady true } else={
-    :if (($stop-$offset)<=1) do={ :error "pppoe_batch_row_too_large" }
-    :set stop ($offset+(($stop-$offset)/2))
+  :local stop $offset
+  :local pageRows [:toarray ""]
+  :set envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="page";generation=$generation;offset=$offset;rows=$pageRows}}
+  :local pageBytes [$byteLength [:serialize to=json value=$envelope options=json.no-string-conversion]]
+  :local pageFull false
+  :while (($stop<$rowCount) && (($stop-$offset)<200) && ($pageFull=false)) do={
+   :local nextRow ($batchRows->$stop)
+   :local rowBody ""
+   :onerror rowSerializeError in={ :set rowBody [:serialize to=json value=$nextRow options=json.no-string-conversion] } do={ :error "pppoe_batch_row_serialize_failed" }
+   :local rowBytes [$byteLength $rowBody]
+   :if (($pageBytes+$rowBytes+1)>=48000) do={
+    :if ($stop=$offset) do={ :error "pppoe_batch_row_too_large" }
+    :set pageFull true
+   } else={
+    :set ($pageRows->[:len $pageRows]) $nextRow
+    :set pageBytes ($pageBytes+$rowBytes+1)
+    :set stop ($stop+1)
    }
   }
+  :set envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="page";generation=$generation;offset=$offset;rows=$pageRows}}
+  :onerror pageSerializeError in={ :set body [:serialize to=json value=$envelope options=json.no-string-conversion] } do={ :error "pppoe_batch_page_serialize_failed" }
+  :if ([$byteLength $body]>=48000) do={ :error "pppoe_batch_request_limit" }
   :set batchBytes ($batchBytes+[$byteLength $body])
   :set batchPages ($batchPages+1)
   :if (($batchBytes>16777216) || ($batchPages>1024)) do={ :error "pppoe_batch_total_limit" }
-  :set downloaded [/tool fetch url=($batchApi . "/poll") http-method=post http-header-field=$batchHeaders http-data=$body output=user as-value check-certificate=yes]
-  :set reply [:deserialize from=json value=($downloaded->"data") options=json.no-string-conversion]
+  :set reply [$postBatch $batchApi $batchHeaders $body "page"]
   :set receipt ($reply->"sync_batch")
   :if ((($reply->"success")!=true) || (($receipt->"version")!=1) || (($receipt->"stream")!=$batchStream) || (($receipt->"phase")!="page") || (($receipt->"generation")!=$generation) || (($receipt->"next_offset")!=$stop) || (($receipt->"complete")!=false)) do={ :error "pppoe_batch_page_unverified" }
   :set offset $stop
  }
  :set envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="commit";generation=$generation}}
  :if (($batchStream="sessions") && ([:len $batchProfiles]>0)) do={ :set ($envelope->"profiles") $batchProfiles }
- :set body [:serialize to=json value=$envelope options=json.no-string-conversion]
- :if ([$byteLength $body]>=48000) do={
+ :local commitReady true
+ :onerror commitSerializeError in={ :set body [:serialize to=json value=$envelope options=json.no-string-conversion] } do={ :set commitReady false }
+ :if (($commitReady=false) || ([$byteLength $body]>=48000)) do={
   :set envelope {"agent_version"="1.24";"ipam_binding_version"=1;"pppoe_operations_version"=1;"sync_batch"={version=1;stream=$batchStream;phase="commit";generation=$generation}}
   :set body [:serialize to=json value=$envelope options=json.no-string-conversion]
  }
  :if ([$byteLength $body]>=48000) do={ :error "pppoe_batch_request_limit" }
- :set downloaded [/tool fetch url=($batchApi . "/poll") http-method=post http-header-field=$batchHeaders http-data=$body output=user as-value check-certificate=yes]
- :set reply [:deserialize from=json value=($downloaded->"data") options=json.no-string-conversion]
+ :set reply [$postBatch $batchApi $batchHeaders $body "commit"]
  :set receipt ($reply->"sync_batch")
  :if ((($reply->"success")!=true) || (($receipt->"version")!=1) || (($receipt->"stream")!=$batchStream) || (($receipt->"phase")!="commit") || (($receipt->"generation")!=$generation) || (($receipt->"next_offset")!=$rowCount) || (($receipt->"complete")!=true)) do={ :error "pppoe_batch_commit_unverified" }
  :return $reply
@@ -212,9 +253,11 @@ function batchTransportLines():string[]{
 }
 
 function inventoryLines():string[]{
- return String.raw`:onerror inventoryError in={
+ return String.raw`:local inventoryStage "cadence"
+:onerror inventoryError in={
  :global josPppoeInventoryUptime
  :global josPppoeInventoryAttempt
+ :global josPppoeInventoryRetryAt
  :local inventoryNow [/system resource get uptime]
  :local inventoryDue false
  :if ([:typeof $josPppoeInventoryUptime]!="time") do={ :set inventoryDue true } else={
@@ -223,10 +266,14 @@ function inventoryLines():string[]{
  :if ([:typeof $josPppoeInventoryAttempt]="time") do={
   :if (($inventoryNow>=$josPppoeInventoryAttempt) && (($inventoryNow-$josPppoeInventoryAttempt)<1m)) do={ :set inventoryDue false }
  }
+ :if ([:typeof $josPppoeInventoryRetryAt]="time") do={
+  :if (($inventoryNow<$josPppoeInventoryRetryAt) && (($josPppoeInventoryRetryAt-$inventoryNow)<=5m)) do={ :set inventoryDue false } else={ :set josPppoeInventoryRetryAt }
+ }
  :if ($inventoryDue=true) do={
   :set josPppoeInventoryAttempt $inventoryNow
   :local inventoryRows [:toarray ""]
   :local inventoryExpected {pppoe=0;hotspot=0;profile=0;pool=0;queue=0}
+  :set inventoryStage "pppoe_capture"
   :foreach item in=[/ppp secret print as-value proplist=name,profile,disabled,service] do={
    :if ((($item->"service")="pppoe") || (($item->"service")="any")) do={
     :if (([:len $inventoryRows]>=50000) || ([:typeof ($item->"disabled")]!="bool")) do={ :error "inventory_unverified" }
@@ -234,31 +281,51 @@ function inventoryLines():string[]{
     :set ($inventoryExpected->"pppoe") (($inventoryExpected->"pppoe")+1)
    }
   }
+  :set inventoryStage "hotspot_capture"
   :foreach item in=[/ip hotspot user print as-value proplist=name,profile,disabled] do={
    :if (([:len $inventoryRows]>=50000) || ([:typeof ($item->"disabled")]!="bool")) do={ :error "inventory_unverified" }
    :set ($inventoryRows->[:len $inventoryRows]) {kind="hotspot";name=[:tostr ($item->"name")];profile=[:tostr ($item->"profile")];disabled=($item->"disabled")}
    :set ($inventoryExpected->"hotspot") (($inventoryExpected->"hotspot")+1)
   }
+  :set inventoryStage "profile_capture"
   :foreach item in=[/ppp profile print as-value proplist=name] do={
    :if ([:len $inventoryRows]>=50000) do={ :error "inventory_row_limit" }
    :set ($inventoryRows->[:len $inventoryRows]) {kind="profile";name=[:tostr ($item->"name")]}
    :set ($inventoryExpected->"profile") (($inventoryExpected->"profile")+1)
   }
+  :set inventoryStage "pool_capture"
   :foreach item in=[/ip pool print as-value proplist=name] do={
    :if ([:len $inventoryRows]>=50000) do={ :error "inventory_row_limit" }
    :set ($inventoryRows->[:len $inventoryRows]) {kind="pool";name=[:tostr ($item->"name")]}
    :set ($inventoryExpected->"pool") (($inventoryExpected->"pool")+1)
   }
+  :set inventoryStage "queue_capture"
   :foreach item in=[/queue simple print as-value proplist=name] do={
    :if ([:len $inventoryRows]>=50000) do={ :error "inventory_row_limit" }
    :set ($inventoryRows->[:len $inventoryRows]) {kind="queue";name=[:tostr ($item->"name")]}
    :set ($inventoryExpected->"queue") (($inventoryExpected->"queue")+1)
   }
   :local emptyRows [:toarray ""]
+  :set inventoryStage "upload"
   :local inventoryReceipt [$josUploadBatch $api $headers $inventoryRows $inventoryExpected "inventory" $josByteLength $emptyRows $emptyRows]
-  :set josPppoeInventoryUptime [/system resource get uptime]
+  :local inventoryDeferred ($inventoryReceipt->"sync_batch_deferred")
+  :if ([:typeof $inventoryDeferred]="array") do={
+   :local retrySeconds ($inventoryDeferred->"retry_after_seconds")
+   :set josPppoeInventoryRetryAt ([/system resource get uptime]+[:totime ([:tostr $retrySeconds] . "s")])
+   :log info ("JOS ERP pppoe_inventory_batch_deferred reason=snapshot_not_due retry_after_seconds=" . $retrySeconds)
+  } else={
+   :if (($inventoryReceipt->"sync_batch"->"complete")!=true) do={ :error "pppoe_batch_commit_unverified" }
+   :set josPppoeInventoryUptime [/system resource get uptime]
+   :set josPppoeInventoryRetryAt
+  }
  }
-} do={ :log warning "JOS ERP pppoe_inventory_batch_unavailable" }`.split("\n");
+} do={
+ :local reason "routeros_capture_failed"
+ :local detail [:tostr $inventoryError]
+ :if (($detail~"^pppoe_batch_[a-z0-9_]+\$") || ($detail="inventory_unverified") || ($detail="inventory_row_limit")) do={ :set reason $detail }
+ :if ([:typeof [:find $detail "not enough permissions"]]="num") do={ :set reason "routeros_permission_denied" }
+ :log warning ("JOS ERP pppoe_inventory_batch_unavailable stage=" . $inventoryStage . " reason=" . $reason)
+}`.split("\n");
 }
 
 function subscriberSummaryLines():string[]{
@@ -300,6 +367,7 @@ function sessionPollLines(includePing:boolean):string[]{
 :local useSessionBatch false
 :if ($activeComplete=true) do={
  :if ([:len $activeRows]<=200) do={
+  :onerror inlineSerializeError in={
   :set ($pollPayload->"active_sessions_complete") true
   :set ($pollPayload->"active_sessions") $activeRows
   :if ($profileReady=true) do={ :set ($pollPayload->"profiles") $profileRows }
@@ -319,6 +387,7 @@ function sessionPollLines(includePing:boolean):string[]{
    :set pollBody [:serialize to=json value=$pollPayload options=json.no-string-conversion]
   }
   :if ([$josByteLength $pollBody]>=48000) do={ :set useSessionBatch true }
+  } do={ :set useSessionBatch true }
  } else={ :set useSessionBatch true }
 }
 :local pollResult
@@ -326,18 +395,36 @@ function sessionPollLines(includePing:boolean):string[]{
 :local pollReceived false
 :if ($useSessionBatch=true) do={
  :global josPppoeSessionsUptime
+ :global josPppoeSessionsRetryAt
  :local sessionsNow [/system resource get uptime]
  :local sessionDue true
  :if ([:typeof $josPppoeSessionsUptime]="time") do={
   :if (($sessionsNow>=$josPppoeSessionsUptime) && (($sessionsNow-$josPppoeSessionsUptime)<30s)) do={ :set sessionDue false }
  }
+ :if ([:typeof $josPppoeSessionsRetryAt]="time") do={
+  :if (($sessionsNow<$josPppoeSessionsRetryAt) && (($josPppoeSessionsRetryAt-$sessionsNow)<=30s)) do={ :set sessionDue false } else={ :set josPppoeSessionsRetryAt }
+ }
  :if ($sessionDue=true) do={
   :onerror sessionBatchError in={
    :local sessionExpected {sessions=[:len $activeRows]}
    :set response [$josUploadBatch $api $headers $activeRows $sessionExpected "sessions" $josByteLength $pppoeSummary $profileRows]
-   :set josPppoeSessionsUptime $sessionsNow
-   :set pollReceived true
-  } do={ :log warning "JOS ERP pppoe_sessions_batch_unavailable" }
+   :local sessionsDeferred ($response->"sync_batch_deferred")
+   :if ([:typeof $sessionsDeferred]="array") do={
+    :local retrySeconds ($sessionsDeferred->"retry_after_seconds")
+    :set josPppoeSessionsRetryAt ([/system resource get uptime]+[:totime ([:tostr $retrySeconds] . "s")])
+    :log info ("JOS ERP pppoe_sessions_batch_deferred reason=snapshot_not_due retry_after_seconds=" . $retrySeconds)
+   } else={
+    :if (($response->"sync_batch"->"complete")!=true) do={ :error "pppoe_batch_commit_unverified" }
+    :set josPppoeSessionsUptime $sessionsNow
+    :set josPppoeSessionsRetryAt
+    :set pollReceived true
+   }
+  } do={
+   :local reason "routeros_batch_failed"
+   :local detail [:tostr $sessionBatchError]
+   :if ($detail~"^pppoe_batch_[a-z0-9_]+\$") do={ :set reason $detail }
+   :log warning ("JOS ERP pppoe_sessions_batch_unavailable reason=" . $reason)
+  }
  }
 }
 :if ($pollReceived=false) do={
@@ -853,7 +940,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '  :local scriptName "jos-erp-telemetry-heartbeat";',
     '  :local schedulerName "jos-erp-telemetry-heartbeat";',
     '  :local replacementToken "' + token + '";',
-    '  :local expectedEndpoint "/api/network-ingest/' + routerId + '";',
+    '  :local expectedEndpoint '+routerOsString(':local endpoint '+routerOsString(endpoint))+';',
     '  :if (([:len $replacementToken]!=64) && (([:len $replacementToken]!=70) || ([:pick $replacementToken 0 6]!="josmt_"))) do={:error "Invalid telemetry key; no telemetry changes made"};',
     sourceBlock,
     '  :local scriptIds [/system script find where name=$scriptName];',
@@ -899,9 +986,11 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
   ].join("\n");
 }
 
-export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", monitorToken:string=token): string {
+export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", monitorToken:string=token, inventoryRouterId?:number): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
+  if (!Number.isSafeInteger(inventoryRouterId) || Number(inventoryRouterId)<1) throw new Error("An authenticated inventory router ID is required.");
   const api=installerOrigin(origin)+"/api/mikrotik/agent";
+  const credentialCheck=installerOrigin(origin)+"/api/mikrotik/install/"+inventoryRouterId+"?part=pppoe&snmp=0";
 
   const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
   if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
@@ -912,6 +1001,8 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :local scriptName "jos-erp-router-agent";',
     '  :local schedulerName "jos-erp-router-agent";',
     '  :local replacementToken "' + token + '";',
+    '  :local expectedApiDeclaration '+routerOsString(':local api '+routerOsString(api))+';',
+    '  :local credentialCheck '+routerOsString(credentialCheck)+';',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent token; no changes made"};',
     sourceBlock,
@@ -927,7 +1018,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :if ([:len $scriptIds]=1) do={',
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
-    '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    '    :if ([:typeof [:find $oldSource $expectedApiDeclaration]] = "nil") do={:error "Existing Router Agent script endpoint did not match this installation; no changes made"};',
     '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || ([:typeof [:find $oldSource "active_sessions"]]="nil") || ([:typeof [:find $oldSource "/poll"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',
@@ -940,6 +1031,9 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '    :if ([:typeof $tokenEnd]="nil") do={:error "Existing Router Agent token closing quote was not found; no changes made"};',
     '    :local oldToken [:pick $oldSource $tokenStart $tokenEnd];',
     '    :if (([:len $oldToken]!=70) || ([:pick $oldToken 0 6]!="josmt_")) do={:error "Existing Router Agent token format did not match; no changes made"};',
+    '    :onerror ownershipError in={',
+    '      /tool fetch url=$credentialCheck http-method=get http-header-field=("Authorization: Bearer " . $oldToken) check-certificate=yes http-max-redirect-count=0 output=none;',
+    '    } do={ :error "Existing Router Agent credential is not authorized for this router and installation, or its verification endpoint is unavailable; no changes made" };',
     '    :onerror upgradeError in={',
     '      /system script set $scriptId source=$newSource;',
     '    } do={',
