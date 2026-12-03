@@ -1553,6 +1553,8 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   .customer-workspace .roster-kpi small { font-size:9px; }
   .customer-workspace .roster-filterbar { grid-template-columns:repeat(2,minmax(0,1fr));padding:9px; }
   .j-shell .j-content .customer-workspace .roster-filterbar .list-search { grid-column:span 2; }
+  .j-shell .j-content .customer-workspace .roster-filterbar .list-search>.erp-search-bar { display:grid;grid-template-columns:minmax(0,1fr);gap:6px; }
+  .j-shell .j-content .customer-workspace .roster-filterbar .erp-search-bar>:is(input.erp-search-input,button.erp-search-button) { width:100%!important;min-height:44px!important;height:44px!important; }
   .customer-workspace .roster-filterbar .list-columns { grid-column:span 2;justify-self:start; }
   .customer-workspace .client-workspace-context { font-size:10px; }
 }

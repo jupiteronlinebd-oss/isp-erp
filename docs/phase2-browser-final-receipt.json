@@ -178,5 +178,117 @@
     "production_activation_claimed": false,
     "local_integration": "Typecheck and production build passed; full Oracle qualification still required"
   },
-  "limitation": "These ten bounded synthetic browser cases do not replace the mandatory complete Oracle, native RouterOS, collector, migration, recovery and production activation gates."
+  "limitation": "These ten bounded synthetic browser cases do not replace the mandatory complete Oracle, native RouterOS, collector, migration, recovery and production activation gates.",
+  "mobile_search_followup": {
+    "recorded_at_utc": "2026-12-03T05:33:55.613454+00:00",
+    "base_commit": "bf9e5343109285afa725916c48e2de8eab3b5d09",
+    "oracle_failure": {
+      "candidate": "bf9e5343109285afa725916c48e2de8eab3b5d09",
+      "viewport": 390,
+      "theme": "light",
+      "usable": 214,
+      "required": 229.25
+    },
+    "oracle_failed_at_utc": "2026-12-03T05:28:15Z",
+    "scope": "Two mobile-only Client List CSS rules. Actual parser-loaded synthetic browser fixtures; all focused assertions retained. No production requests.",
+    "cases": [
+      {
+        "width": 1536,
+        "theme": "light",
+        "status": "passed",
+        "search": {
+          "width": 492,
+          "required": 214.7373046875
+        },
+        "fallback_stress": null,
+        "page_errors": [],
+        "failed_requests": [],
+        "external_requests": []
+      },
+      {
+        "width": 1536,
+        "theme": "dark",
+        "status": "passed",
+        "search": {
+          "width": 492,
+          "required": 214.7373046875
+        },
+        "fallback_stress": null,
+        "page_errors": [],
+        "failed_requests": [],
+        "external_requests": []
+      },
+      {
+        "width": 390,
+        "theme": "light",
+        "status": "passed",
+        "search": {
+          "width": 316,
+          "required": 214.7373046875
+        },
+        "fallback_stress": {
+          "font": "14px / 20px monospace",
+          "usable": 316,
+          "required": 269.71875,
+          "input": {
+            "left": 26,
+            "right": 364,
+            "top": 428.875,
+            "bottom": 472.875,
+            "height": 44
+          },
+          "button": {
+            "left": 26,
+            "right": 364,
+            "top": 478.875,
+            "bottom": 522.875,
+            "height": 44,
+            "form": "client-list-filters"
+          }
+        },
+        "page_errors": [],
+        "failed_requests": [],
+        "external_requests": []
+      },
+      {
+        "width": 390,
+        "theme": "dark",
+        "status": "passed",
+        "search": {
+          "width": 316,
+          "required": 214.7373046875
+        },
+        "fallback_stress": {
+          "font": "14px / 20px monospace",
+          "usable": 316,
+          "required": 269.71875,
+          "input": {
+            "left": 26,
+            "right": 364,
+            "top": 428.875,
+            "bottom": 472.875,
+            "height": 44
+          },
+          "button": {
+            "left": 26,
+            "right": 364,
+            "top": 478.875,
+            "bottom": 522.875,
+            "height": 44,
+            "form": "client-list-filters"
+          }
+        },
+        "page_errors": [],
+        "failed_requests": [],
+        "external_requests": []
+      }
+    ],
+    "source_sha256": {
+      "app/styles/customer-workspace.css": "e927c29ea11069c86a16b7b57d3e7af12efa72878884ead9e26b8a014d1a9892",
+      "scripts/test-phase2-client-workspace-browser.cjs": "d3d9da117f8b943fcc9ca1f19943ddbe64c262e0500a11863e8dd6097bd31e77"
+    },
+    "local_typecheck": "passed",
+    "local_build": "passed",
+    "full_oracle_result": "pending"
+  }
 }
