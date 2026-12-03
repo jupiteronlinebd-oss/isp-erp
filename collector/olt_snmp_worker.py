@@ -547,14 +547,36 @@ def cycle(cfg, journal=None):
     return positive(policy["interval"])
 
 
+def read_config(path):
+    # Validate the opened inode, never a separate stat followed by a reopen.
+    limit = 1024 * 1024
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("Unsafe collector configuration")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > limit:
+        raise ValueError("Oversized collector configuration")
+    cfg = strict_json(raw)
+    if not isinstance(cfg, dict):
+        raise ValueError("Invalid collector configuration")
+    return cfg
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config",type=Path)
     parser.add_argument("--once",action="store_true")
     args=parser.parse_args()
-    if args.config.stat().st_mode & 0o077:
-        parser.error("Collector configuration must be readable only by its owner")
-    cfg=json.loads(args.config.read_text())
+    try:
+        cfg=read_config(args.config)
+    except (OSError, ValueError, RecursionError):
+        parser.error("Collector configuration must be a valid private JSON object")
     endpoint(cfg)
     # Keep legacy installations unchanged until a private persistent state directory
     # is provisioned through the approved host setup.

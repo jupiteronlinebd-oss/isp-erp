@@ -15,6 +15,75 @@ class CollectorTests(unittest.TestCase):
                      "profile":{"onu.admin":{"oid":"1.3.6.1.4.1.99.1","values":{"1":"up","2":"down"}}}}
         self.secrets={"rw":{"user":"agent","authProtocol":"SHA-256","privProtocol":"AES","auth":"fixture-auth","priv":"fixture-priv"}}
 
+    def test_private_configuration_file(self):
+        with worker.tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            path=root/"config.json"
+            path.write_bytes(b'{"token":"fixture","allowed_port":5161}')
+            path.chmod(0o600)
+            self.assertEqual(worker.read_config(path), {"token":"fixture","allowed_port":5161})
+            path.chmod(0o400)
+            self.assertEqual(worker.read_config(path)["allowed_port"],5161)
+            path.chmod(0o640)
+            with self.assertRaises(ValueError):
+                worker.read_config(path)
+            path.chmod(0o600)
+            uid=worker.os.geteuid()
+            with patch.object(worker.os,"geteuid",return_value=uid+1):
+                with self.assertRaises(ValueError):
+                    worker.read_config(path)
+            symlink=root/"symlink"
+            symlink.symlink_to(path)
+            with self.assertRaises(OSError):
+                worker.read_config(symlink)
+            link=root/"hardlink"
+            worker.os.link(path,link)
+            with self.assertRaises(ValueError):
+                worker.read_config(path)
+            link.unlink()
+            fifo=root/"fifo"
+            worker.os.mkfifo(fifo,0o600)
+            with self.assertRaises(ValueError):
+                worker.read_config(fifo)
+            with self.assertRaises(ValueError):
+                worker.read_config(root)
+            with self.assertRaises(OSError):
+                worker.read_config(root/"missing")
+            for bad in (b'null',b'[]',b'true',b'1',b'"token"',
+                        b'{"token":"a","token":"b"}',b'{"nested":{"x":1,"x":2}}',
+                        b'{"x":NaN}',b'{"x":1e999}',b'{"x":"\xff"}',b' '*(1024*1024+1)):
+                with self.subTest(raw=bad[:80]):
+                    path.write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        worker.read_config(path)
+                    self.assertEqual(path.read_bytes(),bad)
+            path.write_bytes(b'{"token":"fixture"}')
+            self.assertEqual(worker.read_config(path),{"token":"fixture"})
+
+    def test_configuration_opened_inode_and_descriptor_cleanup(self):
+        with worker.tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            path=root/"config.json"
+            path.write_bytes(b'{"token":"fixture"}')
+            path.chmod(0o600)
+            other=root/"other.json"
+            other.write_bytes(b'{"token":"wrong"}')
+            other.chmod(0o666)
+            original=worker.os.open
+            fds=[]
+            def swap(*args,**kwargs):
+                fd=original(*args,**kwargs)
+                fds.append(fd)
+                worker.os.rename(path,root/"old.json")
+                worker.os.replace(other,path)
+                return fd
+            with patch.object(worker.os,"open",side_effect=swap):
+                self.assertEqual(worker.read_config(path),{"token":"fixture"})
+            for fd in fds:
+                with self.assertRaises(OSError):
+                    worker.os.fstat(fd)
+            self.assertEqual(path.read_bytes(),b'{"token":"wrong"}')
+
     def test_private_session_isolates_child_environment(self):
         for version, credential, marker in (
             ("2c", "fixture-community", 'defCommunity "fixture-community"'),
