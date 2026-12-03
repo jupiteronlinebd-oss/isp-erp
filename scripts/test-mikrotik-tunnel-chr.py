@@ -1,0 +1,158 @@
+"""Real generated tunnel imports and handshakes on two disposable RouterOS CHRs.
+
+Reuses the existing bounded serial/factory-image harness. All fixture keys,
+certificates, addresses and traffic are isolated and temporary. This proves the
+RouterOS v7 client generator; it does not install a production VPN provisioner
+or claim RouterOS v6 was natively exercised.
+"""
+import argparse
+import functools
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+
+spec=importlib.util.spec_from_file_location("native_fixture",Path(__file__).with_name("test-mikrotik-native-chr.py"))
+native=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(native)
+
+
+def marker(guest,expression):
+    result=guest.command(':put ("VALUE:" . '+expression+')')
+    found=re.search(r"(?m)^VALUE:([^\n]+)$",result)
+    assert found,"Missing native fixture value"
+    return found.group(1).strip()
+
+
+def certificate(directory,name,usage):
+    native.run("openssl","req","-new","-newkey","rsa:2048","-nodes","-keyout",str(directory/(name+".key")),
+               "-out",str(directory/(name+".csr")),"-subj","/CN="+("vpn.fixture.invalid" if name=="server" else "Tunnel fixture client"))
+    (directory/(name+".ext")).write_text("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage="+usage+"\n"+
+        ("subjectAltName=DNS:vpn.fixture.invalid\n" if name=="server" else ""))
+    native.run("openssl","x509","-req","-in",str(directory/(name+".csr")),"-CA",str(directory/"ca.crt"),"-CAkey",str(directory/"ca.key"),
+               "-CAcreateserial","-out",str(directory/(name+".crt")),"-days","2","-sha256","-extfile",str(directory/(name+".ext")))
+
+
+def run_import(guest,name,expect_failure=False):
+    guest.fetch(name)
+    try:
+        result=guest.command('/import file-name='+name,sensitive=True)
+    except AssertionError:
+        if expect_failure:
+            return
+        raw=guest.ansi.sub("",guest.process.before).replace("\r","")
+        # A RouterOS import may echo the offending source. Print only a bounded
+        # diagnostic category/position, never the configuration or credentials.
+        detail=re.findall(r"(?im)^(?:script error:|syntax error|failure:|expected end of command|bad command name|input does not match|error:).*$",raw)
+        safe=" ".join(detail)[-200:]
+        safe=re.sub(r'"[^"\n]*"', '"[redacted]"',safe)
+        raise AssertionError("Generated "+name+" rejected: "+safe) from None
+    assert not expect_failure,"Foreign hardware installer must be rejected"
+    assert "configuration applied" in result.lower(),"RouterOS did not confirm the configuration import"
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image",type=Path)
+    parser.add_argument("--qemu",default="qemu-system-x86_64")
+    parser.add_argument("--qemu-img",default="qemu-img")
+    parser.add_argument("--output",type=Path)
+    args=parser.parse_args()
+    repository=Path(__file__).resolve().parents[1]
+    guests=[]
+    with tempfile.TemporaryDirectory(prefix="jos-tunnel-chr-") as temporary:
+        directory=Path(temporary);os.chmod(directory,0o700)
+        image=native.isolated_image(directory,args.image,args.qemu_img)
+        native.run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","2","-sha256","-keyout",str(directory/"ca.key"),
+                   "-out",str(directory/"ca.crt"),"-subj","/CN=Isolated tunnel fixture CA")
+        certificate(directory,"server","serverAuth");certificate(directory,"client","clientAuth")
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(native.Files,directory=str(directory)))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        link=native.free_port()
+        nic="user,id=management,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:/usr/bin/nc 127.0.0.1 "+str(server.server_port)
+        password=secrets.token_urlsafe(18);ipsec=secrets.token_urlsafe(24)
+        try:
+            print("START two disposable RouterOS 7.24.5 CHRs for tunnel verification",flush=True)
+            gateway=native.Guest(args.qemu,image,nic,f"socket,id=pppoe,listen=127.0.0.1:{link}","11");guests.append(gateway);gateway.login(secrets.token_urlsafe(18))
+            client=native.Guest(args.qemu,image,nic,f"socket,id=pppoe,connect=127.0.0.1:{link}","12");guests.append(client);client.login(secrets.token_urlsafe(18))
+            for guest,label,private in ((gateway,"Tunnel-Gateway-Fixture","198.18.7.1"),(client,"Tunnel-Client-Fixture","198.18.7.2")):
+                guest.command('/system identity set name='+label)
+                guest.command('/ip address add address=10.0.2.19/24 interface=ether1')
+                guest.command('/ip address add address='+private+'/24 interface=ether2')
+                guest.fetch('ca.crt');guest.command('/certificate import file-name=ca.crt passphrase=""')
+                guest.command('/certificate set [find where common-name="Isolated tunnel fixture CA"] trusted=yes')
+            for guest,name,cn in ((gateway,'server','vpn.fixture.invalid'),(client,'client','Tunnel fixture client')):
+                for extension in ('crt','key'):
+                    guest.fetch(name+'.'+extension);guest.command('/certificate import file-name='+name+'.'+extension+' passphrase=""')
+                guest.command('/certificate set [find where common-name="'+cn+'"] name=fixture-'+name+' trusted=yes')
+            client.command('/ip dns static add name=vpn.fixture.invalid address=198.18.7.1')
+            for name in ('jos-erp-router-agent','jos-erp-telemetry-heartbeat'):
+                client.command('/system script add name='+name+' source=":return" policy=read')
+                client.command('/system scheduler add name='+name+' on-event="/system script run '+name+'" interval=1d disabled=yes')
+            gateway.command('/interface wireguard add name=fixture-server-wg listen-port=51820')
+            gateway.command('/ip address add address=10.77.20.1/24 interface=fixture-server-wg')
+            server_public=marker(gateway,'[/interface wireguard get [find where name="fixture-server-wg"] public-key]')
+            system_id=marker(client,'[/system license get system-id]')
+            fixture={"endpoint":"vpn.fixture.invalid","pool":{"cidr":"10.77.20.0/24","gateway":"10.77.20.1"},"serverPublicKey":server_public,
+                     "password":password,"ipsecSecret":ipsec,"identity":{"kind":"system-id","value":system_id}}
+            config=directory/'generator.json';config.write_text(json.dumps(fixture));os.chmod(config,0o600)
+            subprocess.run(['node',str(repository/'scripts/fixtures/mikrotik-tunnel-chr.cjs'),str(config),str(directory)],cwd=repository,check=True,timeout=30)
+            public=(directory/'wg-public.txt').read_text()
+            gateway.command('/interface wireguard peers add interface=fixture-server-wg public-key="'+public+'" allowed-address=10.77.20.2/32')
+            gateway.command('/ppp profile add name=fixture-tunnel-profile local-address=10.77.20.1 use-encryption=required')
+            for offset,protocol in enumerate(('l2tp','sstp','openvpn')):
+                service='ovpn' if protocol=='openvpn' else protocol
+                gateway.command('/ppp secret add name=fixture-'+protocol+' password="'+password+'" service='+service+' profile=fixture-tunnel-profile remote-address=10.77.20.'+str(offset+3),sensitive=True)
+            gateway.command('/interface l2tp-server server set enabled=yes default-profile=fixture-tunnel-profile authentication=mschap2')
+            gateway.command('/interface l2tp-server server set use-ipsec=required ipsec-secret="'+ipsec+'"',sensitive=True)
+            gateway.command('/interface sstp-server server set enabled=yes certificate=fixture-server default-profile=fixture-tunnel-profile authentication=mschap2')
+            gateway.command('/interface sstp-server server set verify-client-certificate=no tls-version=only-1.2')
+            gateway.command('/interface ovpn-server server add name=fixture-ovpn disabled=no certificate=fixture-server default-profile=fixture-tunnel-profile protocol=tcp')
+            gateway.command('/interface ovpn-server server set [find where name=fixture-ovpn] require-client-certificate=yes auth=sha256 cipher=aes256-cbc tls-version=only-1.2')
+            print("READY isolated VPN servers; importing exact generated client programs",flush=True)
+            # Hardware mismatch must abort before creating any interface.
+            run_import(client,'foreign.rsc',expect_failure=True)
+            assert marker(client,'[:len [/interface find where name="fixture-wireguard"]]')=='0'
+            for protocol in ('wireguard','l2tp','sstp','openvpn'):
+                print('IMPORT '+protocol,flush=True);run_import(client,protocol+'.rsc');run_import(client,protocol+'.rsc')
+                assert marker(client,'[:len [/interface find where name="fixture-'+protocol+'"]]')=='1',"Reinstall must not duplicate interfaces"
+            verified=[];deadline=time.monotonic()+120
+            while time.monotonic()<deadline:
+                for protocol in ('wireguard','l2tp','sstp','openvpn'):
+                    if protocol in verified:
+                        continue
+                    if protocol!='wireguard' and marker(client,'[/interface get [find where name="fixture-'+protocol+'"] running]')!='true':
+                        continue
+                    answer=marker(client,'[/ping address=10.77.20.1 interface=fixture-'+protocol+' count=1]')
+                    if answer=='1':
+                        verified.append(protocol);print('VERIFIED '+protocol+' actual private tunnel ping',flush=True)
+                if len(verified)==4:
+                    break
+                time.sleep(1)
+            assert len(verified)==4,'Native tunnel handshakes missing: '+','.join(p for p in ('wireguard','l2tp','sstp','openvpn') if p not in verified)
+            assert marker(client,'[:len [/system script find]]')=='2',"No ERP scheduled script may be added"
+            assert marker(client,'[:len [/system scheduler find]]')=='2',"No ERP scheduler may be added"
+            for name in ('jos-erp-router-agent','jos-erp-telemetry-heartbeat'):
+                assert marker(client,'[/system script get [find where name="'+name+'"] source]')==':return',"Existing sentinel scripts must remain unchanged"
+            receipt={"result":"passed","routeros":"7.24.5","environment":"two disposable restricted QEMU CHRs","verified":verified,
+                     "checks":["actual generated imports","real private tunnel ping","strict certificate verification","idempotent reimport","foreign hardware rejection","existing script/scheduler sentinels preserved"],
+                     "routeros_v6_native_tested":False,"production_provisioner_installed":False,"production_router_calls":0,
+                     "completed_at":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
+            if args.output:
+                args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(receipt,indent=2)+'\n')
+            print('PASS native tunnel receipt: '+json.dumps(receipt),flush=True)
+        finally:
+            for guest in reversed(guests):
+                guest.close()
+            server.shutdown();server.server_close()
+
+
+if __name__=='__main__':
+    main()

@@ -52,12 +52,14 @@ export function MikrotikRouterForm({id,branches,pops,close,saved,visibleModes}:N
  {enabled.map(({key})=>{
   if(key==="outbound_agent")return <fieldset key={key}><legend>Router Agent</legend><p>The router connects outbound. {id?"Existing keys are preserved when you save.":"Saving creates separate PPPoE and monitoring credentials."}</p></fieldset>;
   const v=d.endpoints[key]??blankEndpoint(),snmp=key==="snmp",tls=["api_ssl","direct_rest","tunnel_rest"].includes(key);
+  const configured=!!v.hasSecret||[v.host,v.port,v.username,v.password,v.community].some(value=>String(value??"").trim()!=="");
   return <fieldset key={key} disabled={busy}><legend>{transports[key]}</legend>
-   <label>Host IP / domain<input value={v.host} onChange={e=>endpoint(key,{host:e.target.value})} required/></label>
-   <label>{snmp?"SNMP port":key==="api"?"API port":key==="api_ssl"?"API-SSL port":"HTTPS port"}<input type="number" min="1" max="65535" value={v.port} onChange={e=>endpoint(key,{port:e.target.value})} required/></label>
-   {!snmp&&<label>RouterOS username<input value={v.username} autoComplete="off" onChange={e=>endpoint(key,{username:e.target.value})} required/></label>}
-   <label>{snmp?"Read-only SNMP community":"RouterOS password"}<input type="password" autoComplete="new-password" placeholder={v.hasSecret?"Saved credential":undefined} required={!v.hasSecret} value={snmp?v.community:v.password} onChange={e=>endpoint(key,snmp?{community:e.target.value}:{password:e.target.value})}/></label>
-   {tls&&<label><input type="checkbox" checked={v.tlsVerify} onChange={e=>endpoint(key,{tlsVerify:e.target.checked})} required/>Verify TLS certificate (required)</label>}
+   <p>{configured?"This endpoint is configured. Complete all connection fields; saved credentials are preserved.":"Enabled for failover. Add an endpoint when ready; this mode is skipped until configured."}</p>
+   <label>Host IP / domain<input name={"router_"+key+"_host"} value={v.host} onChange={e=>endpoint(key,{host:e.target.value})} required={configured}/></label>
+   <label>{snmp?"SNMP port":key==="api"?"API port":key==="api_ssl"?"API-SSL port":"HTTPS port"}<input name={"router_"+key+"_port"} type="number" min="1" max="65535" value={v.port} onChange={e=>endpoint(key,{port:e.target.value})} required={configured}/></label>
+   {!snmp&&<label>RouterOS username<input name={"router_"+key+"_username"} value={v.username} autoComplete="off" onChange={e=>endpoint(key,{username:e.target.value})} required={configured}/></label>}
+   <label>{snmp?"Read-only SNMP community":"RouterOS password"}<input name={"router_"+key+"_credential"} type="password" autoComplete="new-password" placeholder={v.hasSecret?"Saved credential":undefined} required={configured&&!v.hasSecret} value={snmp?v.community:v.password} onChange={e=>endpoint(key,snmp?{community:e.target.value}:{password:e.target.value})}/></label>
+   {tls&&<label><input name={"router_"+key+"_verify_tls"} type="checkbox" checked={v.tlsVerify} onChange={e=>endpoint(key,{tlsVerify:e.target.checked})} required={configured}/>Verify TLS certificate (required for configured endpoints)</label>}
   </fieldset>})}
  <fieldset disabled={busy}><legend>Sync settings</legend><label>Sync direction<select value={d.policy.push&&d.policy.pull?"both":d.policy.push?"push":d.policy.pull?"pull":"off"} onChange={e=>set({...d,policy:{...d.policy,push:["both","push"].includes(e.target.value),pull:["both","pull"].includes(e.target.value)}})}>
  <option value="both">Both directions</option><option value="push">ERP to MikroTik</option><option value="pull">MikroTik to ERP</option><option value="off">Paused</option></select></label>

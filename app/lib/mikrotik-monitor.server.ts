@@ -1,7 +1,6 @@
 import type {CascadeEnv,Rest} from "./mikrotik-cascade.server";
-import {agentOnline,modesFor,routerFor,withRest} from "./mikrotik-cascade.server";
-import {decryptRouterPassword,encryptRouterPassword,routerHostIsPublic} from "./mikrotik-credentials.server";
-import {mikrotikCollectorReceipt} from "./nms-snmp-secret.server";
+import {agentOnline,modesFor,routerFor,withRest,routerTransportTenant} from "./mikrotik-cascade.server";
+import {decryptRouterPassword,encryptRouterPassword,routerEndpointHostValid} from "./mikrotik-credentials.server";
 import {withNativeApi} from "./mikrotik-native.server";
 import {orderedPaths,type SyncPolicy,type Transport} from "./mikrotik-workspace";
 
@@ -17,7 +16,7 @@ export async function saveSnmpProfile(env:CascadeEnv,tenant:string,id:number,act
   let endpoint:URL;
   try{endpoint=new URL(String(data.endpoint))}catch{throw new Response("Enter the exporter HTTPS endpoint.",{status:400})}
   const {target,port,module,auth,identity,token,revision}=data;
-  if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!routerHostIsPublic(endpoint.hostname)||
+  if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!routerEndpointHostValid(endpoint.hostname)||
     !field(target,253)||!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(target as string)||!Number.isSafeInteger(port)||Number(port)<1||Number(port)>65535||
     ![module,auth].every(x=>field(x,80)&&/^[a-zA-Z0-9_.-]+$/.test(x as string))||!field(identity,128)||
     !Number.isSafeInteger(revision)||Number(revision)<0||typeof token!=="string"||token.length>1024||/[\s\x00-\x1f]/.test(token)){
@@ -60,19 +59,14 @@ async function snmpMeasurement(env:CascadeEnv,tenant:string,id:number,timeout:nu
 }
 const number=(v:unknown)=>v!==null&&v!==""&&Number.isFinite(Number(v))&&Number(v)>=0?Number(v):undefined;
 export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy,key:Transport):Promise<Measurement>{
+  await routerTransportTenant(env,id,tenant);
   if(!policy.routes.some(m=>m.enabled&&m.key===key))throw Error("Mode disabled.");
   if(key==="snmp"){
     const timeout=await env.DB.prepare("SELECT timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(id).first<number>("timeout_seconds");
     if(!timeout||timeout<1||timeout>300)throw Error("Set a router timeout first.");
     return snmpMeasurement(env,tenant,id,timeout);
   }
-  if(key==="api"){
-    const receipt=await mikrotikCollectorReceipt(env.DB,id);
-    if(receipt?.transport!=="api"||receipt.state!=="passed"||!receipt.checked_at||!policy.interval||
-      Date.now()-Date.parse(receipt.checked_at)>policy.interval*1000)throw Error("No current private API collection receipt.");
-    return {mode:key,checkedAt:receipt.checked_at};
-  }
-  const router=await routerFor(env.DB,id);if(!router)throw Error("Router unavailable.");
+  const router=await routerFor(env.DB,id,tenant);if(!router)throw Error("Router unavailable.");
   if(key==="outbound_agent"){
     if(!agentOnline(router.agent_last_seen)||!router.agent_last_seen)throw Error("No current authenticated agent poll.");
     return {mode:key,checkedAt:router.agent_last_seen};
@@ -83,10 +77,10 @@ export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:
     if(typeof resource?.version!=="string"||typeof name!=="string")throw Error("Router identity and version were not confirmed.");
     return {mode:key,identity:name,version:resource.version,uptime:resource.uptime,cpu:number(resource["cpu-load"]),free:number(resource["free-memory"]),total:number(resource["total-memory"]),checkedAt:now()};
   };
-  if(key==="api_ssl")return withNativeApi(env,id,get);
-  const mode=(await modesFor(env.DB,id)).find(m=>m.enabled&&m.mode_key===key);
+  if(key==="api"||key==="api_ssl")return withNativeApi(env,id,get,{mode:key,tenantId:tenant,verifyIdentity:true});
+  const mode=(await modesFor(env.DB,id,tenant)).find(m=>m.enabled&&m.mode_key===key);
   if(!mode)throw Error("Endpoint not configured.");
-  return withRest(env,router,mode,get);
+  return withRest(env,router,mode,get,tenant,{verifyIdentity:true});
 }
 export async function monitorInPriorityOrder(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy){
   for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","outbound_agent","snmp","tunnel_rest"])){

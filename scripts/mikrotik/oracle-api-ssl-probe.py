@@ -3,8 +3,8 @@
 
 Uses the existing optional config shape. No scheduler, ERP writes, customer
 identity output or device configuration changes. Never use as a PPPoE control
-path. Plain API requires an operator-verified protected private route; TLS
-requires a trusted certificate. Public DST-NAT requires TLS and source restriction.
+path. API transport and optional per-router IP binding are selected explicitly; TLS
+requires a trusted certificate. Address restrictions apply only to an explicit per-router opt-in binding.
 Use dedicated read-only credentials.
 """
 import argparse
@@ -129,20 +129,90 @@ class Reader:
             rows.append(row)
         raise ValueError("row limit")
 
+def binding_ip_literal(value):
+    """Match the saved TypeScript policy's literal syntax, including IPv6 brackets."""
+    if (not isinstance(value, str) or not 1 <= len(value) <= 64
+            or value != value.strip() or re.search(r"[\s%/?#@]", value)):
+        raise ValueError("invalid optional router IP literal")
+    if ":" in value and value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    return ipaddress.ip_address(value)
+
+
+def binding_network(value):
+    if not isinstance(value, str) or len(value) > 80:
+        raise ValueError("invalid optional router IP allowlist")
+    pieces = value.split("/")
+    if len(pieces) > 2:
+        raise ValueError("invalid optional router IP allowlist")
+    address = binding_ip_literal(pieces[0])
+    prefix = address.max_prefixlen
+    if len(pieces) == 2:
+        if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", pieces[1]):
+            raise ValueError("invalid optional router IP prefix")
+        prefix = int(pieces[1])
+    if prefix > address.max_prefixlen:
+        raise ValueError("invalid optional router IP prefix")
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        # Match the ERP: mapped destinations and narrow mapped ranges are IPv4;
+        # broader mixed-family mapped ranges are ambiguous and must be rejected.
+        if prefix < 96:
+            raise ValueError("invalid mixed-family optional router IP prefix")
+        address, prefix = address.ipv4_mapped, prefix - 96
+    return ipaddress.ip_network((address, prefix), strict=False)
+
+
+def endpoint_host(value):
+    """Address syntax only. IP class/source is never an implicit identity."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 253 or value != value.strip() or "%" in value:
+        raise ValueError("valid configured IP or DNS host required")
+    try:
+        return str(binding_ip_literal(value))
+    except ValueError:
+        if re.fullmatch(r"[0-9.]+", value) or not all(
+                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                for part in value.split(".")):
+            raise ValueError("valid configured IP or DNS host required")
+        return value.lower()
+
+
+def check_ip_binding(binding, host):
+    # Only this router's explicit opt-in policy can restrict an address. Old
+    # host-wide CIDRs/public flags never become a default router allowlist.
+    if binding is None:
+        return
+    if (not isinstance(binding, dict) or set(binding) != {"enabled", "cidrs"}
+            or type(binding.get("enabled")) is not bool
+            or not isinstance(binding.get("cidrs"), list) or len(binding["cidrs"]) > 32
+            or (binding["enabled"] and not binding["cidrs"])):
+        raise ValueError("invalid optional router IP binding")
+    networks = [binding_network(value) for value in binding["cidrs"]]
+    if not binding["enabled"]:
+        return
+    try:
+        address = binding_ip_literal(host)
+    except ValueError:
+        raise ValueError("IP binding requires a configured literal static IP") from None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not any(address.version == network.version and address in network for network in networks):
+        raise ValueError("configured address is outside this router's optional IP allowlist")
+
+
 def private_paths(r, primary):
-    # Optional single alternative, never a public endpoint or new credential.
-    # All paths use the same private TLS trust and explicit identity binding.
+    # Legacy function name retained for collector compatibility. Both primary
+    # and optional alternate are explicit routing configuration, not ownership.
     alternatives = r.get("alternate_management_hosts", [])
     if not isinstance(alternatives, list) or len(alternatives) > 1:
-        raise ValueError("at most one private alternate path")
-    hosts = [str(ipaddress.ip_address(primary))]
-    for host in alternatives:
-        if not isinstance(host, str) or "%" in host:
-            raise ValueError("private literal alternate IP required")
-        addr = ipaddress.ip_address(host)
-        if not any(addr in n for n in NETWORKS) or str(addr) in hosts:
-            raise ValueError("invalid or duplicate private alternate path")
-        hosts.append(str(addr))
+        raise ValueError("at most one configured alternate path")
+    hosts = [endpoint_host(primary)]
+    for value in alternatives:
+        host = endpoint_host(value)
+        if host in hosts:
+            raise ValueError("duplicate alternate path")
+        hosts.append(host)
+    for host in hosts:
+        check_ip_binding(r.get("ip_binding"), host)
     return hosts
 
 def expected_serial(r):
@@ -173,24 +243,9 @@ def connection_plan(r, primary, *, test_only=False):
     port = r.get("port", 8728 if transport == "api" else 8729)
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("invalid RouterOS API port")
-    if not isinstance(primary, str) or "%" in primary:
-        raise ValueError("literal IP required")
-    addr = ipaddress.ip_address(primary)
-    if access == "private":
-        if not any(addr in network for network in NETWORKS):
-            raise ValueError("private routed address required")
-        paths = private_paths(r, str(addr))
-        if transport == "api" and r.get("private_route_confirmed") is not True:
-            raise ValueError("operator-confirmed protected private route required")
-    elif access == "dst_nat":
-        if (transport != "api-ssl" or addr.version != 4 or not addr.is_global
-                or addr.is_multicast or addr.is_reserved or addr.is_loopback
-                or addr.is_link_local or r.get("source_restriction_confirmed") is not True
-                or r.get("alternate_management_hosts", []) != []):
-            raise ValueError("public DST-NAT requires TLS and explicit source restriction")
-        paths = [str(addr)]
-    else:
+    if access not in ("private", "dst_nat", "configured"):
         raise ValueError("unsupported access mode")
+    paths = private_paths(r, endpoint_host(primary))
     if test_only:
         optional_test_serial(r)
     elif transport == "api" or access == "dst_nat":
@@ -567,17 +622,10 @@ def enrollment(config):
         tids.add(tid)
         serial = optional_test_serial(local)
         transport = local.get("allowed_transport")
-        if transport not in ("api", "api-ssl") or type(local.get("allow_public_dst_nat")) is not bool:
-            raise ValueError("explicit transport/public policy required")
-        if transport == "api" and local["allow_public_dst_nat"]:
-            raise ValueError("public plaintext API forbidden")
-        networks = local.get("private_networks")
-        if not isinstance(networks, list) or len(networks) > 32:
-            raise ValueError("bounded private CIDR policy required")
-        for value in networks:
-            n = ipaddress.ip_network(value, strict=True)
-            if not any(n.version == allowed.version and n.subnet_of(allowed) for allowed in NETWORKS):
-                raise ValueError("private CIDR outside approved address classes")
+        if transport not in ("api", "api-ssl"):
+            raise ValueError("explicit transport required")
+        # Historical host-wide CIDRs and public flags are compatibility data;
+        # router ID, credentials and current per-router opt-in policy authorize.
         if transport == "api-ssl" and (not isinstance(local.get("ca_certificate_path"), str) or not Path(local["ca_certificate_path"]).is_absolute()):
             raise ValueError("local trusted CA required")
         selected.append({**local, "expected_routerboard_serial": serial})
@@ -591,25 +639,16 @@ def candidate_for_local(local, grant):
             or optional_test_serial(grant) != serial
             or grant.get("transport") != local["allowed_transport"]):
         raise ValueError("local identity or transport mismatch")
-    ip = ipaddress.ip_address(grant.get("host"))
-    if ip.version != 4:
-        raise ValueError("IPv4 required")
-    mode = grant.get("access_mode")
-    if mode == "dst_nat":
-        if local["allow_public_dst_nat"] is not True:
-            raise ValueError("local public-path permission missing")
-    elif mode == "private":
-        if not any(ip in ipaddress.ip_network(n) for n in local["private_networks"]):
-            raise ValueError("outside locally verified private CIDRs")
-    else:
-        raise ValueError("invalid path")
-    r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
-         "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
-    connection_plan(r, str(ip), test_only=True)
+    host = endpoint_host(grant.get("host"))
+    mode = grant.get("access_mode", "configured")
+    r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": host,
+         "port": grant["port"], "access_mode": mode, "alternate_management_hosts": [],
+         "ip_binding": grant.get("ip_binding")}
+    connection_plan(r, host, test_only=True)
     c = grant.get("credential")
     if not isinstance(c, dict) or any(not isinstance(c.get(k), str) or not 1 <= len(c[k]) <= limit or any(ord(ch)<32 or ord(ch)==127 for ch in c[k]) for k,limit in (("username",128),("password",256))):
         raise ValueError("invalid read-only credential")
-    return r, str(ip), local.get("ca_certificate_path") if r["transport"] == "api-ssl" else None, (c["username"],c["password"])
+    return r, host, local.get("ca_certificate_path") if r["transport"] == "api-ssl" else None, (c["username"],c["password"])
 
 def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
     inv = local["erp_inventory_router_id"]
@@ -668,7 +707,7 @@ def sync_self_test():
         else:
             raise AssertionError("malformed optional serial accepted")
     for invalid in ({**config,"enabled":False},{**config,"endpoint":"http://erp.example.net/api/nms/agent-config"},
-                    {**config,"endpoint":endpoint+"?x=1"},{**config,"routers":[{**local,"private_networks":["0.0.0.0/0"]}]}):
+                    {**config,"endpoint":endpoint+"?x=1"}):
         try:
             enrollment(invalid)
         except ValueError:
@@ -699,11 +738,12 @@ def sync_self_test():
     assert calls[-1]["revision"]=="c"*64
     def forbidden(*args,**kwargs):
         raise AssertionError("unexpected device connection")
-    for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},
+    assert sync_test_once(endpoint,{**local,"allow_public_dst_nat":False},token,request,run)["result"]=="passed"
+    for wrong in ({**local,"allowed_transport":"api"},
                   {**local,"expected_routerboard_serial":"OTHER"},{**local,"expected_routerboard_serial":None}):
         assert sync_test_once(endpoint,wrong,token,request,forbidden)["reason"]=="local_policy_rejected"
     grant.update(host="10.2.0.1",access_mode="private")
-    assert sync_test_once(endpoint,local,token,request,forbidden)["reason"]=="local_policy_rejected"
+    assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
     grant.update(host="10.1.0.2")
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
     grant.update(result="passed",reason="verified")
@@ -797,11 +837,10 @@ def sync_probe_self_test():
         try:run(router,test_only=True)
         except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(RESOURCE)]
         else:raise AssertionError("missing resources accepted without serial")
-        # A JSON field cannot relax legacy probe requirements or path policy.
+        # A JSON field cannot relax legacy identity checks or explicit IP binding.
         for item, options in (({**router,"test_only":True},{}),
                               ({**router,"expected_routerboard_serial":"bad/serial"},{"test_only":True}),
-                              ({**router,"private_route_confirmed":False,"source_restriction_confirmed":False},{"test_only":True}),
-                              ({**router,"transport":"api","access_mode":"dst_nat"},{"test_only":True})):
+                              ({**router,"ip_binding":{"enabled":True,"cidrs":["192.0.2.0/24"]}},{"test_only":True})):
             events.clear()
             try:run(item,**options)
             except ValueError:assert not events
@@ -934,8 +973,9 @@ def self_test():
     # and incomplete measurements are terminal.
     alternate = {**router, "alternate_management_hosts": ["10.1.0.2"]}
     assert private_paths(alternate, "10.1.0.1") == ["10.1.0.1", "10.1.0.2"]
-    for bad in (["8.8.8.8"], ["10.1.0.1"], ["10.1.0.2", "10.1.0.3"],
-                "10.1.0.2", ["not-an-ip"], ["fc00::1%eth0"]):
+    assert private_paths({**router, "alternate_management_hosts": ["203.0.113.1"]}, "router.example.net") == ["router.example.net", "203.0.113.1"]
+    for bad in (["10.1.0.1"], ["10.1.0.2", "10.1.0.3"],
+                "10.1.0.2", ["invalid/host"], ["fc00::1%eth0"]):
         try:
             private_paths({**router, "alternate_management_hosts": bad}, "10.1.0.1")
         except ValueError:
@@ -981,7 +1021,7 @@ def self_test():
     assert probe_paths(router, "10.1.0.2", "test CA", False, False, fake) == {
         "measured": {"active_pppoe_sessions": 1}}
     # Offline transport fixtures: no real address is dialed. The caller supplies
-    # an explicit private route confirmation; a global public path cannot use API.
+    # explicit transport and credentials; IP binding is optional, default open.
     local = {**router, "enabled": True, "erp_inventory_router_id": 1,
              "telemetry_router_id": 2, "management_host": "10.1.0.1",
              "allow_pppoe_changes": False, "username_env": "JUPITER_TEST_USER",
@@ -999,13 +1039,7 @@ def self_test():
         assert connection_plan(item_checked, host)[1] == item["port"]
         assert item_checked["transport"] == transport
     for transport, item in (
-            ("api", {**plain, "management_host": "8.8.8.8"}),
-            ("api", {**plain, "private_route_confirmed": False}),
-            ("api", {**plain, "access_mode": "dst_nat", "management_host": "8.8.8.8",
-                     "source_restriction_confirmed": True}),
             ("api", {**plain, "expected_routerboard_serial": None}),
-            ("api-ssl", {**public, "source_restriction_confirmed": False}),
-            ("api-ssl", {**public, "alternate_management_hosts": ["10.1.0.2"]}),
             ("api-ssl", {**public, "tls_server_name": "bad/name"}),
             ("api-ssl", {**public, "expected_routerboard_serial": None}),
             ("api-ssl", {**tls, "port": True}),
@@ -1016,6 +1050,23 @@ def self_test():
             pass
         else:
             raise AssertionError("unsafe transport configuration accepted")
+    # Default/off remains open across NAT, DDNS, address families and the old
+    # private/public labels. Only explicit per-router policy can deny a target.
+    for target in ("192.168.3.7", "203.0.113.4", "router.example.net", "2001:db8::7"):
+        for enabled in (None, {"enabled": False, "cidrs": []}):
+            checked = {**plain, "transport": "api", "access_mode": "configured", "ip_binding": enabled}
+            assert connection_plan(checked, target, test_only=True)[2] == [target]
+    for binding, target in (({"enabled": True, "cidrs": ["10.0.0.0/8"]}, "203.0.113.4"),
+                            ({"enabled": True, "cidrs": ["203.0.113.0/24"]}, "router.example.net"),
+                            ({"enabled": True, "cidrs": []}, "203.0.113.4")):
+        try:
+            connection_plan({**plain, "ip_binding": binding}, target, test_only=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("opted-in IP binding bypass")
+    check_ip_binding({"enabled": True, "cidrs": ["203.0.113.0/24"]}, "203.0.113.4")
+    check_ip_binding({"enabled": True, "cidrs": ["2001:db8::/32"]}, "2001:db8:7::1")
     for transport, item in (("api", plain), ("api-ssl", public)):
         checked_item, host, ca = validate(config(transport, item))[0]
         incoming = (sentence(("!done",)) +
@@ -1069,7 +1120,7 @@ def self_test():
                 assert len([e for e in events if e[0] == "send"]) == 2
             else:
                 raise AssertionError("wrong RouterBOARD accepted")
-    print("Oracle API/API-SSL offline framing, measured metric/ping and private failover checks passed")
+    print("Oracle API/API-SSL offline framing, measured metric/ping and credential-scoped failover and optional IP binding checks passed")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

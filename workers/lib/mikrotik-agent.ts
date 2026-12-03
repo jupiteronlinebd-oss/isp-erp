@@ -1434,75 +1434,10 @@ export async function handleMikrotikAgentAdmin(request: Request, env: { DB:D1Dat
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function handleMikrotikWebhookKeyAdmin(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }, session: any): Promise<Response> {
-  if (!(session.role === "admin" || session.role === "super_admin")) return Response.json({ success: false, error: "Administrator permission required." }, { status: 403 });
-  if (request.method === "GET") {
-    const rows = await env.DB.prepare("SELECT id,name,is_active,created_at,last_used_at FROM mikrotik_webhook_api_keys ORDER BY id DESC").all<any>();
-    return Response.json({ success: true, keys: rows.results || [] }, { headers: { "Cache-Control": "no-store" } });
-  }
-  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
-  const form = await request.formData(), action = String(form.get("action") || ""), id = Number(form.get("id") || 0);
-  if (action === "revoke") {
-    if (!Number.isSafeInteger(id) || id < 1) return Response.json({ success: false, error: "Select a webhook key." }, { status: 400 });
-    await env.DB.prepare("UPDATE mikrotik_webhook_api_keys SET is_active=0 WHERE id=?").bind(id).run();
-    return Response.json({ success: true, message: "Webhook key revoked." });
-  }
-  if (action !== "create") return Response.json({ success: false, error: "Unsupported webhook key action." }, { status: 400 });
-  const name = String(form.get("name") || "ERP webhook").trim().slice(0, 80) || "ERP webhook";
-  const token = "joshook_" + toHex(crypto.getRandomValues(new Uint8Array(32)));
-  const hash = await hashMikrotikToken(token);
-  await env.DB.prepare("INSERT INTO mikrotik_webhook_api_keys(name,key_hash,created_by_staff_id) VALUES(?,?,?)").bind(name, hash, session.staffId).run();
-  return Response.json({ success: true, token, endpoint: "/api/integrations/mikrotik/webhook", message: "Copy this API key now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
+export async function handleMikrotikWebhookKeyAdmin(request: Request, env: import("../../app/lib/auth.server").AuthEnv, session: import("../../app/lib/auth.server").StaffSession): Promise<Response> {
+  return import("../../app/lib/mikrotik-system-api.server").then(m=>m.handleSystemApiKeyAdmin(request,env,session));
 }
 
-export async function handleMikrotikWebhook(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
-  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
-  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
-  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(joshook_[0-9a-f]{64})$/i);
-  if (!match) return Response.json({ success: false, error: "Webhook API key required." }, { status: 401 });
-  const keyHash = await hashMikrotikToken(match[1]);
-  const key = await env.DB.prepare("SELECT id FROM mikrotik_webhook_api_keys WHERE key_hash=? AND is_active=1").bind(keyHash).first<any>();
-  if (!key) return Response.json({ success: false, error: "Webhook API key is invalid or revoked." }, { status: 401 });
-  let body: any;
-  try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
-  const eventId = String(body?.event_id || "").trim().slice(0, 120), action = String(body?.action || "");
-  const customerId = Number(body?.customer_id || 0);
-  if (!eventId || !Number.isSafeInteger(customerId) || customerId < 1 || !["sync_customer", "set_service", "set_profile"].includes(action)) {
-    return Response.json({ success: false, error: "event_id, customer_id and a supported action are required." }, { status: 400 });
-  }
-  const previous = await env.DB.prepare("SELECT result FROM mikrotik_webhook_events WHERE event_id=?").bind(eventId).first<any>();
-  if (previous && previous.result !== "failed") return Response.json({ success: true, duplicate: true, result: previous.result }, { headers: { "Cache-Control": "no-store" } });
-  const customer = await env.DB.prepare(`SELECT c.id,c.username,c.status,c.expire_date,${customerGraceSql} AS grace_until,c.package_id,COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_profile_name,r.connection_mode,r.is_active
-    FROM customers c LEFT JOIN packages p ON p.id=c.package_id LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
-    WHERE c.id=? AND c.archived_at IS NULL`).bind(customerId).first<any>();
-  const routerId = Number(customer?.mikrotik_router_id || 0);
-  if (!customer || !Number.isSafeInteger(routerId) || routerId < 1 || Number(customer.is_active) !== 1) return Response.json({ success: false, error: "Customer has no active MikroTik router mapping." }, { status: 409 });
-  if (customer.connection_mode !== "router_agent") return Response.json({ success: false, error: "This webhook endpoint currently queues changes for RouterOS outbound-agent routers. Register this router in agent mode first." }, { status: 409 });
-  if (action === "set_service" && typeof body.enabled !== "boolean") return Response.json({ success: false, error: "set_service requires enabled=true or false." }, { status: 400 });
-  if (action === "set_service" && body.enabled === true && isExpired(customer.expire_date) && String(customer.grace_until||"")<dhakaDateString()) return Response.json({ success: false, error: "Expired customers cannot be turned ON until their expiry date is updated." }, { status: 409 });
-  if (action === "set_profile") {
-    const profile = String(body.profile_name || "").trim();
-    if (!profile || profile.length > 128) return Response.json({ success: false, error: "profile_name is required." }, { status: 400 });
-    const valid = await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles WHERE router_id=? AND profile_name=?").bind(routerId, profile).first();
-    if (!valid) return Response.json({ success: false, error: "Profile is not present in the selected router's synced profile list." }, { status: 409 });
-    await env.DB.prepare("UPDATE customers SET mikrotik_profile=?,updated_at=datetime('now') WHERE id=?").bind(profile, customerId).run();
-    await env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-webhook-profile',?)")
-      .bind(customerId, JSON.stringify({ profile_name: { old_value: customer.mikrotik_profile || customer.mikrotik_profile_name || null, new_value: profile }, source: "webhook", billing_changed: false })).run();
-  }
-  if (action === "set_service") {
-    await env.DB.prepare(`INSERT INTO customer_mikrotik_service_desired(customer_id,desired_enabled,target_router_id,requested_by_staff_id,requested_at,sync_status,manual_override)
-      VALUES(?,?,?,NULL,datetime('now'),'pending',0) ON CONFLICT(customer_id) DO UPDATE SET desired_enabled=excluded.desired_enabled,
-      target_router_id=excluded.target_router_id,requested_by_staff_id=NULL,requested_at=datetime('now'),sync_status='pending',
-      last_attempt_at=NULL,last_synced_at=NULL,last_router_reachable=NULL,last_error=NULL,manual_override=0`)
-      .bind(customerId, body.enabled ? 1 : 0, routerId).run();
-    await env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-webhook-service',?)")
-      .bind(customerId, JSON.stringify({ desired_enabled: body.enabled, source: "webhook", billing_changed: false })).run();
-  }
-  const pending = await env.DB.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(?,?,'sync','pending')")
-    .bind(routerId, customerId).run();
-  await env.DB.prepare(`INSERT INTO mikrotik_webhook_events(event_id,action,customer_id,result) VALUES(?,?,?,'queued')
-    ON CONFLICT(event_id) DO UPDATE SET action=excluded.action,customer_id=excluded.customer_id,received_at=datetime('now'),result='queued'`)
-    .bind(eventId, action, customerId).run();
-  await env.DB.prepare("UPDATE mikrotik_webhook_api_keys SET last_used_at=datetime('now') WHERE id=?").bind(key.id).run();
-  return Response.json({ success: true, queued: true, duplicate: Number(pending.meta?.changes || 0) === 0, billing_changed: false, message: "MikroTik request queued. The router applies it on its next secure poll." }, { headers: { "Cache-Control": "no-store" } });
+export async function handleMikrotikWebhook(request: Request, env: import("../../app/lib/auth.server").AuthEnv): Promise<Response> {
+  return import("../../app/lib/mikrotik-system-api.server").then(m=>m.handleSystemApiWebhook(request,env));
 }

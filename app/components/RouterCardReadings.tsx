@@ -1,7 +1,8 @@
 import type {RouterCardData} from "../lib/router-card";
 import {useEffect,useState,type ReactNode} from "react";
+import {RouterObservationAge} from "./RouterObservationAge";
 
-export function RouterCardReadings({data,modes,interval,routerId,renderHeader}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null;routerId?:number;renderHeader?:(current:RouterCardData)=>ReactNode}){
+export function RouterCardReadings({data,modes,interval,routerId,renderHeader,layout="stack",telemetry}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null;routerId?:number;renderHeader?:(current:RouterCardData)=>ReactNode;layout?:"stack"|"wide";telemetry?:ReactNode}){
   const [live,setLive]=useState<{seed:RouterCardData;routerId:number;data:RouterCardData}|null>(null);
   const current=live?.seed===data&&live.routerId===routerId?live.data:data;
   // Re-read authorized ERP observations even when a legacy collection policy
@@ -33,13 +34,17 @@ export function RouterCardReadings({data,modes,interval,routerId,renderHeader}:{
     return()=>{stopped=true;controller.abort();clearTimeout(timer);};
   },[data,routerId,refreshSeconds]);
   const summary=current.counts;
-  return <>
-    {renderHeader?.(current)}
-    <div className="device-mode-list" aria-label="Connection modes in priority order">{modes.map((mode,index)=>{
+  const modeList=<div className="device-mode-list" aria-label="Connection modes in priority order">{modes.filter(mode=>Object.hasOwn(current.states,mode.key)).map((mode,index)=>{
       const status=current.states[mode.key]??"Standby";
       return <span className="device-pill" data-status={status} key={mode.key} title={"Priority "+(index+1)}><i aria-hidden="true"/>{mode.label}<span>{status}</span></span>;
-    })}</div>
-    {summary&&<dl className="subscriber-summary" aria-label="PPPoE accounts">{([["Total PPPoE","total"],[current.countsBasis==="sessions"?"Active sessions":"Active / Online","online"],["Offline","offline"],["Disabled","disabled"]] as const).map(([label,key])=><div key={key} title={key==="disabled"?"Disabled accounts are included in the total.":key==="online"&&current.countsBasis==="sessions"?"Active sessions may include multiple sessions per account and RADIUS users.":undefined}><dt>{label}</dt><dd>{summary[key]?.toLocaleString()??"—"}</dd></div>)}</dl>}
-    <dl className="device-metrics">{Object.entries(current.metrics).map(([key,v])=><div key={key}><dt>{key}</dt><dd>{key==="Last Poll"&&typeof v==="string"?<time dateTime={v.includes("T")?v:v.replace(" ","T")+"Z"}>{v.replace("T"," ").replace(/(?:\.\d+)?Z$/,"")} UTC</time>:v??"—"}{key==="Last Poll"&&interval&&<small>{interval}s interval</small>}</dd></div>)}</dl>
-  </>;
+    })}</div>;
+  const counts=summary&&<dl className="subscriber-summary" aria-label="PPPoE accounts">{([["Total PPPoE","total"],[current.countsBasis==="sessions"?"Active sessions":"Active / Online","online"],["Offline","offline"],["Disabled","disabled"]] as const).map(([label,key])=><div key={key} data-kpi={key} title={key==="disabled"?"Disabled accounts are included in the total.":key==="online"&&current.countsBasis==="sessions"?"Active sessions may include multiple sessions per account and RADIUS users.":undefined}><dt>{label}</dt><dd>{summary[key]?.toLocaleString()??"—"}</dd></div>)}</dl>;
+  const entries=Object.entries(current.metrics),metric=([key,v]:[string,string|number|null])=><div key={key}><dt>{key}</dt><dd>{key==="Last Poll"&&typeof v==="string"?<><time dateTime={v.includes("T")?v:v.replace(" ","T")+"Z"}>{v.replace("T"," ").replace(/(?:\.\d+)?Z$/,"")} UTC</time>{layout==="wide"&&<RouterObservationAge at={v}/>}</>:v??"—"}{key==="Last Poll"&&interval&&<small>{interval}s interval</small>}</dd></div>;
+  if(layout!=="wide")return <>{renderHeader?.(current)}{modeList}{counts}<dl className="device-metrics">{entries.map(metric)}</dl></>;
+  const identity=entries.filter(([key])=>key==="RouterOS"||key==="Last Poll"),metrics=entries.filter(([key])=>key!=="RouterOS"&&key!=="Last Poll");
+  return <div className="router-wide-content" data-has-telemetry={!!telemetry}>
+    <div className="router-wide-identity" data-section-key="network.router.identity">{renderHeader?.(current)}{identity.length>0&&<dl className="device-metrics router-identity-metrics">{identity.map(metric)}</dl>}{modeList}</div>
+    <div className="router-wide-metrics" data-section-key="network.router.metrics">{counts}{metrics.length>0&&<dl className="device-metrics">{metrics.map(metric)}</dl>}</div>
+    {telemetry&&<div className="router-wide-telemetry" data-section-key="network.router.telemetry">{telemetry}</div>}
+  </div>;
 }

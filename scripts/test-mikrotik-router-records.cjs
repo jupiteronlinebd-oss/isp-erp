@@ -52,6 +52,7 @@ async function migration(db,name){
  const pair=await parsed(call("POST",id,null,admin,true),200);assert.notEqual(pair.agent,pair.monitor);
  assert.match(pair.agent,/^josmt_[0-9a-f]{64}$/);assert.match(pair.monitor,/^[0-9a-f]{64}$/);
  const first=await parsed(call("GET",id),200);assert.equal(first.name,payload.name);assert.equal(first.pop_id,5);assert.equal(first.revision,1);
+ await require("./phase2-router-default-d1-cases.cjs")(db,call,parsed);
  assert.deepEqual(first.collection,payload.collection);
  await parsed(call("PATCH",id,{...first,collectionVersion:"stale",requestId:crypto.randomUUID()}),409);
  const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");
@@ -71,6 +72,7 @@ async function migration(db,name){
  await db.prepare("CREATE TRIGGER reject_enrollment BEFORE INSERT ON network_ingest_credentials BEGIN SELECT RAISE(ABORT,'fixture simulated write failure'); END").run();
  await parsed(call("POST",null,{...payload,name:"Rolled back",requestId:crypto.randomUUID()}),503);
  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name='Rolled back'").first("n"),0);
+ await require("./mikrotik-credential-d1-cases.cjs")(db,env,admin,call,parsed,id);
  const {catalogRows,saveCatalog,canManageCollector}=require("../app/lib/collector-profiles.server.ts");
  const owner={...admin,role:"super_admin"};
  await base(db,fs.readFileSync("migrations/2026-12-08-collector-profile-catalog.sql","utf8"));

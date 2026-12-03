@@ -125,6 +125,9 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   mocks["./collector-policy.server"] = compile("collector-policy.server");
   mocks["./mikrotik-collection.server"] = compile("mikrotik-collection.server");
   mocks["./collector-operations"] = compile("collector-operations");
+  mocks["./mikrotik-workspace"] = compile("mikrotik-workspace");
+  mocks["./mikrotik-ip-binding"] = compile("mikrotik-ip-binding");
+  mocks["./mikrotik-credentials.server"] = compile("mikrotik-credentials.server");
   mocks["./nms-snmp-secret.server"] = compile("nms-snmp-secret.server");
   const { hostAdmin, hostMachine, collectionEvidence } = compile("collector-operations.server");
   const admin = (b, h) => call(hostAdmin, b, null, h);

@@ -56,10 +56,11 @@ export async function optionalDispatchPolicy(env:AuthEnv,id:number){
   }
 }
 export async function workspacePolicy(db:D1Database,tenant:string,id:number) {
-  const [saved,router,routes]=await Promise.all([storedPolicy(db,tenant,id),routerFor(db,id),modesFor(db,id)]);
+  const [saved,router,routes]=await Promise.all([storedPolicy(db,tenant,id),routerFor(db,id,tenant),modesFor(db,id,tenant)]);
   if(!router)return unavailable(403,"Router unavailable.");
   const legacy=exposedModes(routes,router);
-  return {policy:saved?.policy??legacyPolicy(legacy,!!router.host&&!router.host.endsWith(".invalid")),revision:saved?.revision??0,legacy};
+  const nativeMode=router.connection_mode==="direct_api"?"api":["direct_api_ssl","api_ssl"].includes(router.connection_mode)?"api_ssl":false;
+  return {policy:saved?.policy??legacyPolicy(legacy,nativeMode),revision:saved?.revision??0,legacy};
 }
 export async function saveWorkspacePolicy(db:D1Database,tenant:string,router:number,actor:number,revision:number,policy:SyncPolicy) {
   if(!validPolicy(policy)||!Number.isSafeInteger(revision)||revision<0)return unavailable(400,"Invalid router settings.");
@@ -130,23 +131,30 @@ export async function recordMikrotikAgentInventory(db:D1Database,tenant:string,i
 export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:number,policy:SyncPolicy) {
   if(!policy.pull||!policy.tabs.includes("discovery")||!(await routerCollection(env.DB,"inventory",id)).discovery)return unavailable(403,"Router discovery is off.");
   if((await routerMaintenance(env.DB,id)).paused)return unavailable(409,"Router maintenance is enabled.");
-  const router=await routerFor(env.DB,id);if(!router)return unavailable(409,"Router unavailable.");
-  const [routes,previous]=await Promise.all([modesFor(env.DB,id),env.DB.prepare("SELECT generation FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<{generation:string}>()]);
-  for(const key of orderedPaths(policy,["api_ssl","direct_rest","tunnel_rest"])){
+  const router=await routerFor(env.DB,id,tenant);if(!router)return unavailable(409,"Router unavailable.");
+  const [routes,previous]=await Promise.all([modesFor(env.DB,id,tenant),env.DB.prepare("SELECT generation FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<{generation:string}>()]);
+  for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","tunnel_rest"])){
     const mode=routes.find(r=>r.mode_key===key);
-    if(key!=="api_ssl"&&!mode?.enabled)continue;
-    let objects:InventoryObject[];
+    if(key!=="api"&&key!=="api_ssl"&&!mode?.enabled)continue;
+    type ApiInventoryObject=Omit<InventoryObject,"kind">&{kind:InventoryKind|"interface"};
+    let objects:ApiInventoryObject[];
     let sessions:unknown=null;
     let neighbors:ReturnType<typeof parseNeighbors>|null=null;
     try{
       const collect=async(call:Rest)=>{
-        const out:InventoryObject[]=[];
-        for(const [kind,path] of Object.entries(records) as [InventoryKind,string][]){
+        const out:ApiInventoryObject[]=[],seen=new Set<string>();
+        // API-only inventory adds interfaces without changing the frozen Agent
+        // kinds or its complete-snapshot input contract.
+        const apiRecords={...records,interface:"/interface?.proplist=name,disabled"};
+        for(const [kind,path] of Object.entries(apiRecords) as [InventoryKind|"interface",string][]){
           const rows:unknown=await call(path);
-          if(!Array.isArray(rows))throw Error("Invalid RouterOS inventory.");
+          if(!Array.isArray(rows)||rows.length>50000)throw Error("Invalid RouterOS inventory.");
           for(const row of rows){
-            if(typeof row?.name!=="string"||!row.name||row.name.length>255)throw Error("Invalid router identifier.");
+            if(typeof row?.name!=="string"||!row.name.trim()||row.name.length>255||/[\u0000-\u001f\u007f]/.test(row.name))throw Error("Invalid router identifier.");
             if(kind==="pppoe" && !["pppoe","any"].includes(row.service))continue;
+            const itemKey=kind+"\0"+row.name;
+            if(seen.has(itemKey)||out.length>=50000)throw Error("Invalid or oversized RouterOS inventory.");
+            seen.add(itemKey);
             out.push({kind,name:row.name,profile:typeof row.profile==="string"?row.profile:null,
               disabled:[true,"true","yes"].includes(row.disabled)?1:[false,"false","no"].includes(row.disabled)?0:null});
           }
@@ -159,12 +167,15 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
         }
         return out;
       };
-      objects=key==="api_ssl"?await withNativeApi(env,id,collect):await withRest(env,router,mode!,collect);
+      objects=key==="api"||key==="api_ssl"?await withNativeApi(env,id,collect,{mode:key,tenantId:tenant,verifyIdentity:true}):await withRest(env,router,mode!,collect,tenant,{verifyIdentity:true});
     }catch{continue}
     const generation=crypto.randomUUID();
     const statements=[env.DB.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
-      VALUES(?,?,?,datetime('now'),?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
-      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,key,previous?.generation??null)];
+      SELECT ?,?,?,datetime('now'),? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r
+        ON r.id=? AND r.is_active=1 WHERE i.singleton=1 AND i.tenant_id=?
+        AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id))
+      ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
+      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,key,id,tenant,previous?.generation??null)];
     const counts=subscriberCounts(objects.filter(o=>o.kind==="pppoe"),sessions);
     statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
       SELECT tenant_id,router_id,generation,?,?,?,? FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=? AND generation=?
@@ -199,7 +210,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     }
     const [claim]=await env.DB.batch(statements);
     if(!claim.meta.changes)return unavailable(409,"Another discovery finished first. Refresh the inventory.");
-    return {count:objects.length,transport:key};
+    return {count:objects.length,pppoe_count:counts.total,transport:key};
   }
   return unavailable(409,"No enabled discovery transport returned a complete inventory.");
 }
@@ -251,7 +262,7 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
     ORDER BY o.name,o.kind LIMIT 251 OFFSET ?`).bind(tenant,id,page*250).all()).results;
   if(tab==="discovery")return (await db.prepare(`SELECT o.kind,o.name,p.name AS package_name,m.package_id FROM ${currentObjects}
     LEFT JOIN mikrotik_sync_mappings m USING(tenant_id,router_id,kind,name) LEFT JOIN packages p ON p.id=m.package_id
-    WHERE o.tenant_id=? AND o.router_id=? AND (o.kind IN ('profile','pool','queue') OR (?=1 AND o.kind='pppoe')) ORDER BY o.kind,o.name LIMIT 251 OFFSET ?`).bind(tenant,id,Number(showSecrets),page*250).all()).results;
+    WHERE o.tenant_id=? AND o.router_id=? AND (o.kind IN ('profile','pool','queue','interface') OR (?=1 AND o.kind='pppoe')) ORDER BY o.kind,o.name LIMIT 251 OFFSET ?`).bind(tenant,id,Number(showSecrets),page*250).all()).results;
   return [];
 }
 

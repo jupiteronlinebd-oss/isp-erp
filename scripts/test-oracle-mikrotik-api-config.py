@@ -4,6 +4,7 @@
 Does not connect to devices, read credentials, or modify the ERP.
 """
 import ipaddress
+import importlib.util
 import json
 import sys
 import subprocess
@@ -49,6 +50,63 @@ print("Oracle MikroTik API-SSL optional config preflight passed (disabled; no ne
 # Exercise the host probe protocol and fixed read-only command list without a network.
 subprocess.run([sys.executable, str(Path(__file__).parent / 'mikrotik/oracle-api-ssl-probe.py'), '--self-test'], check=True)
 
+# The collector and Worker must make the same optional binding decision. Test
+# the actual Python parser against the real TS helper without network access.
+probe_path = Path(__file__).parent / "mikrotik/oracle-api-ssl-probe.py"
+spec = importlib.util.spec_from_file_location("oracle_probe_binding_fixture", probe_path)
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+binding_cases = []
+def binding_case(cidrs, accepted, rejected=(), *, enabled=True):
+    for allowed, hosts in ((True, accepted), (False, rejected)):
+        for host in hosts:
+            binding_cases.append({"binding": {"enabled": enabled, "cidrs": cidrs},
+                                  "host": host, "allowed": allowed})
+binding_case(["::ffff:192.0.2.0/120"],
+             ["192.0.2.0", "192.0.2.255", "::ffff:c000:212", "[::ffff:192.0.2.18]"],
+             ["192.0.1.255", "192.0.3.0", "::192.0.2.18"])
+binding_case(["[::ffff:c000:212]/120"], ["192.0.2.18", "::ffff:192.0.2.255"], ["192.0.3.0"])
+binding_case(["::ffff:192.0.2.18"], ["192.0.2.18", "[::ffff:c000:212]"], ["192.0.2.17"])
+binding_case(["::ffff:0.0.0.0/96"], ["0.0.0.0", "255.255.255.255", "::ffff:0.0.0.0"], ["::1"])
+binding_case(["[2001:db8:abcd:1200::]/56"],
+             ["2001:db8:abcd:1200::", "[2001:db8:abcd:12ff:ffff:ffff:ffff:ffff]"],
+             ["2001:db8:abcd:1300::", "192.0.2.18"])
+binding_case(["::/0"], ["::1", "[2001:db8::1]"], ["192.0.2.18", "[::ffff:192.0.2.18]"])
+binding_case(["192.0.2.18/32"], ["::ffff:192.0.2.18"], ["router.example.net", "fe80::1%eth0"])
+binding_case(["192.0.2.18"], ["router.example.net", "[2001:db8::1]"], enabled=False)
+for invalid in ("::ffff:192.0.2.0/95", "[::ffff:c000:212]/095", "192.0.2.18/024",
+                "192.0.2.18/255.255.255.0", "192.0.2.018", "[192.0.2.18]",
+                "::/129", "192.0.2.18/-1", " 192.0.2.18", "192.0.2.18/24 ",
+                "fe80::1%eth0", "[2001:db8::1]/64/x"):
+    # Invalid ranges remain invalid even when the optional restriction is off.
+    binding_case([invalid], [], ["192.0.2.18"], enabled=False)
+for case in binding_cases:
+    try:
+        probe.check_ip_binding(case["binding"], case["host"])
+        allowed = True
+    except ValueError:
+        allowed = False
+    assert allowed == case["allowed"], ("Python binding mismatch", case)
+node_check = r"""
+const fs=require('node:fs'),ts=require('typescript');
+require.extensions['.ts']=(module,file)=>module._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,file);
+const {assertRouterIpBinding}=require('./app/lib/mikrotik-workspace.ts');
+const cases=JSON.parse(fs.readFileSync(0,'utf8'));
+process.stdout.write(JSON.stringify(cases.map(row=>{
+  try{assertRouterIpBinding(row.binding,row.host);return true;}catch{return false;}
+})));
+"""
+ts_decisions = json.loads(subprocess.run(["node", "-e", node_check],
+    input=json.dumps(binding_cases), capture_output=True, text=True, check=True).stdout)
+assert ts_decisions == [case["allowed"] for case in binding_cases], "Python/TypeScript binding parity mismatch"
+for target in ("[2001:db8::18]", "[::ffff:192.0.2.18]"):
+    normalized = str(ipaddress.ip_address(target[1:-1]))
+    assert probe.endpoint_host(target) == normalized
+    assert probe.connection_plan({"transport": "api", "access_mode": "configured",
+        "ip_binding": {"enabled": True, "cidrs": [target]}}, target, test_only=True)[2] == [normalized]
+print(f"PASS Python/TypeScript optional IP binding parity: {len(binding_cases)} mapped/bracketed IPv6, CIDR and rejection cases")
+
 # Transport selection must preserve the working API-SSL and HTTPS flows; an
 # Oracle draft is never submitted to the existing direct Test & Save endpoint.
 page = Path("app/routes/module-placeholder.tsx").read_text(encoding="utf-8")
@@ -77,11 +135,11 @@ assert probe_guard in failover, "Auto-probe requires an enabled, authorized, sta
 probe_block = failover.split(probe_guard, 1)[1].split("if(!controller.signal.aborted)", 1)[0]
 assert 'op:"test_all"' in probe_block, "The automatic network probe must remain inside its guard"
 assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-only"' in page
-assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
+assert 'name="source_restriction_confirmed"' not in page and 'name="private_route_confirmed"' not in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
 # The ERP's simple Oracle form must retain entered custom ports (e.g. external
 # DST-NAT port 2207) and prefill saved inventory values, not silently reset to
-# the protocol default 8728/8729. This is UI-only, not public plain API approval.
+# the protocol default 8728/8729. Transport selection is explicit; no IP-class lock.
 assert 'const [oraclePortDraft,setOraclePortDraft]=useState("")' in page
 assert 'setOraclePortDraft(selected&&selected.port>0?String(selected.port):"")' in page
 assert 'value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}' in page
@@ -100,14 +158,14 @@ assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
 assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
-assert 'Protected private route verified (private addresses only)' in page
+assert 'Router IP or DNS name' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
 
 assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
 assert 'Download legacy manual enrollment (disabled)' in page and 'Test & Save via Oracle' in page
-assert 'allow_public_dst_nat:false,private_networks:[]' in page
+assert 'allowed_transport:oracleTransport,allow_pppoe_changes:false' in page
 oracle_form = page.split('data-section-key="mikrotik-oracle-probe-draft"', 1)[1].split("</form>", 1)[0]
 serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
 assert " required" not in serial_input and "RouterBOARD serial (optional)" in oracle_form

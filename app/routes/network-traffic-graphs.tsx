@@ -1,3 +1,4 @@
+import "../components/network-management-nav.css";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useEffect, useMemo, useState } from "react";
 import { redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
@@ -60,7 +61,7 @@ function adjacentBuckets(previous:Point,current:Point,mode:Payload["seriesMode"]
  return after-before===(unit==="minute"?60000:unit==="hour"?3600000:86400000);
 }
 const labelFor:Record<DeviceType,string>={mikrotik:"MikroTik",olt:"OLT",switch:"Switch"};
-const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",borderRadius:14,padding:16,minWidth:0};
+const shell:React.CSSProperties={background:"var(--nm-panel,#fff)",border:"1px solid var(--nm-line,#dce5f0)",borderRadius:12,padding:12,minWidth:0};
 const inputStyle:React.CSSProperties={width:"100%",padding:"10px 11px",minWidth:0,borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:"#23344e"};
 const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",cursor:"pointer",fontSize:12,fontWeight:700};
 
@@ -153,7 +154,7 @@ export default function NetworkTrafficGraphs(){
  const deleteFolder=async()=>{if(!selectedFolder)return;if(window.confirm("Delete this folder and its saved graph links?")){const ok=await save("delete_folder",{folder_id:selectedFolder.id});if(ok)setFolderId("");}};
  const pin=async()=>{if(!selectedFolder||!hasDevice||!selectedPort||!selectedGraph)return;await save("pin",{folder_id:selectedFolder.id,device_id:Number(deviceId),interface_name:selectedPort});};
  const openFavorite=(favorite:Favorite)=>{setDeviceId(String(favorite.device_id));setPort(favorite.interface_name);setManualPort("");};
- return <main style={{width:"100%",maxWidth:1360,margin:"auto",display:"grid",gap:14,color:"#173047"}}>
+ return <main className="nm-graphs-workspace" data-erp-style="network.graphs.workspace" style={{width:"100%",maxWidth:1360,margin:"auto",display:"grid",gap:12,color:"var(--nm-ink,#173047)"}}>
   <style>{`@media(max-width:760px){.tg-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}.tg-header h1{font-size:22px!important}.tg-panel{padding:14px!important}.tg-panel button,.tg-panel input,.tg-panel select{font-size:14px!important;min-height:40px!important}}@media(max-width:480px){.tg-filters{grid-template-columns:1fr!important}.tg-header p{font-size:12px!important}}`}</style>
   <header className="tg-header"><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / {t("Network")} / Network Traffic Analytics</div><h1 style={{fontSize:24,margin:"5px 0"}}>{t("Traffic Graph")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>{t("MikroTik · Switch · OLT | Interface/port graphs | Permission-scoped, private graph folders")}</p></header>
   <section style={shell}><div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
@@ -174,8 +175,8 @@ export default function NetworkTrafficGraphs(){
 
   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>{t("Live ranges refresh every 30 sec · Long-term/Lifetime every 5 min · Real recorded samples only · Branch/POP-scoped")}</p>
   </section>
-  <section className="tg-panel" style={shell}>
-   <h2 style={{fontSize:18,margin:"0 0 8px"}}>{t("Step 2 · Discover & Select Interfaces")}</h2>
+  <details className="tg-panel tg-setup" data-erp-style="network.graphs.setup" style={shell}>
+   <summary><strong>{t("Add interface graphs")}</strong><span>{selectedForCreate.length?selectedForCreate.length+" selected":t("Discover · select · create")}</span></summary>
    <p style={{fontSize:12,color:"#64748b",margin:"0 0 10px"}}>Cacti-style: select one or more discovered interfaces. A graph is created only after you click Create Selected Graphs. Router-wide aggregate is optional, not automatically selected.</p>
    {!hasDevice?<p style={{fontSize:13,color:"#64748b"}}>{t("Select a device above to discover its available interfaces.")}</p>:<>
     <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
@@ -197,10 +198,10 @@ export default function NetworkTrafficGraphs(){
     </div>:<p style={{fontSize:12,color:"#92400e"}}>No interface records discovered yet for this device. Connect a verified interface inventory source; no artificial ports are shown.</p>}
     <div style={{display:"flex",gap:9,alignItems:"center",flexWrap:"wrap",marginTop:13}}>
      <span style={{fontSize:12,fontWeight:700}}>{selectedForCreate.length} interfaces selected</span>
-     {data?.canConfigure?<button style={{...buttonStyle,background:"#123b59",color:"#fff"}} disabled={busy||!selectedForCreate.length} onClick={async()=>{if(!deviceId)return;const ok=await save("create_graphs",{device_id:Number(deviceId),interfaces:selectedForCreate});if(ok)setSelectedForCreate([]);}}>{busy?"Saving…":"Step 3 · Create Selected Graphs"}</button>:<span style={{fontSize:12,color:"#92400e"}}>{t("Read-only. Ask Admin for Graph Configure permission.")}</span>}
+     {data?.canConfigure?<button style={{...buttonStyle,background:"#123b59",color:"#fff"}} disabled={busy||!selectedForCreate.length} onClick={async()=>{if(!deviceId)return;const ok=await save("create_graphs",{device_id:Number(deviceId),interfaces:selectedForCreate});if(ok)setSelectedForCreate([]);}}>{busy?"Saving…":"Create Selected Graphs"}</button>:<span style={{fontSize:12,color:"#92400e"}}>{t("Read-only. Ask Admin for Graph Configure permission.")}</span>}
     </div>
    </>}
-  </section>
+  </details>
   <section className="tg-panel" style={shell}>
    <h2 style={{fontSize:18,margin:"0 0 8px"}}>{t("Configured Interface Graphs")}</h2>
    <p style={{fontSize:12,color:"#64748b"}}>Each configured graph belongs to its selected device/port. It is visible to authorized Branch/POP staff. Creating a graph does not automatically install or enable a device telemetry collector.</p>

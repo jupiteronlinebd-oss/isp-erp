@@ -149,7 +149,7 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   const historyBegin=page.indexOf("useEffect(()=>{let active=true");
   const historyEnd=page.indexOf("\n const toReceiptMs",historyBegin);
   assert.ok(liveBegin>=0&&liveEnd>liveBegin&&historyBegin>=0&&historyEnd>historyBegin);
-  for(const [source,kind] of [[page.slice(liveBegin,liveEnd),"live"],[page.slice(historyBegin,historyEnd),"history"]]){
+  for(const [source,kind] of [[page.slice(historyBegin,historyEnd),"history"]]){
     const queued=[];let tick,cleanup,rows=[],error="",loaded=false;
     const setters={
       setLiveSamples:value=>{rows=value;},setLiveError:value=>{error=value;},setLiveLoaded:value=>{loaded=value;},
@@ -157,7 +157,7 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
       setSummary:()=>{},setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{},setHistoryResult:()=>{}
     };
     runInNewContext(stripTypeScriptTypes(source),{
-      ...setters,offset:0,target:"",from:"",to:"",currentHistoryScope:"fixture",URLSearchParams,
+      ...setters,offset:0,target:"",from:"",to:"",router:"7",currentHistoryScope:"fixture",URLSearchParams,
       useEffect:fn=>{cleanup=fn();},setInterval:fn=>{tick=fn;return 1;},clearInterval:()=>{},
       fetch:()=>new Promise(resolve=>queued.push(resolve))
     });
@@ -188,6 +188,29 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   }
 }
 
+// Phase-2 live polling is deliberately single-flight per selected router.
+{
+  const begin=page.indexOf(" useEffect(()=>{\n  let active=true",page.indexOf("const [liveLoaded,"));
+  const end=page.indexOf("\n const [rows,",begin);
+  assert.ok(begin>=0&&end>begin);
+  const queued=[],urls=[];let tick,cleanup,samples=[],routers=[],error="",loaded=false;
+  runInNewContext(stripTypeScriptTypes(page.slice(begin,end)),{
+    router:"7",URLSearchParams,
+    useEffect:fn=>{cleanup=fn();},setInterval:fn=>{tick=fn;return 1;},clearInterval:()=>{},
+    setLiveSamples:v=>{samples=v;},setRouters:v=>{routers=v;},setLiveError:v=>{error=v;},setLiveLoaded:v=>{loaded=v;},
+    fetch:url=>{urls.push(url);return new Promise(resolve=>queued.push(resolve));}
+  });
+  const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+  const success=id=>({ok:true,json:async()=>({success:true,pingSamples:[{id}],erpRouters:[{id:7}]})});
+  assert.equal(queued.length,1);assert.ok(urls[0].includes("view=ping")&&urls[0].includes("router_id=7"));
+  await tick();assert.equal(queued.length,1,"Slow polling must not create a second concurrent live query");
+  queued[0](success(1));await flush();assert.equal(samples[0].id,1);assert.equal(routers[0].id,7);assert.equal(loaded,true);
+  let pending=tick();queued[1]({ok:false,json:async()=>({success:false,error:"Fixture unavailable"})});await pending;
+  assert.equal(error,"Fixture unavailable");
+  pending=tick();queued[2](success(2));await pending;assert.equal(error,"");assert.equal(samples[0].id,2);
+  pending=tick();cleanup();queued[3](success(3));await pending;assert.equal(samples[0].id,2,"Previous router effect cannot overwrite current evidence");
+}
+
 // A report must never label rows from the previous filter/page with the new
 // filter's metadata or include them in the new PDF's integrity hash.
 {
@@ -196,17 +219,17 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   const gateEnd=page.indexOf("\nuseEffect",gateStart);
   const effectEnd=page.indexOf("\n const toReceiptMs",gateEnd);
   assert.ok(scopeLine&&gateStart>=0&&gateEnd>gateStart&&effectEnd>gateEnd);
-  const gates=(target,from,to,offset,historyResult,rows)=>runInNewContext(scopeLine+"\n"+page.slice(gateStart,gateEnd)+"\n({currentHistoryScope,historyMatches,canExportHistory})",{target,from,to,offset,historyResult,rows});
-  const a=["google","","",0], b=["facebook","","",0], rows=[{id:1}];
+  const gates=(target,from,to,offset,router,historyResult,rows)=>runInNewContext(scopeLine+"\n"+page.slice(gateStart,gateEnd)+"\n({currentHistoryScope,historyMatches,canExportHistory})",{target,from,to,offset,router,historyResult,rows});
+  const a=["google","","",0,"7"], b=["facebook","","",0,"7"], rows=[{id:1}];
   let result=null,storedRows=[],error="",cleanup;
-  const queued=[];
+  const queued=[],urls=[];
   const start=(filters)=>{
-    const [target,from,to,offset]=filters;
+    const [target,from,to,offset,router]=filters;
     const {currentHistoryScope}=gates(...filters,result,storedRows);
     runInNewContext(stripTypeScriptTypes(page.slice(gateEnd,effectEnd)),{
-      offset,target,from,to,currentHistoryScope,URLSearchParams,
+      offset,target,from,to,router,currentHistoryScope,URLSearchParams,
       useEffect:fn=>{cleanup=fn();},setInterval:()=>1,clearInterval:()=>{},
-      fetch:()=>new Promise(resolve=>queued.push(resolve)),
+      fetch:url=>{urls.push(url);return new Promise(resolve=>queued.push(resolve));},
       setRows:value=>{storedRows=value;},setError:value=>{error=value;},
       setHistoryResult:value=>{result=value;},setLoading:()=>{},setSummary:()=>{},
       setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{}
@@ -216,10 +239,10 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   const success=rows=>({ok:true,json:async()=>({success:true,rows})});
   const fail=()=>({ok:false,json:async()=>({success:false,error:"Fixture unavailable"})});
   assert.equal(gates(...a,result,rows).canExportHistory,false);
-  start(a);queued[0](success(rows));await flush();
+  start(a);assert.ok(urls[0].includes("router_id=7"));queued[0](success(rows));await flush();
   assert.equal(gates(...a,result,storedRows).historyMatches,true);
   assert.equal(gates(...a,result,storedRows).canExportHistory,true);
-  for(const different of [b,["google","2026-11-01","",0],["google","","2026-11-02",0],["google","","",100]]){
+  for(const different of [b,["google","2026-11-01","",0,"7"],["google","","2026-11-02",0,"7"],["google","","",100,"7"],["google","","",0,"8"]]){
     assert.equal(gates(...different,result,storedRows).historyMatches,false);
     assert.equal(gates(...different,result,storedRows).canExportHistory,false);
   }
@@ -232,9 +255,10 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   cleanup();start(b);queued[3](success([{id:2}]));await flush();
   assert.equal(gates(...b,result,storedRows).canExportHistory,true);
   assert.equal(storedRows[0].id,2);
-  cleanup();start(a);cleanup();start(b);queued[5](success([{id:3}]));await flush();queued[4](success(rows));await flush();
+  cleanup();start(a);cleanup();start(["facebook","","",0,"8"]);assert.ok(urls[5].includes("router_id=8"));queued[5](success([{id:3}]));await flush();queued[4](success(rows));await flush();
   assert.equal(storedRows[0].id,3);
-  assert.equal(gates(...b,result,storedRows).canExportHistory,true);
+  assert.equal(gates(...b,result,storedRows).canExportHistory,false);
+  assert.equal(gates("facebook","","",0,"8",result,storedRows).canExportHistory,true);
   assert.ok(page.includes("onClick={exportPdf} disabled={!canExportHistory}"));
   assert.ok(page.includes("const exportPdf=async()=>{if(!canExportHistory)return;"));
   assert.ok(page.includes('{!historyMatches?<p role="status">'));
