@@ -15,6 +15,10 @@ const actor={staffId:1,role:'super_admin',name:'Fixture operator',email:'fixture
 function fixture(){
   const sql=new DatabaseSync(':memory:');sql.exec(`
     CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT (datetime('now')));
+    CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,email TEXT,role TEXT,is_active INTEGER);
+    INSERT INTO staff VALUES(1,'Fixture operator','fixture@example.invalid','super_admin',1);
+    CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
+    INSERT INTO hrm_staff_account_controls VALUES(1,1,0);
     CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,host TEXT,username TEXT,password_ciphertext TEXT,connection_mode TEXT,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
     INSERT INTO erp_mikrotik_routers VALUES(7,'Fixture A','fixture.invalid','','','router_agent',1,1,2),(8,'Fixture B','fixture.invalid','','','router_agent',1,1,2),(9,'Foreign router','fixture.invalid','','','router_agent',1,3,4);
@@ -24,7 +28,7 @@ function fixture(){
   let tail=Promise.resolve();
   const db={prepare(query){let args=[];const s={bind(...v){args=v;return s;},async first(column){const row=sql.prepare(query).get(...args)??null;return column&&row?row[column]:row;},async all(){return {results:sql.prepare(query).all(...args),meta:{changes:0}};},async run(){const result=sql.prepare(query).run(...args);return {results:[],meta:{changes:Number(result.changes)}};}};return s;},batch(statements){const job=tail.then(async()=>{sql.exec('BEGIN');try{const rows=[];for(const s of statements)rows.push(await s.run());sql.exec('COMMIT');return rows;}catch(e){sql.exec('ROLLBACK');throw e;}});tail=job.catch(()=>{});return job;}};
   const env={DB:db,CACHE:{},PAYMENT_POLICY_MODE:'owner_standalone',ERP_INSTALL_ORIGIN:origin,NID_ENCRYPTION_KEY:master};
-  const state={disabled:[],blocked:false,mode:true,feature:true,server:'server_ready',providerCalls:[],mayManagePool:true};
+  const state={disabled:[],disabledByRole:{},blocked:false,mayWrite:true,mode:true,feature:true,server:'server_ready',providerCalls:[],mayManagePool:true};
   const req=(id=7,body,header={})=>new Request(origin+'/api/mikrotik/tunnel?router_id='+id,{method:body?'POST':'GET',headers:{'X-Fixture-Actor':'1',...(body?{'Content-Type':'application/json',Origin:origin}:{}),...header},...(body?{body:JSON.stringify(body)}:{})});
   const call=async(id,body,headers)=>{const response=await handle(req(id,body,headers),env);return {status:response.status,body:await response.json()};};
   const provider={async fetch(request){const b=await request.json();state.providerCalls.push({path:new URL(request.url).pathname,body:b});if(state.server==='http_error')return new Response('fixture',{status:503});
@@ -67,9 +71,9 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
   for(const other of [credentials.routerEndpointCredentialScope(tenant,7,null,'tunnel_rest'),credentials.routerTunnelCredentialScope('foreign_tenant',7,null,a.purpose.slice(7)),credentials.routerTunnelCredentialScope(tenant,8,null,a.purpose.slice(7)),credentials.routerTunnelCredentialScope(tenant,7,null,crypto.randomUUID())])await assert.rejects(credentials.decryptRouterPassword(cipher,master,other));
   const original={session:auth.getStaffSession,access:workspace.routerAccess,policy:workspace.workspacePolicy,overrides:visibility.deviceOverrides,feature:enterprise.featureEnabled};let current;
   auth.getStaffSession=async(_env,r)=>r.headers.get('X-Fixture-Actor')==='1'?actor:null;
-  workspace.routerAccess=async(_env,_actor,id,write)=>{if(current.state.blocked||id===9)throw Response.json({error:'Outside location'},{status:403});return {tenant,router:{id,branch_id:1,pop_id:2},access:{head:current.state.mayManagePool},mayWrite:write};};
+  workspace.routerAccess=async(_env,_actor,id,write)=>{if(current.state.blocked||id===9||write&&!current.state.mayWrite)throw Response.json({error:'Outside location'},{status:403});return {tenant,router:{id,branch_id:1,pop_id:2},access:{head:current.state.mayManagePool,grants:[{branch_id:1,pop_id:2,grants_json:null}]},mayWrite:current.state.mayWrite};};
   workspace.workspacePolicy=async()=>({policy:{routes:[{key:'tunnel_rest',enabled:current.state.mode}],tabs:['routers']}});
-  visibility.deviceOverrides=async()=>current.state.disabled;
+  visibility.deviceOverrides=async(_db,_tenant,role)=>[...current.state.disabled,...current.state.disabledByRole[role]??[]];
   enterprise.featureEnabled=async()=>current.state.feature;
   try{
     current=fixture();const f=current;
@@ -78,6 +82,16 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     assert.equal((await f.call(7,{operation:'save_pool',revision:0,pool},{Origin:'https://foreign.invalid'})).status,403);
     f.state.disabled=['mode.tunnel_rest'];assert.equal((await f.call(7)).status,404);f.state.disabled=[];
     let r=await f.call(7);assert.equal(r.status,200);assert.equal(r.body.provider.available,false);assert.equal(r.body.profile,null);
+    assert.equal(r.body.mayEdit,true);assert.equal(r.body.mayInstall,true);
+    // OFF is enforced by the actual handler before any configuration, lease,
+    // provider dispatch or ticket mutation, including direct/manual HTTP calls.
+    f.state.disabled=['action.edit'];r=await f.call(7);assert.equal(r.status,200);assert.equal(r.body.mayEdit,false);assert.equal(r.body.mayInstall,false);assert.equal(r.body.mayManagePool,false);
+    f.env.ROUTER_TUNNEL_PROVISIONER=f.provider;const beforeCalls=f.state.providerCalls.length;
+    for(const operation of ['save_pool','save','prepare','status','installer'])assert.equal((await f.call(7,{operation,revision:0,pool})).status,403,operation+' respects edit OFF');
+    assert.equal(f.state.providerCalls.length,beforeCalls);assert.equal(f.sql.prepare('SELECT count(*) count FROM settings').get().count,0);assert.equal(f.sql.prepare('SELECT count(*) count FROM erp_audit_logs').get().count,0);
+    delete f.env.ROUTER_TUNNEL_PROVISIONER;f.state.disabled=['action.installer'];r=await f.call(7);assert.equal(r.body.mayEdit,true);assert.equal(r.body.mayInstall,false);
+    assert.equal((await f.call(7,{operation:'installer',revision:0})).status,403,'Installer OFF denies issue before looking up a profile');f.state.disabled=[];
+    f.state.mayWrite=false;r=await f.call(7);assert.equal(r.body.mayEdit,false);assert.equal(r.body.mayInstall,false);assert.equal((await f.call(7,{operation:'save',revision:0})).status,403);f.state.mayWrite=true;
     f.state.mayManagePool=false;assert.equal((await f.call(7,{operation:'save_pool',revision:0,pool})).status,403);f.state.mayManagePool=true;
     f.sql.exec("INSERT INTO ip_networks VALUES('10.77.20.0/24','active')");assert.equal((await f.call(7,{operation:'save_pool',revision:0,pool})).status,409);f.sql.exec('DELETE FROM ip_networks');
     r=await f.call(7,{operation:'save_pool',revision:0,pool});assert.equal(r.status,200,JSON.stringify(r.body));
@@ -99,6 +113,18 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     assert.equal((await download(request(8),f.env,8)).status,401,'Ticket cannot cross routers');
     f.state.feature=false;assert.equal((await download(request(),f.env,7)).status,404,'Enterprise OFF hides the machine installer');f.state.feature=true;
     f.state.disabled=['mode.tunnel_rest'];assert.equal((await download(request(),f.env,7)).status,403,'Global mode OFF denies a previously issued ticket');f.state.disabled=[];
+    for(const action of ['action.edit','action.installer']){
+      f.state.disabled=[action];assert.equal((await download(request(),f.env,7)).status,403,action+' OFF denies an outstanding ticket');
+      assert.equal((await f.call(7,{operation:'installer',revision:r.body.profile.revision})).status,403,action+' OFF denies ticket renewal');f.state.disabled=[];
+      f.state.disabledByRole[actor.role]=[action];assert.equal((await download(request(),f.env,7)).status,403,action+' role override also applies to bearer downloads');
+      assert.equal((await f.call(7)).body.mayInstall,false);f.state.disabledByRole={};
+    }
+    f.state.mayWrite=false;assert.equal((await download(request(),f.env,7)).status,403,'Revoked router/location write permission invalidates an outstanding ticket');f.state.mayWrite=true;
+    f.sql.exec('UPDATE staff SET is_active=0');assert.equal((await download(request(),f.env,7)).status,403,'Inactive issuing staff cannot redeem an outstanding ticket');f.sql.exec('UPDATE staff SET is_active=1');
+    f.sql.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');assert.equal((await download(request(),f.env,7)).status,403,'Disabled issuing account cannot redeem an outstanding ticket');f.sql.exec('UPDATE hrm_staff_account_controls SET login_enabled=1');
+    f.sql.prepare('UPDATE hrm_staff_account_controls SET revoked_after_ms=?').run(Date.now()+1);assert.equal((await download(request(),f.env,7)).status,403,'Revoked staff credentials invalidate an outstanding ticket');f.sql.exec('UPDATE hrm_staff_account_controls SET revoked_after_ms=0');
+    const missingIssuer=profile(f),savedIssuer=missingIssuer.value.ticketActor;delete missingIssuer.value.ticketActor;f.sql.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(missingIssuer.value),missingIssuer.key);
+    assert.equal((await download(request(),f.env,7)).status,403,'Older tickets without issuer identity require regeneration');missingIssuer.value.ticketActor=savedIssuer;f.sql.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(missingIssuer.value),missingIssuer.key);
     const page=await download(request(),f.env,7);assert.equal(page.status,200);assert.match(page.headers.get('cache-control'),/no-store/);const source=await page.text();assert.match(source,/FIXTURE-SYSTEM-7/);assert.match(source,/private-key=/);
     assert.equal((await download(request(),f.env,7)).status,401,'Single-use ticket replay rejected');
     f.state.server='connected';r=await f.call(7,{operation:'status',revision:r.body.profile.revision});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.profile.state,'connected');
@@ -119,5 +145,5 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     assert.equal((await download(new Request(origin+'/api/mikrotik/tunnel-install/7',{headers:{Authorization:'Bearer '+ticket}}),g.env,7)).status,409,'Identity changes invalidate an outstanding installer');
     g.sql.exec("UPDATE reseller_wallet_installation SET tenant_id='foreign_tenant'");assert.equal((await g.call(7)).status,503,'Changed installation identity fails closed before reading a credential');
   }finally{auth.getStaffSession=original.session;workspace.routerAccess=original.access;workspace.workspacePolicy=original.policy;visibility.deviceOverrides=original.overrides;enterprise.featureEnabled=original.feature;}
-  console.log('PASS tunnel API: actual SQLite atomic address reservations/CAS, tenant/router/creation/generation AES isolation, optional IP-free identity, protocol validation, provider capability/receipt gates, ambiguous dispatch protection, HTTPS single-use scoped downloads, hardware fencing and secret-free audit.');
+  console.log('PASS tunnel API: actual SQLite atomic address reservations/CAS, tenant/router/creation/generation AES isolation, optional IP-free identity, protocol validation, provider capability/receipt gates, ambiguous dispatch protection, edit/installer OFF enforcement, issuer/account/location revocation, HTTPS single-use scoped downloads, hardware fencing and secret-free audit.');
 })().catch(error=>{console.error(error);process.exitCode=1});

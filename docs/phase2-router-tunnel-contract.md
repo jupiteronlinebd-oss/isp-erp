@@ -131,9 +131,21 @@ receipt and confirmed hardware identity. The ticket is random, stored only as a
 SHA-256 hash, scoped to the exact profile/router/generation and expires after ten
 minutes. It appears in the download's `Authorization` header, never in the URL.
 
+The setup view returns explicit `mayEdit` and `mayInstall` capabilities from the
+current staff, router/location grants and global/role visibility overrides.
+`action.edit` OFF rejects every mutation, including provisioning/status writes;
+`action.installer` OFF rejects ticket creation. The UI removes those controls
+entirely and clears any displayed ticket when the capabilities are withdrawn.
+Missing capabilities fail closed during a staggered deployment.
+
 The machine endpoint checks the installation, active router, workspace feature,
-global/per-router tunnel visibility, ticket, current router creation identity and
-unchanged confirmed hardware identity. It atomically consumes the ticket before
+global/role visibility, per-router tunnel mode, ticket, current router creation
+identity and unchanged confirmed hardware identity. Tickets also record their
+issuing staff ID and issue time. Redemption rechecks that account's active/login
+status, credential revocation time, current permissions, router/location write
+grant and both edit/installer visibility controls. No browser session or source
+IP binding is required on the MikroTik. Tickets without issuer metadata require
+regeneration. The endpoint atomically consumes the ticket before
 returning the source with `private, no-store`. A consumed/expired ticket requires
 a fresh operator-issued command; it cannot be replayed for another router.
 

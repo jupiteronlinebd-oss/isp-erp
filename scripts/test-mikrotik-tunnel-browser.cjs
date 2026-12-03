@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {buildSync}=require('esbuild'),{chromium}=require('playwright');
 const pool={cidr:'10.77.20.0/24',gateway:'10.77.20.1',revision:1};
 const config={protocol:'wireguard',endpoint:'vpn.fixture.invalid',port:51820,interfaceName:'fixture-tunnel',managementCidrs:[pool.cidr],serverPublicKey:'A'.repeat(43)+'=',clientCertificate:'',keepalive:25};
-const empty=()=>({success:true,routerId:7,pool:null,mayManagePool:true,identityConfirmed:true,routerOsVersion:'7.24.5',provider:{available:false,protocols:[],reason:'No approved VPN server provisioner is installed on the registered backend.'},profile:null});
+const empty=()=>({success:true,routerId:7,pool:null,mayEdit:true,mayInstall:true,mayManagePool:true,identityConfirmed:true,routerOsVersion:'7.24.5',provider:{available:false,protocols:[],reason:'No approved VPN server provisioner is installed on the registered backend.'},profile:null});
 function ready(){const view=empty();view.pool=pool;view.provider={available:true,protocols:['wireguard','l2tp','sstp','openvpn'],reason:null};view.profile={revision:3,config,address:'10.77.20.2',publicKey:'B'.repeat(43)+'=',username:'',secretConfigured:true,state:'server_ready',receipt:{tenantId:'fixture',routerId:7,generation:'12345678-1234-1234-1234-123456789abc',address:'10.77.20.2',protocol:'wireguard',state:'server_ready',checkedAt:new Date().toISOString(),code:'fixture_verified',transports:['api','api_ssl','direct_rest','snmp']},updatedAt:new Date().toISOString()};return view;}
 const bundle=buildSync({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
   import React from "react";import {createRoot} from "react-dom/client";import {MemoryRouter} from "react-router";
@@ -64,6 +64,49 @@ async function isolateNetwork(page){
       if(process.env.PHASE2_PREVIEW_DIR&&width===1100){fs.mkdirSync(process.env.PHASE2_PREVIEW_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.PHASE2_PREVIEW_DIR,'phase2-tunnel-'+mode+'.png'),fullPage:true});}
       assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[],'No non-fixture network attempt is permitted');await page.close();
     }
+    // Visibility OFF removes controls from the real DOM; a missing permission
+    // field also fails closed during a staggered frontend/backend deployment.
+    for(const restriction of ['installer','edit','missing']){
+      const page=await browser.newPage(),errors=[],requests=[],view=ready(),unexpected=await isolateNetwork(page);
+      view.mayInstall=false;if(restriction==='edit')view.mayEdit=false;if(restriction==='missing'){delete view.mayEdit;delete view.mayInstall;}
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('https://fixture.invalid/**',async route=>{
+        const request=route.request(),url=new URL(request.url());
+        if(url.pathname==='/'){await route.fulfill({contentType:'text/html',body:'<div id="app"></div>'});return;}
+        if(url.pathname!=='/api/mikrotik/tunnel'){await route.abort();return;}
+        if(request.method()==='POST'){requests.push(request.postDataJSON());await route.fulfill({status:403,json:{success:false}});return;}
+        await route.fulfill({json:view});
+      });
+      await page.goto('https://fixture.invalid');await page.addStyleTag({content:css});await page.addScriptTag({content:bundle});await page.getByText('10.77.20.2',{exact:true}).waitFor();
+      for(const key of ['network-tunnel-installer','network-tunnel-copy'])assert.equal(await page.locator('[data-menu-key='+key+']').count(),0,restriction+' removes '+key);
+      assert.equal(await page.getByLabel('Tunnel connect command').count(),0);
+      for(const key of ['network-tunnel-save-pool','network-tunnel-save','network-tunnel-prepare','network-tunnel-status'])assert.equal(await page.locator('[data-menu-key='+key+']').count(),restriction==='installer'?1:0,restriction+' correctly gates '+key);
+      assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[],'No non-fixture network attempt is permitted');await page.close();
+    }
+    {
+      const page=await browser.newPage(),errors=[],requests=[],unexpected=await isolateNetwork(page);let view=ready(),checks=0;
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('https://fixture.invalid/**',async route=>{
+        const request=route.request(),url=new URL(request.url());if(url.pathname==='/'){await route.fulfill({contentType:'text/html',body:'<div id="app"></div>'});return;}
+        if(url.pathname!=='/api/mikrotik/tunnel'){await route.abort();return;}
+        if(request.method()==='POST'){
+          const body=request.postDataJSON();requests.push(body);
+          if(body.operation==='status'){checks++;view={...view,mayInstall:false,mayEdit:checks===1};}
+          else assert.equal(body.operation,'installer');
+          // A stale installer field must never survive a newer OFF policy.
+          await route.fulfill({json:{...view,installer:{line:'synthetic-policy-revoked-ticket',expires:Date.now()+10000}}});return;
+        }
+        await route.fulfill({json:view});
+      });
+      await page.goto('https://fixture.invalid');await page.addStyleTag({content:css});await page.addScriptTag({content:bundle});
+      await page.locator('[data-menu-key=network-tunnel-installer]').click();await page.getByLabel('Tunnel connect command').waitFor();
+      await page.locator('[data-menu-key=network-tunnel-status]').click();await page.locator('[data-menu-key=network-tunnel-installer]').waitFor({state:'hidden'});
+      assert.equal(await page.getByLabel('Tunnel connect command').count(),0,'Successful refresh with installer OFF erases an existing ticket');
+      assert(!(await page.content()).includes('synthetic-policy-revoked-ticket'),'Revoked response ticket is discarded instead of redisplayed');
+      await page.locator('[data-menu-key=network-tunnel-status]').click();await page.locator('[data-menu-key=network-tunnel-status]').waitFor({state:'hidden'});
+      for(const key of ['network-tunnel-save-pool','network-tunnel-save','network-tunnel-prepare','network-tunnel-installer','network-tunnel-copy'])assert.equal(await page.locator('[data-menu-key='+key+']').count(),0,'Live edit revocation removes '+key);
+      assert.deepEqual(requests.map(v=>v.operation),['installer','status','status']);assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[],'No non-fixture network attempt is permitted');await page.close();
+    }
     const page=await browser.newPage(),errors=[];let view=ready(),installerCalls=0;
     const unexpected=await isolateNetwork(page);
     page.on('pageerror',e=>errors.push(e.message));
@@ -85,6 +128,6 @@ async function isolateNetwork(page){
     assert.equal(await page.getByLabel('Tunnel connect command').count(),0,'Permission loss removes ticket immediately');
     assert(!(await page.content()).includes('synthetic-single-use-bearer-ticket'));assert.deepEqual(errors,[]);
     await page.evaluate(()=>window.unmountFixture());assert.deepEqual(unexpected,[],'No non-fixture network attempt is permitted');await page.close();
-    console.log('PASS tunnel browser: four selectable protocols, default-open setup, configurable pool/address save, masked credentials erased after save, no pretend activation, Light/Dark desktop/mobile layout, ticket double-submit and permission-loss erasure.');
+    console.log('PASS tunnel browser: four selectable protocols, default-open setup, configurable pool/address save, masked credentials erased after save, no pretend activation, Light/Dark desktop/mobile layout, installer/edit OFF completely hidden, missing permission fields fail closed, ticket double-submit and policy/permission-loss erasure.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -5,7 +5,7 @@ import {tunnelProtocols,validateTunnelConfig,type TunnelConfig,type TunnelProtoc
 import "./router-tunnel-setup.css";
 
 type TunnelView={
-  routerId:number;pool:{cidr:string;gateway:string;revision:number}|null;mayManagePool:boolean;identityConfirmed:boolean;routerOsVersion:string|null;ipBindingEnabled:boolean;
+  routerId:number;pool:{cidr:string;gateway:string;revision:number}|null;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;identityConfirmed:boolean;routerOsVersion:string|null;ipBindingEnabled:boolean;
   provider:{available:boolean;protocols:TunnelProtocol[];reason:string|null};
   profile:{revision:number;config:TunnelConfig;address:string;publicKey:string;username:string;secretConfigured:boolean;
     state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed";receipt:TunnelReceipt|null;updatedAt:string}|null;
@@ -26,6 +26,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
   const [busy,setBusy]=useState<string|null>("loading"),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const ticket=useRef<{line:string;expires:number}|null>(null),[ticketRevision,setTicketRevision]=useState(0),[copied,setCopied]=useState(false);
   const profileForm=useRef<HTMLFormElement>(null),life=useRef({active:true,epoch:0,busy:false}),requests=useRef(new Set<AbortController>());
+  const access=useRef({routerId,mayEdit:false,mayInstall:false});
   const endpoint="/api/mikrotik/tunnel?router_id="+routerId;
   const live=(epoch:number)=>life.current.active&&life.current.epoch===epoch;
   function clearTicket(render=true){
@@ -36,6 +37,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     for(const name of ["password","ipsecSecret"]){const input=profileForm.current?.elements.namedItem(name);if(input instanceof HTMLInputElement)input.value="";}
   }
   async function call(operation?:string,input:Record<string,unknown>={},message=""){
+    if(operation&&(access.current.routerId!==routerId||!access.current.mayEdit||operation==="installer"&&!access.current.mayInstall)){clearSecrets();clearTicket();return;}
     if(life.current.busy)return;life.current.busy=true;setBusy(operation??"loading");setError("");setNotice("");clearTicket();
     const epoch=life.current.epoch,controller=new AbortController();requests.current.add(controller);
     let parsed:{installer?:unknown}|null=null;
@@ -43,21 +45,24 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
       const response=await fetch(endpoint,{method:operation?"POST":"GET",credentials:"same-origin",cache:"no-store",signal:controller.signal,
         ...(operation?{headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,...input})}:{})});
       if(!live(epoch))return;
-      if([401,403,404].includes(response.status)){clearSecrets();setView(null);clearTicket();throw Error("Tunnel access is unavailable. Sign in and reopen the selected router.");}
+      if([401,403,404].includes(response.status)){access.current={routerId,mayEdit:false,mayInstall:false};clearSecrets();setView(null);clearTicket();throw Error("Tunnel access is unavailable. Sign in and reopen the selected router.");}
       const result=await response.json() as TunnelView & {success?:boolean;error?:string;installer?:{line:string;expires:number}};
       parsed=result;
       if(!live(epoch)){delete result.installer;return;}
       if(!response.ok||result.success!==true)throw Error(result.error??"Tunnel setup request failed.");
       if(result.routerId!==routerId||!result.provider||!Array.isArray(result.provider.protocols))throw Error("Tunnel response did not match the selected router.");
       const p=result.profile,receipt=p?.receipt;
-      const next:TunnelView={routerId:result.routerId,pool:result.pool?{cidr:result.pool.cidr,gateway:result.pool.gateway,revision:result.pool.revision}:null,mayManagePool:result.mayManagePool,identityConfirmed:result.identityConfirmed,
+      const next:TunnelView={routerId:result.routerId,pool:result.pool?{cidr:result.pool.cidr,gateway:result.pool.gateway,revision:result.pool.revision}:null,
+        mayEdit:result.mayEdit===true,mayInstall:result.mayEdit===true&&result.mayInstall===true,mayManagePool:result.mayEdit===true&&result.mayManagePool===true,identityConfirmed:result.identityConfirmed,
         routerOsVersion:result.routerOsVersion,ipBindingEnabled:result.ipBindingEnabled===true,provider:{available:result.provider.available,protocols:[...result.provider.protocols],reason:result.provider.reason},
         profile:p&&result.pool?{revision:p.revision,config:validateTunnelConfig(p.config,result.pool),address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:p.secretConfigured,
           state:p.state,updatedAt:p.updatedAt,receipt:receipt?{tenantId:receipt.tenantId,routerId:receipt.routerId,generation:receipt.generation,address:receipt.address,protocol:receipt.protocol,
             state:receipt.state,checkedAt:receipt.checkedAt,code:receipt.code,transports:[...receipt.transports]}:null}:null};
+      access.current={routerId,mayEdit:next.mayEdit,mayInstall:next.mayInstall};
+      if(!next.mayEdit)clearSecrets();
       setView(next);setPool({cidr:next.pool?.cidr??"",gateway:next.pool?.gateway??""});
       const c=next.profile?.config??blank(routerId);setConfig(c);setNetworks(c.managementCidrs.join("\n")||next.pool?.cidr||"");
-      if(result.installer&&typeof result.installer.line==="string"&&result.installer.line.length<=4096&&result.installer.expires>Date.now()){
+      if(next.mayInstall&&result.installer&&typeof result.installer.line==="string"&&result.installer.line.length<=4096&&result.installer.expires>Date.now()){
         ticket.current={line:result.installer.line,expires:result.installer.expires};setTicketRevision(v=>v+1);
       }
       delete result.installer;
@@ -66,8 +71,8 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     finally{if(parsed)delete parsed.installer;requests.current.delete(controller);if(live(epoch)){life.current.busy=false;setBusy(null);}}
   }
   useEffect(()=>{
-    life.current.active=true;life.current.epoch++;life.current.busy=false;setView(null);setConfig(blank(routerId));clearTicket();void call();
-    return ()=>{life.current.active=false;life.current.epoch++;life.current.busy=false;for(const r of requests.current)r.abort();requests.current.clear();clearSecrets();clearTicket(false);};
+    life.current.active=true;life.current.epoch++;life.current.busy=false;access.current={routerId,mayEdit:false,mayInstall:false};setView(null);setConfig(blank(routerId));clearTicket();void call();
+    return ()=>{life.current.active=false;life.current.epoch++;life.current.busy=false;access.current={routerId,mayEdit:false,mayInstall:false};for(const r of requests.current)r.abort();requests.current.clear();clearSecrets();clearTicket(false);};
   },[routerId]);
   useEffect(()=>{if(!ticket.current)return;const timer=setTimeout(()=>{clearTicket();setNotice(t("The installer ticket expired. Generate a new one after verifying the server."));},Math.max(0,ticket.current.expires-Date.now()));return ()=>clearTimeout(timer);},[ticketRevision]);
   const receiptAt=view?.profile?.receipt?.checkedAt;
@@ -90,9 +95,9 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
   function changeProtocol(protocol:TunnelProtocol){
     setConfig(c=>({...c,protocol,port:c.port===protocolPorts[c.protocol]?protocolPorts[protocol]:c.port}));clearSecrets();clearTicket();
   }
-  const p=view?.profile,canPrepare=!!view?.provider.available&&view.provider.protocols.includes(config.protocol),canEdit=!p||["prepared","failed"].includes(p.state);
+  const p=view?.profile,canPrepare=!!view?.provider.available&&view.provider.protocols.includes(config.protocol),profileEditable=!p||["prepared","failed"].includes(p.state);
   const version=view?.routerOsVersion||routerOsVersion;
-  const command=ticket.current;
+  const command=view?.routerId===routerId&&view.mayInstall?ticket.current:null;
   return <section className="router-tunnel-setup" data-section-key="network-router-tunnel-setup" aria-label={t("VPN / Tunnel Setup")}>
     <header className="router-tunnel-heading"><div><span className="router-tunnel-eyebrow">{t("PRIVATE MANAGEMENT")}</span><h3>{t("VPN / Tunnel Setup")}</h3><p>{routerName||t("Router")} · {t("Router ID")} {routerId}{version?" · RouterOS "+version:""}</p></div>
       <span className="router-tunnel-state" data-state={p?.state??"prepared"}>{t(p?states[p.state]:"Not configured")}</span></header>
@@ -102,13 +107,13 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     {busy==="loading"&&!view?<p className="router-tunnel-loading" role="status"><span className="router-tunnel-spinner"/>{t("Loading tunnel settings…")}</p>:!view?<button type="button" onClick={()=>void call()} data-menu-key="network-tunnel-retry">{t("Reload settings")}</button>:<>
       {!view.provider.available&&<div className="router-tunnel-alert" data-kind="setup"><strong>{t("VPN server setup required")}</strong><p>{t(view.provider.reason??"A verified VPN server is not available.")}</p><p>{t("Save the pool and router settings here. Connect scripts become available after the matching server peer is verified.")} <Link to="/network/collector/ubuntu">{t("Backend setup")}</Link></p></div>}
       <details className="router-tunnel-pool" open={!view.pool||undefined}><summary>{t("Private address pool")}{view.pool&&<span>{view.pool.cidr} · {t("Gateway")} {view.pool.gateway}</span>}</summary>
-        <form onSubmit={e=>{e.preventDefault();void call("save_pool",{pool,revision:view.pool?.revision??0},t("Private pool saved. Addresses will be reserved automatically."));}}>
+        {view.mayEdit&&<form onSubmit={e=>{e.preventDefault();void call("save_pool",{pool,revision:view.pool?.revision??0},t("Private pool saved. Addresses will be reserved automatically."));}}>
           <fieldset disabled={!!busy||!view.mayManagePool}><div className="router-tunnel-fields"><label>{t("Private IPv4 pool")}<input data-field-key="tunnel-pool-cidr" value={pool.cidr} onChange={e=>setPool({...pool,cidr:e.target.value})} placeholder="10.10.1.0/24" required autoComplete="off"/></label>
             <label>{t("Server tunnel gateway")}<input data-field-key="tunnel-pool-gateway" value={pool.gateway} onChange={e=>setPool({...pool,gateway:e.target.value})} placeholder="10.10.1.1" required autoComplete="off"/></label></div>
             {view.mayManagePool&&<button type="submit" data-menu-key="network-tunnel-save-pool">{busy==="save_pool"?<><span className="router-tunnel-spinner"/>{t("Saving…")}</>:t("Save private pool")}</button>}
           </fieldset><p className="router-tunnel-help">{t("The example is optional. Choose an unused private subnet for this installation; existing reservations remain protected.")}</p>
-        </form></details>
-      <form ref={profileForm} onSubmit={save}><fieldset disabled={!!busy||!canEdit}>
+        </form>}</details>
+      {view.mayEdit&&<form ref={profileForm} onSubmit={save}><fieldset disabled={!!busy||!profileEditable}>
         <div className="router-tunnel-fields"><label>{t("Tunnel protocol")}<select data-field-key="tunnel-protocol" value={config.protocol} onChange={e=>changeProtocol(e.target.value as TunnelProtocol)}>{Object.entries(tunnelProtocols).map(([key,label])=><option key={key} value={key}>{t(label)}</option>)}</select></label>
           <label>{t("Router interface name")}<input data-field-key="tunnel-interface" value={config.interfaceName} onChange={e=>setConfig({...config,interfaceName:e.target.value})} required maxLength={31}/></label>
           <label>{t("VPN server hostname / IP")}<input data-field-key="tunnel-endpoint" value={config.endpoint} onChange={e=>setConfig({...config,endpoint:e.target.value.trim()})} required maxLength={253} autoComplete="off"/></label>
@@ -124,15 +129,15 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
         </div>
         <p className="router-tunnel-help">{config.protocol==="wireguard"?t("Client keys are generated securely. WireGuard requires RouterOS v7."):config.protocol==="l2tp"?t("L2TP uses IPsec encryption. Some L2TP/IPsec servers cannot handle several routers behind the same NAT; choose WireGuard, SSTP or OpenVPN for that topology."):t("Server certificate verification stays enabled. The server's trusted CA and any selected client certificate must already be available on the router.")}</p>
         <button type="submit" data-menu-key="network-tunnel-save" disabled={!view.pool}>{busy==="save"?<><span className="router-tunnel-spinner"/>{t("Saving…")}</>:t(p?"Save configuration":"Save & reserve tunnel IP")}</button>
-      </fieldset></form>
+      </fieldset></form>}
       {p&&<section className="router-tunnel-result" aria-label={t("Tunnel verification")}>
         <dl><div><dt>{t("Reserved tunnel IP")}</dt><dd>{p.address}</dd></div><div><dt>{t("Optional IP binding")}</dt><dd>{t(view.ipBindingEnabled?"Enabled in Modes & Priorities":"Open by default")}</dd></div><div><dt>{t("Router identity")}</dt><dd>{t(view.identityConfirmed?"Confirmed":"Run Test Connection")}</dd></div></dl>
         {p.publicKey&&<label>{t("Router WireGuard public key")}<input readOnly value={p.publicKey} onFocus={e=>e.currentTarget.select()}/></label>}
-        <div className="router-tunnel-actions"><button type="button" data-menu-key="network-tunnel-prepare" disabled={!!busy||!canPrepare||!["prepared","failed"].includes(p.state)} onClick={()=>void call("prepare",{revision:p.revision},t("The VPN server returned a verified provisioning receipt."))}>{busy==="prepare"?<><span className="router-tunnel-spinner"/>{t("Preparing…")}</>:t("Prepare server peer")}</button>
+        {view.mayEdit&&<div className="router-tunnel-actions"><button type="button" data-menu-key="network-tunnel-prepare" disabled={!!busy||!canPrepare||!["prepared","failed"].includes(p.state)} onClick={()=>void call("prepare",{revision:p.revision},t("The VPN server returned a verified provisioning receipt."))}>{busy==="prepare"?<><span className="router-tunnel-spinner"/>{t("Preparing…")}</>:t("Prepare server peer")}</button>
           <button type="button" data-menu-key="network-tunnel-status" disabled={!!busy||!view.provider.available} onClick={()=>void call("status",{revision:p.revision},t("VPN status refreshed from the server."))}>{busy==="status"?<><span className="router-tunnel-spinner"/>{t("Checking…")}</>:t("Verify connection")}</button>
-          <button type="button" data-menu-key="network-tunnel-installer" disabled={!!busy||!view.identityConfirmed||!p.receipt||!["server_ready","connected"].includes(p.receipt.state)} onClick={()=>void call("installer",{revision:p.revision})}>{busy==="installer"?<><span className="router-tunnel-spinner"/>{t("Generating…")}</>:t("Generate 1-Line Connect")}</button></div>
+          {view.mayInstall&&<button type="button" data-menu-key="network-tunnel-installer" disabled={!!busy||!view.identityConfirmed||!p.receipt||!["server_ready","connected"].includes(p.receipt.state)} onClick={()=>void call("installer",{revision:p.revision})}>{busy==="installer"?<><span className="router-tunnel-spinner"/>{t("Generating…")}</>:t("Generate 1-Line Connect")}</button>}</div>}
         {p.receipt&&<p className="router-tunnel-help">{t("Verified receipt")}: {p.receipt.code} · <time dateTime={p.receipt.checkedAt}>{new Date(p.receipt.checkedAt).toLocaleString()}</time>{p.receipt.transports.length?" · "+p.receipt.transports.map(v=>({api:"API",api_ssl:"API-SSL",direct_rest:"HTTPS/REST",snmp:"SNMP read-only"}[v])).join(" / "):""}</p>}
-        {!canEdit&&<p className="router-tunnel-help">{t("The existing server peer must be retired through its approved backend before replacing this configuration.")}</p>}
+        {!profileEditable&&<p className="router-tunnel-help">{t("The existing server peer must be retired through its approved backend before replacing this configuration.")}</p>}
         <p className="router-tunnel-help">{t("A reserved address is not a live connection. API, API-SSL, HTTPS/REST and read-only SNMP use your configured reachable endpoints and saved Modes & Priorities.")}</p>
       </section>}
       {command&&<section className="router-tunnel-installer"><h4>{t("1-Line MikroTik Tunnel Connect")}</h4><p>{t("Run once on this router. The single-use HTTPS ticket expires at")} <time>{new Date(command.expires).toLocaleTimeString()}</time>.</p><textarea readOnly rows={4} value={command.line} onFocus={e=>e.currentTarget.select()} aria-label={t("Tunnel connect command")}/><div className="router-tunnel-actions"><button type="button" data-menu-key="network-tunnel-copy" onClick={()=>{const epoch=life.current.epoch;void navigator.clipboard.writeText(command.line).then(()=>{if(live(epoch)&&ticket.current===command)setCopied(true);}).catch(()=>{if(live(epoch))setError(t("Select the command and copy it."));});}}>{t(copied?"Copied":"Copy command")}</button><button type="button" onClick={()=>clearTicket()}>{t("Hide command")}</button></div></section>}

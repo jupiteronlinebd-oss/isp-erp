@@ -111,3 +111,28 @@ suites, native RouterOS and collector checks, build, preflight and the existing
 migration/recovery gates before its sole production publisher activates this
 candidate. The final report must identify the exact live SHA independently of
 the candidate commit and must retain the VPN limitation above.
+
+
+## Oracle first-attempt findings and verified follow-up
+
+Published candidate `c048c6af43b4c268a75cd62c3acc4a13fc696109` passed Oracle
+TypeScript and the frozen connection-status browser checks. The full roster
+browser suite failed, so qualification stopped at `2026-12-03 04:14:15 UTC`;
+that candidate was not activated in production.
+
+The follow-up preserves every frozen assertion. It corrects the obsolete
+2-column/default-OFF expectations for the requested full-width/all-open UI,
+checks both intentional Client List remote-IP fields separately, and restores
+44px touch targets. A real browser reproduced a separate 101px Client List row
+height failure. Changing only its new desktop cell padding from 7px to 4px
+restored 94-95px rows. The unchanged first-case and frozen control assertions
+then passed at 1536px and 1440px in both themes.
+
+The tunnel follow-up also enforces global/role Edit and Installer OFF in both
+UI and handlers, binds tickets to their issuer, and rechecks account and router
+permissions at redemption. Nine actual browser lifecycle cases passed for
+setup, hidden controls, missing capabilities, policy revocation, stale ticket
+discard, double clicks and HTTP 403 erasure. See the
+[bounded browser receipt](phase2-browser-followup-receipt.json) for its scope and
+source hashes. These synthetic browser checks and the passing follow-up local
+TypeScript/build checks do not substitute for the next full Oracle run.

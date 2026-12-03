@@ -1,4 +1,5 @@
-import {digestHex,getStaffSession,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
+import {currentStaffPermissions,digestHex,getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
+import {hardwareAllowed} from "./hardware-permissions";
 import {installationTenant} from "./installation-identity.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {routerTransportTenant,type CascadeEnv} from "./mikrotik-cascade.server";
@@ -26,10 +27,11 @@ type Profile={
   pool:TunnelPool;poolRevision:number;address:string;config:TunnelConfig;ciphertext:string;
   publicKey:string;username:string;createdOperation:string|null;
   state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed";
-  receipt:TunnelReceipt|null;ticketHash:string|null;ticketExpires:number;ticketIdentity:TunnelIdentity|null;updatedAt:string;
+  receipt:TunnelReceipt|null;ticketHash:string|null;ticketExpires:number;ticketIdentity:TunnelIdentity|null;
+  ticketActor:{staffId:number;issuedAt:number}|null;updatedAt:string;
 };
 type ProviderStatus={available:boolean;protocols:TunnelProtocol[];reason:string|null};
-type Context={tenant:string;routerId:number;actor:StaffSession;key:string;poolKey:string;leasePrefix:string;mayManagePool:boolean;ipBindingEnabled:boolean;origin:string};
+type Context={tenant:string;routerId:number;actor:StaffSession;key:string;poolKey:string;leasePrefix:string;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;ipBindingEnabled:boolean;origin:string};
 const headers={"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers});
 const fail=(status:number,error:string):never=>{throw json({success:false,error},status)};
@@ -54,7 +56,12 @@ async function access(request:Request,env:TunnelEnv,routerId:number,write:boolea
   const ctx=await routerAccess(env,actor,routerId,write),off=await deviceOverrides(env.DB,ctx.tenant,actor.role);
   const {policy}=await workspacePolicy(env.DB,ctx.tenant,routerId);
   if(off.includes("family.mikrotik")||!effectiveRouterPolicy(policy,off).routes.some(r=>r.key==="tunnel_rest"&&r.enabled))return fail(404,"Tunnel setup is hidden for this router.");
-  return {tenant:ctx.tenant,routerId,actor,...await keys(ctx.tenant,routerId),mayManagePool:ctx.access.head&&["admin","super_admin"].includes(actor.role),ipBindingEnabled:policy.ipBinding?.enabled===true,origin:checkedOrigin(request,env)};
+  const mayEdit=ctx.mayWrite&&hardwareAllowed(ctx.access,"mikrotik.edit",ctx.router.branch_id,ctx.router.pop_id)&&
+    (ctx.access.head||hasPermission(actor,"network.mikrotik.manage"))&&!off.includes("action.edit");
+  const mayInstall=mayEdit&&!off.includes("action.installer");
+  if(write&&!mayEdit)return fail(403,"Tunnel editing is unavailable for this router.");
+  return {tenant:ctx.tenant,routerId,actor,...await keys(ctx.tenant,routerId),mayEdit,mayInstall,
+    mayManagePool:mayEdit&&ctx.access.head&&["admin","super_admin"].includes(actor.role),ipBindingEnabled:policy.ipBinding?.enabled===true,origin:checkedOrigin(request,env)};
 }
 function parsePool(raw:string|null,tenant:string):PoolRecord|null{
   if(!raw)return null;
@@ -125,7 +132,7 @@ async function view(env:TunnelEnv,ctx:Context){
   ]);
   const p=profile,receipt=p?.receipt&&validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})?p.receipt:null;
   return {
-    success:true,routerId:ctx.routerId,pool:parsePool(pool?.value??null,ctx.tenant),mayManagePool:ctx.mayManagePool,provider,
+    success:true,routerId:ctx.routerId,pool:parsePool(pool?.value??null,ctx.tenant),mayEdit:ctx.mayEdit,mayInstall:ctx.mayInstall,mayManagePool:ctx.mayManagePool,provider,
     identityConfirmed:!!identity,routerOsVersion:identity?.version??null,ipBindingEnabled:ctx.ipBindingEnabled,
     profile:p?{revision:p.revision,config:p.config,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:!!p.ciphertext,
       state:p.state==="connected"&&!receipt?"unconfirmed":p.state,receipt,updatedAt:p.updatedAt}:null,
@@ -180,7 +187,7 @@ async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown
     const allocated=prior?.address??nextTunnelAddress(pool,leases),leaseKey=ctx.leasePrefix+allocated;
     const leaseValue=JSON.stringify({tenantId:ctx.tenant,routerId:ctx.routerId,profileId,address:allocated,pool:pool.cidr});
     const next:Profile={version:1,tenantId:ctx.tenant,routerId:ctx.routerId,profileId,generation,revision:(prior?.revision??0)+1,pool:{cidr:pool.cidr,gateway:pool.gateway},poolRevision:pool.revision,
-      address:allocated,config,ciphertext,publicKey:secrets.publicKey??"",username:secrets.username??"",createdOperation,state:"prepared",receipt:null,ticketHash:null,ticketExpires:0,ticketIdentity:null,updatedAt:freshTime()};
+      address:allocated,config,ciphertext,publicKey:secrets.publicKey??"",username:secrets.username??"",createdOperation,state:"prepared",receipt:null,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
     const results=await env.DB.batch([
       env.DB.prepare(`INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
         AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?`)
@@ -210,7 +217,7 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
     // The WireGuard private key stays encrypted in ERP and the router download.
     // The server receives only its client's public key.
     privateInput=p.config.protocol==="wireguard"?{clientPublicKey:secrets.publicKey}:{username:secrets.username,password:secrets.password,...(p.config.protocol==="l2tp"?{ipsecSecret:secrets.ipsecSecret}:{})};
-    const next:Profile={...p,state:"dispatching",revision:p.revision+1,updatedAt:freshTime(),ticketHash:null,ticketExpires:0,ticketIdentity:null};
+    const next:Profile={...p,state:"dispatching",revision:p.revision+1,updatedAt:freshTime(),ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null};
     await saveCas(env,ctx,raw,next,"router.tunnel.prepare.started");p=next;raw=JSON.stringify(next);
   }
   try{
@@ -218,7 +225,7 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
     const result=await providerJson(env,ctx,operation,{generation:p.generation,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,routerOsVersion:identity?.version??null,...privateInput});
     if(!validTunnelReceipt(result,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol}))return fail(502,"The VPN server receipt did not match the current router configuration.");
     const next:Profile={...p,state:result.state,receipt:result,revision:p.revision+1,updatedAt:freshTime(),
-      ...(result.state==="failed"?{ticketHash:null,ticketExpires:0,ticketIdentity:null}:{})};
+      ...(result.state==="failed"?{ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null}:{})};
     await saveCas(env,ctx,raw,next,"router.tunnel."+operation+".verified");
   }catch(error){
     if(operation==="prepare"){
@@ -229,13 +236,14 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
   }
 }
 async function issueTicket(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+  if(!ctx.mayInstall)return fail(403,"Tunnel installer is unavailable for this router.");
   const {raw,profile:p}=await readProfile(env,ctx);if(!p||input.revision!==p.revision)return fail(409,"Refresh the current tunnel configuration.");
   if(!p.receipt||!validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})||!["server_ready","connected"].includes(p.receipt.state))return fail(409,"Verify the matching server peer before generating its router installer.");
   const identity=await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId);
   if(!identity)return fail(409,"Run Test Connection to confirm this router's hardware identity before generating its installer.");
   const secrets=await openSecrets(env,p);
   buildTunnelScript({routerId:p.routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets,identity});
-  const token=randomToken(),expires=Date.now()+600000,next:Profile={...p,revision:p.revision+1,ticketHash:await digestHex(token),ticketExpires:expires,ticketIdentity:{kind:identity.kind,value:identity.value},updatedAt:freshTime()};
+  const token=randomToken(),issuedAt=Date.now(),expires=issuedAt+600000,next:Profile={...p,revision:p.revision+1,ticketHash:await digestHex(token),ticketExpires:expires,ticketIdentity:{kind:identity.kind,value:identity.value},ticketActor:{staffId:ctx.actor.staffId,issuedAt},updatedAt:freshTime()};
   await saveCas(env,ctx,raw,next,"router.tunnel.ticket.created");
   return {line:tunnelInstallerLine(ctx.origin,ctx.routerId,token,p.profileId),expires};
 }
@@ -268,12 +276,24 @@ export async function handleRouterTunnelInstaller(request:Request,env:TunnelEnv,
     const k=await keys(tenant,routerId),ctx={tenant,routerId,...k},read=await readProfile(env,ctx),p=read.profile;
     if(!p||!p.ticketHash||p.ticketExpires<=Date.now()||p.ticketHash!==await digestHex(token))return fail(401,"Invalid or expired tunnel installation ticket.");
     if(!["server_ready","connected"].includes(p.state))return fail(409,"The server peer is no longer ready for this installer.");
-    const {policy}=await workspacePolicy(env.DB,tenant,routerId),off=await deviceOverrides(env.DB,tenant,"*");
+    // A bearer download is still subject to the issuing operator's current
+    // account, router/location grant and visibility policy. No IP lock or
+    // interactive browser session is required on the MikroTik itself.
+    if(!p.ticketActor||!Number.isSafeInteger(p.ticketActor.staffId)||p.ticketActor.staffId<1||!Number.isSafeInteger(p.ticketActor.issuedAt)||
+      p.ticketActor.issuedAt<=0||p.ticketActor.issuedAt>p.ticketExpires)return fail(403,"Regenerate this installer with current router permissions.");
+    const staff=await env.DB.prepare(`SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,
+      COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?`)
+      .bind(p.ticketActor.staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
+    if(!staff||staff.is_active!==1||staff.login_enabled!==1||staff.revoked_after_ms>=p.ticketActor.issuedAt)return fail(403,"Tunnel installer permission is no longer available.");
+    const actor:StaffSession={staffId:staff.id,name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staff.id,staff.role)};
+    const grant=await routerAccess(env,actor,routerId,true);if(grant.tenant!==tenant)return fail(403,"Tunnel installer tenant mismatch.");
+    const {policy}=await workspacePolicy(env.DB,tenant,routerId),off=await deviceOverrides(env.DB,tenant,actor.role);
+    if(off.includes("action.edit")||off.includes("action.installer"))return fail(403,"Tunnel installer is disabled for this router.");
     if(off.includes("family.mikrotik")||!effectiveRouterPolicy(policy,off).routes.some(r=>r.key==="tunnel_rest"&&r.enabled))return fail(403,"Tunnel mode is off.");
     const identity=await readConfirmedRouterIdentity(env,tenant,routerId);if(!identity)return fail(409,"The router's confirmed hardware identity is unavailable.");
     if(!p.ticketIdentity||p.ticketIdentity.kind!==identity.kind||p.ticketIdentity.value!==identity.value)return fail(409,"The confirmed router identity changed after this ticket was issued.");
     const source=buildTunnelScript({routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets:await openSecrets(env,p),identity});
-    const next:Profile={...p,ticketHash:null,ticketExpires:0,ticketIdentity:null,updatedAt:freshTime()};
+    const next:Profile={...p,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
     const write=await env.DB.prepare(`UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND ${own}`)
       .bind(JSON.stringify(next),k.key,read.raw,routerId,tenant).run();
     if(write.meta.changes!==1)return fail(409,"This ticket was already used or its configuration changed.");
