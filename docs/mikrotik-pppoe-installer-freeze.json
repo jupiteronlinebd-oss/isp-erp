@@ -3,6 +3,147 @@
   "state": "frozen",
   "normalization": "utf8-crlf-to-lf",
   "reviewed_base_commit": "20efa1282df4b15c68c82958c954b907df199592",
+  "owner_confirmed_baseline": {
+    "confirmed_live_commit": "2044cc42f499555cc7bee646e24a92b6d878ce38",
+    "owner_confirmation_date": "2026-12-03",
+    "owner_confirmation": "Phase 1: LOCK CURRENT BASELINE FIRST. Do NOT touch, alter, or break the currently live release 2044cc42f499555cc7bee646e24a92b6d878ce38: RouterOS Agent 1.24 frozen scripts, Oracle collector batching, live timer UI, or Payment Gateways. Complete Router API and External/System API functionality before Phase 2 UI work.",
+    "prior_candidate_manifest_sha256": "aeba4d9f120ae4ce2c6af0644a146874e0a8f3e474f42994c4ca42a952982e79",
+    "protected_boundary_count": 67,
+    "protected_boundary_ids": [
+      "canonical-installer",
+      "one-line-generator",
+      "one-line-download-handler",
+      "one-line-interface",
+      "legacy-pppoe-installer",
+      "legacy-pppoe-server",
+      "typed-operation-schema",
+      "agent-batch-protocol",
+      "agent-batch-schema",
+      "canonical-monitor-base",
+      "agent-authentication",
+      "agent-typed-operations",
+      "agent-poll-and-receipt",
+      "agent-inventory-publication",
+      "legacy-command-contract",
+      "worker-route-identifiers",
+      "worker-agent-routes",
+      "legacy-owner-reference",
+      "owner-freeze-policy",
+      "freeze-guard",
+      "shared-connection-control",
+      "shared-connection-control-style",
+      "customer-zone-selection",
+      "connection-control-style-import",
+      "client-list-control-import",
+      "client-list-observed-badge",
+      "client-list-internet-control",
+      "billing-list-control-import",
+      "billing-list-internet-control",
+      "billing-list-observed-badge",
+      "monitoring-list-control-import",
+      "monitoring-compact-internet-control",
+      "monitoring-list-internet-control",
+      "customer-zone-loader",
+      "customer-zone-submission",
+      "customer-zone-validation",
+      "customer-zone-change",
+      "customer-zone-commit",
+      "customer-zone-draft",
+      "customer-zone-fields",
+      "customer-zone-roundtrip-test",
+      "customer-zone-scope-test",
+      "customer-zone-component-test",
+      "monitoring-observed-badge",
+      "billing-observed-presence",
+      "connection-control-regressions",
+      "connection-control-browser-regressions",
+      "routeros-native-regression",
+      "connection-roster-legacy-exclusion-1",
+      "connection-roster-legacy-exclusion-2",
+      "connection-roster-legacy-exclusion-3",
+      "connection-monitoring-typography-1",
+      "connection-monitoring-typography-2",
+      "connection-monitoring-typography-3",
+      "monitoring-compact-control-browser-check",
+      "list-control-browser-check",
+      "list-control-direct-click-browser-check",
+      "billing-online-control-test",
+      "billing-offline-badge-test",
+      "billing-unknown-badge-test",
+      "billing-observed-privacy-test",
+      "monitoring-shared-control-test",
+      "canonical-upgrade-regressions",
+      "typed-operation-regressions",
+      "one-line-installer-regressions",
+      "agent-schema-compat-regressions",
+      "connection-monitoring-compact-badge-exclusion"
+    ],
+    "additional_frozen_files": [
+      {
+        "path": "app/lib/connection-duration.ts",
+        "sha256": "70f5e5d1ec0d330d50ef2cc801272cffe8f6e4034577acf136a430310ba0c4a6"
+      },
+      {
+        "path": "app/components/connection-duration.tsx",
+        "sha256": "35674aed6c998a97fcc521d8b7d0b5a7348dabd4600e17922baa103fd75caf4c"
+      },
+      {
+        "path": "scripts/test-connection-duration.mjs",
+        "sha256": "2b3af530f19f323f0ac697854287bf66ce4d51abb3b873913d1d2e669a1c9603"
+      },
+      {
+        "path": "scripts/test-connection-duration-clock.mjs",
+        "sha256": "712864decc1d91e6d880c64ecc4929a285c738670e467484d6eb8bf3c126ee36"
+      },
+      {
+        "path": "app/routes/settings-payments.tsx",
+        "sha256": "61a56067c9fa1b5244efb0e318d4d4ad043d74af7a4c063c7905eddb86b1090a"
+      },
+      {
+        "path": "app/lib/payment-settings-access.server.ts",
+        "sha256": "a78c101815d0f7a4a80d3263b60947d33b2b6571cae1848bed49f99a7bc5bb82"
+      },
+      {
+        "path": "app/lib/payment-logo.server.ts",
+        "sha256": "a74f1287ffe886b0dc3b531c239b37f12c56423a5209eeb4d1a3382e775d5d1c"
+      },
+      {
+        "path": "app/lib/payment-provider-logo.tsx",
+        "sha256": "65e4ba3dfc767d3f04c44b6e0d471f100447502027923dcdc65f7e60b3c0dd08"
+      },
+      {
+        "path": "app/lib/payment-tenant-policy.server.ts",
+        "sha256": "76ff9d8db5c4aa74d20329a98395039b7b4f1a2bd55ad959d09364907842a78f"
+      },
+      {
+        "path": "app/lib/payment-merchant-vault.server.ts",
+        "sha256": "902487ff513d5ca81aa64bed221875438967c444ff6eba441ed81a1fe5b7dd3c"
+      },
+      {
+        "path": "app/lib/payment-provider-verification.server.ts",
+        "sha256": "16d3443176e8e8d8a1acbbb228f454c50bf068306bbb19c7702cad2c20c8415c"
+      },
+      {
+        "path": "app/lib/payment-settlement.constants.ts",
+        "sha256": "f4f9afb8bd8635989bdf3eb35d3130c69d18c547e6a5e265752236c8dd188166"
+      },
+      {
+        "path": "app/lib/payment-settlement.server.ts",
+        "sha256": "e56cce4fbd5cc6e78315650dac16be3af4955f1077f3dcbf72b9eecd8b5002cc"
+      },
+      {
+        "path": "scripts/oracle-auto-deploy.sh",
+        "sha256": "1889aa66138e947c6e35b5e97f7cb797a15a7e4ad6512647f89b92dde2e5c754"
+      }
+    ],
+    "acceptance_evidence": [
+      "Owner post-live confirmation explicitly identifies the deployed release above; this records lifetime acceptance for the unchanged protected boundary hashes, not permission to unfreeze them for API/failover work.",
+      "Oracle exact-commit qualification, typecheck, full regression/browser/collector/native RouterOS 7.24.5, production build and smoke completed; live passed receipt 2026-12-03T01:18:42Z.",
+      "Cloudflare active deployment b5d2df5d-e9ba-442e-9949-1af8ee600356 serves version 859c49f8-a8c7-45e3-859c-23181a8dcd16 at 100 percent, with compiled release SHA matching this baseline. Direct domain response X-Jupiter-Release-Sha also matched at 2026-12-03T01:19:28Z.",
+      "At Phase 1 start remote main still matched the confirmed SHA and Cloudflare still served the same deployment. Existing freeze guard self-tests and all 67 source boundaries passed before this acceptance-only record. No protected product source, existing boundary descriptor, existing source hash, credential or live router setting was changed.",
+      "The API integration regression must retain the additional full-file hashes listed here. Phase 2 network/client layout, ping selector and menu work are excluded from this Phase 1 authorization."
+    ]
+  },
   "owner_directive": "2026-12-02: freeze PPPoE Agent, 1-Line Installer, shared Customers/Billing/Monitoring premium ON/OFF/spinner/observed badge UI, saved Zone selection and their regressions after the currently authorized batch-sync, RouterOS :return and UI alignment work is accepted; later six-mode/failover work has no implicit unfreeze permission.",
   "baseline_evidence": [
     "2026-12-02 owner-authorized reviewed source checkpoint: current PPPoE batch sync, RouterOS explicit return values, verified default-profile fallback, shared connection controls and saved Zone scope reviewed before this same-candidate baseline; reviewed_base_commit identifies the starting commit, while the individual SHA256 hashes identify this reviewed source. The current task authorization remains open through resolving canonical Oracle gate failures; final task acceptance requires the exact live release.",

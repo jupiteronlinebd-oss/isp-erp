@@ -1,7 +1,6 @@
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
 import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
 import {ClientNetworkFields} from "../components/ClientNetworkFields";
-import {modesFor,routerFor,dispatchPppoe,queueCascade} from "../lib/mikrotik-cascade.server";
 import {entryValueTable} from "../lib/customer-entry-storage";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
 import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
@@ -346,32 +345,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
         .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: Number(input.sub_zone)||null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
     }
     // Newly created PPPoE customers need a RouterOS provisioning command.
-    // Reuse the existing outbound agent; do not alter telemetry or billing.
-    if (customerId > 0) {
+    // Use the saved API/REST/Agent order and preserve existing Agent delivery.
+    if (customerId > 0 && String(input.protocol_type||"").trim().toLowerCase()==="pppoe") {
       try {
-        const target = await env.DB.prepare(`SELECT COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id,
-          r.connection_mode,c.protocol_type FROM customers c
-          LEFT JOIN packages p ON p.id=c.package_id
-          LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AND r.is_active=1
-          WHERE c.id=?`).bind(customerId).first<{router_id:number|null;connection_mode:string|null;protocol_type:string|null}>();
-        if(target?.router_id && String(target.protocol_type).toLowerCase()==="pppoe"){
-          const modes=await modesFor(env.DB,target.router_id);
-          if(modes.length){
-            const router=await routerFor(env.DB,target.router_id);
-            const client=await env.DB.prepare(`SELECT trim(c.username) AS username,c.status,c.pppoe_secret_ciphertext,
-              COALESCE(NULLIF(trim(c.mikrotik_profile),''),CASE WHEN p.mikrotik_router_id=? THEN p.mikrotik_profile_name END) AS profile
-              FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL
-              AND NOT EXISTS(SELECT 1 FROM customers x WHERE x.id<>c.id AND x.archived_at IS NULL AND lower(trim(x.username))=lower(trim(c.username)))`)
-              .bind(target.router_id,customerId).first<{username:string;status:string;pppoe_secret_ciphertext:string|null;profile:string}>();
-            if(!router || !client?.username || await dispatchPppoe(env,router,modes,{customerId,username:client.username,
-              enabled:client.status==="active",create:true,profile:client.profile,ciphertext:client.pppoe_secret_ciphertext},
-              ()=>queueCascade(env.DB,router.id,customerId))==="failed"){
-              return {error:"Customer saved. Router provisioning is unconfirmed. Review the saved customer and router status before retrying."};
-            }
-          }else if(target.connection_mode==="router_agent"){
-            await env.DB.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(?,?,'sync','pending')")
-              .bind(target.router_id,customerId).run();
-          }
+        const {provisionCreatedPppoeCustomer}=await import("../lib/mikrotik-direct-operations.server");
+        const outcome=await provisionCreatedPppoeCustomer(env,customerId,session,async(routerId,packageId)=>{
+          const current=await getStaffSession(env as AuthEnv,request);
+          if(!current||current.staffId!==session.staffId||!hasPermission(current,"customers.create"))throw Error("Customer create permission changed.");
+          const inventory=await networkInventory(env.DB,current);
+          if(!inventory.routers.some(router=>router.id===routerId)||!inventory.packages.some(plan=>plan.id===packageId))
+            throw Error("Customer router or package is no longer available to this staff member.");
+        });
+        if(outcome==="failed"){
+          return {error:"Customer saved. Router provisioning is unconfirmed. Review the saved customer and router status before retrying."};
         }
       } catch (error) {
         console.error("New PPPoE customer created but router sync enqueue failed", {

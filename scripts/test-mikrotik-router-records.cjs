@@ -71,6 +71,7 @@ async function migration(db,name){
  await db.prepare("CREATE TRIGGER reject_enrollment BEFORE INSERT ON network_ingest_credentials BEGIN SELECT RAISE(ABORT,'fixture simulated write failure'); END").run();
  await parsed(call("POST",null,{...payload,name:"Rolled back",requestId:crypto.randomUUID()}),503);
  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name='Rolled back'").first("n"),0);
+ await require("./mikrotik-credential-d1-cases.cjs")(db,env,admin,call,parsed,id);
  const {catalogRows,saveCatalog,canManageCollector}=require("../app/lib/collector-profiles.server.ts");
  const owner={...admin,role:"super_admin"};
  await base(db,fs.readFileSync("migrations/2026-12-08-collector-profile-catalog.sql","utf8"));

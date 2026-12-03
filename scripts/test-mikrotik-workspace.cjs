@@ -27,6 +27,7 @@ INSERT INTO erp_mikrotik_routers VALUES (1,'fixture','r.invalid',NULL,'ops','','
 INSERT INTO mikrotik_router_agent_tokens VALUES(1,1,NULL,'original');
 INSERT INTO customers VALUES(1,'local','pppoe',1,NULL,NULL,'active',1,2),(2,'outside','pppoe',1,NULL,NULL,'active',2,9);
 INSERT INTO mikrotik_agent_commands(id,router_id,customer_id,operation,status) VALUES(11,1,1,'sync','pending'),(12,1,2,'sync','failed');`);
+sql.exec("ALTER TABLE erp_mikrotik_routers ADD COLUMN timeout_seconds INTEGER DEFAULT 10");
 for(const f of ["0157_mikrotik_connection_mode_health.sql","2026-12-05-mikrotik-sync-workspace.sql","2026-12-05-mikrotik-sync-workspace.sql","2026-12-06-network-device-workspace.sql","2026-12-07-network-vendor-profiles.sql"])sql.exec(readFileSync("migrations/"+f,"utf8"));
 const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".repeat(32)};
 (async()=>{
@@ -54,11 +55,16 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
  let calls=[];global.fetch=async url=>{const u=new URL(url);calls.push(u.hostname+u.pathname);
    if(u.hostname==="tunnel.example.org")throw Error("unreachable");
    assert(!u.searchParams.get(".proplist").includes("password"));
+   if(u.pathname.endsWith("/system/resource"))return Response.json([{version:"7.24.5","board-name":"CHR"}]);
+   if(u.pathname.endsWith("/system/identity"))return Response.json([{name:"fixture"}]);
+   if(u.pathname.endsWith("/system/routerboard"))return Response.json([]);
+   if(u.pathname.endsWith("/system/license"))return Response.json([{ "system-id":"WORKSPACE-CHR" }]);
    if(u.pathname.endsWith("/ip/neighbor")) return neighborReply===null?new Response(null,{status:403}):Response.json(neighborReply);
    if(u.pathname.endsWith("/ppp/active"))return Response.json([{name:"unmapped-ppp",service:"pppoe"},{name:"unmapped-ppp",service:"pppoe"},{name:"radius",service:"pppoe"}]);
    const values=u.pathname.endsWith("/secret")?[{name:"unmapped-ppp",service:"pppoe",disabled:"false",profile:"Home"}]:
      u.pathname.endsWith("/user")?[{name:"guest",disabled:"true"}]:[{name:"sample"}];return Response.json(values)};
- const result=await discoverRouter(env,tenant,1,p);assert.equal(result.transport,"direct_rest");assert.equal(result.count,5);
+ const result=await discoverRouter(env,tenant,1,p);assert.equal(result.transport,"direct_rest");assert.equal(result.count,6);
+ assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_sync_objects WHERE kind='interface'").get().n,1,"API discovery includes interfaces without changing the frozen Agent kinds");
  assert.equal(calls[0],"tunnel.example.org/rest/ppp/secret");assert.deepEqual((await workspaceRows(db,tenant,1,"unmapped",true)).map(r=>r.name),["guest","unmapped-ppp"]);
  const counts=sql.prepare("SELECT total,online,offline,disabled FROM mikrotik_pppoe_card_samples WHERE tenant_id=? AND router_id=1").get(tenant);
  assert.deepEqual({...counts},{total:1,online:1,offline:0,disabled:0});
@@ -107,13 +113,23 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
  assert.equal(racedPage.inventoryChanged,true);assert.deepEqual(racedPage.rows,[],"A promotion during the page read cannot be labeled as the old generation");
  const routes=sql.prepare("SELECT * FROM mikrotik_router_connection_modes").all();
  const router=sql.prepare("SELECT * FROM erp_mikrotik_routers").get();
+ const {withRest}=require("../app/lib/mikrotik-cascade.server.ts");
+ const {verifyTransportIdentity}=require("../app/lib/mikrotik-transport-identity.server.ts");
+ global.fetch=async url=>{const path=new URL(url).pathname;
+  return Response.json(path.endsWith("/system/resource")?[{version:"7.24.5","board-name":"CHR"}]:path.endsWith("/system/identity")?[{name:"fixture"}]:path.endsWith("/system/routerboard")?[]:[{"system-id":"WORKSPACE-CHR"}]);};
+ await withRest(env,router,routes.find(r=>r.mode_key==="direct_rest"),call=>verifyTransportIdentity(env,tenant,1,"direct_rest",call,{enrollActorId:41}),tenant);
  calls=[];global.fetch=async(url,req)=>{calls.push(new URL(url).hostname);if(req.method==="PATCH")throw Error("response lost");
+  const path=new URL(url).pathname;
+  if(path.endsWith("/system/resource"))return Response.json([{version:"7.24.5","board-name":"CHR"}]);
+  if(path.endsWith("/system/identity"))return Response.json([{name:"fixture"}]);
+  if(path.endsWith("/system/routerboard"))return Response.json([]);
+  if(path.endsWith("/system/license"))return Response.json([{ "system-id":"WORKSPACE-CHR" }]);
   return Response.json([{".id":"*12",name:"local",service:"pppoe",disabled:"true",profile:"Home"}])};
  assert.equal(await dispatchPppoe(env,router,routes,{customerId:1,username:"local",enabled:true,create:false},async()=>false,p),"failed");
- assert.deepEqual(calls,["tunnel.example.org","tunnel.example.org"]);
+ assert.deepEqual(calls,Array(6).fill("tunnel.example.org"),"Initial record, four identity reads and one ambiguous mutation stay on the same route");
  calls=[];assert.equal(await dispatchPppoe(env,router,routes,{customerId:1,username:"local",enabled:true,create:false},async()=>false,{...p,push:false}),"failed");assert.equal(calls.length,0);
  sql.prepare("UPDATE reseller_wallet_installation SET tenant_id='different'").run();
  await assert.rejects(tenantForWorkspace(env),e=>e.status===403);
  assert(validPolicy(legacyPolicy([],false)));
  console.log("PASS six selectable transports, priority fallback, read-only capability filtering, revision conflicts, D1 migration replay, tenant and location boundaries, 5000-object pagination and generation replacement/race isolation, preserved tokens, snapshots and ambiguous write handling.");
-})().catch(e=>{console.error(e);process.exitCode=1});
+})().catch(async e=>{console.error(e instanceof Response?await e.text():e);process.exitCode=1});
