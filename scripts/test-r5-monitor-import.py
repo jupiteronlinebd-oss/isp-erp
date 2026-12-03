@@ -29,7 +29,8 @@ checkpoint_phases = frozenset({"legacy-monitor", "canonical-install", "canonical
                                "canonical-disable", "canonical-enable", "inventory-601",
                                "sessions-5000", "canonical-overlap", "canonical-monitor-graph",
                                "canonical-cleanup", "canonical-seed-600", "canonical-initial-import",
-                               "canonical-foreign-token", "canonical-monitor-prefix", "canonical-reinstall"})
+                               "canonical-foreign-token", "canonical-monitor-prefix", "canonical-reinstall",
+                               "overlap-first-poll", "overlap-competitor", "overlap-job-cleanup"})
 active_checkpoint = None
 
 
@@ -874,16 +875,25 @@ try:
     with canonical_fixture.lock:
         prior_polls = canonical_fixture.poll_calls
         canonical_fixture.hold_next_poll = True
+    checkpoint("overlap-first-poll", "started")
     try:
         command(f':execute {{ /system script run {agent_name} }}')
         # The enlarged native fixture now scans 5,001 real secrets before its
-        # poll; allow TCG guest CPU time without relaxing overlap prevention.
-        assert canonical_fixture.poll_entered.wait(60), "First canonical invocation reached the held fixture poll"
+        # poll. Use the same 360-second budget as its bulk invocation above;
+        # readiness does not extend the competing invocation's 10-second limit.
+        assert canonical_fixture.poll_entered.wait(360), "First canonical invocation reached the held fixture poll"
+        # Track any competitor failure immediately, without audit I/O
+        # consuming the fixture's unchanged 20-second held-request window.
+        active_checkpoint = "overlap-competitor"
         command(f"/system script run {agent_name}", timeout=10)
         with canonical_fixture.lock:
             assert canonical_fixture.poll_calls == prior_polls + 1, "Overlapping invocation must return without a second HTTP request"
     finally:
         canonical_fixture.poll_release.set()
+        if active_checkpoint == "overlap-competitor":
+            checkpoint("overlap-first-poll", "passed")
+    checkpoint("overlap-competitor", "passed")
+    checkpoint("overlap-job-cleanup", "started")
     for _ in range(40):
         state = command(f':put ("fixture-agent-jobs=" . [:len [/system script job find where script="{agent_name}"]])')
         if "fixture-agent-jobs=0" in state:
@@ -891,6 +901,7 @@ try:
         time.sleep(0.25)
     else:
         raise AssertionError("Owned canonical fixture job did not finish")
+    checkpoint("overlap-job-cleanup", "passed")
     checkpoint("canonical-overlap", "passed")
     checkpoint("canonical-monitor-graph", "started")
     with canonical_fixture.lock:
