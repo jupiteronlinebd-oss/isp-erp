@@ -212,10 +212,14 @@ class ProbeReceiptJournal:
         name = ".probe-" + os.urandom(16).hex()
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.dirfd)
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(raw)
-                handle.flush()
-                os.fsync(handle.fileno())
+            # Own the descriptor even if fdopen fails before returning a handle.
+            try:
+                with os.fdopen(fd, "wb", closefd=False) as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                os.close(fd)
             os.replace(name, filename, src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
             os.fsync(self.dirfd)
         finally:

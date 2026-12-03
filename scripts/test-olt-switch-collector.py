@@ -513,6 +513,42 @@ class CollectorTests(unittest.TestCase):
                                 else:
                                     path.unlink()
 
+    def test_durable_journal_write_failure_closes_descriptor(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                for filename in ("probe.json","telemetry.json"):
+                    path=pathlib.Path(state)/filename
+                    for fault in ("fdopen","fsync","replace",None):
+                        with self.subTest(filename=filename,fault=fault):
+                            journal._write({"prior":1},filename)
+                            prior=path.read_bytes()
+                            opened=[]
+                            original=worker.os.open
+                            def track(*args,**kwargs):
+                                fd=original(*args,**kwargs)
+                                opened.append(fd)
+                                return fd
+                            try:
+                                with patch.object(worker.os,"open",side_effect=track):
+                                    if fault is None:
+                                        journal._write({"next":2},filename)
+                                    else:
+                                        with patch.object(worker.os,fault,side_effect=OSError("fixture write failure")):
+                                            with self.assertRaises(OSError):
+                                                journal._write({"next":2},filename)
+                                self.assertEqual(len(opened),1)
+                                with self.assertRaises(OSError):
+                                    worker.os.fstat(opened[0])
+                                self.assertEqual(path.read_bytes(),prior if fault else b'{"next":2}')
+                                self.assertFalse(list(pathlib.Path(state).glob(".probe-*")))
+                            finally:
+                                for fd in opened:
+                                    try:
+                                        worker.os.close(fd)
+                                    except OSError:
+                                        pass
+
     def test_probe_ack_retry_preserves_original_receipt(self):
         p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
              "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
