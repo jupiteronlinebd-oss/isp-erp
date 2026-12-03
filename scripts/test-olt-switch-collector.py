@@ -467,6 +467,52 @@ class CollectorTests(unittest.TestCase):
                     journal.recover(cfg)
                 send.assert_not_called()
 
+    def test_durable_journal_closes_descriptor_on_read_setup_failure(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                for filename in ("probe.json","telemetry.json"):
+                    path=pathlib.Path(state)/filename
+                    for kind in ("directory","fifo","fdopen_error"):
+                        with self.subTest(filename=filename,kind=kind):
+                            if kind=="directory":
+                                path.mkdir(mode=0o700)
+                            elif kind=="fifo":
+                                worker.os.mkfifo(path,0o600)
+                            else:
+                                path.write_text('{}')
+                                path.chmod(0o600)
+                            opened=[]
+                            original=worker.os.open
+                            def track(*args,**kwargs):
+                                fd=original(*args,**kwargs)
+                                opened.append(fd)
+                                return fd
+                            try:
+                                with patch.object(worker.os,"open",side_effect=track):
+                                    if kind=="fdopen_error":
+                                        with patch.object(worker.os,"fdopen",side_effect=OSError("fixture setup failure")):
+                                            with self.assertRaises(OSError):
+                                                journal._read_record(filename,8192)
+                                    else:
+                                        with self.assertRaises(ValueError):
+                                            journal._read_record(filename,8192)
+                                self.assertEqual(len(opened),1)
+                                for fd in opened:
+                                    with self.assertRaises(OSError):
+                                        worker.os.fstat(fd)
+                                self.assertTrue(path.exists())
+                            finally:
+                                for fd in opened:
+                                    try:
+                                        worker.os.close(fd)
+                                    except OSError:
+                                        pass
+                                if kind=="directory":
+                                    path.rmdir()
+                                else:
+                                    path.unlink()
+
     def test_probe_ack_retry_preserves_original_receipt(self):
         p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
              "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},

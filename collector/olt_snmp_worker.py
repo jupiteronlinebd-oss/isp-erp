@@ -163,9 +163,12 @@ class ProbeReceiptJournal:
             fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.dirfd)
         except FileNotFoundError:
             return None
-        with os.fdopen(fd, "rb") as handle:
-            self._private_file(handle.fileno())
-            raw = handle.read(limit + 1)
+        try:
+            self._private_file(fd)
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                raw = handle.read(limit + 1)
+        finally:
+            os.close(fd)
         if len(raw) > limit:
             raise ValueError("Oversized collector receipt")
         record = strict_json(raw)
