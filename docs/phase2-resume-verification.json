@@ -1,5 +1,6 @@
 {
   "baselineCommit": "7736508f383813ab35e1a2deb0b734b5ba5cdc13",
+  "checkpointParentCommit": "d5e6f085c8819df63430f269f7295d97d7b39c4f",
   "currentLiveCommit": "c4a63a33497818f2e33f2f3ac05ba9eaf34177b8",
   "dnsConfiguration": {
     "address": "130.210.35.101",
@@ -56,6 +57,61 @@
     "uploadedReportSha256": "27a8b1410f29e0a589451667851546462f3b1f6bf60b6c13ae4bf8ac0fcd4cea"
   },
   "kind": "phase2-resume-local-verification",
+  "latestOwnerDiagnostic": {
+    "automaticAptRefresh": false,
+    "cause": "The missing libssl-dev candidate requires libssl3t64 at the newer exact version.",
+    "existingPackageChanges": [
+      {
+        "installedVersion": "3.0.13-0ubuntu3.16",
+        "name": "libssl3t64",
+        "proposedVersion": "3.0.13-0ubuntu3.18"
+      },
+      {
+        "installedVersion": "3.0.13-0ubuntu3.16",
+        "name": "openssl",
+        "proposedVersion": "3.0.13-0ubuntu3.18"
+      }
+    ],
+    "extraReconfigurations": [],
+    "newOraclePlanRequired": true,
+    "oracleMatchingPlanPassed": false,
+    "packageInstallationPerformed": false,
+    "removals": [],
+    "resolution": "One immutable reviewed missing libssl-dev 3.0.13-0ubuntu3.16 ARM64 artifact is staged for strict local-deb APT simulation. Existing installed packages remain protected.",
+    "sourceCommit": "d5e6f085c8819df63430f269f7295d97d7b39c4f",
+    "systemReadOnly": true
+  },
+  "latestOwnerReview": {
+    "dependencies": {
+      "code": "package_upgrade_or_reinstall_refused",
+      "result": "refused_before_plan"
+    },
+    "inventorySucceeded": true,
+    "observed": {
+      "activeFirewallLoaders": [
+        "docker.service",
+        "netfilter-persistent.service"
+      ],
+      "deviceNodes": {
+        "/dev/net/tun": true,
+        "/dev/ppp": true
+      },
+      "dnsAddresses": [
+        "130.210.35.101"
+      ],
+      "forwardTerminalHandle": 10,
+      "forwardTerminalRejectAfterDockerJumps": true,
+      "inputTerminalHandle": 9,
+      "inputTerminalReject": true,
+      "iptablesBackend": "nf_tables",
+      "iptablesVersion": "1.8.10",
+      "ipv4Forwarding": "1",
+      "rootReadback": true
+    },
+    "productionTunnelsVerified": false,
+    "reviewDirectory": "/var/tmp/jupiter-vpn-review.0tnwhnvw",
+    "reviewedSourceCommit": "1996a1afb1b5e90fd908f4319f43142c7be4851c"
+  },
   "liveMobileCorrection": {
     "activatedAtUtc": "2026-12-03T06:09:44Z",
     "appliesToResumeChanges": false,
@@ -97,11 +153,11 @@
       "scripts/test-router-tunnel-rest.cjs"
     ],
     "focusedHandlerSuitesResult": "pass",
-    "hostSuiteScope": "Actual loopback TCP/TLS/WebSocket exchanges where applicable; namespace switching, root installation and daemon lifecycle use isolated fixtures. No production mutation.",
+    "hostSuiteScope": "Real local crypto/TLS/WebSocket exchanges and actual plan/apply/controller logic where applicable; namespace changes, package installation, native daemons and host ownership use isolated fixtures. No production mutation.",
     "hostSuites": [
       {
         "entrypoint": "scripts/test-router-tunnel-host-control.py",
-        "passed": 29
+        "passed": 33
       },
       {
         "entrypoint": "scripts/test-router-tunnel-host-gateway.py",
@@ -113,19 +169,50 @@
       },
       {
         "entrypoint": "scripts/test-router-tunnel-host-native.py",
-        "passed": 35
+        "passed": 62
       },
       {
         "entrypoint": "scripts/test-router-tunnel-host-dependencies.py",
-        "passed": 16
+        "passed": 34
+      },
+      {
+        "entrypoint": "scripts/test-router-tunnel-host-firewall.py",
+        "passed": 26
+      },
+      {
+        "entrypoint": "scripts/test-router-tunnel-host-enrollment.py",
+        "passed": 27
       }
     ],
     "logsSha256": {
-      "phase2-build.log": "a0fb7b3f15ca436aaa57ead3ca91eebe1c7a2712b8eb4a39b28ced01313d4cb6",
-      "phase2-typecheck.log": "7edae9f378fd68b1ca320b1bbd5436a523b26f8255ebceb3e923a0ee707604c5"
+      "phase2-current-build.log": "28a2a7a5d3ca3d548537d04fba89728d2214f38351c2e71879fe248bb03ca04e",
+      "phase2-current-typecheck.log": "7edae9f378fd68b1ca320b1bbd5436a523b26f8255ebceb3e923a0ee707604c5",
+      "phase2-dependencies-latest.log": "ef8be002beade427e2bc08906b0f938aa5115d261e9d18fc99c06ef96da3109f",
+      "phase2-enrollment-latest.log": "f0b04287383e6d898bacb7443f86077d1c9bf64daf6cb28076c00be4cba91b1e",
+      "phase2-gateway-latest.log": "761e7661121c66becdad4939deda13b5d981267f19ea4fca96aefcec2b3c8e34",
+      "phase2-native-latest.log": "e00709d1acdbc3f5ab561a1ef3b24c3f896c456c2eed010e2fa0c3304f64ee2b",
+      "phase2-rest-latest.log": "93e41d9ac4f03e9af800d1c2601c78d1c59ff45a4b7447b13dd2bc4b0ae380af"
     },
+    "nativeChrFixtureGeneration": "pass; both v6/v7 fixture generation and syntax only; actual clean-router/native execution pending Oracle",
     "npmRunBuild": "pass",
     "npmRunTypecheck": "pass",
+    "optionalV6FixturePin": {
+      "nativeRunCompleted": false,
+      "officialZipChecksumMatched": true,
+      "record": "scripts/fixtures/mikrotik-chr-v6-pin.json",
+      "version": "6.49.23"
+    },
+    "ownerEnrollmentHelper": {
+      "actualOracleBatchExecuted": false,
+      "invalidArgumentRefusal": "pass",
+      "shellAndEmbeddedPythonSyntax": "pass",
+      "stages": [
+        "missing-package plan",
+        "protected host identity/public CSR",
+        "verified public ERP trust",
+        "explicit isolated firewall semantic probe"
+      ]
+    },
     "ownerReviewHelper": {
       "actualHostReviewExecuted": false,
       "invalidArgumentCases": 10,
@@ -135,72 +222,84 @@
   },
   "pendingForResumeSource": [
     "Oracle Chromium execution, including scripts/test-phase2-client-workspace-browser.cjs and scripts/test-router-live-preview-browser.cjs",
-    "Expanded RouterOS CHR native bootstrap and OpenVPN target cases",
-    "Privileged host network/firewall inventory and exact dependency plan",
+    "Exact copied one-line bootstrap from an empty certificate store; actual supported v6/v7 native CHR cases",
+    "New matching-only Oracle dependency plan and real isolated firewall semantic probe",
     "Reviewed ARM64 dependency installation and pinned accel-ppp build",
-    "Actual public/cloud ingress, certificate trust and scoped signing-key enrollment",
+    "Actual public/cloud ingress, controller certificate issuance, protected host identity and ERP/host signing enrollment",
     "Actual four-protocol daemon and router handshakes with tenant isolation",
     "Private API/API-SSL/REST customer operation and retirement/recovery acceptance",
     "Canonical full Oracle release and independent exact live-SHA verification"
   ],
   "schemaVersion": 1,
-  "scope": "Resume source identified by per-file hashes and checkpointed on the resume branch. This is not a production acceptance receipt.",
+  "scope": "Resume source identified by per-file hashes and checkpointed on the resume branch. The local preparation code is ready for its pinned Oracle batch; this is not a production acceptance receipt.",
   "sourceSha256": {
     "app/components/MikrotikWorkspace.tsx": "71418c90d429207f25ed90200463e23920b88ec651d585609116c83b007a7075",
     "app/components/RouterLiveReadings.tsx": "bd9a62d26baebcddfc657e9a70fc614a2726b48c4ca5451ff7cd68b56fb2e634",
-    "app/components/RouterTunnelSetup.tsx": "33931c42b9b677c9d7144221b2c926bc5ac9dcd7c18e2ce4e596a2d6924b5a43",
+    "app/components/RouterTunnelSetup.tsx": "7e43d46280c3db6b18fadd57d78863620e6a3c05d550b394591f48bfc317daf1",
     "app/components/mikrotik-workspace.css": "a0c6331f53a3a348958b53f7da4082f4ff98110771afc1cd84bd8740d94ba87d",
+    "app/components/router-tunnel-setup.css": "08846d7ceb5e50dece0cf2b0f8bcc20f3963f69bad7b85d54d46ca0cb7adba21",
     "app/lib/mikrotik-api-observations.server.ts": "e2ef78245c4dd48040becb0144935e4ae5fb7cf48d772d7fed9ea6df99df3793",
     "app/lib/mikrotik-cascade.server.ts": "d1b9cf9877486e636b466b1b42830300acd6009fab649ba2d984d88ba44a97d8",
     "app/lib/mikrotik-direct-operations.server.ts": "6f03941f7f8b0e33a422cdb4b371a9cbba78fe9702a38ecb416c196c491bf4a2",
     "app/lib/mikrotik-monitor.server.ts": "5f98108c0c375994b15b3229db727d64540731a24910ad399982b99117fbd718",
     "app/lib/mikrotik-native.server.ts": "5f3d670995fdbd3e38b8efba06257db5f8bed082a88c98c1a101b755bec869ea",
-    "app/lib/mikrotik-tunnel.server.ts": "86134677ccc0248e01d5ef806fe7f8d7a2787ccdad09bc61aa2386b992c32d78",
-    "app/lib/mikrotik-tunnel.ts": "c70aecdadfe3a0cc7dc24cb5ce4a39d998afac5ff76a6250ba447f2255046192",
+    "app/lib/mikrotik-tunnel.server.ts": "e53d0f895d55d680b4e46ca64b863fcead36b13cb9b51682d45582605ed0744e",
+    "app/lib/mikrotik-tunnel.ts": "fa38713ec6de5b6176b52c4eead99cb28d68d383847dc33b2998d98bacd662e3",
     "app/lib/mikrotik-workspace.server.ts": "27ad3c884098ff9bcdd32c52156c16f1fb9f4e4de727a62f4fb8db34c8944093",
     "app/lib/package-network.server.ts": "aac96620a2d4ca46eaf64f911369ef938765bf7180c867b478d69d039b53c6f8",
     "app/lib/router-card.server.ts": "abfce9bc05ff3a7d27a29aeda8ac1a81858ac57e6fd2706021236367214d32f0",
     "app/lib/router-card.ts": "f940a39624924a144fb44d37ed49294742f3e2144e2727d2435e8d67a18d3bf2",
     "app/lib/router-live-preview.ts": "69b38357e9bc74b484170ae73a5e08b34de9177b1dec74b07378adcba99ed22f",
-    "app/lib/router-tunnel-bridge.server.ts": "17cf61c849d277d983d9970c9874e8c52e16ffd2845131a42946daf67589cde1",
+    "app/lib/router-tunnel-bridge.server.ts": "dfe12ad88f665b5766761eef80d34f57569e6b501ba5b819cbae982ca9bccce4",
     "app/lib/router-tunnel-connection.server.ts": "26e9f0be826b83f9cffa5490b4afe1b816b64d59253aae8481056486b1bf117d",
     "app/routes/api.mikrotik.workspace.ts": "f3c35a0f5ee3813879c0972c7924bc013116a9a8656d9019a8cad9866b866d23",
-    "scripts/fixtures/mikrotik-tunnel-chr.cjs": "e02285ff4a9ccab7ccfa322a92c8cfc8a5f5f35a61977a16f638779fa5e76d3b",
+    "scripts/fixtures/mikrotik-chr-v6-acceptance.md": "f3a3aec2e4bf3ef326b20d2ba54e8a012c75bafc9e2fe0763ba0959ca8b847bd",
+    "scripts/fixtures/mikrotik-chr-v6-pin.json": "369e7548ad280452c367c8ec6366670ba7f1cda41058ed88aad09df9424992fc",
+    "scripts/fixtures/mikrotik-tunnel-chr.cjs": "3fa1ce2f5c1d14a8189636688b7aaad2c9ee5c1746b1303fda09f2acb2238400",
     "scripts/fixtures/phase1-api-ui.cjs": "45db33c8717cfd3fc4307b4ac10aac2b29f82100fcde61afe4422065d6443511",
     "scripts/fixtures/phase2-network-ui.cjs": "20185eb2a7a97107291e7c353940c2f2f179bd974056c6623c6bc53b7b182bc8",
+    "scripts/fixtures/router-tunnel-public-trust.cjs": "22aaef14f4c7fbc5ea69041f462f896310c2d25632d1f05f4b552c6c6544cfb8",
     "scripts/network-device-d1-cases.cjs": "0aeedbb33d668b5694b1c7f7e361f092f880232b8a3fe24dee5167f3506b12d1",
-    "scripts/render-phase2-tunnel-preview.cjs": "7d05fd3c80705ad14e7a94f1c904166d46ba29b2a0ef2643ff30a311b52f3fb1",
+    "scripts/render-phase2-tunnel-preview.cjs": "e511a029458de1f28b5b02a9afaa9e90ae4544147da990ca25946b3dc18b5f59",
     "scripts/router-connection-evidence-cases.cjs": "0551ae68023fae89def7430e1b38ac5c04eb1f1ac2d2a58f9d1b1eb114cafe20",
-    "scripts/router-tunnel-bootstrap-cases.cjs": "9b43d81f3c24eabc80275570c0a317e3b7c5080c5af08117b8894ef87caf00b9",
+    "scripts/router-tunnel-bootstrap-cases.cjs": "8d28e7e676b1bbabea48caeb93c86f74eced4159731fa743726065877c62efb9",
+    "scripts/router-tunnel-owner-enrollment.sh": "7eab70a53f5ec197b1a953f0e340e612114a52c5fe939b744e25c9bf22c27ab1",
     "scripts/router-tunnel-owner-review.sh": "20a8f59bd6a940ef7c6b9b08ebe74a30f4e0095dff7fcee378b73fdbc2fe8377",
     "scripts/router-tunnel-retirement-cases.cjs": "073f4a8b30f96a988ce1fcf009d0bd768f6a4081a3531548ad88e1966e42a5b2",
-    "scripts/router-tunnel-retirement-ui-cases.cjs": "3e4163d99643019d3c8d8fa26cfa9b78bc9fcd2226dcdadcd5acab696aeae2b1",
+    "scripts/router-tunnel-retirement-ui-cases.cjs": "63f524016d48fe0cbc1bef999806f97c23f2b49352a7fe11249f2f928c98dbbc",
+    "scripts/router-tunnel-trust-cases.cjs": "7480421a6530cbc4cbb4fc5799894c768df5c24932e13cd37ef981f2e7266439",
     "scripts/test-customer-nid-form-actions.mjs": "8709332e2b12bf82db95bb5a63db77e3a679432f29bad92ef61cda3ac22016a7",
     "scripts/test-mikrotik-direct-operations.cjs": "fc534c8d636d9cb75b597cdcebff171b31326eb665c0af6daf62247c7b635173",
     "scripts/test-mikrotik-native-api.cjs": "e9abe413e1b8950991a22f90124a585c0369c73c2bbcb712780f4fe9d5c5ef58",
     "scripts/test-mikrotik-phase1-ui.cjs": "e17e9eb41028d901b9d73eeab9bf1e795df0790cd5f5e041bddb5c8e7c825339",
-    "scripts/test-mikrotik-tunnel-chr.py": "e77aaaa8568a8c680a9efd3abb25af137566e034dc81c221dbc9927a7f84abd5",
-    "scripts/test-mikrotik-tunnel.cjs": "25e8ba3df66a20d5ff8f18d9b2bec23b9a9c236a63e556ee2ed26896fdf6c7bd",
+    "scripts/test-mikrotik-tunnel-browser.cjs": "20cc4a85c21f4c466d4d6e1ea058d3c7bca6d449887d8d93aa61e4afe6f05c22",
+    "scripts/test-mikrotik-tunnel-chr.py": "ba96655da7e06a832a255211c43899fcfb532c083026a53c02fcd84f0764aff0",
+    "scripts/test-mikrotik-tunnel.cjs": "addca03d1389280860532ad55b4c5179f93ed7dba9566c68ec1d87ec2f175912",
     "scripts/test-mikrotik-workspace.cjs": "42f75f36bd21d647b041f02b3220a1ddd51f1fdf3114b8510101bcd5ca67fca0",
     "scripts/test-package-network-options.mjs": "2a3b476e1cc20f15b4eb4f7ace25821faad8dc45e011d86dfae256d793b9c5f0",
     "scripts/test-phase2-network-ui.cjs": "92ed7d7bc0162fd27aa510c5a8902d3c112dc1e8d2c2e4fd81bbf3823ee4b121",
     "scripts/test-router-live-preview-browser.cjs": "0444f82a35e686d7b774174d6c3d7e86f6c27bbffb80d347c5f80367e65481d5",
     "scripts/test-router-live-preview.cjs": "1a529b68523a22b39febf15bf3b434043be8363f3b883dcea76d9cda28c87f3c",
-    "scripts/test-router-tunnel-bridge.cjs": "d8604b5acfdeb18209b4654ff9856a5cdc2ad6f7b86990b13325ee92e65e5587",
-    "scripts/test-router-tunnel-host-control.py": "91c4dd8188a47710e76c6b92b567dd6181ba74384d834571c2bddcf2bafae4ee",
-    "scripts/test-router-tunnel-host-dependencies.py": "28f94e2ba6b0b7d333113218d0cacaa0696f509e733ef7358f6e107782272b8a",
+    "scripts/test-router-tunnel-bootstrap-fixture.cjs": "5491bbbebd060211a69f653034b6fa8416d96fd4bab96282fcb00dbfd890e896",
+    "scripts/test-router-tunnel-bridge.cjs": "de86e1a865acfa1721d861ad9e21b1e0fc749d759722ef14675f80700b070aaa",
+    "scripts/test-router-tunnel-host-control.py": "a11382c007fab729b1f0181994db8b635ef00672ab739dc651f87e62db013275",
+    "scripts/test-router-tunnel-host-dependencies.py": "451a2f073c3c43141f4b420dd7464f48b1e3c16b044470cbffbfafaea671fea3",
+    "scripts/test-router-tunnel-host-enrollment.py": "a4c8fc18e9cb4a950fb1b8498fa4848f13c51dbf51e4f1952487687843ec7116",
+    "scripts/test-router-tunnel-host-firewall.py": "42f9ca9b071392c29c688e299d578b15d964efc3e4c20f50b65f9d417628ffcb",
     "scripts/test-router-tunnel-host-gateway.py": "387cce1cd584f0e3342fe3f87ad6cec18d55b2c3ecc96efe51cd7b97b618306a",
-    "scripts/test-router-tunnel-host-native.py": "0c80f126c098491cea47f6afed57ca0d130395782f6f0d6b1766fe8fa361dd55",
+    "scripts/test-router-tunnel-host-native.py": "4bf92a0905839060869806fcfd296e9b2ca24d098f7e4eff74ee7cbe1129a64a",
     "scripts/test-router-tunnel-host-rest.py": "ee09d4a1856bc1ccb9cdc7233791fd06e30161b8cb13499ee432452427966748",
     "scripts/test-router-tunnel-rest.cjs": "28d09874530c8315843a1bdaeb8643289cc974b84cc9c17f031ba4168b8c1a39",
     "scripts/test-router-tunnel-stream.cjs": "613ce4cab71a68c5227f1fe75e5d7c4d802ca70fb66510860cb2e1df814f5de4",
-    "tools/router-tunnel-host/README.md": "dcf5ed4384e94fc9502b5b5b0c9d462b739cb87ee896a4557a91ee0362fe0575",
-    "tools/router-tunnel-host/control.py": "0477849ba44835f05287bb47859b53d5c673abcb6028ddaa740e8e51e8f23801",
-    "tools/router-tunnel-host/dependencies.md": "8a6b691110921a5920b99fbe0c2937548549c45493702ee12f328f2323691ff8",
-    "tools/router-tunnel-host/dependencies.py": "7e3c480df63c967188565b5ec30b13cf30f3fe96b699ed8b6e2b618edc1cb43c",
+    "tools/router-tunnel-host/README.md": "835abe192b4f0ad9b75c98d3124a527981758b662976a0f63b48a9da867a813d",
+    "tools/router-tunnel-host/control.py": "c4aa86d69d6077015b1e38633fcbc236423232a011a6a766a979fc8beaabb735",
+    "tools/router-tunnel-host/dependencies.md": "1982641c431cfc338dc6f1f61cc52ece3935e19d217c0b43b6cbc4a2ce3377e0",
+    "tools/router-tunnel-host/dependencies.py": "510d92a7fe09ade3576ccf6eb21773ad74351519f102ab9affa46f025e589e45",
+    "tools/router-tunnel-host/enrollment.py": "2bbee2922c19c6cd145461a968607714092603f4798927b095b519df0efa2d53",
+    "tools/router-tunnel-host/firewall.py": "e2387dda0bf134db3803a0fb598141fce3541c9176e924e39e94c4194d4eae82",
     "tools/router-tunnel-host/gateway.py": "0db7700a3b02890808c6dba35c24a98c536f5ad1ac1deb9eb016d7028e51b680",
-    "tools/router-tunnel-host/installer.py": "9d3c0d7f64b52a8ed49b64d19ffdd42517e0956336200c288445c088db3e0a6d",
-    "tools/router-tunnel-host/native.py": "f05bf7c69b213519bf433898ba10a639ee8409080b039bc575141cb4f54fa4f5",
+    "tools/router-tunnel-host/installer.py": "b2c7f02854106e2306fbe015481a27e9a6d7bdfc3d878f8aa7a4eead667b4455",
+    "tools/router-tunnel-host/native.py": "e65f2299eb1bcc6e4ceb73abbd5a86cc7bb62855c2cdf0d3ef01174193e3e04b",
     "tools/router-tunnel-host/rest.py": "92b7d421122f53158f661044937bd0ebcc597f8943829dd6a47cdeaf0d770086"
   },
   "verifiedDate": "2026-12-03"

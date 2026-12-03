@@ -1,12 +1,13 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {Link} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
-import {tunnelProtocols,validateTunnelConfig,type OpenvpnCompatibility,type TunnelConfig,type TunnelProtocol,type TunnelReceipt} from "../lib/mikrotik-tunnel";
+import {tunnelProtocols,validateTunnelConfig,type OpenvpnCompatibility,type TunnelConfig,type TunnelProtocol,type TunnelReceipt,type TunnelListener} from "../lib/mikrotik-tunnel";
 import "./router-tunnel-setup.css";
 
 type TunnelView={
   routerId:number;pool:{cidr:string;gateway:string;revision:number}|null;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;identityConfirmed:boolean;routerOsVersion:string|null;ipBindingEnabled:boolean;
-  provider:{available:boolean;protocols:TunnelProtocol[];reason:string|null};
+  provider:{available:boolean;protocols:TunnelProtocol[];reason:string|null;installerTrustReady:boolean;installerCaFingerprints:string[];
+    listeners:(Omit<TunnelListener,"serverTrust">&{serverCaFingerprints:string[]})[]};
   profile:{revision:number;config:TunnelConfig;pool?:{cidr:string;gateway:string};address:string;publicKey:string;username:string;secretConfigured:boolean;
     state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed"|"retiring"|"retire_unconfirmed"|"retired";receipt:TunnelReceipt|null;retirement?:{checkedAt:string;code:string}|null;updatedAt:string}|null;
 };
@@ -59,7 +60,10 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
       const p=result.profile,receipt=p?.receipt;
       const next:TunnelView={routerId:result.routerId,pool:result.pool?{cidr:result.pool.cidr,gateway:result.pool.gateway,revision:result.pool.revision}:null,
         mayEdit:result.mayEdit===true,mayInstall:result.mayEdit===true&&result.mayInstall===true,mayManagePool:result.mayEdit===true&&result.mayManagePool===true,identityConfirmed:result.identityConfirmed,
-        routerOsVersion:result.routerOsVersion,ipBindingEnabled:result.ipBindingEnabled===true,provider:{available:result.provider.available,protocols:[...result.provider.protocols],reason:result.provider.reason},
+        routerOsVersion:result.routerOsVersion,ipBindingEnabled:result.ipBindingEnabled===true,provider:{available:result.provider.available,protocols:[...result.provider.protocols],reason:result.provider.reason,
+          installerTrustReady:result.provider.installerTrustReady===true,installerCaFingerprints:result.provider.installerCaFingerprints??[],
+          listeners:(result.provider.listeners??[]).map(item=>({protocol:item.protocol,endpoint:item.endpoint,port:item.port,serverPublicKey:item.serverPublicKey,
+            openvpnCompatibility:item.openvpnCompatibility,auth:item.auth,allowPasswordTls:item.allowPasswordTls,serverCaFingerprints:item.serverCaFingerprints??[]}))},
         profile:p&&result.pool?{revision:p.revision,config:validateTunnelConfig(p.config,p.pool??result.pool),pool:p.pool,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:p.secretConfigured,
           state:p.state,updatedAt:p.updatedAt,receipt:receipt?{tenantId:receipt.tenantId,routerId:receipt.routerId,generation:receipt.generation,address:receipt.address,protocol:receipt.protocol,
             state:receipt.state,checkedAt:receipt.checkedAt,code:receipt.code,transports:[...receipt.transports]}:null,
@@ -69,7 +73,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
       setView(next);setPool({cidr:next.pool?.cidr??"",gateway:next.pool?.gateway??""});
       const c=next.profile?.config??blank(routerId);setConfig(c.protocol==="openvpn"?{...c,openvpnCompatibility:c.openvpnCompatibility??observedCompatibility(next.routerOsVersion)}:c);
       setNetworks(next.profile?.state==="retired"&&next.profile.pool?.cidr!==next.pool?.cidr?next.pool?.cidr??"":c.managementCidrs.join("\n")||next.pool?.cidr||"");
-      if(succeeded&&next.mayInstall&&result.installer&&typeof result.installer.line==="string"&&result.installer.line.length<=4096&&result.installer.expires>Date.now()){
+      if(succeeded&&next.mayInstall&&result.installer&&typeof result.installer.line==="string"&&result.installer.line.length<=24576&&result.installer.expires>Date.now()){
         ticket.current={line:result.installer.line,expires:result.installer.expires};setTicketRevision(v=>v+1);
       }
       delete result.installer;
@@ -105,6 +109,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
       ...(protocol==="openvpn"?{openvpnCompatibility:openvpnCompatibility??observedCompatibility(view?.routerOsVersion)}:{})};});clearSecrets();clearTicket();
   }
   const p=view?.profile,canPrepare=!!view?.provider.available&&view.provider.protocols.includes(config.protocol),profileEditable=!p||["prepared","retired"].includes(p.state);
+  const approved=view?.provider.listeners.find(item=>item.protocol===config.protocol);
   const retiring=p?.state==="retiring"||p?.state==="retire_unconfirmed";
   const version=view?.routerOsVersion||routerOsVersion;
   const command=view?.routerId===routerId&&view.mayInstall?ticket.current:null;
@@ -116,6 +121,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
     {notice&&<div role="status" className="router-tunnel-alert" data-kind="success">{notice}</div>}
     {busy==="loading"&&!view?<p className="router-tunnel-loading" role="status"><span className="router-tunnel-spinner"/>{t("Loading tunnel settings…")}</p>:!view?<button type="button" onClick={()=>void call()} data-menu-key="network-tunnel-retry">{t("Reload settings")}</button>:<>
       {!view.provider.available&&<div className="router-tunnel-alert" data-kind="setup"><strong>{t("VPN server setup required")}</strong><p>{t(view.provider.reason??"A verified VPN server is not available.")}</p><p>{t("Save the pool and router settings here. Connect scripts become available after the matching server peer is verified.")} <Link to="/network/collector/ubuntu">{t("Backend setup")}</Link></p></div>}
+      {view.provider.available&&!view.provider.installerTrustReady&&<div className="router-tunnel-alert" data-kind="setup"><strong>{t("Public certificate enrollment required")}</strong><p>{t("The approved server needs the current public certificate chain and CA for this ERP hostname. Connect commands become available after that enrollment is verified; no ERP private key is needed.")}</p></div>}
       <details className="router-tunnel-pool" open={!view.pool||undefined}><summary>{t("Private address pool")}{view.pool&&<span>{view.pool.cidr} · {t("Gateway")} {view.pool.gateway}</span>}</summary>
         {view.mayEdit&&<form onSubmit={e=>{e.preventDefault();void call("save_pool",{pool,revision:view.pool?.revision??0},t("Private pool saved. Addresses will be reserved automatically."));}}>
           <fieldset disabled={!!busy||!view.mayManagePool}><div className="router-tunnel-fields"><label>{t("Private IPv4 pool")}<input data-field-key="tunnel-pool-cidr" value={pool.cidr} onChange={e=>setPool({...pool,cidr:e.target.value})} placeholder="10.10.1.0/24" required autoComplete="off"/></label>
@@ -129,20 +135,25 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
           <label>{t("VPN server hostname / IP")}<input data-field-key="tunnel-endpoint" value={config.endpoint} onChange={e=>setConfig({...config,endpoint:e.target.value.trim()})} required maxLength={253} autoComplete="off"/></label>
           <label>{t("Server port")}<input data-field-key="tunnel-port" type="number" min={1} max={65535} value={config.port} onChange={e=>setConfig({...config,port:Number(e.target.value)})} required/></label>
           {config.protocol==="openvpn"&&<label className="router-tunnel-span">{t("OpenVPN RouterOS compatibility")}<select data-field-key="tunnel-openvpn-compatibility" value={config.openvpnCompatibility??""} required onChange={e=>setConfig({...config,openvpnCompatibility:e.target.value as OpenvpnCompatibility})}>
-            <option value="" disabled>{t("Select this router's installed RouterOS version")}</option><option value="routeros6">{t("RouterOS v6 · TCP / SHA1")}</option><option value="routeros7">{t("RouterOS v7 · TCP / SHA256")}</option>
-          </select><small>{t("This installation choice does not confirm the router's version or connection. It must match the approved server's authentication settings.")}</small></label>}
+            <option value="" disabled>{t("Select the OpenVPN compatibility profile")}</option><option value="routeros6">{t("Legacy compatibility · RouterOS v6 & v7 · TCP / SHA1")}</option><option value="routeros7">{t("Modern · RouterOS v7 · TCP / SHA256")}</option>
+          </select><small>{t("Legacy compatibility is an explicit SHA1 HMAC choice for a mixed v6/v7 listener. Modern profiles keep SHA256. This choice does not confirm the router's version or connection.")}</small></label>}
           {config.protocol==="wireguard"?<><label className="router-tunnel-span">{t("WireGuard server public key")}<input data-field-key="tunnel-server-key" value={config.serverPublicKey} onChange={e=>setConfig({...config,serverPublicKey:e.target.value.trim()})} required maxLength={44} autoComplete="off"/></label>
             <label>{t("NAT keepalive · seconds")}<input data-field-key="tunnel-keepalive" type="number" min={0} max={3600} value={config.keepalive} onChange={e=>setConfig({...config,keepalive:Number(e.target.value)})}/></label></>:<>
             <label>{t("Tunnel account")}<input name="username" data-field-key="tunnel-username" key={p?.username??"new"} defaultValue={p?.username??""} maxLength={config.protocol==="openvpn"?27:128}
               pattern={"[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,"+(config.protocol==="openvpn"?26:127)+"}"} title={t("Start with a letter or number; use letters, numbers, '.', '_', '@' or '-'.")} autoComplete="off" placeholder={t("Auto-create if blank")}/></label>
             <label>{t("Tunnel password")}<input name="password" data-field-key="tunnel-password" type="password" maxLength={config.protocol==="openvpn"?233:256} autoComplete="new-password" placeholder={t(p?.secretConfigured?"Keep encrypted password":"Generate securely if blank")}/></label>
-            {config.protocol==="l2tp"&&<label className="router-tunnel-span">{t("IPsec shared secret")}<input name="ipsecSecret" data-field-key="tunnel-ipsec-secret" type="password" required={!p?.secretConfigured||p.config.protocol!=="l2tp"} maxLength={256} autoComplete="new-password" placeholder={t(p?.secretConfigured?"Keep encrypted secret":"Enter server IPsec secret")}/></label>}
+            {config.protocol==="l2tp"&&<label className="router-tunnel-span">{t("IPsec shared secret · optional")}<input name="ipsecSecret" data-field-key="tunnel-ipsec-secret" type="password" maxLength={256} autoComplete="new-password" placeholder={t(p?.secretConfigured?"Keep encrypted secret":"Enroll from the approved server if blank")}/><small>{t("A new blank secret is enrolled securely from the approved server and encrypted for this router generation. It is never shown in this workspace. You can still enter the server's existing shared secret.")}</small></label>}
             {["sstp","openvpn"].includes(config.protocol)&&<label className="router-tunnel-span">{t("Existing RouterOS client certificate · optional")}<input data-field-key="tunnel-certificate" value={config.clientCertificate} onChange={e=>setConfig({...config,clientCertificate:e.target.value})} maxLength={64}/>
               {config.protocol==="openvpn"&&<small>{t("Leave blank for password authentication over verified server TLS when enabled by the approved server. Selecting a certificate keeps the server's client certificate requirements.")}</small>}</label>}
           </>}
           <label className="router-tunnel-span">{t("Private management networks · one CIDR per line")}<textarea data-field-key="tunnel-management-networks" rows={2} required value={networks} onChange={e=>setNetworks(e.target.value)} maxLength={256}/></label>
         </div>
-        <p className="router-tunnel-help">{config.protocol==="wireguard"?t("Client keys are generated securely. WireGuard requires RouterOS v7."):config.protocol==="l2tp"?t("L2TP uses IPsec encryption. Some L2TP/IPsec servers cannot handle several routers behind the same NAT; choose WireGuard, SSTP or OpenVPN for that topology."):t("Server certificate verification stays enabled. The server's trusted CA and any selected client certificate must already be available on the router.")}</p>
+        {approved&&<div className="router-tunnel-alert" data-kind="setup" data-field-key="tunnel-approved-listener"><strong>{t("Verified server settings")}</strong><p>{approved.endpoint}:{approved.port}{approved.auth?" · TCP / "+approved.auth:""}</p>
+          {approved.openvpnCompatibility&&<p>{t(approved.openvpnCompatibility==="routeros6"?"This listener accepts the explicit legacy SHA1 profile on RouterOS v6 or v7.":"This listener accepts the modern SHA256 profile on RouterOS v7.")}</p>}
+          <button type="button" data-menu-key="network-tunnel-approved-settings" onClick={()=>setConfig(c=>({...c,endpoint:approved.endpoint,port:approved.port,...(c.protocol==="wireguard"?{serverPublicKey:approved.serverPublicKey??""}:{})}))}>{t("Use approved endpoint & public key")}</button>
+          {!!approved.serverCaFingerprints.length&&<p>{t("Approved server CA SHA256")}: {approved.serverCaFingerprints.join(" · ")}</p>}
+        </div>}
+        <p className="router-tunnel-help">{config.protocol==="wireguard"?t("Client keys are generated securely. WireGuard requires RouterOS v7."):config.protocol==="l2tp"?t("L2TP uses IPsec encryption. Some L2TP/IPsec servers cannot handle several routers behind the same NAT; choose WireGuard, SSTP or OpenVPN for that topology."):t("The connect command installs the approved public CAs and verifies their fingerprints. TLS and hostname verification stay enabled. Any client certificate you select must already be installed on the router.")}</p>
         <button type="submit" data-menu-key="network-tunnel-save" disabled={!view.pool}>{busy==="save"?<><span className="router-tunnel-spinner"/>{t("Saving…")}</>:t(p?"Save configuration":"Save & reserve tunnel IP")}</button>
       </fieldset></form>}
       {p&&<section className="router-tunnel-result" aria-label={t("Tunnel verification")}>
@@ -150,7 +161,7 @@ export function RouterTunnelSetup({routerId,routerName,routerOsVersion}:{routerI
         {p.publicKey&&<label>{t("Router WireGuard public key")}<input readOnly value={p.publicKey} onFocus={e=>e.currentTarget.select()}/></label>}
         {view.mayEdit&&p.state!=="retired"&&<div className="router-tunnel-actions"><button type="button" data-menu-key="network-tunnel-prepare" disabled={!!busy||!canPrepare||!["prepared","failed"].includes(p.state)} onClick={()=>void call("prepare",{revision:p.revision},t("The VPN server returned a verified provisioning receipt."))}>{busy==="prepare"?<><span className="router-tunnel-spinner"/>{t("Preparing…")}</>:t("Prepare server peer")}</button>
           <button type="button" data-menu-key="network-tunnel-status" disabled={!!busy||!view.provider.available} onClick={()=>void call("status",{revision:p.revision},t("VPN status refreshed from the server."))}>{busy==="status"?<><span className="router-tunnel-spinner"/>{t("Checking…")}</>:t(retiring?"Verify retirement":"Verify connection")}</button>
-          {view.mayInstall&&!retiring&&<button type="button" data-menu-key="network-tunnel-installer" disabled={!!busy||!p.receipt||!["server_ready","connected"].includes(p.receipt.state)} onClick={()=>void call("installer",{revision:p.revision})}>{busy==="installer"?<><span className="router-tunnel-spinner"/>{t("Generating…")}</>:t("Generate 1-Line Connect")}</button>}
+          {view.mayInstall&&!retiring&&<button type="button" data-menu-key="network-tunnel-installer" disabled={!!busy||!view.provider.installerTrustReady||!p.receipt||!["server_ready","connected"].includes(p.receipt.state)} onClick={()=>void call("installer",{revision:p.revision})}>{busy==="installer"?<><span className="router-tunnel-spinner"/>{t("Generating…")}</>:t("Generate 1-Line Connect")}</button>}
           <button type="button" data-menu-key="network-tunnel-retire" disabled={!!busy||!view.provider.available} onClick={()=>{clearSecrets();clearTicket();setConfirmRetire(true);}}>{busy==="retire"?<><span className="router-tunnel-spinner"/>{t("Retiring…")}</>:t("Retire server peer")}</button></div>}
         {confirmRetire&&view.mayEdit&&p.state!=="retired"&&<div className="router-tunnel-alert" data-kind="error" role="group" aria-label={t("Retire tunnel confirmation")}>
           <strong>{t("Disconnect this VPN tunnel?")}</strong><p>{routerName||t("Router")} · {p.address} · {t(tunnelProtocols[p.config.protocol])}</p>

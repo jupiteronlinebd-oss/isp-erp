@@ -22,7 +22,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "tools" / "router-tunnel-host"
-for name in ("control", "native", "installer"):
+for name in ("control", "firewall", "native", "installer"):
     spec = importlib.util.spec_from_file_location(name, HOST / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -315,6 +315,376 @@ class AdapterCases(unittest.TestCase):
         self.adapter.prepare(a, p)
         self.assertIsNone(p["routerOsVersion"])
         self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+
+    def test_explicit_legacy_openvpn_profile_supports_observed_six_seven_or_unknown(self):
+        for observed in ("6.49.17", "7.24.5", None):
+            with self.subTest(observed=observed):
+                a, p = assignment("openvpn"), profile("openvpn")
+                a["protocols"]["openvpn"]["auth"] = "SHA1"
+                p["routerOsVersion"] = observed
+                p["config"]["openvpnCompatibility"] = "routeros6"
+                before = copy.deepcopy(p)
+                self.adapter.prepare(a, p)
+                self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
+                self.assertEqual(p, before, "A compatibility profile is not an observed RouterOS version")
+                account = self.adapter._accounts(self.adapter.directory / "openvpn")[p["username"]]
+                self.assertTrue(account["certificateRequired"], "Explicit compatibility never weakens the selected client certificate")
+                self.adapter.retire(a, p)
+
+    def test_openvpn_modern_or_implicit_profile_never_downgrades(self):
+        for observed, declared, auth in (("6.49.17", "routeros7", "SHA256"), ("7.24.5", "routeros7", "SHA1"),
+                                          ("7.24.5", None, "SHA1"), (None, None, "SHA1"), ("7.24.5", "routeros6", "SHA256")):
+            with self.subTest(observed=observed, declared=declared, auth=auth):
+                a, p = assignment("openvpn"), profile("openvpn")
+                a["protocols"]["openvpn"]["auth"] = auth
+                p["routerOsVersion"] = observed
+                if declared is not None:
+                    p["config"]["openvpnCompatibility"] = declared
+                self.error("openvpn_version_incompatible", lambda: self.adapter.prepare(a, p))
+                self.assertFalse((self.adapter.directory / "profiles" / "7.json").exists())
+                self.assertFalse(self.adapter._accounts(self.adapter.directory / "openvpn"))
+
+    def test_l2tp_enrollment_reads_only_verified_existing_private_tenant_secret(self):
+        a = assignment("l2tp")
+        path = self.root / "ipsec-private"
+        data = b"fixture ipsec secret\n"
+        path.write_bytes(data)
+        a["protocols"]["l2tp"]["ipsecSecretFile"] = str(path)
+        with mock.patch.object(native, "atomic_write") as write, mock.patch.object(self.adapter, "_ready", wraps=self.adapter._ready) as ready:
+            self.assertEqual(self.adapter.l2tp_enrollment(a, 7), "fixture ipsec secret")
+            ready.assert_called_once_with(a, "l2tp", 7)
+            write.assert_not_called()
+        self.assertEqual(path.read_bytes(), data)
+        self.assertFalse(list((self.adapter.directory / "profiles").iterdir()))
+        self.assertNotIn("ipsecSecret", json.dumps(self.adapter.capability_metadata(a, 7, ["l2tp"])))
+        for invalid in (b"different", b"x" * 257, b"\xff", b"fixture\nsecret"):
+            path.write_bytes(invalid)
+            self.error("ipsec_protection_unverified", lambda: self.adapter.l2tp_enrollment(a, 7))
+        path.write_bytes(data)
+        with mock.patch.object(self.adapter, "_ready", side_effect=AdapterError("protocol_service_unavailable")):
+            self.error("protocol_service_unavailable", lambda: self.adapter.l2tp_enrollment(a, 7))
+
+
+class PublicTrustCases(unittest.TestCase):
+    """Real X.509/OpenSSL checks with only root-owned file authority injected."""
+    def setUp(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+        self.x509, self.hashes, self.serialization = x509, hashes, serialization
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fixture public bootstrap CA")])
+        now = native.dt.datetime.now(native.dt.timezone.utc)
+        self.ca_builder = (x509.CertificateBuilder().subject_name(self.ca_name).issuer_name(self.ca_name).public_key(self.key.public_key())
+                           .serial_number(x509.random_serial_number()).not_valid_before(now - native.dt.timedelta(days=1)).not_valid_after(now + native.dt.timedelta(days=7)))
+        self.ca = (self.ca_builder.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                   .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                                               key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+                   .sign(self.key, hashes.SHA256()))
+        self.leaf_key = ec.generate_private_key(ec.SECP256R1())
+        self.leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "erp.example.invalid")]))
+                     .issuer_name(self.ca_name).public_key(self.leaf_key.public_key()).serial_number(x509.random_serial_number())
+                     .not_valid_before(now - native.dt.timedelta(hours=1)).not_valid_after(now + native.dt.timedelta(days=1))
+                     .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                     .add_extension(x509.SubjectAlternativeName([x509.DNSName("erp.example.invalid")]), critical=False)
+                     .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False).sign(self.key, hashes.SHA256()))
+        self.ca_path, self.chain_path, self.key_path = self.root / "ca.pem", self.root / "chain.pem", self.root / "private.pem"
+        self.ca_path.write_bytes(self.ca.public_bytes(serialization.Encoding.PEM))
+        self.chain_path.write_bytes(self.leaf.public_bytes(serialization.Encoding.PEM))
+        self.key_path.write_bytes(self.leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        self.a = assignment("openvpn")
+        self.a["installerTrust"] = {"origin": "https://erp.example.invalid", "certificateFile": str(self.chain_path), "caFiles": [str(self.ca_path)]}
+        openssl = native.shutil.which("openssl", path="/usr/sbin:/usr/bin:/sbin:/bin")
+        self.assertIsNotNone(openssl, "OpenSSL is required for the real offline chain-verification tests")
+        def executable(name):
+            self.assertEqual(name, "openssl")
+            return openssl
+        def read(path, secret=False, limit=native.MAX_FILE):
+            data = Path(path).read_bytes()
+            if len(data) > limit:
+                raise AdapterError("namespace_identity_mismatch")
+            return data
+        self.enterContext(mock.patch.object(native, "protected_file", side_effect=read))
+        self.enterContext(mock.patch.object(native, "tool", side_effect=executable))
+
+    def test_public_bootstrap_chain_is_verified_and_only_ca_pem_and_der_digest_escape(self):
+        with mock.patch.object(native, "run", wraps=native.run) as command:
+            result = native.installer_trust_material(self.a)
+        self.assertEqual(result, {"origin": "https://erp.example.invalid", "certificates": [
+            {"pem": self.ca_path.read_text(), "sha256": self.ca.fingerprint(self.hashes.SHA256()).hex()}]})
+        self.assertNotEqual(result["certificates"][0]["sha256"], hashlib.sha256(self.ca_path.read_bytes()).hexdigest())
+        self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertNotIn("PRIVATE KEY", json.dumps(result))
+        argv = command.call_args.args[0]
+        for flag in ("-no-CAfile", "-no-CApath", "-no-CAstore", "-trusted", "-verify_hostname"):
+            self.assertIn(flag, argv)
+        self.assertNotIn(str(self.key_path), argv)
+
+    def test_wrong_origin_or_untrusted_signer_cannot_become_bootstrap_evidence(self):
+        bad = copy.deepcopy(self.a)
+        bad["installerTrust"]["origin"] = "https://wrong.example.invalid"
+        with self.assertRaises(AdapterError) as caught:
+            native.installer_trust_material(bad)
+        self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+        from cryptography.hazmat.primitives.asymmetric import ec
+        other_key = ec.generate_private_key(ec.SECP256R1())
+        now = native.dt.datetime.now(native.dt.timezone.utc)
+        other = (self.x509.CertificateBuilder().subject_name(self.ca_name).issuer_name(self.ca_name).public_key(other_key.public_key())
+                 .serial_number(self.x509.random_serial_number()).not_valid_before(now - native.dt.timedelta(days=1)).not_valid_after(now + native.dt.timedelta(days=1))
+                 .add_extension(self.x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(other_key, self.hashes.SHA256()))
+        self.ca_path.write_bytes(other.public_bytes(self.serialization.Encoding.PEM))
+        with self.assertRaises(AdapterError) as caught:
+            native.installer_trust_material(self.a)
+        self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+
+    def test_public_ca_export_rejects_leaf_private_key_expired_and_bad_key_usage_material(self):
+        invalid_usage = self.ca_builder.add_extension(self.x509.BasicConstraints(ca=True, path_length=None), critical=True).add_extension(
+            self.x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                              key_agreement=False, key_cert_sign=False, crl_sign=False, encipher_only=False, decipher_only=False), critical=True).sign(self.key, self.hashes.SHA256())
+        for data in (self.chain_path.read_bytes(), self.ca_path.read_bytes() + self.key_path.read_bytes(), invalid_usage.public_bytes(self.serialization.Encoding.PEM),
+                     self.ca_path.read_bytes() * 3, b"x" * 8193):
+            with self.subTest(size=len(data)), self.assertRaises(AdapterError) as caught:
+                native.public_ca_certificates(data)
+            self.assertEqual(caught.exception.code, "bootstrap_trust_unverified")
+        with mock.patch.object(native, "_current_certificate", return_value=False):
+            with self.assertRaises(AdapterError):
+                native.public_ca_certificates(self.ca_path.read_bytes())
+
+    def test_installer_trust_requires_normalized_enrolled_https_origin_and_public_files(self):
+        self.assertIsNone(native.installer_trust_material({}))
+        for origin in ("http://erp.example.invalid", "https://user@erp.example.invalid", "https://erp.example.invalid/path", "https://erp.example.invalid/", "https://erp.example.invalid:443"):
+            bad = copy.deepcopy(self.a)
+            bad["installerTrust"]["origin"] = origin
+            with self.subTest(origin=origin), self.assertRaises(AdapterError), mock.patch.object(native, "run") as command:
+                native.installer_trust_material(bad)
+            command.assert_not_called()
+        bad = copy.deepcopy(self.a)
+        bad["installerTrust"]["certificateFile"] = str(self.key_path)
+        with self.assertRaises(AdapterError):
+            native.installer_trust_material(bad)
+
+    def test_capability_metadata_exposes_only_actual_available_listener_profile_and_public_ca(self):
+        settings = self.a["protocols"]["openvpn"]
+        settings.update(auth="SHA1", allowPasswordTls=True, serverCaFile=str(self.ca_path))
+        before = copy.deepcopy(self.a)
+        adapter = native.NativeAdapter(str(self.root))
+        result = adapter.capability_metadata(self.a, 7, ["openvpn"])
+        self.assertEqual(len(result["listeners"]), 1)
+        listener = result["listeners"][0]
+        self.assertEqual({key: listener[key] for key in ("protocol", "endpoint", "port", "auth", "openvpnCompatibility", "allowPasswordTls")},
+                         {"protocol": "openvpn", "endpoint": settings["endpoint"], "port": settings["port"], "auth": "SHA1", "openvpnCompatibility": "routeros6", "allowPasswordTls": True})
+        self.assertEqual(listener["serverTrust"]["certificates"][0]["sha256"], self.ca.fingerprint(self.hashes.SHA256()).hex())
+        self.assertEqual(adapter.capability_metadata(self.a, 7, [])["listeners"], [])
+        self.assertEqual(self.a, before)
+        for private in ("clientCertificateCommonNames", "serverPrivateKeyFile", "caFiles", str(self.root)):
+            self.assertNotIn(private, json.dumps(result))
+
+
+class FirewallIntegrationCases(unittest.TestCase):
+    """Reuse the filter suite's isolated model to check actual installer wiring."""
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("native_firewall_fixtures", ROOT / "scripts/test-router-tunnel-host-firewall.py")
+        cls.fixtures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.fixtures)
+        cls.fixtures.fw = sys.modules["firewall"]
+
+    def setUp(self):
+        self.fw = sys.modules["firewall"]
+        self.system, self.store = self.fixtures.MemorySystem(), self.fixtures.MemoryStore()
+        self.manager = self.fw.FirewallManager(self.system, self.store)
+        self.config = installer.bind_firewall_configuration({
+            "hostId": "fixture-host", "listenAddress": "0.0.0.0", "listenPort": 8443, "localHttp": False,
+            "firewall": {"autoProbeOnBoot": True}, "assignments": {"fixture-isp": assignment()},
+            "nativeStateDirectory": "/var/lib/fixture-native", "stateDirectory": "/var/lib/fixture-control",
+            "bundleSha256": {name: hashlib.sha256((HOST / name).read_bytes()).hexdigest() for name in installer.RUNTIME_FILES}})
+        self.scope = installer.firewall_scope(self.config)
+        self.enterContext(mock.patch.object(installer, "FirewallManager", return_value=self.manager))
+        self.enterContext(mock.patch.object(native, "FirewallManager", return_value=self.manager))
+        self.enterContext(mock.patch.object(installer, "protected_file", side_effect=lambda path, **_: Path(path).read_bytes()))
+        self.enterContext(mock.patch.object(native, "protected_file", side_effect=lambda path, **_: Path(path).read_bytes()))
+
+    def installed(self):
+        self.manager.probe(execute=True)
+        plan = self.manager.plan(self.scope)
+        self.manager.apply(plan)
+        return plan
+
+    def reboot(self):
+        self.system = self.fixtures.MemorySystem()
+        self.system.boot = "22222222-2222-4222-8222-222222222222"
+        self.manager.system = self.system
+
+    def test_initial_firewall_plan_is_read_only_and_apply_gate_requires_current_probe(self):
+        value = installer.firewall_installation_plan(self.config)
+        self.assertEqual(value["scopeDigest"], self.scope.digest)
+        self.assertFalse(value["probeCurrent"])
+        self.assertEqual(self.store.events, [])
+        self.assertEqual(self.system.restores, [])
+        with self.assertRaises(self.fw.FirewallError) as caught:
+            installer.firewall_installation_plan(self.config, live=True)
+        self.assertEqual(caught.exception.code, "firewall_probe_required")
+        self.manager.probe(execute=True)
+        self.assertTrue(installer.firewall_installation_plan(self.config, live=True)["probeCurrent"])
+        self.assertFalse(self.system.restores, "The semantic probe runs only inside the fixture child namespace")
+
+    def test_scope_and_module_stamps_cannot_be_rebound_by_a_changed_configuration(self):
+        self.assertEqual(installer.installed_firewall_scope(self.config).digest, self.scope.digest)
+        changed = copy.deepcopy(self.config)
+        changed["assignments"]["fixture-isp"]["protocols"]["wireguard"]["port"] += 1
+        with self.assertRaises(self.fw.FirewallError):
+            installer.bind_firewall_configuration(changed)
+        with self.assertRaises(self.fw.FirewallError):
+            installer.installed_firewall_scope(changed)
+        changed = copy.deepcopy(self.config)
+        changed["assignments"]["fixture-isp"]["firewallProgramSha256"] = "f" * 64
+        with self.assertRaises(self.fw.FirewallError):
+            installer.installed_firewall_scope(changed)
+
+    def test_native_readiness_requires_current_owned_host_filter_receipt(self):
+        a = self.config["assignments"]["fixture-isp"]
+        with self.assertRaises(AdapterError) as caught:
+            native.verify_host_firewall(a)
+        self.assertEqual(caught.exception.code, "namespace_network_unverified")
+        plan = self.installed()
+        self.assertEqual(native.verify_host_firewall(a).plan.owner, plan.owner)
+        self.system.add_rule("INPUT", ("-p", "tcp", "--dport", "12345", "-j", "DROP"), index=0)
+        adapter = native.NativeAdapter("/var/lib/fixture-native")
+        with mock.patch.object(adapter, "_directory", return_value=Path("/fixture")), mock.patch.object(adapter, "_in_namespace") as command:
+            with self.assertRaises(AdapterError) as caught:
+                adapter._ready(a, "wireguard", 7)
+            self.assertEqual(caught.exception.code, "namespace_network_unverified")
+            command.assert_not_called()
+
+    def test_same_boot_service_start_only_verifies_existing_rules(self):
+        plan = self.installed()
+        before = (len(self.system.restores), self.system.probes, len(self.store.events))
+        self.assertEqual(installer.boot_firewall(self.config).plan.owner, plan.owner)
+        self.assertEqual((len(self.system.restores), self.system.probes, len(self.store.events)), before)
+
+    def test_approved_reboot_reprobes_and_reapplies_only_after_unchanged_baseline(self):
+        old = self.installed()
+        self.reboot()
+        current = installer.boot_firewall(self.config)
+        self.assertEqual(self.system.probes, 1)
+        self.assertEqual(len(self.system.restores), 1)
+        self.assertEqual(current.plan.scope.digest, old.scope.digest)
+        self.assertNotEqual(current.plan.boot_id, old.boot_id)
+        self.assertEqual(self.store.read("state")["previousReceipt"]["plan"]["owner"], old.owner)
+
+    def test_reboot_without_opt_in_or_with_baseline_drift_never_changes_host_filter(self):
+        self.installed()
+        self.reboot()
+        config = copy.deepcopy(self.config)
+        config["firewall"]["autoProbeOnBoot"] = False
+        with self.assertRaises(self.fw.FirewallError) as caught:
+            installer.boot_firewall(config)
+        self.assertEqual(caught.exception.code, "firewall_probe_explicit_opt_in_required")
+        self.assertEqual((self.system.probes, self.system.restores), (0, []))
+        self.system.add_rule("INPUT", ("-p", "tcp", "--dport", "12345", "-j", "DROP"), index=0)
+        with self.assertRaises(self.fw.FirewallError):
+            installer.boot_firewall(self.config)
+        self.assertEqual((self.system.probes, self.system.restores), (0, []))
+
+    def test_uncertain_partial_rules_are_observed_without_retry_or_probe(self):
+        plan = self.installed()
+        self.store.values["state"]["phase"] = "unknown"
+        chain = next(name for name in self.system.rules if name.startswith("JRT"))
+        self.system.rules[chain].pop()
+        before = (self.system.probes, len(self.system.restores))
+        with self.assertRaises(self.fw.FirewallError):
+            installer.boot_firewall(self.config)
+        self.assertEqual((self.system.probes, len(self.system.restores)), before)
+
+    def test_rollback_removes_only_the_owner_issued_by_this_install(self):
+        baseline = self.system.snapshot().view()
+        plan = self.installed()
+        other = self.fw.FirewallPlan.from_dict({**plan.to_dict(), "owner": "f" * 32})
+        before = len(self.system.restores)
+        with self.assertRaises(self.fw.FirewallError):
+            installer.rollback_firewall(other)
+        self.assertEqual(len(self.system.restores), before)
+        installer.rollback_firewall(plan)
+        self.assertEqual(self.system.snapshot().view(), baseline)
+        self.assertTrue(self.manager.reconcile(self.scope.digest).absent)
+
+    def test_installer_applies_barrier_before_any_owned_service_activation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install, runtime, units = root / "installed", root / "runtime", root / "units"
+            units.mkdir()
+            config = {**self.config, "nativeStateDirectory": str(root / "native"), "stateDirectory": str(root / "control")}
+            self.manager.probe(execute=True)
+            activated = []
+            def directory(path, created):
+                if not path.exists():
+                    path.mkdir(mode=0o700, parents=True)
+                    created.append(path)
+            def command(argv, **options):
+                self.manager.verify(self.scope.digest)
+                if argv[1:3] == ["enable", "--now"]:
+                    activated.append(argv[3])
+                return ""
+            with mock.patch.object(installer, "INSTALL_ROOT", install), mock.patch.object(installer, "RUNTIME_ROOT", runtime), \
+                 mock.patch.object(installer, "UNIT_ROOT", units), mock.patch.object(installer, "create_directory", side_effect=directory), \
+                 mock.patch.object(installer, "atomic_write", side_effect=lambda path, data: path.write_bytes(data)), \
+                 mock.patch.object(installer, "assert_unit_absent"), mock.patch.object(installer, "tool", side_effect=lambda name: "/usr/bin/" + name), \
+                 mock.patch.object(installer, "run", side_effect=command), mock.patch.object(native.NativeAdapter, "_ready", return_value=root / "native"), \
+                 mock.patch.object(installer, "write_unit", wraps=installer.write_unit):
+                result = installer._apply(config, root / "source.json", [], [], [], [])
+            self.assertTrue(result["installed"])
+            self.assertEqual(activated[0], installer.FIREWALL_UNIT)
+            self.assertEqual(activated[-1], installer.CONTROLLER_UNIT)
+            for unit in (installer.CONTROLLER_UNIT, "jupiter-router-tunnel-jrt-fixture-network.service"):
+                self.assertIn("Requires=" + installer.FIREWALL_UNIT, (units / unit).read_text())
+            barrier = (units / installer.FIREWALL_UNIT).read_text()
+            self.assertIn("After=network-online.target " + " ".join(installer.FIREWALL_LOADER_UNITS), barrier)
+            self.assertNotIn("Wants=docker", barrier)
+            self.assertNotIn("Requires=docker", barrier)
+            self.assertNotIn("ExecStop=", barrier)
+
+    def test_missing_probe_rejects_actual_installer_before_any_resource_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = {**self.config, "nativeStateDirectory": str(root / "native"), "stateDirectory": str(root / "control")}
+            with mock.patch.object(installer, "INSTALL_ROOT", root / "installed"), mock.patch.object(installer, "RUNTIME_ROOT", root / "runtime"), \
+                 mock.patch.object(installer, "UNIT_ROOT", root / "units"), mock.patch.object(installer, "assert_unit_absent"), \
+                 mock.patch.object(installer, "create_directory") as create, mock.patch.object(installer, "atomic_write") as write, \
+                 mock.patch.object(installer, "run") as command:
+                with self.assertRaises(self.fw.FirewallError) as caught:
+                    installer._apply(config, root / "source.json", [], [], [], [])
+                self.assertEqual(caught.exception.code, "firewall_probe_required")
+                create.assert_not_called()
+                write.assert_not_called()
+                command.assert_not_called()
+            self.assertEqual(self.store.events, [])
+            self.assertEqual(self.system.restores, [])
+
+    def test_uncertain_barrier_rollback_preserves_owned_installation_evidence(self):
+        plan = self.installed()
+        self.store.values["state"]["phase"] = "unknown"
+        chain = next(name for name in self.system.rules if name.startswith("JRT"))
+        self.system.rules[chain].pop()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "installed"
+            directory.mkdir()
+            evidence = directory / "owned-config.json"
+            evidence.write_text("private recovery evidence")
+            config = {**self.config, "nativeStateDirectory": str(root / "native"), "stateDirectory": str(root / "control")}
+            def failed(_, __, directories, units, started, barriers):
+                directories.append(directory)
+                barriers.append(plan)
+                raise AdapterError("native_command_failed")
+            with mock.patch.object(installer, "_apply", side_effect=failed), mock.patch.object(installer.shutil, "rmtree") as remove:
+                with self.assertRaises(AdapterError):
+                    installer.apply_locked(config, root / "source.json")
+                remove.assert_not_called()
+            self.assertEqual(evidence.read_text(), "private recovery evidence")
 
 
 class StandardToolCases(unittest.TestCase):
@@ -729,7 +1099,7 @@ class RenderingCases(unittest.TestCase):
             evidence = directory / "owner.json"
             evidence.write_bytes(b"private recovery evidence")
             config = {"assignments": {"fixture-isp": assignment()}, "nativeStateDirectory": str(root / "native"), "stateDirectory": str(root / "control")}
-            def partial_install(_, __, directories, units, started):
+            def partial_install(_, __, directories, units, started, barriers):
                 directories.append(directory)
                 units.append("jupiter-router-tunnel-jrt-fixture-network.service")
                 started.extend(units)

@@ -49,6 +49,11 @@ class Fixture(d.System):
         self.installed = {name: {"name": name, "status": "installed", "version": "1.0-1", "architecture": "arm64"} for name in d.REQUIRED if name not in ("openvpn", "charon-systemd")}
         self.installed["unrelated-collector"] = {"name": "unrelated-collector", "status": "installed", "version": "9.9", "architecture": "arm64"}
         self.package_data = {name: ("official-deb:" + name).encode() for name in ("openvpn", "charon-systemd")}
+        self.package_versions = {name: "2.0-1" for name in self.package_data}
+        self.package_depends = {}
+        self.package_field_overrides = {}
+        self.downloads = []
+        self.matching_headers = False
         self.units = {"openvpn": "openvpn.service", "charon-systemd": "strongswan.service"}
         self.extra_package_path = None
         self.trusted = "yes"
@@ -99,7 +104,13 @@ class Fixture(d.System):
         if argv[0] == "/usr/bin/apt-get" and "--simulate" in argv:
             if self.custom_simulation is not None:
                 return self.custom_simulation.encode()
-            return "\n".join("Inst " + name + " (2.0-1 Ubuntu:24.04/noble-updates [arm64])" for name in self.package_data if name not in self.installed).encode()
+            if self.matching_headers and not any(value.endswith("/packages/libssl-dev.deb") for value in argv):
+                # The owner's actual failure: the current cache offers .18,
+                # whose exact runtime dependency upgrades installed .16.
+                return ("Inst libssl-dev (3.0.13-0ubuntu3.18 Ubuntu:24.04/noble-updates [arm64])\n"
+                        "Inst libssl3t64 [3.0.13-0ubuntu3.16] (3.0.13-0ubuntu3.18 Ubuntu:24.04/noble-updates [arm64])\n"
+                        "Inst openssl [3.0.13-0ubuntu3.16] (3.0.13-0ubuntu3.18 Ubuntu:24.04/noble-updates [arm64])").encode()
+            return "\n".join("Inst " + name + " (" + self.package_versions[name] + " Ubuntu:24.04/noble-updates [arm64])" for name in self.package_data if name not in self.installed).encode()
         if argv[:2] == ["/usr/bin/apt-get", "indextargets"]:
             return ("Identifier: Packages\nTarget-Of: deb\nTrusted: " + self.trusted + "\nOrigin: " + self.origin + "\nCodename: noble\nSuite: noble-updates\nArchitecture: arm64\nFilename: " + str(self.index) + "\n\n").encode()
         if argv[0] == "/usr/lib/apt/apt-helper":
@@ -107,9 +118,13 @@ class Fixture(d.System):
         if argv[0] == "/usr/bin/dpkg-deb":
             name = Path(argv[-1]).stem
             if argv[1] == "--field":
-                return ("Package: " + name + "\nVersion: 2.0-1\nArchitecture: arm64\n").encode()
+                fields = {"Package": name, "Version": self.package_versions[name], "Architecture": "arm64"}
+                if name in self.package_depends:
+                    fields["Depends"] = self.package_depends[name]
+                fields.update(self.package_field_overrides.get(name, {}))
+                return "".join(key + ": " + value + "\n" for key, value in fields.items()).encode()
             if argv[1] == "--fsys-tarfile":
-                entries = {"./usr/lib/systemd/system/" + self.units[name]: b"[Service]\nExecStart=/usr/sbin/fixture\n"}
+                entries = {"./usr/lib/systemd/system/" + self.units[name]: b"[Service]\nExecStart=/usr/sbin/fixture\n"} if name in self.units else {"./usr/include/openssl/ssl.h": b"reviewed header\n"}
                 if name == "openvpn": entries["./usr/sbin/openvpn"] = elf()
                 if self.extra_package_path:
                     entries[self.extra_package_path] = b"forbidden override"
@@ -125,11 +140,12 @@ class Fixture(d.System):
             self.test.assertEqual(self.policy.read_bytes(), d.DENY_POLICY if not hasattr(self, "expected_policy") else self.expected_policy)
             self.test.assertEqual(kwargs["env"], d.PACKAGE_ENV)
             for name in self.package_data:
-                self.test.assertEqual(os.readlink(self.mask / self.units[name]), "/dev/null")
+                if name in self.units:
+                    self.test.assertEqual(os.readlink(self.mask / self.units[name]), "/dev/null")
             if self.fail_install:
                 d.fail("command_unconfirmed")
             for name in self.package_data:
-                self.installed[name] = {"name": name, "status": "installed", "version": "2.0-1", "architecture": "arm64"}
+                self.installed[name] = {"name": name, "status": "installed", "version": self.package_versions[name], "architecture": "arm64"}
             return b""
         if argv[0] == "/usr/bin/unshare":
             self.test.assertIn("--no-new-privs", argv)
@@ -151,10 +167,24 @@ class Fixture(d.System):
         self.test.fail("Unexpected system operation: " + repr(argv))
 
     def download(self, url, expected, size, target):
+        self.downloads.append({"url": url, "sha256": expected, "bytes": size, "target": str(target)})
         data = self.source if "codeload" in url else self.package_data[Path(target).stem]
         self.test.assertEqual(d.sha(data), expected)
         self.test.assertEqual(len(data), size)
         d.new_file(target, data)
+
+    def enable_matching_headers(self):
+        self.matching_headers = True
+        self.installed.pop("libssl-dev", None)
+        version = "3.0.13-0ubuntu3.16"
+        for name in ("openssl", "libssl3t64"):
+            self.installed[name] = {"name": name, "status": "installed", "version": version, "architecture": "arm64"}
+        self.package_data["libssl-dev"] = b"reviewed matching header deb fixture"
+        self.package_versions["libssl-dev"] = version
+        self.package_depends["libssl-dev"] = "libssl3t64 (= " + version + ")"
+        self.matching_pin = json.loads(json.dumps(d.MATCHING_OPENSSL_DEV))
+        self.matching_pin.update({"sha256": d.sha(self.package_data["libssl-dev"]), "bytes": len(self.package_data["libssl-dev"])})
+        self.stack.enter_context(patch.object(d, "MATCHING_OPENSSL_DEV", self.matching_pin))
 
     def plan(self):
         bundle = self.root / "review"
@@ -365,6 +395,168 @@ class DependencyTests(unittest.TestCase):
         self.assertNotIn("master", d.SOURCE["archiveUrl"])
         self.assertIn("-DBUILD_PPPOSEQ_DRIVER=FALSE", d.CMAKE_FLAGS)
         self.assertNotIn("-DCRYPTO=OPENSSL", d.CMAKE_FLAGS)
+
+    def test_matching_header_pin_records_observed_official_bytes_without_claiming_signed_index(self):
+        pin = d.MATCHING_OPENSSL_DEV
+        self.assertEqual((pin["name"], pin["version"], pin["architecture"]), ("libssl-dev", "3.0.13-0ubuntu3.16", "arm64"))
+        self.assertEqual(pin["bytes"], 2379194)
+        self.assertEqual(pin["sha256"], "a5026a035b9461fa9783e26a027f8c91bad7606ef0eeb7250382a532308bf61d")
+        self.assertEqual(pin["url"], "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.16_arm64.deb")
+        self.assertEqual(pin["reviewedPin"]["depends"], "libssl3t64 (= 3.0.13-0ubuntu3.16)")
+        self.assertFalse(pin["reviewedPin"]["signedPackageIndexVerified"])
+        self.assertTrue(pin["reviewedPin"]["publicationUrl"].endswith("/primary/+binarypub/250499577"))
+
+    def test_matching_header_plan_selects_local_16_when_cache_18_would_upgrade_runtime(self):
+        f = self.fixture()
+        f.enable_matching_headers()
+        before = json.loads(json.dumps(f.installed))
+        with self.assertRaises(d.PackageChangeRefusal) as raised:
+            d.resolve(f, d.inventory(f))
+        self.assertEqual([value["name"] for value in raised.exception.package_changes], ["libssl3t64", "openssl"])
+        self.assertEqual({value["proposedVersion"] for value in raised.exception.package_changes}, {"3.0.13-0ubuntu3.18"})
+        f.calls.clear()
+        bundle, result = f.plan()
+        plan = result["plan"]
+        self.assertEqual(plan["matchingOpenSslDev"], f.matching_pin)
+        self.assertEqual(plan["resolver"], "apt-cli-trusted-indexes+reviewed-openssl-dev-pin")
+        header = next(value for value in plan["newPackages"] if value["name"] == "libssl-dev")
+        self.assertEqual({key: value for key, value in header.items() if key != "review"}, f.matching_pin)
+        self.assertEqual(f.downloads[0]["target"], str(bundle / "packages/libssl-dev.deb"))
+        simulations = [argv for argv, _ in f.calls if argv[0] == "/usr/bin/apt-get" and "--simulate" in argv]
+        self.assertEqual(len(simulations), 1)
+        self.assertIn(str(bundle / "packages/libssl-dev.deb"), simulations[0])
+        self.assertNotIn("libssl-dev", simulations[0])
+        for flag in ("--no-upgrade", "--no-remove", "APT::Get::AllowUnauthenticated=false", "Acquire::AllowInsecureRepositories=false"):
+            self.assertIn(flag, simulations[0])
+        self.assertEqual(f.installed, before)
+        self.assertEqual(f.mutations(), [])
+        self.assertFalse(f.policy.exists())
+        self.assertFalse(any(set(argv) & {"update", "upgrade", "dist-upgrade", "start", "restart"} for argv, _ in f.calls))
+
+    def test_matching_header_apply_revalidates_local_deb_and_preserves_all_existing_packages(self):
+        f = self.fixture()
+        f.enable_matching_headers()
+        before = json.loads(json.dumps(f.installed))
+        bundle, result = f.plan()
+        receipt = d.apply(f, bundle, result["planSha256"])
+        for name, value in before.items():
+            self.assertEqual(f.installed[name], value)
+        self.assertEqual(f.installed["libssl-dev"]["version"], "3.0.13-0ubuntu3.16")
+        simulations = [argv for argv, _ in f.calls if argv[0] == "/usr/bin/apt-get" and "--simulate" in argv]
+        self.assertEqual(len(simulations), 2)
+        self.assertTrue(all(str(bundle / "packages/libssl-dev.deb") in argv and "libssl-dev" not in argv for argv in simulations))
+        installs = [argv for argv, _ in f.calls if argv[0] == "/usr/bin/dpkg" and "--install" in argv]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(set(installs[0][4:]), {str(bundle / "packages" / (name + ".deb")) for name in ("libssl-dev", "openvpn", "charon-systemd")})
+        self.assertEqual(next(value["version"] for value in receipt["packages"] if value["name"] == "openssl"), "3.0.13-0ubuntu3.16")
+        self.assertFalse(f.policy.exists())
+
+    def test_matching_header_is_limited_to_missing_headers_and_exact_installed_runtime(self):
+        version = d.MATCHING_OPENSSL_DEV["version"]
+        base = {name: {"name": name, "status": "installed", "version": version, "architecture": "arm64"} for name in ("libssl3t64", "openssl")}
+        self.assertEqual(d.matching_openssl_dev(base), d.MATCHING_OPENSSL_DEV)
+        for change in ("runtime_version", "runtime_arch", "runtime_absent", "cli_version", "cli_arch", "headers_installed"):
+            values = json.loads(json.dumps(base))
+            if change == "runtime_version": values["libssl3t64"]["version"] = "3.0.13-0ubuntu3.15"
+            if change == "runtime_arch": values["libssl3t64"]["architecture"] = "amd64"
+            if change == "runtime_absent": del values["libssl3t64"]
+            if change == "cli_version": values["openssl"]["version"] = "3.0.13-0ubuntu3.18"
+            if change == "cli_arch": values["openssl"]["architecture"] = "amd64"
+            if change == "headers_installed": values["libssl-dev"] = values["openssl"] | {"name": "libssl-dev"}
+            with self.subTest(change=change):
+                self.assertIsNone(d.matching_openssl_dev(values))
+
+    def test_matching_header_never_bypasses_existing_package_mutation_guards(self):
+        cases = (
+            ("Inst openssl [3.0.13-0ubuntu3.16] (3.0.13-0ubuntu3.18 Ubuntu [arm64])", "package_upgrade_or_reinstall_refused"),
+            ("Inst libssl3t64 (3.0.13-0ubuntu3.16 Ubuntu [arm64])", "package_upgrade_or_reinstall_refused"),
+            ("Remv unrelated-collector [9.9]", "package_removal_refused"),
+            ("Conf openssl (3.0.13-0ubuntu3.16 Ubuntu [arm64])", "existing_package_reconfiguration_refused"),
+        )
+        for output, code in cases:
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    f.enable_matching_headers()
+                    f.custom_simulation = output
+                    with self.assertRaisesRegex(d.Refusal, code):
+                        f.plan()
+                    self.assertEqual(f.mutations(), [])
+                    self.assertFalse((f.root / "review/plan.json").exists())
+                    self.assertFalse(f.policy.exists())
+                    self.assertEqual(list(f.mask.iterdir()), [])
+                finally:
+                    f.stack.close()
+
+    def test_matching_header_identity_and_dependency_are_verified_before_apt_simulation(self):
+        for field, value in (("Package", "foreign"), ("Version", "3.0.13-0ubuntu3.18"), ("Architecture", "amd64"), ("Depends", "libssl3t64 (= 3.0.13-0ubuntu3.18)")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    f.enable_matching_headers()
+                    f.package_field_overrides["libssl-dev"] = {field: value}
+                    with self.assertRaisesRegex(d.Refusal, "matching_openssl_metadata_mismatch"):
+                        f.plan()
+                    self.assertFalse(any(argv[0] == "/usr/bin/apt-get" for argv, _ in f.calls))
+                    self.assertEqual(f.mutations(), [])
+                finally:
+                    f.stack.close()
+
+    def test_matching_header_candidate_drift_and_untrusted_other_packages_still_fail(self):
+        for problem in ("wrong_selected_version", "untrusted_other_packages", "old_header_configuration"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    f.enable_matching_headers()
+                    code = "matching_openssl_version_not_selected"
+                    if problem == "wrong_selected_version":
+                        f.custom_simulation = ("Inst libssl-dev (3.0.13-0ubuntu3.18 Ubuntu [arm64])\n"
+                                               "Inst openvpn (2.0-1 Ubuntu [arm64])\nInst charon-systemd (2.0-1 Ubuntu [arm64])")
+                    if problem == "untrusted_other_packages":
+                        f.trusted = "no"
+                        code = "trusted_noble_package_metadata_missing"
+                    if problem == "old_header_configuration":
+                        f.installed["libssl-dev:arm64"] = {"name": "libssl-dev:arm64", "status": "config-files", "version": "older", "architecture": "arm64"}
+                        code = "previous_package_configuration_requires_review"
+                    with self.assertRaisesRegex(d.Refusal, code):
+                        f.plan()
+                    self.assertEqual(f.mutations(), [])
+                finally:
+                    f.stack.close()
+
+    def test_matching_header_apply_refuses_artifact_metadata_runtime_and_forged_pin_changes(self):
+        for problem in ("artifact", "metadata", "runtime", "pin_url", "pin_version", "pin_authentication", "package_pin", "new_upgrade"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                f = Fixture(self, directory)
+                try:
+                    f.enable_matching_headers()
+                    bundle, result = f.plan()
+                    approved = result["planSha256"]
+                    if problem == "artifact":
+                        (bundle / "packages/libssl-dev.deb").write_bytes(b"substituted header")
+                    if problem == "metadata":
+                        f.package_field_overrides["libssl-dev"] = {"Depends": "foreign-package"}
+                    if problem == "runtime":
+                        f.installed["libssl3t64"]["version"] = "3.0.13-0ubuntu3.18"
+                    if problem == "new_upgrade":
+                        f.custom_simulation = "Inst openssl [3.0.13-0ubuntu3.16] (3.0.13-0ubuntu3.18 Ubuntu [arm64])"
+                    if problem.startswith("pin_") or problem == "package_pin":
+                        plan = json.loads((bundle / "plan.json").read_text())
+                        if problem == "pin_url": plan["matchingOpenSslDev"]["url"] = "https://ports.ubuntu.com/unreviewed.deb"
+                        if problem == "pin_version": plan["matchingOpenSslDev"]["version"] = "3.0.13-0ubuntu3.18"
+                        if problem == "pin_authentication": plan["matchingOpenSslDev"]["reviewedPin"]["signedPackageIndexVerified"] = True
+                        if problem == "package_pin":
+                            next(value for value in plan["newPackages"] if value["name"] == "libssl-dev")["sha256"] = "0" * 64
+                        (bundle / "plan.json").write_bytes(d.canonical(plan) + b"\n")
+                        approved = d.sha(d.canonical(plan))
+                    with self.assertRaises(d.Refusal):
+                        d.apply(f, bundle, approved)
+                    self.assertEqual(f.mutations(), [])
+                    self.assertFalse((bundle / "apply-started.json").exists())
+                    self.assertFalse(f.policy.exists())
+                    self.assertEqual(list(f.mask.iterdir()), [])
+                finally:
+                    f.stack.close()
 
     def test_plan_has_exact_artifacts_review_scripts_masks_and_no_system_mutation(self):
         f = self.fixture()

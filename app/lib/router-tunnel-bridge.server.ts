@@ -5,7 +5,7 @@ export type TunnelProvider={fetch(request:Request):Promise<Response>};
 export type TunnelBridgeEnv={ROUTER_TUNNEL_PROVISIONER?:Fetcher;ROUTER_TUNNEL_BRIDGE_CONFIG?:string};
 type Connection={tenantIds:string[];hostId:string;keyId:string;endpoint:string;privateKeyPkcs8:string;responseKeys:{keyId:string;publicKey:string}[]};
 type SignedRequest={schemaVersion:1;hostId:string;keyId:string;timestamp:string;nonce:string;operation:string;path:string;body:Record<string,unknown>};
-const paths=new Set(["capabilities","prepare","status","retire"].map(operation=>"/v1/router-tunnels/"+operation));
+const paths=new Set(["capabilities","enrollment","prepare","status","retire"].map(operation=>"/v1/router-tunnels/"+operation));
 const identifier=(value:unknown):value is string=>typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
 const headers={"Content-Type":"application/json","Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache"};
 const bytes=new TextEncoder();
@@ -125,6 +125,15 @@ async function signedFetch(raw:string,request:Request):Promise<Response>{
       body:canonicalTunnelJson(signed.signed),signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])});
     if(!response.headers.get("content-type")?.toLowerCase().startsWith("application/json")){await response.body?.cancel();throw Error();}
     const receipt=await verifyResponse(connection,signed,response.status,await boundedBody(response));
+    if(url.pathname==="/v1/router-tunnels/enrollment"&&response.ok){
+      const scope=["schemaVersion","tenantId","routerId","profileId","generation","protocol","endpoint","port","pool"];
+      if(!fields(body,scope)||body.protocol!=="l2tp"||body.port!==1701||!fields(receipt,[...scope,"ipsecSecret","checkedAt"])||
+        scope.some(name=>canonicalTunnelJson(receipt[name])!==canonicalTunnelJson(body[name]))||
+        typeof receipt.ipsecSecret!=="string"||!receipt.ipsecSecret.length||receipt.ipsecSecret.length>256||/[\u0000-\u001f\u007f]/.test(receipt.ipsecSecret)||
+        typeof receipt.checkedAt!=="string")throw Error();
+      const age=Date.now()-Date.parse(receipt.checkedAt);
+      if(!Number.isFinite(age)||age< -5000||age>60000)throw Error();
+    }
     return new Response(JSON.stringify(receipt),{status:response.status,headers});
   }catch{return deny(502,"The signed VPN server receipt could not be verified. Check its status before trying another operation.","bridge_receipt_unverified");}
 }

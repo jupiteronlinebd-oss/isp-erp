@@ -52,6 +52,25 @@ async function rejected(label,mutation){
     for(const operation of ['prepare','status','retire']){
       response=await approvedTunnelProvisioner(env).fetch(request(operation,{...body,fixtureUnicode:'বাংলা 😀'}));assert.equal(response.status,200);assert.equal(lastRequest.operation,operation);
     }
+    const enrollment={...body,profileId:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',
+      protocol:'l2tp',endpoint:'vpn.fixture.invalid',port:1701,pool:{cidr:'10.77.20.0/24',gateway:'10.77.20.1'}};
+    const enrolled={...enrollment,ipsecSecret:'synthetic-enrollment-secret',checkedAt:new Date().toISOString()};
+    change={before:r=>r.body=structuredClone(enrolled)};
+    response=await approvedTunnelProvisioner(env).fetch(request('enrollment',enrollment));
+    assert.equal(response.status,200);assert.deepEqual(lastRequest.body,enrollment);
+    assert.equal(lastRequest.path,'/v1/router-tunnels/enrollment');assert.equal(lastRequest.operation,'enrollment');
+    assert.match(response.headers.get('Cache-Control'),/private.*no-store/);assert.equal(response.headers.get('Pragma'),'no-cache');
+    assert.deepEqual(await response.json(),enrolled);
+    for(const override of [{tenantId:'other'},{routerId:8},{generation:'33333333-3333-4333-8333-333333333333'},
+      {endpoint:'foreign.fixture.invalid'},{port:1702},{pool:{cidr:'10.77.21.0/24',gateway:'10.77.21.1'}},
+      {checkedAt:new Date(Date.now()-61000).toISOString()},{ipsecSecret:'bad\nsecret'},{unexpected:'secret'}]){
+      change={before:r=>r.body={...enrolled,...override}};const before=calls;
+      response=await approvedTunnelProvisioner(env).fetch(request('enrollment',enrollment));assert.equal(response.status,502);
+      assert.equal(calls,before+1,'Private enrollment receipt failures never retry');
+      assert(!JSON.stringify(await response.json()).includes('synthetic-enrollment-secret'));
+    }
+    change={before:r=>r.body=structuredClone(enrolled),after:r=>r.body.ipsecSecret='changed-after-signature'};
+    response=await approvedTunnelProvisioner(env).fetch(request('enrollment',enrollment));assert.equal(response.status,502);change=null;
     for(const [label,mutation] of [
       ['wrong host',{before:r=>r.hostId='foreign-host'}],['unknown response key',{before:r=>r.keyId='unknown'}],
       ['wrong nonce',{before:r=>r.nonce=b64(Buffer.alloc(24))}],['wrong operation',{before:r=>r.operation='retire'}],

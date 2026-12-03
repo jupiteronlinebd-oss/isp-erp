@@ -12,8 +12,8 @@ import {cidrRange} from "./ipam-prefix";
 import {approvedTunnelProvisioner,type TunnelBridgeEnv} from "./router-tunnel-bridge.server";
 import {
   buildTunnelScript,nextTunnelAddress,tunnelInstallerLine,tunnelProtocols,tunnelText,tunnelCompatibilityMajor,
-  validateTunnelConfig,validateTunnelPool,validateTunnelSecrets,validateTunnelAccount,validTunnelReceipt,
-  type TunnelConfig,type TunnelIdentity,type TunnelPool,type TunnelProtocol,type TunnelReceipt,type TunnelSecrets,
+  validateTunnelConfig,validateTunnelPool,validateTunnelSecrets,validateTunnelAccount,validTunnelReceipt,tunnelKeyValid,tunnelCaDer,validateTunnelTrustBundle,
+  type TunnelConfig,type TunnelIdentity,type TunnelPool,type TunnelProtocol,type TunnelReceipt,type TunnelSecrets,type TunnelCapabilityMetadata,type TunnelListener,type TunnelTrustBundle,
 } from "./mikrotik-tunnel";
 
 export type TunnelEnv=AuthEnv & CascadeEnv & TunnelBridgeEnv & {
@@ -32,8 +32,9 @@ type Profile={
   state:"prepared"|"dispatching"|"server_ready"|"connected"|"unconfirmed"|"failed"|"retiring"|"retire_unconfirmed"|"retired";
   receipt:TunnelReceipt|null;ticketHash:string|null;ticketExpires:number;ticketIdentity:TunnelIdentity|null;
   ticketActor:{staffId:number;issuedAt:number}|null;updatedAt:string;serverRouterOsVersion?:string|null;retirement?:RetirementReceipt|null;
+  ticketTrustDigest?:string|null;
 };
-type ProviderStatus={available:boolean;protocols:TunnelProtocol[];reason:string|null};
+type ProviderStatus={available:boolean;protocols:TunnelProtocol[];reason:string|null;metadata:TunnelCapabilityMetadata|null};
 type Context={tenant:string;routerId:number;actor:StaffSession;key:string;poolKey:string;leasePrefix:string;mayEdit:boolean;mayInstall:boolean;mayManagePool:boolean;ipBindingEnabled:boolean;origin:string};
 const headers={"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers});
@@ -61,6 +62,8 @@ const providerErrors:Record<string,string>={
   bridge_config_invalid:"The approved VPN bridge configuration needs review.",
   tenant_not_assigned:"No approved VPN host is assigned to this tenant.",
   bridge_receipt_unverified:"The signed VPN server receipt could not be verified. No connection or retirement was assumed.",
+  bootstrap_trust_unverified:"The approved public CA material or ERP certificate enrollment is unavailable or expired. Review the server's public certificate enrollment before generating a connect command.",
+  enrollment_unavailable:"The approved server could not provide its scoped L2TP/IPsec enrollment. Enter its existing shared secret or complete server enrollment.",
 };
 const own=`EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r ON r.id=?
   WHERE i.singleton=1 AND i.tenant_id=? AND r.is_active=1
@@ -129,7 +132,7 @@ async function saveCas(env:TunnelEnv,ctx:Context,previous:string|null,next:Profi
   ]);
   if(write.meta.changes!==1)return fail(409,"Tunnel setup changed in another session. Refresh before trying again.");
 }
-async function providerJson(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"origin">,operation:"capabilities"|"prepare"|"status"|"retire",body:Record<string,unknown>={}){
+async function providerJson(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"origin">,operation:"capabilities"|"prepare"|"status"|"retire"|"enrollment",body:Record<string,unknown>={}){
   const provider=approvedTunnelProvisioner(env);
   if(!provider)return fail(409,"No approved VPN server provisioner is installed. Configuration can be saved, but server activation is unavailable.");
   const response=await provider.fetch(new Request(new URL("/v1/router-tunnels/"+operation,ctx.origin),{
@@ -139,7 +142,7 @@ async function providerJson(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"
   if(!response.headers.get("content-type")?.startsWith("application/json")){await response.body?.cancel();return fail(502,"Tunnel provisioner returned an invalid content type.");}
   const reader=response.body?.getReader();if(!reader)return fail(502,"Tunnel provisioner returned no receipt.");
   const decoder=new TextDecoder(),chunks:string[]=[];let size=0;
-  try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>16384){await reader.cancel();return fail(502,"Tunnel provisioner receipt exceeded its limit.");}chunks.push(decoder.decode(part.value,{stream:true}));}chunks.push(decoder.decode());}
+  try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>(operation==="capabilities"?28672:16384)){await reader.cancel();return fail(502,"Tunnel provisioner receipt exceeded its limit.");}chunks.push(decoder.decode(part.value,{stream:true}));}chunks.push(decoder.decode());}
   finally{reader.releaseLock();}
   let value:unknown;try{value=JSON.parse(chunks.join(""));}catch{return fail(502,"Tunnel provisioner returned invalid JSON.");}
   if(!response.ok){
@@ -149,18 +152,76 @@ async function providerJson(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"
   if(!value||typeof value!=="object"||Array.isArray(value))return fail(502,"Tunnel provisioner returned an invalid receipt.");
   return value as Record<string,unknown>;
 }
+const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const exact=(value:Record<string,unknown>,fields:string[])=>Object.keys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
+async function verifiedBundle(value:unknown):Promise<TunnelTrustBundle>{
+  const bundle=validateTunnelTrustBundle(value);
+  for(const item of bundle.certificates){
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",tunnelCaDer(item))),v=>v.toString(16).padStart(2,"0")).join("");
+    if(digest!==item.sha256)throw Error("Invalid approved CA fingerprint.");
+  }
+  return bundle;
+}
+async function capabilityMetadata(receipt:Record<string,unknown>,protocols:TunnelProtocol[]):Promise<TunnelCapabilityMetadata|null>{
+  if(!Object.hasOwn(receipt,"listeners")&&!Object.hasOwn(receipt,"installerTrust"))return null;
+  if(!Array.isArray(receipt.listeners)||receipt.listeners.length!==protocols.length||receipt.listeners.length>4)throw Error("Invalid server listener metadata.");
+  let installerTrust:TunnelCapabilityMetadata["installerTrust"]=null;
+  if(receipt.installerTrust!==null){
+    const trust=receipt.installerTrust;if(!object(trust)||!exact(trust,["origin","certificates"])||typeof trust.origin!=="string")throw Error("Invalid installer trust.");
+    const origin=new URL(trust.origin);if(origin.protocol!=="https:"||origin.origin!==trust.origin||origin.username||origin.password)throw Error("Invalid installer trust origin.");
+    installerTrust={origin:trust.origin,...await verifiedBundle({certificates:trust.certificates})};
+  }
+  const listeners:TunnelListener[]=[];
+  for(const value of receipt.listeners){
+    if(!object(value)||typeof value.protocol!=="string"||!protocols.includes(value.protocol as TunnelProtocol)||listeners.some(item=>item.protocol===value.protocol)||
+      typeof value.endpoint!=="string"||!value.endpoint.length||value.endpoint.length>253||!value.endpoint.split(".").every(part=>/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(part))||
+      !Number.isInteger(value.port)||Number(value.port)<1||Number(value.port)>65535)throw Error("Invalid server listener metadata.");
+    const protocol=value.protocol as TunnelProtocol,fields=["protocol","endpoint","port"],listener:TunnelListener={protocol,endpoint:value.endpoint,port:Number(value.port)};
+    if(protocol==="wireguard"){
+      fields.push("serverPublicKey");if(!tunnelKeyValid(value.serverPublicKey))throw Error("Invalid approved WireGuard key.");listener.serverPublicKey=value.serverPublicKey;
+    }
+    if(protocol==="sstp"||protocol==="openvpn"){fields.push("serverTrust");listener.serverTrust=await verifiedBundle(value.serverTrust);}
+    if(protocol==="openvpn"){
+      fields.push("openvpnCompatibility","auth","allowPasswordTls");
+      if(!["routeros6","routeros7"].includes(String(value.openvpnCompatibility))||value.auth!==(value.openvpnCompatibility==="routeros6"?"SHA1":"SHA256")||typeof value.allowPasswordTls!=="boolean")throw Error("Invalid approved OpenVPN profile.");
+      listener.openvpnCompatibility=value.openvpnCompatibility as "routeros6"|"routeros7";listener.auth=value.auth as "SHA1"|"SHA256";listener.allowPasswordTls=value.allowPasswordTls;
+    }
+    if(protocol==="l2tp"&&listener.port!==1701||!exact(value,fields))throw Error("Invalid server listener metadata.");
+    listeners.push(listener);
+  }
+  return {installerTrust,listeners};
+}
 async function providerStatus(env:TunnelEnv,ctx:Pick<Context,"tenant"|"routerId"|"origin">):Promise<ProviderStatus>{
-  if(!approvedTunnelProvisioner(env))return {available:false,protocols:[],reason:"No approved VPN server provisioner is installed on the registered backend."};
+  if(!approvedTunnelProvisioner(env))return {available:false,protocols:[],metadata:null,reason:"No approved VPN server provisioner is installed on the registered backend."};
   try{
     const p=await providerJson(env,ctx,"capabilities"),protocols=p.protocols,age=Date.now()-Date.parse(String(p.checkedAt));
     if(p.schemaVersion!==1||p.tenantId!==ctx.tenant||p.routerId!==ctx.routerId||!Array.isArray(protocols)||!protocols.length||new Set(protocols).size!==protocols.length||
       !protocols.every(v=>typeof v==="string"&&Object.hasOwn(tunnelProtocols,v))||p.idempotent!==true||!Number.isFinite(age)||age< -5000||age>90000)
-      return {available:false,protocols:[],reason:"The VPN server capability receipt did not match this tenant and router."};
-    return {available:true,protocols:protocols as TunnelProtocol[],reason:null};
+      return {available:false,protocols:[],metadata:null,reason:"The VPN server capability receipt did not match this tenant and router."};
+    return {available:true,protocols:protocols as TunnelProtocol[],reason:null,metadata:await capabilityMetadata(p,protocols as TunnelProtocol[])};
   }catch(error){
     const body=error instanceof Response?await error.clone().json().catch(()=>null) as {code?:unknown}|null:null;
-    return {available:false,protocols:[],reason:typeof body?.code==="string"&&Object.hasOwn(providerErrors,body.code)?providerErrors[body.code]:"The VPN server provisioner did not provide a verified capability receipt."};
+    return {available:false,protocols:[],metadata:null,reason:typeof body?.code==="string"&&Object.hasOwn(providerErrors,body.code)?providerErrors[body.code]:"The VPN server provisioner did not provide a verified capability receipt or approved public trust material."};
   }
+}
+function approvedListener(provider:ProviderStatus,p:Pick<Profile,"config"|"serverRouterOsVersion">,observedVersion?:string|null){
+  const listener=provider.metadata?.listeners.find(item=>item.protocol===p.config.protocol);
+  if(!provider.available||!listener)return fail(409,"The approved VPN server has not supplied this protocol's verified listener settings.");
+  if(listener.endpoint!==p.config.endpoint||listener.port!==p.config.port||p.config.protocol==="wireguard"&&listener.serverPublicKey!==p.config.serverPublicKey)return fail(409,providerErrors.assignment_mismatch,"assignment_mismatch");
+  if(p.config.protocol==="openvpn"){
+    const target=tunnelCompatibilityMajor(p.config,p.serverRouterOsVersion===undefined?observedVersion:p.serverRouterOsVersion);
+    if(listener.openvpnCompatibility!==(target===6?"routeros6":"routeros7"))return fail(409,providerErrors.openvpn_version_incompatible,"openvpn_version_incompatible");
+    if(!p.config.clientCertificate&&!listener.allowPasswordTls)return fail(409,providerErrors.openvpn_trust_unverified,"openvpn_trust_unverified");
+  }
+  return listener;
+}
+async function installerTrust(ctx:Pick<Context,"tenant"|"routerId"|"origin">,p:Profile,provider:ProviderStatus,observedVersion?:string|null){
+  const listener=approvedListener(provider,p,observedVersion),frontdoor=provider.metadata?.installerTrust;
+  if(!frontdoor||frontdoor.origin!==ctx.origin)return fail(409,providerErrors.bootstrap_trust_unverified,"bootstrap_trust_unverified");
+  const erp={certificates:frontdoor.certificates},server=listener.serverTrust;
+  const scope={tenantId:ctx.tenant,routerId:ctx.routerId,profileId:p.profileId,generation:p.generation,origin:ctx.origin,
+    protocol:p.config.protocol,endpoint:p.config.endpoint,port:p.config.port,compatibility:listener.openvpnCompatibility??null,erp,server:server??null};
+  return {erp,server,digest:await digestHex(JSON.stringify(scope))};
 }
 async function view(env:TunnelEnv,ctx:Context){
   const [{profile},pool,identity,provider]=await Promise.all([
@@ -168,7 +229,11 @@ async function view(env:TunnelEnv,ctx:Context){
   ]);
   const p=profile,receipt=p?.receipt&&validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})?p.receipt:null;
   return {
-    success:true,routerId:ctx.routerId,pool:parsePool(pool?.value??null,ctx.tenant),mayEdit:ctx.mayEdit,mayInstall:ctx.mayInstall,mayManagePool:ctx.mayManagePool,provider,
+    success:true,routerId:ctx.routerId,pool:parsePool(pool?.value??null,ctx.tenant),mayEdit:ctx.mayEdit,mayInstall:ctx.mayInstall,mayManagePool:ctx.mayManagePool,
+    provider:{available:provider.available,protocols:provider.protocols,reason:provider.reason,
+      installerTrustReady:provider.metadata?.installerTrust?.origin===ctx.origin,
+      installerCaFingerprints:provider.metadata?.installerTrust?.origin===ctx.origin?provider.metadata.installerTrust.certificates.map(c=>c.sha256):[],
+      listeners:provider.metadata?.listeners.map(({serverTrust,...listener})=>({...listener,serverCaFingerprints:serverTrust?.certificates.map(c=>c.sha256)??[]}))??[]},
     identityConfirmed:!!identity,routerOsVersion:identity?.version??null,ipBindingEnabled:ctx.ipBindingEnabled,
     profile:p?{revision:p.revision,config:p.config,pool:p.pool,address:p.address,publicKey:p.publicKey,username:p.username,secretConfigured:!!p.ciphertext,
       state:p.state==="connected"&&!receipt?"unconfirmed":p.state,receipt,retirement:p.state==="retired"?p.retirement??null:null,updatedAt:p.updatedAt}:null,
@@ -208,7 +273,7 @@ async function newSecrets(protocol:TunnelProtocol,input:Record<string,unknown>,p
   if(!previous||input.username!==undefined&&input.username!=="")validateTunnelAccount(protocol,next.username);
   validateTunnelSecrets(protocol,next);return next;
 }
-async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown>,request:Request){
   const poolRow=await settingsRow(env.DB,ctx.poolKey),pool=parsePool(poolRow?.value??null,ctx.tenant);
   if(!pool||input.poolRevision!==pool.revision)return fail(409,"Save or refresh the private tunnel pool first.");
   const config=validateTunnelConfig(input.config,pool),{raw,profile:prior}=await readProfile(env,ctx);
@@ -217,7 +282,22 @@ async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown
   // explicit retirement workflow. Never silently orphan a live route/credential.
   if(prior&&prior.state!=="prepared"&&prior.state!=="retired")return fail(409,"The existing server peer requires approved retirement before its configuration can be replaced.");
   const createdOperation=await createdIdentity(env,ctx.tenant,ctx.routerId),generation=crypto.randomUUID(),profileId=prior?.profileId??crypto.randomUUID();
-  const oldSecrets=prior&&prior.state!=="retired"?await openSecrets(env,prior):null,secrets=await newSecrets(config.protocol,input,prior?.config.protocol===config.protocol?oldSecrets:null);
+  const oldSecrets=prior&&prior.state!=="retired"?await openSecrets(env,prior):null,previousSecrets=prior?.config.protocol===config.protocol?oldSecrets:null;
+  let secretInput=input;
+  if(config.protocol==="l2tp"&&(input.ipsecSecret===undefined||input.ipsecSecret==="")&&!previousSecrets?.ipsecSecret){
+    const enrollmentScope={schemaVersion:1,tenantId:ctx.tenant,routerId:ctx.routerId,profileId,generation,protocol:"l2tp",endpoint:config.endpoint,port:config.port,pool:{cidr:pool.cidr,gateway:pool.gateway}};
+    const enrolled=await providerJson(env,ctx,"enrollment",enrollmentScope);
+    const age=Date.now()-Date.parse(String(enrolled.checkedAt));
+    if(!exact(enrolled,[...Object.keys(enrollmentScope),"ipsecSecret","checkedAt"])||
+      Object.entries(enrollmentScope).some(([key,value])=>key==="pool"?!object(enrolled.pool)||!exact(enrolled.pool,["cidr","gateway"])||enrolled.pool.cidr!==pool.cidr||enrolled.pool.gateway!==pool.gateway:enrolled[key]!==value)||
+      !tunnelText(enrolled.ipsecSecret,256)||!Number.isFinite(age)||age< -5000||age>60000)return fail(502,"The L2TP enrollment receipt did not match this router generation.","enrollment_unavailable");
+    secretInput={...input,ipsecSecret:enrolled.ipsecSecret};
+    // Only the existing encrypted-generation envelope receives this secret.
+    // No browser response, audit record or public capability includes it.
+  }
+  const secrets=await newSecrets(config.protocol,secretInput,previousSecrets);
+  const currentAccess=await access(request,env,ctx.routerId,true);
+  if(currentAccess.tenant!==ctx.tenant||await createdIdentity(env,ctx.tenant,ctx.routerId)!==createdOperation)return fail(409,"Router ownership changed during enrollment. Refresh before saving.");
   const ciphertext=await encryptRouterPassword(JSON.stringify(secrets),env.NID_ENCRYPTION_KEY,routerTunnelCredentialScope(ctx.tenant,ctx.routerId,createdOperation,generation));
   const leases=(await env.DB.prepare("SELECT key FROM settings WHERE key LIKE ?").bind(ctx.leasePrefix+"%").all<{key:string}>()).results.map(r=>r.key.slice(ctx.leasePrefix.length));
   for(let attempt=0;attempt<8;attempt++){
@@ -226,7 +306,7 @@ async function saveProfile(env:TunnelEnv,ctx:Context,input:Record<string,unknown
     if(prior&&prior.state!=="retired"&&!ownedLease(previousLease?.value??null,prior))return fail(409,"The tunnel address reservation changed. Review the current profile before saving.");
     const leaseValue=JSON.stringify({tenantId:ctx.tenant,routerId:ctx.routerId,profileId,generation,address:allocated,pool:pool.cidr});
     const next:Profile={version:1,tenantId:ctx.tenant,routerId:ctx.routerId,profileId,generation,revision:(prior?.revision??0)+1,pool:{cidr:pool.cidr,gateway:pool.gateway},poolRevision:pool.revision,
-      address:allocated,config,ciphertext,publicKey:secrets.publicKey??"",username:secrets.username??"",createdOperation,state:"prepared",receipt:null,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
+      address:allocated,config,ciphertext,publicKey:secrets.publicKey??"",username:secrets.username??"",createdOperation,state:"prepared",receipt:null,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null,updatedAt:freshTime()};
     const results=await env.DB.batch([
       env.DB.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${own}
         AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?
@@ -266,7 +346,7 @@ async function finishRetirement(env:TunnelEnv,ctx:Context,raw:string,p:Profile,r
   const leaseKey=ctx.leasePrefix+p.address,lease=await settingsRow(env.DB,leaseKey);
   if(!ownedLease(lease?.value??null,p))return fail(409,"The tunnel reservation changed. No address was released.");
   const next:Profile={...p,state:"retired",retirement:receipt,receipt:null,revision:p.revision+1,updatedAt:freshTime(),ciphertext:"",publicKey:"",username:"",
-    ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null};
+    ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null};
   const nextRaw=JSON.stringify(next);
   const results=await env.DB.batch([
     env.DB.prepare(`UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND ${own}
@@ -289,7 +369,7 @@ async function retireProvider(request:Request,env:TunnelEnv,ctx:Context,input:Re
   if(!ownedLease(lease?.value??null,p))return fail(409,"The tunnel reservation changed. No server operation was dispatched.");
   const identity=p.serverRouterOsVersion===undefined?await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId):null;
   const next:Profile={...p,state:"retiring",receipt:null,retirement:null,revision:p.revision+1,updatedAt:freshTime(),serverRouterOsVersion:p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion,
-    ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null};
+    ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null};
   const nextRaw=JSON.stringify(next),leaseRaw=JSON.stringify({...JSON.parse(lease!.value),generation:p.generation});
   const writes=await env.DB.batch([
     env.DB.prepare(`UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND ${own}
@@ -316,8 +396,9 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
   let {raw,profile:p}=await readProfile(env,ctx);if(!p)return fail(409,"Save the tunnel configuration first.");
   if(input.revision!==p.revision)return fail(409,"Tunnel configuration changed. Refresh and try again.");
   if(p.state==="retired")return fail(409,"This server peer is retired. Save a new configuration before provisioning again.");
+  let capabilities:ProviderStatus|null=null;
   if(operation==="prepare"){
-    const capabilities=await providerStatus(env,ctx);
+    capabilities=await providerStatus(env,ctx);
     if(!capabilities.available||!capabilities.protocols.includes(p.config.protocol))return fail(409,capabilities.reason??"The installed provisioner does not support this protocol.");
   }
   if(operation==="prepare"&&p.state!=="prepared"&&p.state!=="failed")return fail(409,"This server operation already started. Refresh its verified status before continuing.");
@@ -325,12 +406,13 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
   const identity=await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId);
   if(operation==="prepare"){
     tunnelCompatibilityMajor(p.config,p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion);
+    approvedListener(capabilities!,p,identity?.version??null);
     const secrets=await openSecrets(env,p);
     if(p.config.protocol!=="wireguard")validateTunnelAccount(p.config.protocol,secrets.username);
     // The WireGuard private key stays encrypted in ERP and the router download.
     // The server receives only its client's public key.
     privateInput=p.config.protocol==="wireguard"?{clientPublicKey:secrets.publicKey}:{username:secrets.username,password:secrets.password,...(p.config.protocol==="l2tp"?{ipsecSecret:secrets.ipsecSecret}:{})};
-    const next:Profile={...p,state:"dispatching",revision:p.revision+1,updatedAt:freshTime(),serverRouterOsVersion:p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null};
+    const next:Profile={...p,state:"dispatching",revision:p.revision+1,updatedAt:freshTime(),serverRouterOsVersion:p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null};
     await saveCas(env,ctx,raw,next,"router.tunnel.prepare.started");p=next;raw=JSON.stringify(next);
   }
   try{
@@ -342,7 +424,7 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
     if(["retiring","retire_unconfirmed"].includes(p.state))return fail(409,"The server has not verified this peer's absence. Its address remains reserved; verify retirement before retrying.");
     if(!validTunnelReceipt(result,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol}))return fail(502,"The VPN server receipt did not match the current router configuration.");
     const next:Profile={...p,state:result.state,receipt:result,revision:p.revision+1,updatedAt:freshTime(),
-      ...(result.state==="failed"?{ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null}:{})};
+      ...(result.state==="failed"?{ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null}:{})};
     await saveCas(env,ctx,raw,next,"router.tunnel."+operation+".verified");
   }catch(error){
     if(operation==="prepare"){
@@ -352,17 +434,21 @@ async function updateProvider(env:TunnelEnv,ctx:Context,operation:"prepare"|"sta
     throw error;
   }
 }
-async function issueTicket(env:TunnelEnv,ctx:Context,input:Record<string,unknown>){
+async function issueTicket(env:TunnelEnv,ctx:Context,input:Record<string,unknown>,request:Request){
   if(!ctx.mayInstall)return fail(403,"Tunnel installer is unavailable for this router.");
   const {raw,profile:p}=await readProfile(env,ctx);if(!p||input.revision!==p.revision)return fail(409,"Refresh the current tunnel configuration.");
   if(!p.receipt||!validTunnelReceipt(p.receipt,{tenantId:ctx.tenant,routerId:ctx.routerId,generation:p.generation,address:p.address,protocol:p.config.protocol})||!["server_ready","connected"].includes(p.receipt.state))return fail(409,"Verify the matching server peer before generating its router installer.");
   const identity=await readConfirmedRouterIdentity(env,ctx.tenant,ctx.routerId);
   const secrets=await openSecrets(env,p);
-  buildTunnelScript({routerId:p.routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets,identity,routerOsVersion:p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion});
+  const trust=await installerTrust(ctx,p,await providerStatus(env,ctx),identity?.version??null);
+  const version=p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion;
+  buildTunnelScript({routerId:p.routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets,identity,routerOsVersion:version,serverTrust:trust.server});
   const token=randomToken(),issuedAt=Date.now(),expires=issuedAt+600000,next:Profile={...p,revision:p.revision+1,ticketHash:await digestHex(token),ticketExpires:expires,
-    ticketIdentity:identity?{kind:identity.kind,value:identity.value}:null,ticketActor:{staffId:ctx.actor.staffId,issuedAt},updatedAt:freshTime()};
+    ticketIdentity:identity?{kind:identity.kind,value:identity.value}:null,ticketActor:{staffId:ctx.actor.staffId,issuedAt},ticketTrustDigest:trust.digest,updatedAt:freshTime()};
+  const currentAccess=await access(request,env,ctx.routerId,true);
+  if(currentAccess.tenant!==ctx.tenant||!currentAccess.mayInstall)return fail(403,"Tunnel installer permission changed.");
   await saveCas(env,ctx,raw,next,"router.tunnel.ticket.created");
-  return {line:tunnelInstallerLine(ctx.origin,ctx.routerId,token,p.profileId),expires};
+  return {line:tunnelInstallerLine(ctx.origin,ctx.routerId,token,p.profileId,{trust:trust.erp,identity,protocol:p.config.protocol,compatibility:tunnelCompatibilityMajor(p.config,version)}),expires};
 }
 export async function handleRouterTunnel(request:Request,env:TunnelEnv):Promise<Response>{
   try{
@@ -374,10 +460,10 @@ export async function handleRouterTunnel(request:Request,env:TunnelEnv):Promise<
     const input=read.body as Record<string,unknown>,ctx=await access(request,env,id,true);let ticket:Awaited<ReturnType<typeof issueTicket>>|undefined;
     try{
       if(input.operation==="save_pool")await savePool(env,ctx,input);
-      else if(input.operation==="save")await saveProfile(env,ctx,input);
+      else if(input.operation==="save")await saveProfile(env,ctx,input,request);
       else if(input.operation==="prepare"||input.operation==="status")await updateProvider(env,ctx,input.operation,input,request);
       else if(input.operation==="retire")await retireProvider(request,env,ctx,input);
-      else if(input.operation==="installer")ticket=await issueTicket(env,ctx,input);
+      else if(input.operation==="installer")ticket=await issueTicket(env,ctx,input,request);
       else return fail(400,"Unknown tunnel operation.");
     }catch(error){
       if(input.operation==="retire"||input.operation==="status"){
@@ -423,9 +509,23 @@ export async function handleRouterTunnelInstaller(request:Request,env:TunnelEnv,
     // outstanding ticket; the operator can regenerate against current state.
     if(!Object.hasOwn(p,"ticketIdentity")||(p.ticketIdentity===null)!==(identity===null)||
       p.ticketIdentity&&identity&&(p.ticketIdentity.kind!==identity.kind||p.ticketIdentity.value!==identity.value))return fail(409,"The confirmed router identity changed after this ticket was issued.");
-    const source=buildTunnelScript({routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets:await openSecrets(env,p),identity,
-      routerOsVersion:p.serverRouterOsVersion===undefined?identity?.version??null:p.serverRouterOsVersion});
-    const next:Profile={...p,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,updatedAt:freshTime()};
+    const trustContext={tenant,routerId,origin:url.origin},trust=await installerTrust(trustContext,p,await providerStatus(env,trustContext),identity?.version??null);
+    if(!p.ticketTrustDigest||p.ticketTrustDigest!==trust.digest)return fail(409,"Approved certificate trust changed after this ticket was issued. Generate a new connect command.");
+    // Capability readback may take time. Repeat the issuing actor's current
+    // permission, visibility and ownership checks before releasing credentials.
+    const staffCurrent=await env.DB.prepare(`SELECT s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms
+      FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?`).bind(actor.staffId).first<{role:StaffSession["role"];is_active:number;login_enabled:number;revoked_after_ms:number}>();
+    if(!staffCurrent||staffCurrent.is_active!==1||staffCurrent.login_enabled!==1||staffCurrent.revoked_after_ms>=p.ticketActor.issuedAt)return fail(403,"Tunnel installer permission changed.");
+    const currentActor={...actor,role:staffCurrent.role,permissions:await currentStaffPermissions(env.DB,actor.staffId,staffCurrent.role)};
+    const currentGrant=await routerAccess(env,currentActor,routerId,true);
+    const currentOff=await deviceOverrides(env.DB,tenant,currentActor.role),currentPolicy=(await workspacePolicy(env.DB,tenant,routerId)).policy;
+    if(currentGrant.tenant!==tenant||
+      ["family.mikrotik","action.edit","action.installer"].some(key=>currentOff.includes(key))||!effectiveRouterPolicy(currentPolicy,currentOff).routes.some(r=>r.key==="tunnel_rest"&&r.enabled))return fail(403,"Tunnel installer permission changed.");
+    const currentIdentity=await readConfirmedRouterIdentity(env,tenant,routerId);
+    if(JSON.stringify(currentIdentity?{kind:currentIdentity.kind,value:currentIdentity.value}:null)!==JSON.stringify(p.ticketIdentity))return fail(409,"The confirmed router identity changed after this ticket was issued.");
+    const source=buildTunnelScript({routerId,profileId:p.profileId,pool:p.pool,address:p.address,config:p.config,secrets:await openSecrets(env,p),identity:currentIdentity,
+      routerOsVersion:p.serverRouterOsVersion===undefined?currentIdentity?.version??null:p.serverRouterOsVersion,serverTrust:trust.server});
+    const next:Profile={...p,ticketHash:null,ticketExpires:0,ticketIdentity:null,ticketActor:null,ticketTrustDigest:null,updatedAt:freshTime()};
     const write=await env.DB.prepare(`UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND ${own}`)
       .bind(JSON.stringify(next),k.key,read.raw,routerId,tenant).run();
     if(write.meta.changes!==1)return fail(409,"This ticket was already used or its configuration changed.");

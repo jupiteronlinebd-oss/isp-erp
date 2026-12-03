@@ -65,6 +65,7 @@ import stat
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -74,7 +75,7 @@ MAX_BODY = 32768
 MAX_SAFE_INTEGER = 9007199254740991
 PROTOCOLS = ("wireguard", "l2tp", "sstp", "openvpn")
 TRANSPORTS = ("api", "api_ssl", "direct_rest", "snmp")
-OPERATIONS = ("capabilities", "prepare", "status", "retire", "connect", "rest")
+OPERATIONS = ("capabilities", "prepare", "status", "retire", "enrollment", "connect", "rest")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
@@ -102,6 +103,8 @@ ERRORS = {
     "assignment_changed": (409, "The installed server assignment changed; reconcile the existing generation first."),
     "l2tp_shared_psk_mismatch": (409, "This L2TP endpoint requires its already provisioned shared IPsec secret."),
     "openvpn_trust_unverified": (409, "The selected OpenVPN authentication mode is not permitted by the verified server assignment."),
+    "bootstrap_trust_unverified": (409, "The approved public certificate enrollment is unavailable, invalid or expired."),
+    "enrollment_unavailable": (409, "The approved scoped tunnel credential enrollment is unavailable."),
     "profile_not_found": (404, "No server operation is recorded for this exact profile generation."),
     "generation_conflict": (409, "Another configuration or generation retains this router, address or account reservation."),
     "generation_retired": (409, "This generation was retired and cannot be prepared again."),
@@ -179,6 +182,8 @@ class Observation:
 
 class Adapter(Protocol):
     def capabilities(self, assignment: dict, router_id: int) -> list[str]: ...
+    def capability_metadata(self, assignment: dict, router_id: int, available: list[str]) -> dict: ...
+    def l2tp_enrollment(self, assignment: dict, router_id: int) -> str: ...
     def prepare(self, assignment: dict, profile: dict) -> None: ...
     def observe(self, assignment: dict, profile: dict) -> Observation: ...
     def retire(self, assignment: dict, profile: dict) -> None: ...
@@ -331,6 +336,23 @@ def validate_profile(body: dict, operation: str) -> dict:
     for field in ("profileId", "generation"):
         if type(body.get(field)) is not str or not UUID.fullmatch(body[field]):
             raise ControlError("invalid_profile")
+    if operation == "enrollment":
+        if (set(body) != {"schemaVersion", "tenantId", "routerId", "profileId", "generation", "protocol", "endpoint", "port", "pool"} or
+                body["protocol"] != "l2tp" or type(body["port"]) is not int or body["port"] != 1701 or
+                type(body["endpoint"]) is not str or not 1 <= len(body["endpoint"]) <= 253 or
+                not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label) for label in body["endpoint"].split("."))):
+            raise ControlError("invalid_profile")
+        pool = body["pool"]
+        if type(pool) is not dict or set(pool) != {"cidr", "gateway"}:
+            raise ControlError("invalid_profile")
+        network = private_network(pool["cidr"], 16)
+        try:
+            gateway = ipaddress.IPv4Address(pool["gateway"])
+            if str(gateway) != pool["gateway"] or gateway not in network or gateway in (network.network_address, network.broadcast_address):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise ControlError("invalid_profile") from None
+        return body
     pool, config = body.get("pool"), body.get("config")
     if type(pool) is not dict or set(pool) != {"cidr", "gateway"}:
         raise ControlError("invalid_profile")
@@ -443,6 +465,73 @@ class HostConfiguration:
     tls_context: ssl.SSLContext | None
 
 
+def public_ca_projection(value: Any) -> dict:
+    """The signed public capability response contains certificate data only."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    if type(value) is not dict or set(value) != {"certificates"} or type(value["certificates"]) is not list or not 1 <= len(value["certificates"]) <= 2:
+        raise ValueError("Invalid public CA bundle.")
+    result = []
+    for item in value["certificates"]:
+        if (type(item) is not dict or set(item) != {"pem", "sha256"} or type(item["pem"]) is not str or
+                not 1 <= len(item["pem"]) <= 4096 or type(item["sha256"]) is not str or not SHA256.fullmatch(item["sha256"]) or
+                not re.fullmatch(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n", item["pem"])):
+            raise ValueError("Invalid public CA certificate.")
+        certificate = x509.load_pem_x509_certificate(item["pem"].encode("ascii"))
+        if certificate.public_bytes(serialization.Encoding.PEM).decode("ascii") != item["pem"] or certificate.fingerprint(hashes.SHA256()).hex() != item["sha256"]:
+            raise ValueError("Invalid public CA fingerprint.")
+        begins = getattr(certificate, "not_valid_before_utc", None) or certificate.not_valid_before.replace(tzinfo=timezone.utc)
+        ends = getattr(certificate, "not_valid_after_utc", None) or certificate.not_valid_after.replace(tzinfo=timezone.utc)
+        if not begins <= datetime.now(timezone.utc) < ends or not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            raise ValueError("Invalid public CA validity or purpose.")
+        try:
+            if not certificate.extensions.get_extension_for_class(x509.KeyUsage).value.key_cert_sign:
+                raise ValueError("Invalid public CA signing usage.")
+        except x509.ExtensionNotFound:
+            pass
+        if any(previous["sha256"] == item["sha256"] for previous in result):
+            raise ValueError("Duplicate public CA certificate.")
+        result.append({"pem": item["pem"], "sha256": item["sha256"]})
+    return {"certificates": result}
+
+
+def installer_enrollment_config(assignment: dict) -> None:
+    """Validate protected public-only inputs before the controller creates state.
+
+    Native preflight/readback additionally verifies the public leaf chain against
+    these exact CAs. No ERP private key or remote fetch belongs to this contract.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    settings = assignment.get("installerTrust")
+    if settings is None:
+        return
+    if type(settings) is not dict or set(settings) != {"origin", "certificateFile", "caFiles"} or type(settings["origin"]) is not str:
+        raise ValueError("Invalid public installer enrollment.")
+    parsed = urlsplit(settings["origin"])
+    if (len(settings["origin"]) > 512 or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or
+            parsed.path or parsed.query or parsed.fragment or parsed.port is not None and not 1 <= parsed.port <= 65535 or
+            type(settings["caFiles"]) is not list or not 1 <= len(settings["caFiles"]) <= 2 or
+            any(type(path) is not str or not Path(path).is_absolute() or ".." in Path(path).parts for path in [settings["certificateFile"], *settings["caFiles"]])):
+        raise ValueError("Invalid public installer enrollment.")
+    certificates = []
+    for path in settings["caFiles"]:
+        raw = _safe_file(Path(path), private=False, owner=0, limit=4096)
+        cert = x509.load_pem_x509_certificate(raw)
+        pem = cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+        if raw.strip() != pem.encode().strip():
+            raise ValueError("Installer CA file must contain one public certificate.")
+        certificates.append({"pem": pem, "sha256": cert.fingerprint(hashes.SHA256()).hex()})
+    public_ca_projection({"certificates": certificates})
+    chain = _safe_file(Path(settings["certificateFile"]), private=False, owner=0, limit=4 * 4096)
+    expression = rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
+    blocks = re.findall(expression, chain)
+    if not 1 <= len(blocks) <= 4 or re.sub(expression, b"", chain).strip():
+        raise ValueError("Installer leaf chain must contain public certificates only.")
+    for block in blocks:
+        x509.load_pem_x509_certificate(block)
+
+
 def validate_host_config(config: dict) -> HostConfiguration:
     """Read-only startup checks, reusable before the installer's first write.
 
@@ -467,6 +556,7 @@ def validate_host_config(config: dict) -> HostConfiguration:
                 not set(assignment["protocols"]) <= set(PROTOCOLS) or any(type(item) is not dict for item in assignment["protocols"].values())):
             raise ValueError("Invalid tenant namespace policy.")
         namespaces.add(assignment["namespace"])
+        installer_enrollment_config(assignment)
     for name in ("stateDirectory", "nativeStateDirectory"):
         value = config.get(name)
         if type(value) is not str or not Path(value).is_absolute() or ".." in Path(value).parts:
@@ -864,7 +954,7 @@ class Controller:
             observed = profile["routerOsVersion"]
             observed_target = "routeros6" if observed and observed.startswith("6.") else "routeros7" if observed else None
             target = config.get("openvpnCompatibility", observed_target)
-            if target is None or observed_target is not None and observed_target != target:
+            if target is None or target == "routeros7" and observed_target == "routeros6" or setting.get("auth", "SHA256") != ("SHA1" if target == "routeros6" else "SHA256"):
                 raise ControlError("openvpn_version_incompatible")
             digest, names = setting.get("clientCaSha256"), setting.get("clientCertificateCommonNames")
             certificate_requested = bool(config["clientCertificate"].strip())
@@ -899,12 +989,75 @@ class Controller:
             verified.append(protocol)
         return verified
 
+    def _capability_metadata(self, assignment: dict, router_id: int, available: list[str]) -> dict:
+        method = getattr(self.adapter, "capability_metadata", None)
+        if not callable(method):
+            return {}  # Older adapters provide no claimed bootstrap capability.
+        try:
+            metadata = method(deepcopy(assignment), router_id, list(available))
+            if type(metadata) is not dict or set(metadata) != {"installerTrust", "listeners"} or len(canonical(metadata)) > 24576:
+                raise ValueError()
+            enrollment, trust = assignment.get("installerTrust"), metadata["installerTrust"]
+            if enrollment is None:
+                if trust is not None:
+                    raise ValueError()
+            else:
+                if type(trust) is not dict or set(trust) != {"origin", "certificates"} or trust["origin"] != enrollment["origin"]:
+                    raise ValueError()
+                trust = {"origin": trust["origin"], **public_ca_projection({"certificates": trust["certificates"]})}
+            listeners = metadata["listeners"]
+            if type(listeners) is not list or len(listeners) != len(available):
+                raise ValueError()
+            result, seen = [], set()
+            for listener in listeners:
+                if type(listener) is not dict or listener.get("protocol") not in available or listener["protocol"] in seen:
+                    raise ValueError()
+                protocol = listener["protocol"]; seen.add(protocol)
+                setting = assignment["protocols"][protocol]
+                expected = {"protocol": protocol, "endpoint": setting["endpoint"], "port": setting["port"]}
+                if protocol == "wireguard":
+                    expected["serverPublicKey"] = setting["serverPublicKey"]
+                if protocol == "openvpn":
+                    auth = setting.get("auth", "SHA256")
+                    if auth not in ("SHA1", "SHA256"):
+                        raise ValueError()
+                    expected.update(openvpnCompatibility="routeros6" if auth == "SHA1" else "routeros7", auth=auth, allowPasswordTls=setting.get("allowPasswordTls") is True)
+                if protocol in ("sstp", "openvpn"):
+                    expected["serverTrust"] = public_ca_projection(listener.get("serverTrust"))
+                if listener != expected:
+                    raise ValueError()
+                result.append(expected)
+            return {"installerTrust": trust, "listeners": result}
+        except AdapterError:
+            raise
+        except Exception:
+            raise ControlError("bootstrap_trust_unverified") from None
+
     def _operate(self, operation: str, body: dict) -> dict:
         profile = validate_profile(body, operation)
         assignment = self.assignments[profile["tenantId"]]
         if operation == "capabilities":
+            available = self._capabilities(assignment, profile["routerId"])
             return {"schemaVersion": 1, "tenantId": profile["tenantId"], "routerId": profile["routerId"],
-                    "protocols": self._capabilities(assignment, profile["routerId"]), "idempotent": True, "checkedAt": iso_time(self.clock())}
+                    "protocols": available, **self._capability_metadata(assignment, profile["routerId"], available), "idempotent": True, "checkedAt": iso_time(self.clock())}
+        if operation == "enrollment":
+            setting = assignment["protocols"].get("l2tp")
+            if not setting or profile["pool"] != assignment.get("pool") or profile["endpoint"] != setting.get("endpoint") or profile["port"] != setting.get("port"):
+                raise ControlError("assignment_mismatch")
+            method = getattr(self.adapter, "l2tp_enrollment", None)
+            if not callable(method):
+                raise ControlError("enrollment_unavailable")
+            try:
+                secret = method(deepcopy(assignment), profile["routerId"])
+                if not text_value(secret, 256) or not hmac.compare_digest(hashlib.sha256(secret.encode()).hexdigest(), setting.get("ipsecSecretSha256", "")):
+                    raise ValueError()
+            except AdapterError:
+                raise
+            except Exception:
+                raise ControlError("enrollment_unavailable") from None
+            # The signed response is private to the authenticated ERP caller;
+            # durable request replies are encrypted by the existing envelope.
+            return {**profile, "ipsecSecret": secret, "checkedAt": iso_time(self.clock())}
         peer_key = self._index("peer", profile["tenantId"], profile["profileId"], profile["generation"])
         row = self.db.execute("SELECT * FROM peers WHERE peer_key=?", (peer_key,)).fetchone()
         public_digest = hashlib.sha256(canonical({k: profile[k] for k in PUBLIC_FIELDS})).hexdigest()
@@ -1128,6 +1281,8 @@ def main() -> int:
         native_module = importlib.util.module_from_spec(module_spec)
         __import__("sys").modules[module_spec.name] = native_module
         module_spec.loader.exec_module(native_module)
+        for assignment in config["assignments"].values():
+            native_module.installer_trust_material(assignment)
         controller = Controller(host_id=config["hostId"], response_key_id=config["responseKeyId"], response_private_key=validated.response_private_key,
                                 request_keys=validated.request_keys, assignments=config["assignments"], state_directory=config["stateDirectory"], storage_key=validated.storage_key,
                                 adapter=native_module.NativeAdapter(config["nativeStateDirectory"]))

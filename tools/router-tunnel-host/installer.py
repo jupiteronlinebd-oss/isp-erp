@@ -3,7 +3,9 @@
 
 ``plan`` is read-only. ``apply`` is an explicit privileged installation step,
 never called by the ERP or the controller. It cannot edit existing collector,
-publisher, CHR, firewall tables, or service definitions. Dependencies, reviewed
+publisher, CHR, or existing service definitions. Its separately owned filter
+chains require the real isolated compatibility probe; existing rules and
+policies are preserved. Dependencies, reviewed
 accel binaries, real TLS material, endpoint mapping and signing enrollment must
 already be supplied in the reviewed root-owned configuration.
 """
@@ -52,18 +54,22 @@ for _name in ("control", "native"):
         _spec.loader.exec_module(_module)
 
 from control import AdapterError
+from firewall import (FirewallError, FirewallManager, FirewallScope, FirewallPlan, FirewallReceipt,
+                      CleanupReceipt, STATE_ROOT as FIREWALL_STATE_ROOT, scope_from_config)
 from native import (PROTOCOLS, NativeAdapter, atomic_write, canonical, fail,
                     namespace_name, network_policy, protected_file, nft_snapshot, immutable_service_files,
                     protocol_settings, render_accel, render_openvpn,
                     render_strongswan, run, safe_path, service_name,
-                    tls_material, tool, verify_accel_artifact, strongswan_artifacts, openvpn_client_ca, _owned_ancestors)
+                    tls_material, tool, verify_accel_artifact, strongswan_artifacts, openvpn_client_ca, _owned_ancestors,
+                    installer_trust_material, public_ca_certificates, verify_host_firewall)
 
 INSTALL_ROOT = Path("/opt/jupiter-router-tunnel")
 UNIT_ROOT = Path("/etc/systemd/system")
 RUNTIME_ROOT = Path("/run/jupiter-router-tunnel")
 CONTROLLER_UNIT = "jupiter-router-tunnel-control.service"
+FIREWALL_UNIT = "jupiter-router-tunnel-firewall.service"
 INSTALL_LOCK = Path("/run/jupiter-router-tunnel-install.lock")
-RUNTIME_FILES = ("control.py", "native.py", "installer.py", "gateway.py", "rest.py")
+RUNTIME_FILES = ("control.py", "native.py", "installer.py", "gateway.py", "rest.py", "firewall.py")
 FIREWALL_LOADER_UNITS = ("docker.service", "netfilter-persistent.service", "nftables.service", "ufw.service", "firewalld.service")
 
 
@@ -96,7 +102,48 @@ def with_dependencies(config: dict) -> dict:
             verify_accel_artifact(assignment)
         if "l2tp" in assignment["protocols"]:
             strongswan_artifacts(assignment)
+    return bind_firewall_configuration(value)
+
+
+def firewall_scope(config: dict) -> FirewallScope:
+    policy = config.get("firewall")
+    if not isinstance(policy, dict) or set(policy) != {"autoProbeOnBoot"} or type(policy["autoProbeOnBoot"]) is not bool:
+        raise FirewallError("firewall_scope_invalid")
+    return scope_from_config(config)
+
+
+def bind_firewall_configuration(config: dict) -> dict:
+    """Stamp computed host scope, never a request-supplied firewall selector."""
+    value = json.loads(canonical(config))
+    scope = firewall_scope(value)
+    program = value.get("bundleSha256", {}).get("firewall.py")
+    if not isinstance(program, str) or not re.fullmatch(r"[0-9a-f]{64}", program):
+        fail("native_dependency_missing")
+    for assignment in value["assignments"].values():
+        for key, expected in (("firewallScopeDigest", scope.digest), ("firewallProgramSha256", program)):
+            if key in assignment and assignment[key] != expected:
+                raise FirewallError("firewall_scope_changed")
+            assignment[key] = expected
     return value
+
+
+def installed_firewall_scope(config: dict) -> FirewallScope:
+    scope = firewall_scope(config)
+    program = hashlib.sha256(protected_file(Path(__file__).absolute().with_name("firewall.py"))).hexdigest()
+    for assignment in config["assignments"].values():
+        if assignment.get("firewallScopeDigest") != scope.digest or assignment.get("firewallProgramSha256") != program:
+            raise FirewallError("firewall_scope_changed")
+    return scope
+
+
+def firewall_installation_plan(config: dict, *, live: bool = False) -> dict:
+    scope = installed_firewall_scope(config)
+    manager = FirewallManager()
+    prerequisites = manager.preflight(scope)
+    if live and prerequisites["probeCurrent"] is not True:
+        raise FirewallError("firewall_probe_required")
+    plan = manager.plan(scope)
+    return {"scopeDigest": scope.digest, **prerequisites, "autoProbeOnBoot": config["firewall"]["autoProbeOnBoot"], "plan": plan.to_dict()}
 
 
 def table_name(namespace: str) -> str:
@@ -208,7 +255,8 @@ def render_service(assignment: dict, protocol: str, native_root: Path) -> str:
 def render_controller(config_path: Path, state_root: Path, native_root: Path) -> str:
     return f"""[Unit]
 Description=Authenticated router tunnel controller
-After=network-online.target
+Requires={FIREWALL_UNIT}
+After=network-online.target {FIREWALL_UNIT}
 [Service]
 Type=simple
 User=root
@@ -232,6 +280,60 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 """
+
+
+def render_firewall_service(config_path: Path) -> str:
+    # After never starts a disabled/absent existing loader. The dedicated unit
+    # waits for any loader already scheduled by the owner's boot configuration.
+    return f"""[Unit]
+Description=Verified router tunnel host filter barrier
+After=network-online.target {' '.join(FIREWALL_LOADER_UNITS)}
+[Service]
+Type=oneshot
+RemainAfterExit=true
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B {INSTALL_ROOT / 'installer.py'} boot-firewall --config {config_path}
+TimeoutStartSec=60
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+ReadWritePaths={FIREWALL_STATE_ROOT}
+StandardOutput=journal
+StandardError=journal
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def boot_firewall(config: dict):
+    """Reconcile the prior installation, then use only the approved boot policy."""
+    scope = installed_firewall_scope(config)
+    manager = FirewallManager()
+    try:
+        return manager.verify(scope.digest)
+    except FirewallError:
+        # Reconciliation only observes an uncertain prior mutation; it never
+        # repeats a batch. Missing ownership state is not a new installation.
+        state = manager.reconcile(scope.digest)
+    if isinstance(state, FirewallReceipt):
+        return manager.verify(scope.digest)
+    if not isinstance(state, CleanupReceipt) or state.absent is not True:
+        raise FirewallError("firewall_reconciliation_required", "unknown")
+    before = manager.preflight(scope)
+    if not before["probeCurrent"]:
+        if config["firewall"]["autoProbeOnBoot"] is not True:
+            raise FirewallError("firewall_probe_explicit_opt_in_required")
+        manager.probe(execute=True)
+    manager.apply(manager.plan(scope))
+    return manager.verify(scope.digest)
 
 
 def _require_binary(path: str, digest: str | None = None):
@@ -485,7 +587,7 @@ def validate_prerequisites(config: dict, live: bool = False) -> dict:
             fail("native_dependency_missing")
     native_root = safe_path(config["nativeStateDirectory"])
     state_root = safe_path(config["stateDirectory"])
-    roots = (native_root, state_root, INSTALL_ROOT, RUNTIME_ROOT)
+    roots = (native_root, state_root, INSTALL_ROOT, RUNTIME_ROOT, FIREWALL_STATE_ROOT)
     if any(left == right or left in right.parents or right in left.parents for index, left in enumerate(roots) for right in roots[index + 1:]):
         fail("namespace_identity_mismatch")
     for name in ("responsePrivateKeyFile", "storageKeyFile"):
@@ -501,6 +603,7 @@ def validate_prerequisites(config: dict, live: bool = False) -> dict:
     for tenant_id, assignment in assignments.items():
         if assignment.get("tenantId") != tenant_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", tenant_id):
             fail("namespace_identity_mismatch")
+        installer_trust_material(assignment)
         namespace = namespace_name(assignment)
         if namespace in seen_names:
             fail("namespace_identity_mismatch")
@@ -526,6 +629,7 @@ def validate_prerequisites(config: dict, live: bool = False) -> dict:
                 bindings.add(binding)
             if protocol in ("sstp", "openvpn"):
                 tls_material(settings)
+                public_ca_certificates(protected_file(safe_path(settings["serverCaFile"]), limit=2 * 4096))
             if protocol in ("sstp", "l2tp"):
                 for kind in ("Daemon", "Cmd"):
                     _require_binary(settings["accel" + kind + "File"], settings["accel" + kind + "Sha256"])
@@ -594,7 +698,8 @@ def validate_prerequisites(config: dict, live: bool = False) -> dict:
             proposed = ipaddress.IPv4Interface(network["hostAddress"]).network
             if any(row.get("dst") not in (None, "default", "0.0.0.0/0") and proposed.overlaps(ipaddress.IPv4Network(row["dst"], strict=False)) for row in routes if ":" not in row.get("dst", "")):
                 fail("namespace_network_unverified")
-    return {"kind": "router-tunnel-installation-plan", "readOnly": not live, "namespaces": summaries,
+    firewall = firewall_installation_plan(config, live=live)
+    return {"kind": "router-tunnel-installation-plan", "readOnly": not live, "namespaces": summaries, "hostFirewall": firewall,
             "kernelSupport": kernel, "kernelAcceptance": "required_during_apply", "publicIngressAcceptance": "required_after_installation", "managementTransports": []}
 
 
@@ -629,6 +734,7 @@ def boot_namespace(config: dict, tenant_id: str):
         fail("namespace_identity_mismatch")
     if Path("/run/netns", namespace).exists():
         fail("namespace_identity_mismatch")
+    verify_host_firewall(assignment)
     made = False
     host_created = False
     firewall_created = False
@@ -668,7 +774,8 @@ def boot_namespace(config: dict, tenant_id: str):
                 run([*inside, tool("ip"), "route", "replace", manifest["identity"]["address"] + "/32", "src", assignment["pool"]["gateway"], "dev", interface])
         observed = nft_snapshot(json.loads(run([*inside, tool("nft"), "-j", "list", "table", "inet", "jrt_isolation"])))
         atomic_write(directory / "network-readback.json", canonical({"namespaceInode": os.stat("/run/netns/" + namespace).st_ino,
-                     "firewallSha256": hashlib.sha256(canonical(observed)).hexdigest(), "hostTable": host_identity}))
+                     "firewallSha256": hashlib.sha256(canonical(observed)).hexdigest(), "hostTable": host_identity,
+                     "hostFilterScopeDigest": assignment["firewallScopeDigest"]}))
     except Exception:
         # Roll back only resources proven to have been created by this call.
         if firewall_created:
@@ -738,14 +845,15 @@ def assert_unit_absent(name: str):
         fail("namespace_identity_mismatch")
 
 
-def _apply(config: dict, config_path: Path, directories: list[Path], units: list[str], started: list[str]):
+def _apply(config: dict, config_path: Path, directories: list[Path], units: list[str], started: list[str], barriers: list[FirewallPlan]):
+    config = bind_firewall_configuration(config)
     native_root = safe_path(config["nativeStateDirectory"])
     state_root = safe_path(config["stateDirectory"])
     # Refuse replacing a previous installation or an unrelated service. Upgrades
     # and retirement require a separately reviewed maintenance workflow.
     if INSTALL_ROOT.exists() or (UNIT_ROOT / CONTROLLER_UNIT).exists():
         fail("namespace_identity_mismatch")
-    planned_units = []
+    planned_units = [FIREWALL_UNIT]
     for assignment in config["assignments"].values():
         namespace = assignment["namespace"]
         if (native_root / namespace).exists() or (native_root / namespace).is_symlink() or (RUNTIME_ROOT / namespace).exists() or (RUNTIME_ROOT / namespace).is_symlink():
@@ -756,6 +864,11 @@ def _apply(config: dict, config_path: Path, directories: list[Path], units: list
             planned_units += [service_name(namespace, "ipsec")]
     for name in [CONTROLLER_UNIT, *planned_units]:
         assert_unit_absent(name)
+    scope = installed_firewall_scope(config)
+    manager = FirewallManager()
+    if manager.preflight(scope)["probeCurrent"] is not True:
+        raise FirewallError("firewall_probe_required")
+    filter_plan = manager.plan(scope)
     create_directory(INSTALL_ROOT, directories)
     for name in RUNTIME_FILES:
         source = Path(__file__).parent / name
@@ -806,7 +919,8 @@ def _apply(config: dict, config_path: Path, directories: list[Path], units: list
         name = f"jupiter-router-tunnel-{namespace}-network.service"
         unit = f"""[Unit]
 Description=Dedicated router tunnel namespace ({namespace})
-After=network-online.target
+Requires={FIREWALL_UNIT}
+After=network-online.target {FIREWALL_UNIT}
 [Service]
 Type=oneshot
 RemainAfterExit=true
@@ -820,7 +934,13 @@ WantedBy=multi-user.target
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", tenant_id):
             fail("namespace_identity_mismatch")
         write_unit(name, unit, units)
+    write_unit(FIREWALL_UNIT, render_firewall_service(config_path), units)
     write_unit(CONTROLLER_UNIT, render_controller(config_path, state_root, native_root), units)
+    # Ownership intent is durable inside the manager before its single batch.
+    # Keep the exact attempted owner so rollback cannot remove another plan.
+    barriers.append(filter_plan)
+    manager.apply(filter_plan)
+    manager.verify(scope.digest)
     run([tool("systemctl"), "daemon-reload"])
     for name in planned_units:
         started.append(name)
@@ -867,10 +987,11 @@ def apply_locked(config: dict, config_path: Path):
     directories: list[Path] = []
     units: list[str] = []
     started: list[str] = []
+    barriers: list[FirewallPlan] = []
     try:
-        return _apply(config, config_path, directories, units, started)
+        return _apply(config, config_path, directories, units, started, barriers)
     except Exception:
-        if not directories and not units and not started:
+        if not directories and not units and not started and not barriers:
             raise
         # Never touch a pre-existing unit. Leave durable controller state intact
         # if it was created: an uncertain signed request must not be replayed.
@@ -907,6 +1028,13 @@ def apply_locked(config: dict, config_path: Path):
             except (AdapterError, OSError, ValueError, KeyError):
                 preserve_native = True
         if not preserve_native:
+            for plan in reversed(barriers):
+                try:
+                    rollback_firewall(plan)
+                except (FirewallError, OSError, ValueError):
+                    preserve_native = True
+                    break
+        if not preserve_native:
             for unit in units:
                 (UNIT_ROOT / unit).unlink(missing_ok=True)
             for directory in reversed(directories):
@@ -919,9 +1047,31 @@ def apply_locked(config: dict, config_path: Path):
         raise
 
 
+def rollback_firewall(plan: FirewallPlan):
+    """Settle uncertainty, then remove only the exact owner issued by this apply."""
+    manager = FirewallManager()
+    try:
+        observed = manager.reconcile(plan.scope.digest)
+    except FirewallError as error:
+        if error.code != "firewall_not_installed":
+            raise
+        # apply may have rejected before recording intent. An untouched probe
+        # directory is not a reason to modify or discard any host firewall.
+        if manager.preflight(plan.scope)["state"] not in ("new", "probe_only"):
+            raise FirewallError("firewall_reconciliation_required", "unknown")
+        return
+    owner = observed.plan.owner if isinstance(observed, FirewallReceipt) else observed.owner if isinstance(observed, CleanupReceipt) else None
+    if owner != plan.owner:
+        raise FirewallError("firewall_owned_identity_changed", "unknown")
+    if isinstance(observed, CleanupReceipt) and observed.absent:
+        return
+    if manager.cleanup(plan.scope.digest).absent is not True:
+        raise FirewallError("firewall_cleanup_unconfirmed", "unknown")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("inventory", "plan", "apply", "boot-namespace", "load-ipsec", "seal-config", "confirm-config"))
+    parser.add_argument("operation", choices=("inventory", "plan", "apply", "boot-firewall", "boot-namespace", "load-ipsec", "seal-config", "confirm-config"))
     parser.add_argument("--config")
     parser.add_argument("--tenant")
     parser.add_argument("--protocol")
@@ -936,7 +1086,12 @@ def main(argv=None) -> int:
             fail("native_dependency_missing")
         config_path = safe_path(args.config)
         config = json.loads(protected_file(config_path, secret=True))
-        if args.operation in ("boot-namespace", "load-ipsec", "seal-config", "confirm-config"):
+        if args.operation == "boot-firewall":
+            if os.geteuid() != 0:
+                fail("host_privileges_required")
+            receipt = boot_firewall(config)
+            result = {"completed": args.operation, "scopeDigest": receipt.plan.scope.digest, "productionTunnelsVerified": False}
+        elif args.operation in ("boot-namespace", "load-ipsec", "seal-config", "confirm-config"):
             if not args.tenant or os.geteuid() != 0:
                 fail("host_privileges_required")
             if args.operation == "boot-namespace":
@@ -954,6 +1109,9 @@ def main(argv=None) -> int:
         return 0
     except AdapterError as error:
         print(json.dumps({"installed": False, "code": error.code, "productionTunnelsVerified": False}), file=sys.stderr)
+        return 1
+    except FirewallError as error:
+        print(json.dumps({"installed": False, "code": error.code, "certainty": error.certainty, "productionTunnelsVerified": False}), file=sys.stderr)
         return 1
     except Exception:
         print(json.dumps({"installed": False, "code": "native_dependency_missing", "productionTunnelsVerified": False}), file=sys.stderr)

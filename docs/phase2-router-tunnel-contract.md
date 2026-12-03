@@ -96,7 +96,8 @@ origin and verifies the host signature before returning a provider response.
 
 | Path | Required request context | Required result |
 | --- | --- | --- |
-| `/v1/router-tunnels/capabilities` | `schemaVersion: 1`, server-resolved `tenantId`, `routerId` | Same scope, `protocols`, `idempotent: true`, fresh `checkedAt` |
+| `/v1/router-tunnels/capabilities` | `schemaVersion: 1`, server-resolved `tenantId`, `routerId` | Same scope, `protocols`, `idempotent: true`, fresh `checkedAt`; approved listener and public CA metadata when independently verified |
+| `/v1/router-tunnels/enrollment` | Exact schema/tenant/router/profile/generation, L2TP protocol, endpoint/1701 and assigned pool | Same exact scope, installed `ipsecSecret` and fresh `checkedAt`, over the signed private channel only; no peer/address allocation |
 | `/v1/router-tunnels/prepare` | Scope plus `profileId`, immutable request `generation`, configured `pool`, reserved `address`, validated `config`, immutable observed `routerOsVersion: string \| null`; unknown OpenVPN requires a separate explicit compatibility target | Matching typed receipt after actual server readback |
 | `/v1/router-tunnels/status` | Same scope, profile/generation/configuration and reserved address | Fresh, independently observed typed receipt |
 | `/v1/router-tunnels/retire` | Same exact profile/generation/address/configuration, after explicit operator disconnect confirmation | Matching native absence proof; only then may that generation's address lease be released |
@@ -182,14 +183,16 @@ Agent program. Only configured private management CIDRs are routed.
 | OpenVPN | TCP, TLS 1.2 and server certificate verification; v7 AES256-CBC/SHA256; v6 AES256/SHA1 HMAC compatibility branch; unique username/password, optional explicitly selected client certificate | The earlier certificate path passed a native 7.24.5 handshake. The new password-TLS/bootstrap cases await Oracle; no v6 guest has been natively certified. |
 
 OpenVPN uses the legacy-compatible maximum of 27 username characters and 233
-password characters. The configured server must match the observed version, or
-the explicit operator-selected v6/v7 install target for an unseen router. That
-choice is never recorded as an observed version; the generated script checks
-the actual local major version before modifying the interface. SHA1 here is the v6 OpenVPN data-channel
-HMAC requirement, not permission to disable TLS or accept an untrusted server
-certificate. The server's trust anchor must be available on the router. A client
-certificate is required only when selected. This import does not silently replace
-certificate trust or keys.
+password characters. The selected compatibility branch must match the installed
+listener's actual HMAC setting. The explicit legacy `routeros6` branch uses SHA1
+and accepts an actual v6 or v7 client; the modern `routeros7` branch uses SHA256
+and rejects an actual v6 client. Existing modern profiles are not silently
+changed. That selection is never recorded as an observed version. Server TLS,
+hostname and CA verification remain enabled. The copied one-line command imports
+the explicitly enrolled ERP CA before fetching its scoped script; that script
+imports the approved VPN CA before creating an SSTP/OpenVPN client. Matching
+certificate names are retained and conflicting existing certificates are
+refused. A client certificate is required only when selected.
 
 The new Oracle OpenVPN assignment may explicitly enable `allowPasswordTls`.
 Only then does a blank client certificate permit unique per-router password

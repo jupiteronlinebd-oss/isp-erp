@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 
 def _owned_ancestors(path: Path, owner: int = 0, include_leaf: bool = False):
@@ -43,23 +44,25 @@ def _owned_ancestors(path: Path, owner: int = 0, include_leaf: bool = False):
             raise ValueError("The owned path has an unsafe ancestor.")
 
 
-if "control" not in sys.modules:
-    _control_path = Path(__file__).absolute().with_name("control.py")
-    try:
-        for _path in (Path(__file__).absolute(), _control_path):
-            _owned_ancestors(_path, os.geteuid())
-            _info = _path.lstat()
-            if not stat.S_ISREG(_info.st_mode) or _info.st_uid != os.geteuid() or _info.st_mode & 0o022:
-                raise ValueError("The reviewed source is not protected.")
-    except (ValueError, OSError):
-        raise SystemExit("Reviewed controller module is unavailable.")
-    _spec = importlib.util.spec_from_file_location("control", _control_path)
-    if _spec is None or _spec.loader is None:
-        raise SystemExit("Reviewed controller module is unavailable.")
-    _control = importlib.util.module_from_spec(_spec)
-    sys.modules["control"] = _control
-    _spec.loader.exec_module(_control)
+for _dependency in ("control", "firewall"):
+    if _dependency not in sys.modules:
+        _dependency_path = Path(__file__).absolute().with_name(_dependency + ".py")
+        try:
+            for _path in (Path(__file__).absolute(), _dependency_path):
+                _owned_ancestors(_path, os.geteuid())
+                _info = _path.lstat()
+                if not stat.S_ISREG(_info.st_mode) or _info.st_uid != os.geteuid() or _info.st_mode & 0o022:
+                    raise ValueError("The reviewed source is not protected.")
+        except (ValueError, OSError):
+            raise SystemExit("Reviewed native dependency is unavailable.")
+        _spec = importlib.util.spec_from_file_location(_dependency, _dependency_path)
+        if _spec is None or _spec.loader is None:
+            raise SystemExit("Reviewed native dependency is unavailable.")
+        _module = importlib.util.module_from_spec(_spec)
+        sys.modules[_dependency] = _module
+        _spec.loader.exec_module(_module)
 from control import AdapterError, Observation
+from firewall import FirewallError, FirewallManager, System as FirewallSystem
 
 PROTOCOLS = ("wireguard", "l2tp", "sstp", "openvpn")
 STRONGSWAN_MODULES = ("random", "nonce", "aes", "sha1", "sha2", "hmac", "kdf", "gmp", "kernel-netlink", "socket-default", "vici")
@@ -370,10 +373,7 @@ def tls_material(settings: dict):
     try:
         certificate = x509.load_pem_x509_certificate(protected_file(safe_path(settings["serverCertificateFile"])))
         key = serialization.load_pem_private_key(protected_file(safe_path(settings["serverKeyFile"]), secret=True), password=None)
-        moment = dt.datetime.now(dt.timezone.utc)
-        begins = certificate.not_valid_before.replace(tzinfo=dt.timezone.utc)
-        ends = certificate.not_valid_after.replace(tzinfo=dt.timezone.utc)
-        if not begins <= moment < ends:
+        if not _current_certificate(certificate):
             fail("tls_certificate_invalid")
         if certificate.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
             fail("tls_key_mismatch")
@@ -394,7 +394,7 @@ def tls_material(settings: dict):
             except ValueError:
                 verify_option = "-verify_hostname"
             run([tool("openssl"), "verify", "-purpose", "sslserver", verify_option, endpoint,
-                 "-CAfile", str(trust), "-untrusted", str(safe_path(settings["serverCertificateFile"])), str(safe_path(settings["serverCertificateFile"]))])
+                 "-CAfile", str(trust), "-no-CApath", "-no-CAstore", "-untrusted", str(safe_path(settings["serverCertificateFile"])), str(safe_path(settings["serverCertificateFile"]))])
         except AdapterError:
             fail("tls_certificate_invalid")
         return certificate
@@ -402,6 +402,134 @@ def tls_material(settings: dict):
         fail("tls_certificate_required")
     except (ValueError, TypeError, x509.ExtensionNotFound):
         fail("tls_certificate_invalid")
+
+
+def _public_certificates(data: bytes, maximum: int):
+    """Parse certificate-only PEM; never copy arbitrary file bytes to a reply."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    if not isinstance(data, bytes) or not 1 <= len(data) <= maximum * 4096:
+        raise ValueError("Public certificate material is invalid.")
+    expression = rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
+    blocks = re.findall(expression, data)
+    if not 1 <= len(blocks) <= maximum or re.sub(expression, b"", data).strip():
+        raise ValueError("Public certificate material is invalid.")
+    certificates = []
+    for block in blocks:
+        if len(block) > 4096:
+            raise ValueError("Public certificate material is invalid.")
+        certificate = x509.load_pem_x509_certificate(block)
+        if len(certificate.public_bytes(serialization.Encoding.PEM)) > 4096:
+            raise ValueError("Public certificate material is invalid.")
+        certificates.append(certificate)
+    return certificates
+
+
+def _current_certificate(certificate) -> bool:
+    moment = dt.datetime.now(dt.timezone.utc)
+    begins = getattr(certificate, "not_valid_before_utc", None)
+    ends = getattr(certificate, "not_valid_after_utc", None)
+    if begins is None or ends is None:
+        begins = certificate.not_valid_before.replace(tzinfo=dt.timezone.utc)
+        ends = certificate.not_valid_after.replace(tzinfo=dt.timezone.utc)
+    return begins <= moment < ends
+
+
+def public_ca_certificates(data: bytes) -> list[dict]:
+    """Only current CA certificates and their recomputed DER digests are public."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    result = []
+    try:
+        for certificate in _public_certificates(data, 2):
+            if not _current_certificate(certificate) or not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+                raise ValueError("Public CA material is invalid.")
+            try:
+                if not certificate.extensions.get_extension_for_class(x509.KeyUsage).value.key_cert_sign:
+                    raise ValueError("Public CA material is invalid.")
+            except x509.ExtensionNotFound:
+                pass
+            digest = certificate.fingerprint(hashes.SHA256()).hex()
+            if any(item["sha256"] == digest for item in result):
+                raise ValueError("Public CA material is duplicated.")
+            result.append({"pem": certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"), "sha256": digest})
+        return result
+    except (ValueError, TypeError, x509.ExtensionNotFound):
+        fail("bootstrap_trust_unverified")
+
+
+def installer_trust_material(assignment: dict) -> dict | None:
+    """Validate enrolled public ERP trust without obtaining an ERP private key."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    settings = assignment.get("installerTrust")
+    if settings is None:
+        return None
+    try:
+        if not isinstance(settings, dict) or set(settings) != {"origin", "certificateFile", "caFiles"}:
+            raise ValueError("Installer trust enrollment is invalid.")
+        origin = settings["origin"]
+        if not isinstance(origin, str) or len(origin) > 512:
+            raise ValueError("Installer origin is invalid.")
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname
+        if parsed.scheme != "https" or not hostname or parsed.username is not None or parsed.password is not None or parsed.path or parsed.query or parsed.fragment:
+            raise ValueError("Installer origin is invalid.")
+        port = parsed.port
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("Installer origin is invalid.")
+        try:
+            endpoint = str(ipaddress.ip_address(hostname))
+            verify_option = "-verify_ip"
+        except ValueError:
+            if len(hostname) > 253 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in hostname.split(".")):
+                raise ValueError("Installer origin is invalid.")
+            endpoint, verify_option = hostname, "-verify_hostname"
+        rendered = "https://" + ("[" + endpoint + "]" if ":" in endpoint else endpoint) + (":" + str(port) if port not in (None, 443) else "")
+        if origin != rendered:
+            raise ValueError("Installer origin is not normalized.")
+        ca_files = settings["caFiles"]
+        if not isinstance(ca_files, list) or not 1 <= len(ca_files) <= 2 or len(set(ca_files)) != len(ca_files):
+            raise ValueError("Installer CA enrollment is invalid.")
+        certificates = []
+        trusted = []
+        for filename in ca_files:
+            path = safe_path(filename)
+            values = public_ca_certificates(protected_file(path, limit=4096))
+            if len(values) != 1 or any(item["sha256"] == values[0]["sha256"] for item in certificates):
+                raise ValueError("Installer CA enrollment is invalid.")
+            certificates.extend(values)
+            trusted.extend(("-trusted", str(path)))
+        chain_path = safe_path(settings["certificateFile"])
+        leaf = _public_certificates(protected_file(chain_path, limit=4 * 4096), 4)[0]
+        if not _current_certificate(leaf) or ExtendedKeyUsageOID.SERVER_AUTH not in leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
+            raise ValueError("Installer certificate purpose or validity is invalid.")
+        san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        if verify_option == "-verify_ip":
+            matches = ipaddress.ip_address(endpoint) in san.get_values_for_type(x509.IPAddress)
+        else:
+            names = [name.lower() for name in san.get_values_for_type(x509.DNSName)]
+            matches = any(endpoint == name or name.startswith("*.") and endpoint.endswith(name[1:]) and len(endpoint.split(".")) == len(name.split(".")) for name in names)
+        if not matches:
+            raise ValueError("Installer certificate does not cover its origin.")
+        run([tool("openssl"), "verify", "-purpose", "sslserver", verify_option, endpoint, "-no-CAfile", "-no-CApath", "-no-CAstore",
+             *trusted, "-untrusted", str(chain_path), str(chain_path)])
+        return {"origin": origin, "certificates": certificates}
+    except (AdapterError, OSError, ValueError, TypeError, KeyError, x509.ExtensionNotFound):
+        fail("bootstrap_trust_unverified")
+
+
+def verify_host_firewall(assignment: dict):
+    """A namespace cannot be ready through missing or changed host filter rules."""
+    scope_digest, program_digest = assignment.get("firewallScopeDigest"), assignment.get("firewallProgramSha256")
+    if not isinstance(scope_digest, str) or not HEX.fullmatch(scope_digest) or not isinstance(program_digest, str) or not HEX.fullmatch(program_digest):
+        fail("namespace_network_unverified")
+    if hashlib.sha256(protected_file(Path(__file__).absolute().with_name("firewall.py"))).hexdigest() != program_digest:
+        fail("namespace_network_unverified")
+    try:
+        return FirewallManager(system=FirewallSystem(remaining=remaining)).verify(scope_digest)
+    except FirewallError as error:
+        fail("namespace_network_unverified", error.certainty)
 
 
 def service_name(namespace: str, protocol: str) -> str:
@@ -689,10 +817,13 @@ class NativeAdapter:
     def _ready(self, assignment: dict, protocol: str, router_id: int | None):
         directory = self._directory(assignment)
         settings = protocol_settings(assignment, protocol)
+        verify_host_firewall(assignment)
         self._in_namespace(assignment, [tool("ip"), "-j", "link", "show", "dev", network_policy(assignment)["namespaceInterface"]])
         receipt = json.loads(protected_file(directory / "network-readback.json", secret=True))
         observed = nft_snapshot(json.loads(self._in_namespace(assignment, [tool("nft"), "-j", "list", "table", "inet", "jrt_isolation"])))
-        if receipt.get("namespaceInode") != os.stat("/run/netns/" + assignment["namespace"]).st_ino or receipt.get("firewallSha256") != hashlib.sha256(canonical(observed)).hexdigest():
+        if (receipt.get("namespaceInode") != os.stat("/run/netns/" + assignment["namespace"]).st_ino or
+                receipt.get("firewallSha256") != hashlib.sha256(canonical(observed)).hexdigest() or
+                receipt.get("hostFilterScopeDigest") != assignment.get("firewallScopeDigest")):
             fail("namespace_network_unverified")
         if protocol == "wireguard":
             iface = settings.get("interface", "jrtwg0")
@@ -746,6 +877,52 @@ class NativeAdapter:
             except (AdapterError, OSError, ValueError, KeyError):
                 continue
         return supported
+
+    def capability_metadata(self, assignment: dict, router_id: int, available: list[str]) -> dict:
+        """Project only protocols whose current native readiness was verified."""
+        if not isinstance(available, list) or len(set(available)) != len(available) or any(protocol not in PROTOCOLS for protocol in available):
+            fail("protocol_service_unavailable")
+        listeners = []
+        for protocol in available:
+            settings = protocol_settings(assignment, protocol)
+            listener = {"protocol": protocol, "endpoint": settings["endpoint"], "port": settings["port"]}
+            if protocol == "wireguard":
+                public_key = settings.get("serverPublicKey")
+                try:
+                    if not isinstance(public_key, str) or len(base64.b64decode(public_key, validate=True)) != 32:
+                        raise ValueError("WireGuard public key is invalid.")
+                except (ValueError, TypeError):
+                    fail("wireguard_identity_mismatch")
+                listener["serverPublicKey"] = public_key
+            if protocol == "openvpn":
+                auth = settings.get("auth", "SHA256")
+                if auth not in ("SHA1", "SHA256"):
+                    fail("openvpn_version_incompatible")
+                listener.update(openvpnCompatibility="routeros6" if auth == "SHA1" else "routeros7", auth=auth,
+                                allowPasswordTls=settings.get("allowPasswordTls") is True)
+            if protocol in ("sstp", "openvpn"):
+                listener["serverTrust"] = {"certificates": public_ca_certificates(protected_file(safe_path(settings["serverCaFile"]), limit=2 * 4096))}
+            listeners.append(listener)
+        result = {"installerTrust": installer_trust_material(assignment), "listeners": listeners}
+        if len(canonical(result)) > 24576:
+            fail("bootstrap_trust_unverified")
+        return result
+
+    def l2tp_enrollment(self, assignment: dict, router_id: int) -> str:
+        """Private controller-only credential enrollment; never a capability."""
+        self._ready(assignment, "l2tp", router_id)
+        settings = protocol_settings(assignment, "l2tp")
+        try:
+            data = protected_file(safe_path(settings["ipsecSecretFile"]), secret=True, limit=1024).strip()
+            secret = data.decode("utf-8", "strict")
+            expected = settings.get("ipsecSecretSha256", "")
+            if (not 1 <= len(secret) <= 256 or any(ord(char) < 32 or ord(char) == 127 for char in secret) or
+                    not isinstance(expected, str) or not HEX.fullmatch(expected) or
+                    not hmac.compare_digest(hashlib.sha256(data).hexdigest(), expected)):
+                fail("ipsec_protection_unverified")
+            return secret
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError):
+            fail("ipsec_protection_unverified")
 
     def _manifest(self, directory: Path, profile: dict) -> tuple[Path, dict | None]:
         path = directory / "profiles" / (str(profile["routerId"]) + ".json")
@@ -833,7 +1010,12 @@ class NativeAdapter:
                 observed_major = re.match(r"([67])\.", str(observed_version))
                 declared = profile["config"].get("openvpnCompatibility")
                 target = declared or ("routeros" + observed_major[1] if observed_major else None)
-                if target not in ("routeros6", "routeros7") or observed_major and target != "routeros" + observed_major[1] or auth != ("SHA1" if target == "routeros6" else "SHA256"):
+                # The explicitly selected legacy SHA1 profile also works on
+                # RouterOS 7. Omission keeps observed-version inference, and a
+                # modern SHA256 profile never falls back to SHA1 implicitly.
+                if (target not in ("routeros6", "routeros7") or observed_version is not None and observed_major is None or
+                        target == "routeros7" and observed_major and observed_major[1] != "7" or
+                        auth != ("SHA1" if target == "routeros6" else "SHA256")):
                     fail("openvpn_version_incompatible")
                 certificate_required = bool(profile["config"].get("clientCertificate", "").strip())
                 if certificate_required:

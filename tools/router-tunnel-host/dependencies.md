@@ -61,6 +61,33 @@ The diagnostic uses the same simulation flags and package-state checks. It repor
 
 Package versions are taken from the host's existing APT metadata and are pinned into the reviewed plan. The standard-library resolver uses `apt-get indextargets` and `apt-helper cat-file`, accepting authenticated Ubuntu Noble/Noble Updates/Noble Security ARM64 or architecture-independent package records. Public downloads come from the official Ubuntu ports archive and must match those records' exact SHA-256 and size. A missing/stale candidate is a refusal; the script does not run `apt-get update`. `python3-apt` importability is reported but is not a prerequisite.
 
+### Reviewed matching OpenSSL development package
+
+The later owner diagnostic identified the actual conflict: installed `openssl` and `libssl3t64` are `3.0.13-0ubuntu3.16`, while the current `libssl-dev` candidate is `3.0.13-0ubuntu3.18` and requires the matching newer runtime. The installer now has one reviewed alternative for the missing development package:
+
+| Field | Reviewed value |
+| --- | --- |
+| Package | `libssl-dev` |
+| Version / architecture | `3.0.13-0ubuntu3.16` / `arm64` |
+| Required runtime | `libssl3t64 (= 3.0.13-0ubuntu3.16)` |
+| Artifact bytes | 2,379,194 |
+| SHA-256 | `a5026a035b9461fa9783e26a027f8c91bad7606ef0eeb7250382a532308bf61d` |
+| Download | [Exact official Ubuntu ports artifact](https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.16_arm64.deb) |
+| Publication | [Primary Ubuntu archive record](https://api.launchpad.net/1.0/ubuntu/+archive/primary/+binarypub/250499577), published 2026-09-29 19:40:00.638493 UTC |
+| Build | [Official ARM64 build 33622183](https://api.launchpad.net/1.0/~ubuntu-security/+archive/ubuntu/ppa/+build/33622183) |
+
+The checksum and size were independently measured from downloads through both `ports.ubuntu.com` and `ftp.ports.ubuntu.com`. `dpkg-deb --field` confirmed the package identity, architecture, version and exact runtime dependency. The primary Launchpad publication metadata independently confirmed this version's ARM64 publication in Noble Updates and Noble Security.
+
+**Authentication evidence is recorded precisely:** this is a reviewed checksum pin of the exact official HTTPS artifact. The historical Noble Updates `InRelease` from [Ubuntu Snapshot at 20261001T000000Z](https://snapshot.ubuntu.com/ubuntu/20261001T000000Z/dists/noble-updates/InRelease) was retrieved and its signature verified with fingerprint `F6ECB3762474EDA9D21B7022871920D1991BC93C`, matching [Ubuntu's documented archive signing key](https://documentation.ubuntu.com/security/software-integrity/image-verification/). The corresponding historical ARM64 `Packages.xz`/`Packages.gz` downloads returned HTTP 503/500, so the full Release → Packages → binary hash chain was **not** independently verified. The plan explicitly retains `reviewedPin.signedPackageIndexVerified: false`. The signed Release alone is not presented as authentication of this binary.
+
+The alternative applies automatically only when `libssl-dev` is absent and the installed ARM64 `libssl3t64` is exactly the reviewed version; an already installed `openssl` CLI must match too. It cannot select a different version, architecture, URL or runtime through a flag or configuration value. All other missing packages still require the original trusted Ubuntu index records.
+
+Planning creates the fresh protected review directory and stages this exact checksum-verified header package first. It then passes the local `.deb` path alongside the other missing requirements to the same APT simulation. This resolves the exact header version without changing global package sources, preferences, indexes or installed packages. The full proposed graph still passes every existing upgrade, reinstall, removal, reconfiguration and payload-collision guard. A failed plan may leave public artifacts in its new review directory; prepare a fresh directory for a later reviewed attempt.
+
+The emitted plan adds `matchingOpenSslDev` with the full immutable pin and provenance, and uses resolver `apt-cli-trusted-indexes+reviewed-openssl-dev-pin` for this case. `apply` verifies the unchanged installed-package snapshot, compares both pin records with the reviewed source constant, checks the local artifact's size/SHA-256 and actual `Depends` again, and re-simulates using that same local `.deb` before any package dispatch. A proposed newer runtime, substituted header, changed metadata, altered provenance or arbitrary override is a refusal. Existing OpenSSL runtime files and patch levels are preserved; this is a compatible development-package addition, not a system OpenSSL update.
+
+The original `diagnose` action remains a pure view of the current host cache and may still describe its `.18` candidate conflict. `plan` is the action that stages and verifies the reviewed matching package; no network/download work is added to `diagnose`.
+
 Source and global APT overrides that bypass authentication or permit weak/insecure repositories are rejected for every accepted true form (`true`, `yes`, `on`, `1`). A signed-cache flag cannot override this check. The actual data archive of each missing package is also checked for collisions: an existing file or symlink at any new payload path is a refusal, and an existing directory must have the exact expected ownership and permissions. This protects manually installed binaries even when dpkg reports the corresponding package as absent. These checks run again before installation.
 
 ## Apply the reviewed plan once
@@ -130,6 +157,6 @@ The manifest has a maximum private payload of 256 files / 128 MiB. The native in
 python3 scripts/test-router-tunnel-host-dependencies.py
 ```
 
-The offline suite covers the actual plan/apply orchestration against a fake host: exact package graph, no upgrades/removals/replay, signed-cache requirements, artifact and review drift, foreign service collisions, policy preservation and cleanup, failure masks, source-link containment, unprivileged build arguments, architecture checks, and manifest readback. It makes no real package, namespace, or service changes.
+The offline suite covers the actual plan/apply orchestration against a fake host: exact package graph, no upgrades/removals/replay, signed-cache requirements, artifact and review drift, foreign service collisions, policy preservation and cleanup, failure masks, source-link containment, unprivileged build arguments, architecture checks, and manifest readback. The matching-header cases model a `.18` cache candidate with installed `.16` runtime, prove both plan and apply simulate the exact local `.16` artifact, and reject changed bytes, identity, dependency, runtime, provenance and unrelated package mutations. It makes no real package, namespace, or service changes.
 
 The pinned upstream source was additionally extracted, configured, compiled and installed into a temporary `DESTDIR` as a local unprivileged x86_64 process. The exact flags produced the required five shared modules and all L2TP dictionaries; the low-level OpenSSL MD4/DES known vectors passed. This verifies the source/build layout and crypto API usage. It does not replace the pending Noble ARM64 build and real protocol acceptance on the selected host.

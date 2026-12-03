@@ -70,6 +70,18 @@ def public(value):
     return {key: deepcopy(value[key]) for key in control.PUBLIC_FIELDS}
 
 
+def public_ca(*, ca=True, expired=False):
+    """Public-only ephemeral certificate; no private fixture key is persisted."""
+    now = datetime.now(timezone.utc)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic bootstrap CA")])
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=2))
+        .not_valid_after(now + timedelta(days=-1 if expired else 2))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True).sign(key, hashes.SHA256()))
+    return {"pem": certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"), "sha256": certificate.fingerprint(hashes.SHA256()).hex()}
+
+
 class SimulatedCrash(BaseException):
     pass
 
@@ -186,6 +198,24 @@ class HostConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             control.validate_host_config(self.config)
         self.assertFalse(Path(self.config["stateDirectory"]).exists())
+
+    def test_installer_enrollment_is_public_only_bounded_and_protected_before_state(self):
+        self.tls()
+        enrolled = self.config["assignments"]["fixture-tenant"]
+        enrolled["installerTrust"] = {"origin": "https://control.example.test", "certificateFile": self.config["tlsCertificateFile"], "caFiles": [self.config["tlsCaFile"]]}
+        control.validate_host_config(self.config)
+        self.assertFalse(Path(self.config["stateDirectory"]).exists())
+        baseline = deepcopy(enrolled["installerTrust"])
+        for change in ({"origin": "http://control.example.test"}, {"origin": "https://control.example.test/path"}, {"origin": "https://user@control.example.test"},
+                       {"caFiles": []}, {"caFiles": [self.config["tlsCaFile"]] * 3}, {"certificateFile": self.config["tlsPrivateKeyFile"]}):
+            enrolled["installerTrust"] = {**baseline, **change}
+            with self.assertRaises(ValueError):
+                control.validate_host_config(self.config)
+            self.assertFalse(Path(self.config["stateDirectory"]).exists())
+        enrolled["installerTrust"] = baseline
+        Path(self.config["tlsCaFile"]).chmod(0o666)
+        with self.assertRaises(ValueError):
+            control.validate_host_config(self.config)
 
 
 class FixtureAdapter:
@@ -515,6 +545,86 @@ class ControlTests(unittest.TestCase):
             wrong = profile(protocol)
             wrong["config"]["openvpnCompatibility"] = "routeros7"
             self.assertEqual(self.send("prepare", wrong)["body"]["code"], "invalid_profile")
+
+    def test_legacy_sha1_listener_accepts_explicit_v7_choice_without_downgrading_modern_profiles(self):
+        self.host.assignments["fixture-tenant"]["protocols"]["openvpn"]["auth"] = "SHA1"
+        value = profile("openvpn")
+        self.assertEqual(self.send("prepare", value)["body"]["code"], "openvpn_version_incompatible", "An omitted legacy field retains observed v7 modern semantics")
+        value["config"]["openvpnCompatibility"] = "routeros7"
+        self.assertEqual(self.send("prepare", value)["body"]["code"], "openvpn_version_incompatible")
+        self.assertEqual(self.host.db.execute("SELECT COUNT(*) FROM peers").fetchone()[0], 0, "Listener mismatch fails before prepare_intent")
+        self.assertEqual(self.adapter.prepares, [])
+        value["config"]["openvpnCompatibility"] = "routeros6"
+        self.assertEqual(self.send("prepare", value)["status"], 200)
+        self.assertTrue(self.adapter.prepares[-1]["routerOsVersion"].startswith("7."))
+        self.assertEqual(self.adapter.prepares[-1]["config"]["openvpnCompatibility"], "routeros6")
+
+    def test_private_l2tp_enrollment_is_exact_scoped_read_only_and_encrypted_at_rest(self):
+        source = profile("l2tp")
+        query = {key: deepcopy(source[key]) for key in ("schemaVersion", "tenantId", "routerId", "profileId", "generation", "pool")}
+        query.update(protocol="l2tp", endpoint=source["config"]["endpoint"], port=1701)
+        reads = []
+        self.adapter.l2tp_enrollment = lambda assignment, router_id: reads.append((assignment["tenantId"], router_id)) or PSK
+        for change in ({"pool": {**query["pool"], "gateway": "10.44.1.8"}}, {"endpoint": "foreign.example.test"}, {"port": 1702}, {"password": PASSWORD}):
+            self.assertNotEqual(self.send("enrollment", {**query, **change})["status"], 200)
+        self.assertEqual(reads, [])
+        request = self.request("enrollment", query)
+        result = self.handle(request)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["body"], {**query, "ipsecSecret": PSK, "checkedAt": control.iso_time(self.now)})
+        self.assertEqual(self.handle(request), result, "An exact replay returns the authenticated encrypted stored reply")
+        self.assertEqual(reads, [("fixture-tenant", 17)])
+        self.assertEqual(self.adapter.prepares, [])
+        self.assertEqual(self.adapter.retires, [])
+        self.assertEqual(self.host.db.execute("SELECT COUNT(*) FROM peers").fetchone()[0], 0)
+        capabilities = self.send("capabilities", {"schemaVersion": 1, "tenantId": "fixture-tenant", "routerId": 17})
+        self.assertNotIn(PSK, json.dumps(capabilities))
+        for path in Path(self.state).rglob("*"):
+            if path.is_file():
+                self.assertNotIn(PSK.encode(), path.read_bytes(), "Enrollment replies use encrypted persistence")
+        self.adapter.l2tp_enrollment = lambda *_: "WRONG_TEST_ONLY_SECRET"
+        refusal = self.send("enrollment", query)
+        self.assertEqual(refusal["body"]["code"], "enrollment_unavailable")
+        self.assertNotIn("WRONG_TEST_ONLY_SECRET", json.dumps(refusal))
+
+    def test_capability_public_trust_has_real_fingerprints_exact_listener_and_no_secret_fields(self):
+        ca = public_ca()
+        assignment = self.host.assignments["fixture-tenant"]
+        assignment["installerTrust"] = {"origin": "https://erp.example.test"}
+        assignment["protocols"]["openvpn"]["auth"] = "SHA1"
+        metadata = {"installerTrust": {"origin": "https://erp.example.test", "certificates": [ca]}, "listeners": []}
+        for protocol, setting in assignment["protocols"].items():
+            item = {"protocol": protocol, "endpoint": setting["endpoint"], "port": setting["port"]}
+            if protocol == "wireguard":
+                item["serverPublicKey"] = setting["serverPublicKey"]
+            if protocol in ("sstp", "openvpn"):
+                item["serverTrust"] = {"certificates": [ca]}
+            if protocol == "openvpn":
+                item.update(openvpnCompatibility="routeros6", auth="SHA1", allowPasswordTls=False)
+            metadata["listeners"].append(item)
+        self.adapter.capability_metadata = lambda *_: deepcopy(metadata)
+        query = {"schemaVersion": 1, "tenantId": "fixture-tenant", "routerId": 17}
+        good = self.send("capabilities", query)
+        self.assertEqual(good["status"], 200)
+        self.assertEqual(good["body"]["installerTrust"]["certificates"][0]["sha256"], ca["sha256"])
+        self.assertEqual(next(item for item in good["body"]["listeners"] if item["protocol"] == "openvpn")["auth"], "SHA1")
+        self.assertNotIn(PSK, json.dumps(good))
+        baseline = deepcopy(metadata)
+        mutations = [lambda item: item["installerTrust"].update(origin="https://foreign.example.test"),
+            lambda item: item["installerTrust"]["certificates"][0].update(sha256="0" * 64),
+            lambda item: item["listeners"][0].update(serverPublicKey=CLIENTKEY),
+            lambda item: item["listeners"][1].update(ipsecSecret=PSK),
+            lambda item: item["installerTrust"].update(certificates=[public_ca(expired=True)]),
+            lambda item: item["installerTrust"].update(certificates=[public_ca(ca=False)]),
+            lambda item: item["installerTrust"]["certificates"][0].update(pem=ca["pem"] + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")]
+        for mutate in mutations:
+            metadata = deepcopy(baseline)
+            mutate(metadata)
+            refusal = self.send("capabilities", query)
+            self.assertEqual(refusal["body"]["code"], "bootstrap_trust_unverified")
+            self.assertNotIn(PSK, json.dumps(refusal))
+            self.assertNotIn("PRIVATE KEY", json.dumps(refusal))
+        self.assertEqual(self.adapter.prepares, [])
 
     def test_unsafe_native_account_is_rejected_before_reserving_a_generation(self):
         for name in ("name with space", "name;reload", "..", "\u09a8\u09be\u09ae"):

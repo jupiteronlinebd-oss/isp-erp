@@ -41,8 +41,16 @@ module.exports=async function bootstrapCases({fixture,setCurrent,identity,profil
   assert.equal(denied.status,400,protocol);assert.equal(requests(f,'prepare').length,0);assert.equal(profile(f).value.state,'prepared');
  }
  {
-  const f=await saved('openvpn',{openvpnCompatibility:'routeros6'}),{token}=await ticket(f);
-  assert.equal(requests(f,'prepare')[0].body.routerOsVersion,null);assert.match(await (await download(request(token),f.env,7)).text(),/\$major != 6/);
+  const f=await saved('openvpn',{openvpnCompatibility:'routeros6'});f.state.listeners={openvpn:{openvpnCompatibility:'routeros6',auth:'SHA1'}};
+  const {token}=await ticket(f),source=await (await download(request(token),f.env,7)).text();
+  assert.equal(requests(f,'prepare')[0].body.routerOsVersion,null);assert.match(source,/ovpnAuth "sha1"/);assert(!source.includes('$major != 6'));
+ }
+ {
+  const f=await saved('openvpn',{openvpnCompatibility:'routeros6'});await identity(f);
+  const denied=await f.call(7,{operation:'prepare',revision:1});assert.equal(denied.status,409,'Legacy choice cannot silently target a modern SHA256 listener');
+  assert.equal(requests(f,'prepare').length,0);assert.equal(profile(f).value.state,'prepared');
+  f.state.listeners={openvpn:{openvpnCompatibility:'routeros6',auth:'SHA1'}};const {token}=await ticket(f);
+  assert.equal(requests(f,'prepare')[0].body.routerOsVersion,'7.24.5');assert.match(await (await download(request(token),f.env,7)).text(),/ovpnAuth "sha1"/);
  }
  {
   const f=await saved('wireguard'),{token}=await ticket(f);await identity(f);

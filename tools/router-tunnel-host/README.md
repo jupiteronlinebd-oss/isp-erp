@@ -14,6 +14,8 @@ This directory supplies the authenticated host controller, native Linux protocol
 | `rest.py` | Bounded signed HTTPS/REST relay to that same reserved address; no redirects, automatic retries, or generic HTTP proxy. |
 | `dependencies.py` | Separate reviewed Noble ARM64 dependency plan/apply and pinned private accel-ppp build. See [dependencies.md](dependencies.md). |
 | `installer.py` | Read-only host inventory and installation plan; explicit one-time creation of dedicated namespaces, firewall tables and services. |
+| `firewall.py` | Owned narrow INPUT/FORWARD rules for an observed iptables-nft host; isolated semantic probe, ordered readback and ownership-bound cleanup. |
+| `enrollment.py` | Fresh protected host identities, public controller CSR, a separate VPN CA and verified public ERP certificate enrollment. No secret upload or activation. |
 
 An ERP request cannot choose an executable, shell command, network namespace, host file, arbitrary destination or tenant assignment. API/API-SSL/REST commands, router credentials, identity checks and permitted customer operations remain in the existing ERP transport code. Existing direct modes and Router Agent availability are independent of this optional VPN provider.
 
@@ -63,7 +65,8 @@ The controller requires these top-level fields:
 | `assignments` | Trusted tenant-ID map described below. A request cannot create or widen it. |
 | `stateDirectory`, `nativeStateDirectory` | Separate private durable directories, disjoint from each other and installation/runtime directories. Existing tenant directories are not overwritten. |
 | `dependencyManifestFile` | The actual manifest from successful reviewed dependency installation. |
-| `bundleSha256` | Exact SHA-256 for `control.py`, `native.py`, `installer.py`, `gateway.py`, and `rest.py` in the reviewed source bundle. |
+| `bundleSha256` | Exact SHA-256 for `control.py`, `native.py`, `installer.py`, `gateway.py`, `rest.py`, and `firewall.py` in the reviewed source bundle. |
+| `firewall` | Explicit `{ "autoProbeOnBoot": true }` or `false`. The first installation always requires the real isolated probe. A true value allows only that same bounded isolated prerequisite on a later boot before restoring the already approved scope. |
 | `listenAddress`, `listenPort` | The reviewed controller listener. |
 | `tlsCertificateFile`, `tlsPrivateKeyFile` | Trusted controller HTTPS certificate/key for any non-loopback listener. Explicit `localHttp: true` is permitted only on loopback behind the independently verified local TLS/tunnel entry point. |
 | `tlsServerName`, `tlsCaFile` | Explicit controller certificate SAN identity, even for a wildcard listener, and the verified trust chain file. The current deployment hostname is an input to this field, not a hardcoded listener choice. |
@@ -80,6 +83,14 @@ Each assignment contains `tenantId`, a unique namespace matching `jrt-[a-z0-9-]{
 | `hostAddress`, `namespaceAddress` | Distinct usable addresses from one dedicated unused `/30` link subnet. It must not overlap the tenant pool or an existing host route. |
 | `hostInterface`, `namespaceInterface` | Distinct dedicated interface names with no existing host collision. |
 
+An assignment may also contain `installerTrust: {origin, certificateFile, caFiles}`.
+The origin is the exact HTTPS ERP origin used by its one-use import endpoint.
+`certificateFile` contains the verified public leaf/chain and `caFiles` contains
+one or two separately protected public CA certificates. Native readback verifies
+the hostname, validity, server-auth purpose and chain before publishing those
+CA certificates as signed capability metadata. This does not use or require an
+ERP private TLS key.
+
 Each protocol policy has an exact `endpoint` and `port`. Additional fields are:
 
 | Protocol | Native prerequisites |
@@ -89,7 +100,7 @@ Each protocol policy has an exact `endpoint` and `port`. Additional fields are:
 | SSTP | `serverCertificateFile`, `serverKeyFile`, `serverCaFile`; reviewed accel artifact. TLS 1.2/1.3 and scoped PPP credentials are required. |
 | OpenVPN | Server TLS fields above; explicit `allowPasswordTls: true` permits scoped password authentication over verified server TLS. A selected client certificate additionally requires `caCertificateFile`, its DER SHA-256 `clientCaSha256`, `openvpnTrustVerified: true`, and `clientCertificateCommonNames` mapping the router ID to its actual certificate CN. `auth` is `SHA1` for the RouterOS v6 target or `SHA256` for v7. A mismatch is refused, not silently downgraded. |
 
-Executable paths and hashes are populated from the reviewed dependency manifest. They are not accepted from ERP requests. Certificate/key files must be regular protected files; externally managed symlink paths should be staged into the owned certificate directory through the reviewed certificate workflow. The server certificate must be valid for the exact endpoint SAN, include server authentication usage, match its private key and verify against the supplied trust chain. This installer does not invent DNS, issue certificates or silently trust a self-signed key.
+Executable paths and hashes are populated from the reviewed dependency manifest. They are not accepted from ERP requests. Certificate/key files must be regular protected files; externally managed symlink paths should be staged into the owned certificate directory through the reviewed certificate workflow. The server certificate must be valid for the exact endpoint SAN, include server authentication usage, match its private key and verify against the supplied trust chain. This installer does not invent DNS or silently trust a certificate.
 
 Different tenants may have overlapping private pool ranges because each has a separate namespace. Public listener bindings must still be unique. In particular, L2TP/IPsec on fixed UDP 500/4500 needs a distinct public/local listener mapping for a second tenant. WireGuard, SSTP and OpenVPN can use distinct explicitly configured ports. The installer rejects collisions instead of taking over an existing listener.
 
@@ -99,9 +110,52 @@ For a new host whose explicit policy enables password TLS, a blank OpenVPN clien
 
 The UI's nonblank RouterOS-local certificate name is not itself a certificate, CSR or proof of CN ownership. Such profiles retain the existing stricter certificate enrollment above, even when the listener also permits password TLS. This bundle does not automatically issue or enroll client certificates.
 
-`config.openvpnCompatibility` may explicitly declare `routeros6` or `routeros7`. It remains distinct from the observed `routerOsVersion`; null stays null. The selected target must match the installed listener's auth setting, and any known observed version must agree. Legacy profiles without that field retain observed-version inference. One current listener has one configured HMAC branch; it must not be advertised as simultaneously compatible with mismatched SHA1 and SHA256 client settings.
+`config.openvpnCompatibility` may explicitly declare `routeros6` or `routeros7`.
+It remains distinct from the observed `routerOsVersion`; null stays null. The
+`routeros6` choice selects the explicit legacy SHA1 HMAC branch usable by either
+RouterOS 6 or 7. The `routeros7` choice selects SHA256 and rejects a known v6
+client. Both retain verified server TLS. The selected branch must match the
+installed listener's actual auth setting. Legacy profiles without this field
+retain observed-version inference; an existing SHA256 profile is not silently
+downgraded. One current listener has one configured HMAC branch.
 
 A new NAT-only router uses the separately scoped ERP tunnel-only bootstrap ticket before shared authenticated identity verification. The host accepts an unknown observed RouterOS version without inventing one; OpenVPN still requires an explicit compatible target, and known RouterOS v6 is rejected for WireGuard. The generated script must validate actual RouterOS compatibility locally before changes. A bootstrap ticket, operator declaration or successful tunnel never authorizes customer writes by itself. ERP/bootstrap regressions and real RouterOS acceptance remain separate release gates.
+
+### Host-local identity and clean-router certificate enrollment
+
+`enrollment.py init` takes an explicit public deployment specification containing
+`schemaVersion`, `hostId`, `tenantId`, `vpnEndpoint`, `controlOrigin` and
+`erpOrigin`. It exclusively creates a fresh mode-0700 directory. Independent
+Ed25519 request/response keys, the storage key, WireGuard private key, L2TP PSK,
+VPN CA/server private keys and controller private key remain in protected
+mode-0600 files. Its public report contains public keys, fingerprints, file paths
+and the controller CSR. The private Worker bridge JSON stays on the host for the
+separate final release step. Initialization records partial failure durably and
+never regenerates an existing identity automatically.
+
+The VPN CA is an explicitly provisioned private CA for that tenant assignment;
+the separate controller CSR can be signed by the selected control-endpoint CA.
+`erp-trust` performs a hostname-verified TLS handshake against the saved ERP
+origin using the protected operating-system trust bundle, verifies the public
+chain independently and writes a new public snapshot. It does not request HTTP
+content or persist the raw TLS transcript. A failed refresh preserves earlier
+identity/trust files and does not activate a partial snapshot.
+
+Signed capabilities bind the approved listener endpoint, port, WireGuard public
+key and public CA fingerprints to the tenant/router. The actual copied one-line
+command imports the enrolled ERP CA before its verified HTTPS download. Its
+scoped import imports the approved VPN CA before creating SSTP/OpenVPN clients.
+Matching certificate names are retained; a conflicting existing certificate is
+refused. Certificate checks remain enabled. Ticket redemption rechecks current
+role, policy, profile generation, endpoints and CA metadata.
+
+A blank L2TP IPsec field uses the signed, exact-scope `enrollment` operation to
+obtain the installed assignment's PSK. The ERP rechecks authorization and current
+profile state before encrypting it with the existing credential scope. The
+private PSK is not returned by ordinary workspace GETs or written to audit text.
+Enrollment alone does not allocate an address, prepare a peer or change a native
+account. Explicit manual PSKs remain supported and must match the installed
+assignment before preparation.
 
 ## Review and apply
 
@@ -119,7 +173,28 @@ The later native activation command is:
 sudo /usr/bin/python3 -I -B /var/tmp/router-tunnel-reviewed-source/installer.py apply --config /etc/jupiter-router-tunnel/control.json
 ```
 
-`apply` performs live prerequisites again, takes a single installation lock, refuses existing installation/tenant/unit collisions and creates only owned resources. Controller identity, scoped request keys, private keys, listener, HTTPS certificate/SAN/key/expiry and trust chain are validated before any host resources are created. `controller_configuration_invalid` is a sanitized refusal at that boundary; key/parser input is never printed. Controller and VPN TCP bindings must not overlap, including wildcard listeners. Unit collision checks include vendor, runtime, generated, transient and drop-in locations. The host nft transaction uses exclusive table creation; rollback verifies the observed table handle and rule snapshot before deletion by handle. It does not change global IP forwarding; the reviewed host must already support forwarding. No global firewall flush, Docker-chain rewrite or existing service stop occurs. The added host NAT table cannot override a DROP in another forwarding chain. Review the actual host firewall and provide a separately reviewed narrow forwarding rule only if required; do not claim public reachability before that path and the cloud ingress are tested.
+`apply` performs live prerequisites again, takes a single installation lock, refuses existing installation/tenant/unit collisions and creates only owned resources. Controller identity, scoped request keys, private keys, listener, HTTPS certificate/SAN/key/expiry and trust chain are validated before any host resources are created. `controller_configuration_invalid` is a sanitized refusal at that boundary; key/parser input is never printed. Controller and VPN TCP bindings must not overlap, including wildcard listeners. Unit collision checks include vendor, runtime, generated, transient and drop-in locations. The host nft transaction uses exclusive table creation; rollback verifies the observed table handle and rule snapshot before deletion by handle. It does not change global IP forwarding; the reviewed host must already support forwarding. No global firewall flush, Docker-chain rewrite or existing service stop occurs.
+
+The host filter adapter handles the observed iptables-nft terminal INPUT and
+FORWARD rejects separately from the dedicated NAT tables. It records ordered
+baseline rules, backend, anchors and exact owned rules. Its allow rules bind the
+controller/local destination and each protocol's reviewed uplink, namespace
+link, translated address and port. Existing Docker, SSH and Oracle metadata
+rules retain their contents and order. A real isolated network-namespace probe
+must first demonstrate the required insertion/readback/cleanup semantics; an
+offline test pass is insufficient. Run the reviewed probe explicitly:
+
+```sh
+sudo /usr/bin/python3 -I -B /var/tmp/router-tunnel-reviewed-source/firewall.py probe --execute-isolated-probe
+```
+
+The dedicated firewall oneshot starts before namespace/protocol/controller
+units and is ordered after the observed firewall loaders without starting or
+restarting them. Reboot recovery first reconciles its durable ownership receipt.
+Unknown ownership or changed baseline rules stop restoration. Rollback removes
+only independently matched owned rules after owned services stop and no active
+or uncertain native profile remains. Actual cloud ingress and end-to-end public
+reachability remain separate acceptance requirements.
 
 For each tenant, an owned oneshot creates the namespace, dedicated veth, isolation table and optional WireGuard interface. Dedicated foreground accel/OpenVPN/strongSwan services use that namespace. They cannot forward traffic between clients or tenants. Dynamic accounts and exact peers are bound to the same tenant/router/profile/generation/address digest as the signed controller reservation.
 
@@ -146,3 +221,36 @@ python3 scripts/test-router-tunnel-host-native.py
 ```
 
 It injects native/root I/O, exercises real state/account/renderer logic, verifies observation distinctions, artifact/configuration integrity, route source, bounded subprocess cancellation, exact retirement, safe preflight failure, read-only inventory and firewall ordering. It creates no host namespace or service. Run the sibling controller, gateway, REST and dependency suites separately; the final ERP typecheck/build/browser/release gates remain owned by the existing release workflow.
+
+## Final Worker signing enrollment and canonical publication
+
+The protected `bridge-config.json` is not uploaded by host preparation. After
+the real host/native acceptance gates, the existing root-installed Wrangler can
+stage `ROUTER_TUNNEL_BRIDGE_CONFIG` with **`versions secret put`**, using private
+stdin. The pinned 4.166.0 implementation creates an undeployed latest version;
+ordinary `secret put` activates a version and is not this staging operation.
+The unchanged canonical publisher sets `keepSecrets: true` and preserves secret
+bindings from the latest upload when it later publishes its qualified code.
+See [Cloudflare's secret lifecycle](https://developers.cloudflare.com/workers/configuration/secrets/)
+and [upload inheritance contract](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/update/).
+
+Serialize the short staging step with the existing Oracle release lock. Before
+the single write, verify the actual root-installed Wrangler version, exact
+protected bridge configuration, current latest version, current deployment and
+its full traffic map. Initial enrollment requires the known current version to
+be the latest and sole 100% deployment, and must not overwrite an unrelated
+existing bridge binding. Add a unique public attempt annotation. Afterward,
+read back the new latest version, the bridge binding's name/type, unchanged
+other binding names/types and application-content ETag, and the unchanged
+deployment ID/traffic map. An unchanged release SHA alone cannot prove that a
+secret-only deployment did not occur.
+
+The publisher does not pin inheritance to a specific earlier version. Keep other
+upload paths quiescent and recheck that the reviewed staged version is still
+latest immediately before canonical publication. After publication, verify the
+expected live source SHA, bridge binding presence and a signed read-only host
+capability response. Metadata APIs do not return secret values. An uncertain
+write is reconciled by its unique attempt annotation and version/deployment
+readbacks; it is never automatically repeated or replaced with ordinary secret
+publication. No publisher, collector or frozen release file is changed by this
+procedure.

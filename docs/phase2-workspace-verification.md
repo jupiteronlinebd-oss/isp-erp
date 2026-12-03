@@ -401,3 +401,52 @@ iptables backend versions, bounded IPv4 filter rule handles, and the state of
 five fixed firewall-loader units. Application TypeScript, UI and frozen sources are
 unchanged. The corrected dependency plan, explicit host/cloud ingress rules,
 installation, certificate/key enrollment and native acceptance remain pending.
+
+### Current preparation checkpoint after the exact package diagnostic
+
+The `1996a1afb1b5e90fd908f4319f43142c7be4851c` owner review confirmed
+iptables/ip6tables 1.8.10 with the `nf_tables` backend, active Docker and
+netfilter-persistent loaders, the ordered terminal INPUT/FORWARD rejects,
+enabled IPv4 forwarding and usable device nodes. Its retained review directory
+is `/var/tmp/jupiter-vpn-review.0tnwhnvw`. Dependency planning stopped before
+installation because it would change installed packages.
+
+The subsequent owner diagnostic from
+`d5e6f085c8819df63430f269f7295d97d7b39c4f` identified both changes:
+`libssl3t64` and `openssl`, from installed `3.0.13-0ubuntu3.16` to candidate
+`3.0.13-0ubuntu3.18`. The missing `libssl-dev` candidate requires the newer exact
+runtime. There were no removals or extra reconfigurations. No packages or
+services were changed by either review.
+
+The current dependency planner stages one immutable, checksum-pinned official
+ARM64 `libssl-dev 3.0.13-0ubuntu3.16` artifact and simulates that local file
+against the unchanged installed runtime. All installed-package mutation guards
+remain active. The [dependency record](../tools/router-tunnel-host/dependencies.md)
+identifies the measured SHA, size and primary publication metadata and explicitly
+distinguishes these from the unavailable historical signed package-index chain.
+The real matching-only Oracle plan is still pending.
+
+The same checkpoint adds exact-scope private L2TP credential enrollment, approved
+listener/key metadata, explicit public CA enrollment for a clean-router one-line
+bootstrap, and the independently owned host filter integration. The filter
+requires a real isolated semantic probe; fixture tests do not authorize it to
+ignore the host's existing terminal reject rules. The explicit legacy OpenVPN
+branch supports either actual v6 or v7 with SHA1 HMAC while retaining strict TLS;
+the modern SHA256 branch still requires v7.
+
+`scripts/router-tunnel-owner-enrollment.sh` stages the reviewed host archive once
+and gathers four results: a fresh missing-package plan, protected host identity
+and public CSR, verified public ERP trust, and the explicit isolated firewall
+probe. It never applies packages or starts VPN services. Independent stages
+retain their evidence on failure. Complete existing identities may be reported
+only when their saved public specification matches exactly; private keys are
+never regenerated automatically or returned in the public summary.
+
+Current local qualification has passed TypeScript, the production build, the
+67-boundary and 14-file guards, actual API-only Client Edit and network component
+tests, and the signed bridge suite. The focused host suites pass 33 controller,
+11 WebSocket gateway, 12 REST, 62 native/installer, 34 dependency, 26 firewall
+and 27 identity/trust cases. The updated receipt records source and log hashes.
+The exact copied one-line fixture now begins with an empty user certificate
+store; its actual RouterOS and browser execution still require Oracle. This
+checkpoint does not change the live application or certify a native VPN server.

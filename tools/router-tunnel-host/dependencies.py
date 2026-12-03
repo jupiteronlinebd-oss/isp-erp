@@ -49,6 +49,27 @@ SOURCE = {
     "commitSignature": "GitHub verified: valid; 2026-10-29T10:05:09Z",
     "checksumProvenance": "SHA-256 computed from the immutable official codeload archive; no upstream checksum asset",
 }
+# One reviewed missing development package can match an already-installed
+# Noble runtime. This is not a caller-controlled version/URL override. The
+# publisher's primary-archive record and HTTPS artifact were independently
+# retrieved; the historical Packages index could not be retrieved, so this
+# pin deliberately does not claim signed-package-index verification.
+MATCHING_OPENSSL_DEV = {
+    "name": "libssl-dev", "version": "3.0.13-0ubuntu3.16", "architecture": "arm64",
+    "sha256": "a5026a035b9461fa9783e26a027f8c91bad7606ef0eeb7250382a532308bf61d",
+    "bytes": 2379194,
+    "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.16_arm64.deb",
+    "file": "packages/libssl-dev.deb", "origin": "Ubuntu", "suite": "noble-updates",
+    "reviewedPin": {
+        "purpose": "match-installed-openssl-runtime",
+        "depends": "libssl3t64 (= 3.0.13-0ubuntu3.16)",
+        "checksumProvenance": "SHA-256 measured from the exact official HTTPS artifact",
+        "signedPackageIndexVerified": False,
+        "publicationUrl": "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+binarypub/250499577",
+        "publishedAt": "2026-09-29T19:40:00.638493+00:00",
+        "buildUrl": "https://api.launchpad.net/1.0/~ubuntu-security/+archive/ubuntu/ppa/+build/33622183",
+    },
+}
 # Keep privileged dependencies outside the existing application owner's tree
 # and outside the native installer's separately created installation root.
 DEPENDENCY_ROOT = Path("/opt/jupiter-router-tunnel-deps")
@@ -408,14 +429,50 @@ def simulation_command(missing):
             "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "install", *missing]
 
 
-def resolve(system: System, records: dict):
+def matching_openssl_dev(records: dict):
+    """Return only the immutable reviewed pin for this exact installed ABI."""
+    if installed_record(records, "libssl-dev") is not None:
+        return None
+    runtime = installed_record(records, "libssl3t64")
+    if runtime is None or runtime.get("version") != MATCHING_OPENSSL_DEV["version"] or runtime.get("architecture") != "arm64":
+        return None
+    # A mixed/foreign CLI installation still needs its own diagnosis. Do not
+    # use a compatible header as a reason to repair another installed package.
+    cli = installed_record(records, "openssl")
+    if cli is not None and (cli.get("version") != runtime["version"] or cli.get("architecture") != "arm64"):
+        return None
+    return json.loads(canonical(MATCHING_OPENSSL_DEV))
+
+
+def verified_openssl_dev_path(system: System, records: dict, bundle: Path):
+    record = matching_openssl_dev(records)
+    if record is None:
+        fail("matching_openssl_runtime_changed")
+    target = bundle / record["file"]
+    trusted_parent(target, destination="review_bundle")
+    data = safe_file(target, limit=record["bytes"])
+    if len(data) != record["bytes"] or sha(data) != record["sha256"]:
+        fail("artifact_checksum_mismatch")
+    fields = list(stanzas(system.text(["/usr/bin/dpkg-deb", "--field", str(target)])))
+    if len(fields) != 1 or any(fields[0].get(field) != record[field] for field in ("version", "architecture")) or fields[0].get("package") != record["name"] or fields[0].get("depends") != record["reviewedPin"]["depends"]:
+        fail("matching_openssl_metadata_mismatch")
+    return str(target)
+
+
+def resolve(system: System, records: dict, matching_bundle: Path | None = None):
     missing = [name for name in REQUIRED if not installed_record(records, name)]
     if not missing:
         return []
-    output = system.text(simulation_command(missing), timeout=90)
+    requested = missing
+    if matching_bundle is not None:
+        local_deb = verified_openssl_dev_path(system, records, matching_bundle)
+        requested = [local_deb if name == "libssl-dev" else name for name in missing]
+    output = system.text(simulation_command(requested), timeout=90)
     changes = parse_simulation(output, records)
     if not set(missing) <= {entry["name"] for entry in changes}:
         fail("package_graph_incomplete")
+    if matching_bundle is not None and {"name": "libssl-dev", "version": MATCHING_OPENSSL_DEV["version"]} not in changes:
+        fail("matching_openssl_version_not_selected")
     return changes
 
 
@@ -606,22 +663,37 @@ def make_plan(system: System, bundle: Path):
                               ("service_policy", POLICY), ("service_masks", MASK_ROOT / "unused.service"),
                               ("review_bundle", bundle)):
         trusted_parent(path, destination=destination)
-    changes = resolve(system, records)
-    artifacts = package_artifacts(system, changes)
+    matching = matching_openssl_dev(records)
+    if matching is not None:
+        # APT can resolve an exact local .deb without adding a source, changing
+        # preferences or refreshing the host cache. Only this fixed, missing
+        # header package is staged before the usual strict graph inspection.
+        safe_file(Path("/usr/bin/dpkg-deb").resolve(), executable=True)
+        bundle.mkdir(mode=0o700)
+        (bundle / "packages").mkdir(mode=0o700)
+        (bundle / "maintainer-scripts").mkdir(mode=0o700)
+        system.download(matching["url"], matching["sha256"], matching["bytes"], bundle / matching["file"])
+    changes = resolve(system, records, bundle if matching is not None else None)
+    artifacts = package_artifacts(system, [item for item in changes if matching is None or item["name"] != matching["name"]])
+    if matching is not None:
+        artifacts.append(json.loads(canonical(matching)))
+        artifacts.sort(key=lambda item: item["name"])
     uid = builder_identity()
     # Validate bootstrap tools before the first host package mutation.
     for path in ("/usr/bin/unshare", "/usr/bin/setpriv", "/usr/bin/dpkg-deb", "/usr/bin/systemctl", "/usr/bin/python3"):
         safe_file(Path(path).resolve(), executable=True)
     if sha(canonical(inventory(system))) != sha(canonical(records)):
         fail("package_state_changed")
-    bundle.mkdir(mode=0o700)
-    (bundle / "packages").mkdir(mode=0o700)
-    (bundle / "maintainer-scripts").mkdir(mode=0o700)
+    if matching is None:
+        bundle.mkdir(mode=0o700)
+        (bundle / "packages").mkdir(mode=0o700)
+        (bundle / "maintainer-scripts").mkdir(mode=0o700)
     system.download(SOURCE["archiveUrl"], SOURCE["archiveSha256"], SOURCE["archiveBytes"], bundle / "accel-source.tar.gz")
     units, scripts = set(), set()
     for record in artifacts:
         target = bundle / record["file"]
-        system.download(record["url"], record["sha256"], record["bytes"], target)
+        if matching is None or record["name"] != matching["name"]:
+            system.download(record["url"], record["sha256"], record["bytes"], target)
         review = inspect_deb(system, target, record, bundle / "maintainer-scripts")
         record["review"] = review
         units.update(review["units"])
@@ -632,7 +704,9 @@ def make_plan(system: System, bundle: Path):
             "platform": host, "source": SOURCE, "prefix": str(PREFIX), "manifest": str(MANIFEST),
             "required": list(REQUIRED), "installedRequired": [installed_record(records, name) for name in REQUIRED if installed_record(records, name)],
             "packageStateSha256": sha(canonical(records)), "aptConfigurationSha256": sha(canonical(config)),
-            "pythonAptAvailable": importlib.util.find_spec("apt") is not None, "resolver": "apt-cli-trusted-indexes",
+            "pythonAptAvailable": importlib.util.find_spec("apt") is not None,
+            "resolver": "apt-cli-trusted-indexes+reviewed-openssl-dev-pin" if matching else "apt-cli-trusted-indexes",
+            "matchingOpenSslDev": matching,
             "policy": policy, "newPackages": artifacts, "serviceMasks": sorted(units), "initScripts": sorted(scripts),
             "buildUid": uid, "cmakeFlags": list(CMAKE_FLAGS), "existingServicesChanged": False,
             "packageUpgrades": False, "packageRemovals": False, "automaticAptRefresh": False,
@@ -684,8 +758,17 @@ def verify_bundle(system: System, bundle: Path, approved: str):
     records = inventory(system)
     if sha(canonical(records)) != plan["packageStateSha256"]:
         fail("package_state_changed")
+    matching = matching_openssl_dev(records)
+    if plan.get("matchingOpenSslDev") != matching:
+        fail("matching_openssl_review_changed")
+    expected_resolver = "apt-cli-trusted-indexes+reviewed-openssl-dev-pin" if matching else "apt-cli-trusted-indexes"
+    if plan.get("resolver") != expected_resolver:
+        fail("plan_contract_mismatch")
+    pinned = [item for item in plan["newPackages"] if "reviewedPin" in item]
+    if matching is None and pinned or matching is not None and (len(pinned) != 1 or {key: value for key, value in pinned[0].items() if key != "review"} != matching):
+        fail("matching_openssl_review_changed")
     expected = [{"name": item["name"], "version": item["version"]} for item in plan["newPackages"]]
-    if resolve(system, records) != expected:
+    if resolve(system, records, bundle if matching is not None else None) != expected:
         fail("package_graph_changed")
     if builder_identity() != plan["buildUid"]:
         fail("build_identity_changed")

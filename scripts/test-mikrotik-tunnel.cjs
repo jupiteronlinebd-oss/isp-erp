@@ -8,6 +8,7 @@ const enterprise=require('../app/lib/enterprise-controls.server.ts');
 const {routerTransportIdentityKeys}=require('../app/lib/mikrotik-transport-identity.server.ts');
 const {handleRouterTunnel:handle,handleRouterTunnelInstaller:download}=require('../app/lib/mikrotik-tunnel.server.ts');
 const tenant='owner_standalone',origin='https://erp.fixture.invalid',master='ab'.repeat(32);
+const {trust,rotatedTrust,metadata}=require('./fixtures/router-tunnel-public-trust.cjs');
 const pool={cidr:'10.77.20.0/24',gateway:'10.77.20.1'};
 const config=(protocol='wireguard',id=7)=>({protocol,endpoint:'vpn.fixture.invalid',port:{wireguard:51820,l2tp:1701,sstp:443,openvpn:1194}[protocol],interfaceName:'fixture-tunnel-'+id,
   managementCidrs:[pool.cidr],serverPublicKey:protocol==='wireguard'?'A'.repeat(43)+'=':'',clientCertificate:protocol==='openvpn'?'fixture-client':'',keepalive:25,...(protocol==='openvpn'?{openvpnCompatibility:'routeros7'}:{})});
@@ -33,7 +34,16 @@ function fixture(){
   const call=async(id,body,headers)=>{const response=await handle(req(id,body,headers),env);return {status:response.status,body:await response.json()};};
   const provider={async fetch(request){const b=await request.json();state.providerCalls.push({path:new URL(request.url).pathname,body:b});if(state.server==='http_error')return new Response('fixture',{status:503});
     if(state.errorCode&&(!state.errorOperation||request.url.endsWith('/'+state.errorOperation)))return Response.json({schemaVersion:1,ok:false,code:state.errorCode,message:'synthetic-host-secret must never escape'},{status:409});
-    if(request.url.endsWith('/capabilities'))return Response.json({schemaVersion:1,tenantId:b.tenantId,routerId:b.routerId,protocols:Object.keys(pure.tunnelProtocols),idempotent:true,checkedAt:new Date().toISOString()});
+    if(request.url.endsWith('/capabilities')){
+      if(state.capabilityHook)await state.capabilityHook(b);
+      return Response.json({schemaVersion:1,tenantId:b.tenantId,routerId:b.routerId,protocols:Object.keys(pure.tunnelProtocols),idempotent:true,checkedAt:new Date().toISOString(),
+        ...metadata(origin,config,state.listeners),...state.capabilityChanges});
+    }
+    if(request.url.endsWith('/enrollment')){
+      assert.deepEqual(Object.keys(b).sort(),['schemaVersion','tenantId','routerId','profileId','generation','protocol','endpoint','port','pool'].sort());
+      if(state.enrollmentHook)await state.enrollmentHook(b);
+      return Response.json({...b,ipsecSecret:'fixture-only-enrolled-ipsec-secret',checkedAt:new Date().toISOString(),...state.enrollmentChanges});
+    }
     if(request.url.endsWith('/retire')){
       assert.deepEqual(Object.keys(b).sort(),['schemaVersion','tenantId','routerId','profileId','generation','pool','address','config','routerOsVersion'].sort(),'Retirement sends only the immutable public profile, never credentials');
       state.tombstone={schemaVersion:1,tenantId:b.tenantId,routerId:b.routerId,profileId:b.profileId,generation:b.generation,address:b.address,protocol:b.config.protocol,state:'retired',checkedAt:new Date().toISOString(),code:'retired_verified',transports:[]};
@@ -68,7 +78,7 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
   assert.equal(pure.tunnelRosQuote('a"b\\c$d'),'"a\\"b\\\\c\\$d"');
   for(const protocol of Object.keys(pure.tunnelProtocols)){
     const p=config(protocol),secrets=protocol==='wireguard'?{privateKey:'B'.repeat(43)+'=',publicKey:'C'.repeat(43)+'='}:{username:'fixture-user',password:'$fixture"\\secret',ipsecSecret:'fixture-shared'};
-    const script=pure.buildTunnelScript({routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:p,secrets,identity:{kind:'system-id',value:'fixture-system'}});
+    const script=pure.buildTunnelScript({routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:p,secrets,identity:{kind:'system-id',value:'fixture-system'},serverTrust:trust});
     assert.match(script,/Tunnel installer belongs to another router/);assert(!/\/system (?:script|scheduler)|check-certificate=no|add-default-route=yes|src-address=|address-list/.test(script));
     if(protocol==='wireguard')assert.match(script,/WireGuard requires RouterOS v7/);
     if(protocol==='l2tp')assert.match(script,/use-ipsec=yes/);
@@ -76,17 +86,19 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     assert.match(script,/comment="erp-tunnel:12345678/,'Managed entries have stable ownership, unrelated interfaces are rejected');
   }
   for(const target of ['routeros6','routeros7']){
-    const c={...config('openvpn'),clientCertificate:'',openvpnCompatibility:target},input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:c,secrets:{username:'fixture',password:'fixture-only'},identity:null,routerOsVersion:null};
+    const c={...config('openvpn'),clientCertificate:'',openvpnCompatibility:target},input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:c,secrets:{username:'fixture',password:'fixture-only'},identity:null,routerOsVersion:null,serverTrust:trust};
     assert.equal(pure.validateTunnelConfig(c,pool).clientCertificate,'');const source=pure.buildTunnelScript(input);
-    assert.match(source,new RegExp('\\$major != '+target.slice(-1)));assert(source.indexOf('selected OpenVPN compatibility')<source.indexOf('/interface find'),'Runtime version mismatch aborts before any configuration writes');
+    if(target==='routeros7'){assert.match(source,/\$major != 7/);assert(source.indexOf('selected OpenVPN compatibility')<source.indexOf('/certificate find'),'Runtime modern-version mismatch aborts before any certificate writes');}
+    else{assert(!source.includes('$major != 6'),'Explicit legacy compatibility is supported by actual v6 or v7');assert.match(source,/ovpnAuth "sha1"/);}
     assert.match(source,/certificate=none .*tls-version=only-1.2 verify-server-certificate=yes/);assert(!source.includes('actualIdentity'));
-    assert.throws(()=>pure.buildTunnelScript({...input,routerOsVersion:target==='routeros6'?'7.24.5':'6.49.18'}),/does not match the observed/);
+    if(target==='routeros7')assert.throws(()=>pure.buildTunnelScript({...input,routerOsVersion:'6.49.18'}),/does not match the observed/);
+    else assert.match(pure.buildTunnelScript({...input,routerOsVersion:'7.24.5'}),/ovpnAuth "sha1"/,'Modern routers may explicitly opt into a legacy server profile');
   }
   assert.throws(()=>pure.validateTunnelConfig({...config(),openvpnCompatibility:'routeros7'},pool),/compatibility/);
   assert.throws(()=>pure.validateTunnelConfig({...config('openvpn'),openvpnCompatibility:'automatic'},pool),/compatibility/);
   {
     const legacy={...config('openvpn')};delete legacy.openvpnCompatibility;
-    const input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:legacy,secrets:{username:'fixture',password:'fixture-only'},identity:{kind:'system-id',value:'fixture-system',version:'7.24.5'}};
+    const input={routerId:7,profileId:'12345678-1234-1234-1234-123456789abc',pool,address:'10.77.20.2',config:legacy,secrets:{username:'fixture',password:'fixture-only'},identity:{kind:'system-id',value:'fixture-system',version:'7.24.5'},serverTrust:trust};
     assert.match(pure.buildTunnelScript(input),/\$major != 7/,'Legacy helper callers can pass an actually confirmed identity version');
     assert.throws(()=>pure.buildTunnelScript({...input,routerOsVersion:null}),/Select RouterOS v6 or v7/,'An explicit immutable unknown is never replaced by a later identity version');
   }
@@ -169,6 +181,7 @@ function profile(f,id=7){const row=f.sql.prepare("SELECT key,value FROM settings
     assert.equal((await download(new Request(origin+'/api/mikrotik/tunnel-install/7',{headers:{Authorization:'Bearer '+ticket}}),g.env,7)).status,409,'Identity changes invalidate an outstanding installer');
     g.sql.exec("UPDATE reseller_wallet_installation SET tenant_id='foreign_tenant'");assert.equal((await g.call(7)).status,503,'Changed installation identity fails closed before reading a credential');
     await require('./router-tunnel-bootstrap-cases.cjs')({fixture,setCurrent:value=>{current=value;},identity,profile,config,pool,download,origin,credentials,tenant,master});
+    await require('./router-tunnel-trust-cases.cjs')({fixture,setCurrent:value=>{current=value;},identity,profile,config,pool,download,origin,credentials,tenant,master,pure});
     await require('./router-tunnel-retirement-cases.cjs')({fixture,setCurrent:value=>{current=value;},save,identity,profile,config,pool,download,origin});
   }finally{auth.getStaffSession=original.session;workspace.routerAccess=original.access;workspace.workspacePolicy=original.policy;visibility.deviceOverrides=original.overrides;enterprise.featureEnabled=original.feature;}
   await require('./router-tunnel-retirement-ui-cases.cjs')();
