@@ -585,6 +585,20 @@ class CollectorTests(unittest.TestCase):
                             getattr(journal,recover)(cfg)
                         self.assertEqual(path.read_bytes(),malformed)
                         send.assert_not_called()
+                    # Only an absent file may mean no receipt. A persisted JSON
+                    # null (or other non-object) must never be treated as empty.
+                    for malformed in (b'null', b'[]', b'true', b'0', b'"fixture"'):
+                        path.write_bytes(malformed)
+                        path.chmod(0o600)
+                        with self.assertRaises(ValueError):
+                            getattr(journal,recover)(cfg)
+                        with self.assertRaises(ValueError):
+                            if filename == "probe.json":
+                                journal.save(receipt)
+                            else:
+                                journal.save_telemetry(batches)
+                        self.assertEqual(path.read_bytes(), malformed)
+                        send.assert_not_called()
                     path.write_bytes(raw)
                     getattr(journal,recover)(cfg)
                     send.assert_called_once()

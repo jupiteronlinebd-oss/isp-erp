@@ -168,7 +168,10 @@ class ProbeReceiptJournal:
             raw = handle.read(limit + 1)
         if len(raw) > limit:
             raise ValueError("Oversized collector receipt")
-        return strict_json(raw)
+        record = strict_json(raw)
+        if not isinstance(record, dict):
+            raise ValueError("Invalid saved collector receipt")
+        return record
 
     def _record(self):
         record = self._read_record("probe.json", 8192)
