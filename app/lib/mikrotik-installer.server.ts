@@ -57,7 +57,7 @@ export async function handleMikrotikInstaller(request:Request,env:Env,id:number)
       }
       const token=request.headers.get("Authorization")!.replace(/^Bearer\s+/i,"");
       inventoryId=id;
-      program=buildMikrotikRouterAgentInstaller(token,origin,telemetryId,part,pair?.monitor??token);
+      program=buildMikrotikRouterAgentInstaller(token,origin,telemetryId,part,pair?.monitor??token,id);
     }
     let preflight="",snmpSource="";
     if(snmp==="1"){

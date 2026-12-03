@@ -1,18 +1,21 @@
 import type {RouterCardData} from "../lib/router-card";
-import {useEffect,useState} from "react";
+import {useEffect,useState,type ReactNode} from "react";
 
-export function RouterCardReadings({data,modes,interval,routerId}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null;routerId?:number}){
+export function RouterCardReadings({data,modes,interval,routerId,renderHeader}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null;routerId?:number;renderHeader?:(current:RouterCardData)=>ReactNode}){
   const [live,setLive]=useState<{seed:RouterCardData;routerId:number;data:RouterCardData}|null>(null);
   const current=live?.seed===data&&live.routerId===routerId?live.data:data;
+  // Re-read authorized ERP observations even when a legacy collection policy
+  // has no interval. This never schedules a router poll or changes its policy.
+  const refreshSeconds=interval??30;
   useEffect(()=>{
-    if(!routerId||!interval||interval<1)return;
+    if(!routerId||!Number.isSafeInteger(refreshSeconds)||refreshSeconds<1)return;
     const controller=new AbortController();let stopped=false,timer:ReturnType<typeof setTimeout>;
     const refresh=async()=>{
       try{
         const response=await fetch("/api/mikrotik/workspace?tab=routers&card=1&router_id="+routerId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
         if(!response.ok)throw Error("Router card unavailable.");
         const next=await response.json() as RouterCardData;
-        if(!next||typeof next!=="object"||!next.states||!next.metrics||
+        if(!next||typeof next!=="object"||!next.states||!next.metrics||(next.online!==null&&typeof next.online!=="boolean")||
           !Object.values(next.states).every(value=>["Active","Standby","Offline"].includes(value))||
           !Object.values(next.metrics).every(value=>value===null||typeof value==="string"||typeof value==="number")||
           next.counts!==null&&(!next.counts||!["total","online","offline","disabled"].every(key=>{
@@ -22,15 +25,16 @@ export function RouterCardReadings({data,modes,interval,routerId}:{data:RouterCa
       }catch{
         if(!stopped)setLive(previous=>{
           const known=previous?.seed===data&&previous.routerId===routerId?previous.data:data;
-          return {seed:data,routerId,data:{...known,counts:known.counts?{total:null,online:null,offline:null,disabled:null}:null}};
+          return {seed:data,routerId,data:{...known,online:null,states:Object.fromEntries(Object.keys(known.states).map(key=>[key,"Standby" as const])),counts:known.counts?{total:null,online:null,offline:null,disabled:null}:null}};
         });
-      }finally{if(!stopped)timer=setTimeout(refresh,interval*1000);}
+      }finally{if(!stopped)timer=setTimeout(refresh,refreshSeconds*1000);}
     };
-    timer=setTimeout(refresh,interval*1000);
+    timer=setTimeout(refresh,refreshSeconds*1000);
     return()=>{stopped=true;controller.abort();clearTimeout(timer);};
-  },[data,routerId,interval]);
+  },[data,routerId,refreshSeconds]);
   const summary=current.counts;
   return <>
+    {renderHeader?.(current)}
     <div className="device-mode-list" aria-label="Connection modes in priority order">{modes.map((mode,index)=>{
       const status=current.states[mode.key]??"Standby";
       return <span className="device-pill" data-status={status} key={mode.key} title={"Priority "+(index+1)}><i aria-hidden="true"/>{mode.label}<span>{status}</span></span>;

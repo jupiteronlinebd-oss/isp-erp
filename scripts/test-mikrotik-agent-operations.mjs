@@ -122,7 +122,7 @@ async function enqueue(overrides={}){
 async function http(path,body,authorization="Bearer "+token){
  const request=new Request("https://fixture.invalid/api/mikrotik/agent/"+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:authorization},body:JSON.stringify(body)});
  const response=await (path==="poll"?agent.handleMikrotikAgentPoll:agent.handleMikrotikAgentAck)(request,env);
- return {status:response.status,body:await response.json()};
+ return {status:response.status,headers:Object.fromEntries(response.headers),body:await response.json()};
 }
 const poll=extra=>http("poll",{agent_version:"1.23",pppoe_operations_version:1,...extra});
 const ack=result=>http("ack",{results:[result]});
@@ -414,6 +414,69 @@ const stagedCount=()=>sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pa
 const allConnections=()=>native(sql.prepare("SELECT * FROM customer_connection_state ORDER BY customer_id").all());
 const allIncarnations=()=>native(sql.prepare("SELECT * FROM mikrotik_agent_session_observations ORDER BY customer_id").all());
 
+// Exercise the real cooldown without begin()'s deliberate fixture time advance.
+// Ordinary authenticated heartbeat writes remain allowed; snapshots, sessions
+// and queued commands must stay exactly as they were before either response.
+const batchState=()=>native([
+ sql.prepare("SELECT * FROM mikrotik_agent_sync_batches ORDER BY tenant_id,router_id,stream").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_sync_pages ORDER BY tenant_id,router_id,stream,generation,page_offset").all(),
+ sql.prepare("SELECT * FROM mikrotik_sync_snapshots ORDER BY tenant_id,router_id").all(),
+ sql.prepare("SELECT * FROM mikrotik_sync_objects ORDER BY tenant_id,router_id,kind,name").all(),
+ sql.prepare("SELECT * FROM mikrotik_pppoe_card_samples ORDER BY tenant_id,router_id").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_commands ORDER BY id").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_command_metadata ORDER BY command_id").all(),
+ allConnections(),allIncarnations()
+]);
+async function verifyBatchDeferral(stream,expected){
+ const pending=Number(sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(5,101,'sync','pending')").run().lastInsertRowid);
+ const before=batchState(),request={version:1,stream,phase:"begin",expected};
+ for(const optIn of [undefined,false]){
+  const response=await batchCall({...request,...(optIn===undefined?{}:{defer_if_not_due:optIn})});
+  assert.equal(response.status,429,"legacy and explicit false retain the original cooldown rejection");
+  assert.deepEqual(response.body,{success:false,error:"Complete snapshot is not due yet."});
+  assert.ok(Number(response.headers["retry-after"])>0&&Number(response.headers["retry-after"])<=(stream==="inventory"?300:30));
+  assert.deepEqual(batchState(),before,"cooldown rejection never replaces complete data or claims work");
+ }
+ const response=await batchCall({...request,defer_if_not_due:true});
+ assert.equal(response.status,200,JSON.stringify(response));
+ assert.deepEqual(Object.keys(response.body).sort(),["success","sync_batch_deferred"]);
+ const deferred=response.body.sync_batch_deferred;
+ assert.deepEqual(Object.keys(deferred).sort(),["phase","reason","retry_after_seconds","stream","version"]);
+ assert.equal(response.body.success,true);assert.equal(deferred.version,1);assert.equal(deferred.stream,stream);assert.equal(deferred.phase,"begin");
+ assert.equal(deferred.reason,"snapshot_not_due");
+ assert.ok(Number.isInteger(deferred.retry_after_seconds)&&deferred.retry_after_seconds>0&&deferred.retry_after_seconds<=(stream==="inventory"?300:30));
+ assert.equal(response.headers["retry-after"],String(deferred.retry_after_seconds));
+ assert.equal(response.headers["cache-control"],"no-store");
+ assert.deepEqual(batchState(),before,"deferral has no generation, completion, inventory, session or command side effects");
+ assert.equal(state(pending).status,"pending","server cooldown cannot dispatch a queued command");
+ for(const invalid of [null,0,1,"true","false",[],{}]){
+  assert.equal((await batchCall({...request,defer_if_not_due:invalid})).status,400,"deferral requires a typed boolean");
+  assert.deepEqual(batchState(),before);
+ }
+ for(const phase of ["page","commit"])
+  assert.equal((await batchCall({...request,phase,defer_if_not_due:true})).status,400,"deferral is only available before an upload begins");
+ assert.equal((await batchCall({...request,expected:{},defer_if_not_due:true})).status,400,"deferral does not waive the complete typed manifest");
+ assert.equal((await batchCall({...request,defer_if_not_due:true},{},"Bearer josmt_"+"b".repeat(64))).status,401,"an invalid token never receives another router's cooldown");
+ const foreign=await batchProtocol.handleMikrotikAgentBatch(env,6,hash,{...request,defer_if_not_due:true},300,()=>null);
+ assert.equal(foreign.response.status,403,"a router's token cannot read a different router's cooldown");
+ assert.equal((await foreign.response.json()).sync_batch_deferred,undefined);
+ featureOn=false;
+ assert.equal((await batchCall({...request,defer_if_not_due:true})).status,403,"disabled workspace denies deferral before reading prior capture");
+ featureOn=true;
+ if(stream==="inventory"){
+  setting("network.collector.device.inventory.5","0");
+  assert.equal((await batchCall({...request,defer_if_not_due:true})).status,403,"disabled discovery cannot receive a successful deferral");
+  setting("network.collector.device.inventory.5",null);
+ }
+ assert.deepEqual(batchState(),before,"all invalid or unauthorized requests leave the completed generation intact");
+ sql.prepare("DELETE FROM mikrotik_agent_commands WHERE id=?").run(pending);
+ allowNext(stream);
+ const resumed=await batchCall({...request,defer_if_not_due:true});
+ assert.equal(resumed.status,200);assert.equal(resumed.body.sync_batch_deferred,undefined,"an elapsed cooldown starts a real generation");
+ assert.equal(resumed.body.sync_batch.phase,"begin");assert.equal(resumed.body.sync_batch.complete,false);assert.equal(resumed.body.sync_batch.next_offset,0);
+ assert.equal(resumed.body.commands,undefined);assert.match(resumed.body.sync_batch.generation,/^[a-f0-9-]{36}$/);
+}
+
 const summary={version:1,complete:true,total:5201,online:4000,disabled:201};
 const beforeSummary=allConnections(),beforeSummarySessions=allIncarnations();
 let upload=await begin("inventory",manifest(1),{pppoe_summary:summary});
@@ -435,6 +498,7 @@ assert.equal((await commit("inventory",upload)).status,200);assert.equal(generat
 assert.equal(JSON.stringify(sql.prepare("SELECT payload_json FROM mikrotik_agent_sync_pages").all()).includes("never-store-batch"),false);
 assert.deepEqual(card(),{total:1,online:null,offline:null,disabled:0},"unverified active aggregate is never joined into detail counts");
 assert.equal((await commit("inventory",upload)).body.commands,undefined,"commit receipt replay cannot claim another command");
+await verifyBatchDeferral("inventory",manifest(1));
 
 // Every failure leaves the last complete inventory and all connection state.
 upload=await begin("inventory",manifest(2));
@@ -496,6 +560,7 @@ assert.equal(sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE
 assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_session_observations WHERE customer_id>=1000 AND active=1").get().n,3900,"ambiguous duplicate usernames do not get exact-session Kick authority");
 assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pages WHERE stream='sessions'").get().n,26,"bounded JSON pages avoid one staging DB row per subscriber");
 assert.equal(connection(103),undefined,"the large snapshot cannot affect a foreign router's customer");
+await verifyBatchDeferral("sessions",{sessions:largeSessions.length});
 
 // Empty session/inventory sets are legitimate only after their explicit commit.
 const previousSessionCount=sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE connection_status='online'").get().n;

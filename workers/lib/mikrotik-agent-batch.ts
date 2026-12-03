@@ -114,6 +114,7 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
  if(requestBytes>=48000)return reject(413,"Sync batch request must be smaller than 48000 UTF-8 bytes.");
  if(!object(value)||value.version!==1||!(["inventory","sessions"] as unknown[]).includes(value.stream)||!(["begin","page","commit"] as unknown[]).includes(value.phase))return reject(400,"Invalid sync batch envelope.");
  const stream=value.stream as Stream,phase=value.phase as AgentBatchReceipt["phase"];
+ if(value.defer_if_not_due!==undefined&&(typeof value.defer_if_not_due!=="boolean"||phase!=="begin"))return reject(400,"Sync deferral must be a boolean on a begin request.");
  let scope:Scope|null;
  try{scope=await currentScope(env,router,token);}catch(error){throw error;}
  if(!scope||!streamAllowed(scope,stream))return reject(403,"Router sync scope or collection is unavailable.");
@@ -122,7 +123,15 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   const expected=expectedCounts(value.expected,stream);if(!expected)return reject(400,"A complete typed sync manifest is required.");
   const previous=await readBatch(db,scope,stream);
   const minimum=stream==="inventory"?300000:30000;
-  if(previous?.completed_at_ms!==null&&previous?.completed_at_ms!==undefined&&previous.started_at_ms>now-minimum)return reject(429,"Complete snapshot is not due yet.");
+  if(previous?.completed_at_ms!==null&&previous?.completed_at_ms!==undefined&&previous.started_at_ms>now-minimum){
+   const retryAfter=Math.min(minimum/1000,Math.max(1,Math.ceil((previous.started_at_ms+minimum-now)/1000)));
+   const retryHeaders={...headers,"Retry-After":String(retryAfter)};
+   // A reboot or lost receipt can erase the router's local cadence. This
+   // opt-in response conveys only the server's remaining wait: it never
+   // creates a generation, certifies a snapshot or claims queued commands.
+   if(value.defer_if_not_due===true)return {response:Response.json({success:true,sync_batch_deferred:{version:1,stream,phase:"begin",reason:"snapshot_not_due",retry_after_seconds:retryAfter}},{headers:retryHeaders})};
+   return {response:Response.json({success:false,error:"Complete snapshot is not due yet."},{status:429,headers:retryHeaders})};
+  }
   const generation=crypto.randomUUID(),total=Object.values(expected).reduce((a,b)=>a+b,0);
   const [created]=await db.batch([
    db.prepare(`INSERT INTO mikrotik_agent_sync_batches(tenant_id,router_id,stream,generation,token_hash,collection_json,policy_json,expected_json,received_json,row_total,started_at_ms,expires_at_ms,base_generation)
