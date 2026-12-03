@@ -11,6 +11,50 @@
     "ttl": 300,
     "type": "A"
   },
+  "followUpAfterOwnerReview": {
+    "additionalReadOnlyEvidence": [
+      "iptablesBackend",
+      "ip6tablesBackend",
+      "ipv4FilterAnchors",
+      "firewallLoaderServices"
+    ],
+    "applicationSourceChanged": false,
+    "corrections": [
+      "Independent protected dependency root /opt/jupiter-router-tunnel-deps; no ownership change to the existing application tree",
+      "Bounded destination refusal metadata and strict ancestry recheck before dependency apply",
+      "Preserve standard multicall invocation names after validating their complete root-controlled symlink chains"
+    ],
+    "dependencies": {
+      "code": "unsafe_destination",
+      "failingAncestorObserved": false,
+      "result": "refused_before_plan"
+    },
+    "focusedLocalRerun": {
+      "result": "pass",
+      "scripts/test-router-tunnel-host-dependencies.py": 21,
+      "scripts/test-router-tunnel-host-native.py": 43
+    },
+    "inventorySucceeded": true,
+    "newOraclePlanRequired": true,
+    "observed": {
+      "deviceNodes": {
+        "/dev/net/tun": true,
+        "/dev/ppp": true
+      },
+      "dnsAddresses": [
+        "130.210.35.101"
+      ],
+      "forwardTerminalRejectAfterDockerJumps": true,
+      "inputTerminalReject": true,
+      "ipv4Forwarding": "1",
+      "rootReadback": true
+    },
+    "productionTunnelsVerified": false,
+    "reportDate": "2026-12-03",
+    "reviewDirectory": "/var/tmp/jupiter-vpn-review.NVCY55S9",
+    "reviewedSourceCommit": "02f42bb39029903102c25e4f86c21ec1b238de6b",
+    "uploadedReportSha256": "27a8b1410f29e0a589451667851546462f3b1f6bf60b6c13ae4bf8ac0fcd4cea"
+  },
   "kind": "phase2-resume-local-verification",
   "liveMobileCorrection": {
     "activatedAtUtc": "2026-12-03T06:09:44Z",
@@ -144,19 +188,19 @@
     "scripts/test-router-live-preview.cjs": "1a529b68523a22b39febf15bf3b434043be8363f3b883dcea76d9cda28c87f3c",
     "scripts/test-router-tunnel-bridge.cjs": "d8604b5acfdeb18209b4654ff9856a5cdc2ad6f7b86990b13325ee92e65e5587",
     "scripts/test-router-tunnel-host-control.py": "91c4dd8188a47710e76c6b92b567dd6181ba74384d834571c2bddcf2bafae4ee",
-    "scripts/test-router-tunnel-host-dependencies.py": "7ffe1f9fb0de6b603efb32ba128875db069c1562866bb43d704df5132789ef55",
+    "scripts/test-router-tunnel-host-dependencies.py": "28f94e2ba6b0b7d333113218d0cacaa0696f509e733ef7358f6e107782272b8a",
     "scripts/test-router-tunnel-host-gateway.py": "387cce1cd584f0e3342fe3f87ad6cec18d55b2c3ecc96efe51cd7b97b618306a",
-    "scripts/test-router-tunnel-host-native.py": "e7ac29b99d69dd422158bd432be55a7607765c8240dcc0395c92cd88bb67c756",
+    "scripts/test-router-tunnel-host-native.py": "0c80f126c098491cea47f6afed57ca0d130395782f6f0d6b1766fe8fa361dd55",
     "scripts/test-router-tunnel-host-rest.py": "ee09d4a1856bc1ccb9cdc7233791fd06e30161b8cb13499ee432452427966748",
     "scripts/test-router-tunnel-rest.cjs": "28d09874530c8315843a1bdaeb8643289cc974b84cc9c17f031ba4168b8c1a39",
     "scripts/test-router-tunnel-stream.cjs": "613ce4cab71a68c5227f1fe75e5d7c4d802ca70fb66510860cb2e1df814f5de4",
     "tools/router-tunnel-host/README.md": "dcf5ed4384e94fc9502b5b5b0c9d462b739cb87ee896a4557a91ee0362fe0575",
     "tools/router-tunnel-host/control.py": "0477849ba44835f05287bb47859b53d5c673abcb6028ddaa740e8e51e8f23801",
-    "tools/router-tunnel-host/dependencies.md": "b7b6364d63eb9fb63f3e7f41a34eacaf3a8e5322cd8ab018473d48e0c1015761",
-    "tools/router-tunnel-host/dependencies.py": "24ae6ceda2279033122ebcb24b0a251867a3619d7461b612af77a84bc50fa4b6",
+    "tools/router-tunnel-host/dependencies.md": "8a6b691110921a5920b99fbe0c2937548549c45493702ee12f328f2323691ff8",
+    "tools/router-tunnel-host/dependencies.py": "7e3c480df63c967188565b5ec30b13cf30f3fe96b699ed8b6e2b618edc1cb43c",
     "tools/router-tunnel-host/gateway.py": "0db7700a3b02890808c6dba35c24a98c536f5ad1ac1deb9eb016d7028e51b680",
-    "tools/router-tunnel-host/installer.py": "e5742e45efb41d62f3ab74f18a0223d6cde6a374eb61006ef308fcac41b929b1",
-    "tools/router-tunnel-host/native.py": "32b77190536eabd2a032885e434e647784f965801234c519f64d4b459cfbaafd",
+    "tools/router-tunnel-host/installer.py": "9d3c0d7f64b52a8ed49b64d19ffdd42517e0956336200c288445c088db3e0a6d",
+    "tools/router-tunnel-host/native.py": "f05bf7c69b213519bf433898ba10a639ee8409080b039bc575141cb4f54fa4f5",
     "tools/router-tunnel-host/rest.py": "92b7d421122f53158f661044937bd0ebcc597f8943829dd6a47cdeaf0d770086"
   },
   "verifiedDate": "2026-12-03"

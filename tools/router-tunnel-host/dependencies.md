@@ -84,7 +84,7 @@ The build disables IPoE/VLAN/PPPoSEQ kernel drivers and optional RADIUS, shaper,
 The private installation prefix is:
 
 ```text
-/opt/jupiterbd/router-tunnel/deps/accel-ppp/d80cdc61e82f7beb578f6c8232644f508ec95bb5
+/opt/jupiter-router-tunnel-deps/accel-ppp/d80cdc61e82f7beb578f6c8232644f508ec95bb5
 ```
 
 Only the daemon, CLI, shared modules and L2TP dictionaries are copied from the unprivileged staged result. Files must be regular, without links or special permission bits, and binaries/modules must be ELF64 little-endian ARM64. The daemon's module path and RPATH are compiled to this private prefix. There is no `make install` or upstream installation script running as root against `/usr`, and no generic accel service is created.
@@ -94,8 +94,14 @@ Only the daemon, CLI, shared modules and L2TP dictionaries are copied from the u
 The final root-owned manifest is written only after package readback, crypto checks, the build, and the private-file checks succeed:
 
 ```text
-/opt/jupiterbd/router-tunnel/deps/dependencies.json
+/opt/jupiter-router-tunnel-deps/dependencies.json
 ```
+
+These privileged artifacts use an independent root, outside the existing ERP
+checkout/collector parent and the native controller's installation directory.
+Planning never changes an existing directory's owner or permissions to satisfy
+this requirement. A destination refusal reports bounded ancestor metadata; a
+root-owned private review directory beneath sticky `/var/tmp` is supported.
 
 Set `dependencyManifestFile` in the reviewed native installation configuration to that path. The manifest includes:
 

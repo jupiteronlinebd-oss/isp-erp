@@ -168,14 +168,53 @@ def nft_snapshot(value):
 def tool(name: str) -> str:
     if name not in {"ip", "wg", "systemctl", "swanctl", "openssl", "nft", "sysctl", "ss", "modprobe", "modinfo", "iptables-save", "ip6tables-save", "getent"}:
         fail("native_dependency_missing")
-    found = shutil.which(name, path="/usr/sbin:/usr/bin:/sbin:/bin")
-    if not found:
+    roots = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
+    found = shutil.which(name, path=":".join(roots))
+    if found not in {root + "/" + name for root in roots}:
         fail("native_dependency_missing")
-    executable = Path(found).resolve()
-    info = executable.stat()
-    if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
+
+    # kmod and xtables dispatch by argv[0]. Resolving their aliases before
+    # exec changes modprobe/iptables-save into different commands. Retain the
+    # standard alias only after verifying its complete root-owned link chain;
+    # protected_file deliberately continues to reject symlinks elsewhere.
+    try:
+        pending = list(Path(found).parts[1:])
+        executable = Path("/")
+        root_info = executable.lstat()
+        if root_info.st_uid != 0 or root_info.st_mode & 0o022 or not stat.S_ISDIR(root_info.st_mode):
+            fail("native_dependency_missing")
+        links = steps = 0
+        while pending:
+            remaining()
+            steps += 1
+            if steps > 256:
+                fail("native_dependency_missing")
+            part = pending.pop(0)
+            if part == "..":
+                executable = executable.parent
+                continue
+            candidate = executable / part
+            info = candidate.lstat()
+            if info.st_uid != 0:
+                fail("native_dependency_missing")
+            if stat.S_ISLNK(info.st_mode):
+                links += 1
+                if links > 16:
+                    fail("native_dependency_missing")
+                target = Path(os.readlink(candidate))
+                if target.is_absolute():
+                    executable = Path("/")
+                pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
+                continue
+            if info.st_mode & 0o022 or (pending and not stat.S_ISDIR(info.st_mode)):
+                fail("native_dependency_missing")
+            executable = candidate
+        info = executable.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
+            fail("native_dependency_missing")
+    except (OSError, ValueError):
         fail("native_dependency_missing")
-    return str(executable)
+    return found
 
 
 def run(argv: list[str], data: bytes | None = None, timeout: float = 5.0, success_codes: tuple[int, ...] = (0,)) -> str:

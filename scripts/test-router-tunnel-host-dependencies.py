@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Synthetic host safety/installer regressions; never runs apt/dpkg/build/services."""
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import sys
 import tarfile
@@ -162,6 +163,122 @@ class Fixture(d.System):
 
     def mutations(self):
         return [argv for argv, _ in self.calls if argv[0] == "/usr/bin/dpkg" and "--install" in argv or argv[0] == "/usr/bin/unshare"]
+
+
+class DestinationTests(unittest.TestCase):
+    review = Path("/var/tmp/jupiter-vpn-review.NVCY55S9")
+
+    @contextmanager
+    def host_paths(self, overrides=None):
+        # Model the real owner's root-created review shape, without relying on
+        # the test runner's UID, /var/tmp symlink or container mount ownership.
+        # Exercise the production check itself, not Fixture's mocked guard.
+        entries = {name: (stat.S_IFDIR | 0o755, 0) for name in
+                   ("/", "/var", "/opt", "/usr", "/usr/sbin", "/etc", "/etc/systemd", "/etc/systemd/system")}
+        entries.update({"/var/tmp": (stat.S_IFDIR | 0o1777, 0),
+                        str(self.review): (stat.S_IFDIR | 0o700, 0),
+                        "/opt/jupiterbd": (stat.S_IFDIR | 0o755, 1000)})
+        entries.update(overrides or {})
+
+        def lstat(path):
+            if str(path) not in entries:
+                raise FileNotFoundError(2, "fixture path absent")
+            mode, uid = entries[str(path)]
+            return os.stat_result((mode, 1, 1, 1, uid, uid, 0, 0, 0, 0))
+
+        def exists(path):
+            value = entries.get(str(path))
+            # All modeled symlinks are dangling: exists() must not hide them.
+            return value is not None and not stat.S_ISLNK(value[0])
+
+        with patch.object(d, "OWNER", 0), patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(Path, "exists", autospec=True, side_effect=exists):
+            yield
+
+    def test_private_owner_review_and_separate_dependency_root_accept_without_chown(self):
+        self.assertEqual(d.PREFIX, Path("/opt/jupiter-router-tunnel-deps/accel-ppp") / d.COMMIT)
+        self.assertEqual(d.MANIFEST, Path("/opt/jupiter-router-tunnel-deps/dependencies.json"))
+        for path in (d.PREFIX, d.MANIFEST):
+            self.assertFalse(path.is_relative_to("/opt/jupiterbd"))
+            self.assertFalse(path.is_relative_to("/opt/jupiter-router-tunnel"))
+        with self.host_paths(), patch.object(d.os, "chown") as chown, patch.object(Path, "mkdir") as mkdir:
+            d.trusted_parent(self.review / "dependencies")
+            d.trusted_parent(d.PREFIX)
+            d.trusted_parent(d.MANIFEST)
+            with self.assertRaisesRegex(d.Refusal, "unsafe_destination"):
+                d.trusted_parent(Path("/opt/jupiterbd/router-tunnel/deps/accel-ppp") / d.COMMIT)
+            chown.assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_private_review_ancestors_keep_owner_mode_type_and_sticky_boundaries(self):
+        cases = (
+            (str(self.review), stat.S_IFDIR | 0o700, 1000, "owner_mismatch"),
+            (str(self.review), stat.S_IFDIR | 0o770, 0, "writable_ancestor"),
+            (str(self.review), stat.S_IFDIR | 0o1777, 0, "writable_ancestor"),
+            (str(self.review), stat.S_IFLNK | 0o777, 0, "not_directory"),
+            (str(self.review), stat.S_IFREG | 0o600, 0, "not_directory"),
+            ("/var/tmp", stat.S_IFDIR | 0o1777, 1000, "owner_mismatch"),
+            ("/var/tmp", stat.S_IFDIR | 0o777, 0, "writable_ancestor"),
+            ("/var/tmp", stat.S_IFLNK | 0o777, 0, "not_directory"),
+        )
+        for path, mode, uid, reason in cases:
+            with self.subTest(path=path, mode=oct(mode), uid=uid), self.host_paths({path: (mode, uid)}):
+                with self.assertRaisesRegex(d.Refusal, "unsafe_destination") as raised:
+                    d.trusted_parent(self.review / "dependencies", destination="review_bundle")
+                self.assertEqual(raised.exception.destination, {
+                    "kind": "review_bundle", "path": str(self.review / "dependencies"),
+                    "reason": reason, "ancestor": path, "ownerUid": uid,
+                    "mode": format(stat.S_IMODE(mode), "04o"),
+                })
+
+    def test_destination_diagnostics_are_bounded_and_do_not_expose_raw_errors(self):
+        with self.host_paths({str(self.review): (stat.S_IFDIR | 0o770, 0)}):
+            def blocked(system, bundle):
+                d.trusted_parent(bundle, destination="review_bundle")
+            with patch.object(d, "make_plan", side_effect=blocked), redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(d.main(["plan", "--bundle", str(self.review / "dependencies")]), 1)
+            value = json.loads(output.getvalue())
+            self.assertEqual(value["code"], "unsafe_destination")
+            self.assertEqual(value["destination"]["reason"], "writable_ancestor")
+            self.assertEqual(value["destination"]["ancestor"], str(self.review))
+            self.assertEqual(value["nativeTunnelAcceptance"], "not_performed")
+        for path in (Path("/var/tmp/" + "x" * 1000), Path("/var/tmp/PRIVATE\nunsafe")):
+            with self.host_paths({"/var/tmp": (stat.S_IFDIR | 0o777, 0)}):
+                with self.assertRaisesRegex(d.Refusal, "unsafe_destination") as raised:
+                    d.trusted_parent(path, destination="review_bundle")
+                self.assertEqual(raised.exception.destination["path"], "[non-displayable path]")
+                self.assertNotIn("PRIVATE", json.dumps(raised.exception.destination))
+
+    def test_actual_planner_identifies_refused_destination_before_artifact_work(self):
+        legacy = Path("/opt/jupiterbd/router-tunnel/deps/accel-ppp") / d.COMMIT
+        bundle = self.review / "dependencies"
+        with self.host_paths(), patch.object(d, "platform_info", return_value={}), patch.object(d, "inventory", return_value={}), patch.object(d, "apt_configuration", return_value={}), patch.object(d, "policy_snapshot", return_value={}), patch.object(d, "resolve", side_effect=d.Refusal("artifact_resolution_reached")) as resolve, patch.object(d.System, "download") as download, patch.object(Path, "mkdir") as mkdir, patch.object(d.os, "chown") as chown:
+            with patch.object(d, "PREFIX", legacy), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(d.main(["plan", "--bundle", str(bundle)]), 1)
+            result = json.loads(errors.getvalue())
+            self.assertEqual(result["code"], "unsafe_destination")
+            self.assertEqual(result["destination"], {
+                "kind": "accel_prefix", "path": str(legacy), "reason": "owner_mismatch",
+                "ancestor": "/opt/jupiterbd", "ownerUid": 1000, "mode": "0755",
+            })
+            resolve.assert_not_called()
+            # With the new independent prefix, the same application ownership
+            # and root-created review shape pass every real ancestor guard.
+            with self.assertRaisesRegex(d.Refusal, "artifact_resolution_reached"):
+                d.make_plan(d.System(), bundle)
+            resolve.assert_called_once()
+            download.assert_not_called()
+            mkdir.assert_not_called()
+            chown.assert_not_called()
+
+    def test_apply_rechecks_review_ancestry_before_reading_or_installing(self):
+        bundle = self.review / "dependencies"
+        with self.host_paths({str(self.review): (stat.S_IFDIR | 0o770, 0)}), patch.object(d.os, "geteuid", return_value=0), patch.object(d, "safe_file") as read, patch.object(d.System, "run") as run:
+            with self.assertRaisesRegex(d.Refusal, "unsafe_destination") as raised:
+                d.verify_bundle(d.System(), bundle, "0" * 64)
+            self.assertEqual(raised.exception.destination["kind"], "review_bundle")
+            self.assertEqual(raised.exception.destination["ancestor"], str(self.review))
+            read.assert_not_called()
+            run.assert_not_called()
 
 
 class DependencyTests(unittest.TestCase):

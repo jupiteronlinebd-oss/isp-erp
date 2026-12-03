@@ -317,7 +317,213 @@ class AdapterCases(unittest.TestCase):
         self.assertEqual(self.adapter.observe(a, p).state, "server_ready")
 
 
+class StandardToolCases(unittest.TestCase):
+    """Model Ubuntu usrmerge/alternatives without invoking host commands."""
+    def setUp(self):
+        self.aliases = {
+            "/bin": "usr/bin", "/sbin": "usr/sbin",
+            "/usr/sbin/modprobe": "../bin/kmod", "/usr/sbin/modinfo": "../bin/kmod",
+            "/usr/sbin/iptables-save": "/etc/alternatives/iptables-save",
+            "/usr/sbin/ip6tables-save": "/etc/alternatives/ip6tables-save",
+            "/etc/alternatives/iptables-save": "/usr/sbin/iptables-nft-save",
+            "/etc/alternatives/ip6tables-save": "/usr/sbin/ip6tables-nft-save",
+            "/usr/sbin/iptables-nft-save": "xtables-nft-multi",
+            "/usr/sbin/ip6tables-nft-save": "xtables-nft-multi",
+        }
+        self.found = {name: "/usr/sbin/" + name for name in ("modprobe", "modinfo", "iptables-save", "ip6tables-save", "ip", "nft", "sysctl")}
+        self.found.update({name: "/usr/bin/" + name for name in ("ss", "getent", "systemctl")})
+        directories = ("/", "/usr", "/usr/bin", "/usr/sbin", "/etc", "/etc/alternatives")
+        executables = ("/usr/bin/kmod", "/usr/sbin/xtables-nft-multi", "/usr/sbin/ip", "/usr/sbin/nft", "/usr/sbin/sysctl", "/usr/bin/ss", "/usr/bin/getent", "/usr/bin/systemctl")
+        self.metadata = {path: (0, stat.S_IFDIR | 0o755) for path in directories}
+        self.metadata.update({path: (0, stat.S_IFREG | 0o755) for path in executables})
+        self.metadata.update({path: (0, stat.S_IFLNK | 0o777) for path in self.aliases})
+
+        def metadata(path):
+            if str(path) not in self.metadata:
+                raise FileNotFoundError(str(path))
+            owner, mode = self.metadata[str(path)]
+            return types.SimpleNamespace(st_uid=owner, st_mode=mode)
+
+        self.which = self.enterContext(mock.patch.object(native.shutil, "which", side_effect=lambda name, path: self.found.get(name)))
+        self.enterContext(mock.patch.object(Path, "lstat", autospec=True, side_effect=metadata))
+        self.readlink = self.enterContext(mock.patch.object(native.os, "readlink", side_effect=lambda path: self.aliases[str(path)]))
+
+    def test_multicall_aliases_preserve_requested_command_and_usrmerge_path(self):
+        for name in ("modprobe", "modinfo", "iptables-save", "ip6tables-save"):
+            with self.subTest(name=name):
+                self.assertEqual(native.tool(name), self.found[name])
+        self.found["ip"] = "/sbin/ip"
+        self.assertEqual(native.tool("ip"), "/sbin/ip")
+        self.assertTrue(all(call.kwargs["path"] == "/usr/sbin:/usr/bin:/sbin:/bin" for call in self.which.call_args_list))
+
+    def test_every_alias_ancestor_and_final_executable_must_remain_root_controlled(self):
+        cases = (
+            ("/usr/sbin/iptables-save", (1000, stat.S_IFLNK | 0o777)),
+            ("/etc/alternatives/iptables-save", (1000, stat.S_IFLNK | 0o777)),
+            ("/etc/alternatives", (0, stat.S_IFDIR | 0o775)),
+            ("/etc", (1000, stat.S_IFDIR | 0o755)),
+            ("/usr/sbin/xtables-nft-multi", (0, stat.S_IFREG | 0o775)),
+            ("/usr/sbin/xtables-nft-multi", (1000, stat.S_IFREG | 0o755)),
+            ("/usr/sbin/xtables-nft-multi", (0, stat.S_IFREG | 0o644)),
+            ("/usr/sbin/xtables-nft-multi", (0, stat.S_IFDIR | 0o755)),
+        )
+        for path, changed in cases:
+            with self.subTest(path=path, changed=changed), mock.patch.dict(self.metadata, {path: changed}):
+                with self.assertRaises(AdapterError) as caught:
+                    native.tool("iptables-save")
+                self.assertEqual(caught.exception.code, "native_dependency_missing")
+
+    def test_alias_cycles_missing_targets_and_unlisted_commands_fail_closed(self):
+        with mock.patch.dict(self.aliases, {"/usr/sbin/modprobe": "modprobe"}):
+            with self.assertRaises(AdapterError):
+                native.tool("modprobe")
+            self.assertLessEqual(self.readlink.call_count, 16)
+        with mock.patch.dict(self.aliases, {"/usr/sbin/modprobe": "/missing/kmod"}):
+            with self.assertRaises(AdapterError):
+                native.tool("modprobe")
+        with mock.patch.dict(self.found, {"modprobe": "/home/operator/modprobe"}):
+            with self.assertRaises(AdapterError):
+                native.tool("modprobe")
+        self.which.reset_mock()
+        with self.assertRaises(AdapterError):
+            native.tool("sh")
+        self.which.assert_not_called()
+
+    def test_real_inventory_tool_resolution_retains_read_only_multicall_dispatch(self):
+        commands = []
+        def execute(command, **options):
+            commands.append(command)
+            name = Path(command[0]).name
+            if name == "modprobe":
+                self.assertEqual(command[1:3], ["--dry-run", "--ignore-install"])
+                if command[-1] == "wireguard":
+                    raise AdapterError("native_command_failed")
+                return ""
+            if name == "modinfo":
+                self.assertEqual(command[1:], ["-F", "filename", "wireguard"])
+                return "(builtin)\n"
+            if name in ("iptables-save", "ip6tables-save"):
+                if command[1:] == ["--version"]:
+                    return name + " v1.8.10 (nf_tables)\n"
+                self.assertEqual(len(command), 1)
+                return "*filter\n:FORWARD DROP [0:0]\n-A FORWARD -j REJECT\nCOMMIT\n"
+            if name == "ip":
+                self.assertIn(command[1:], (["-j", "address", "show"], ["-j", "route", "show", "table", "all"], ["netns", "list"]))
+                return "[]" if command[1] == "-j" else ""
+            if name == "nft":
+                if command[1:] == ["-a", "-j", "list", "table", "ip", "filter"]:
+                    return json.dumps({"nftables": [{"table": {"family": "ip", "name": "filter", "handle": 1}},
+                                                   {"chain": {"family": "ip", "table": "filter", "name": "FORWARD", "handle": 2, "hook": "forward", "prio": 0, "policy": "drop"}},
+                                                   {"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "handle": 3, "expr": [{"xt": {"name": "REJECT", "type": "target"}}]}}]})
+                self.assertEqual(command[1:], ["-j", "list", "ruleset"])
+                return '{"nftables": []}'
+            if name == "sysctl":
+                self.assertEqual(command[1:], ["-n", "net.ipv4.ip_forward"])
+                return "1\n"
+            if name == "ss":
+                self.assertEqual(command[1:], ["-H", "-lntu"])
+                return ""
+            if name == "getent":
+                self.assertEqual(command[1:], ["ahostsv4", "vpn.example.invalid"])
+                return "192.0.2.10 STREAM fixture\n"
+            if name == "systemctl":
+                self.assertEqual(command[1:], ["show", *installer.FIREWALL_LOADER_UNITS, "--property=Id,LoadState,ActiveState,UnitFileState", "--all", "--no-pager"])
+                self.assertEqual(options, {"success_codes": (0, 4)})
+                return "\n\n".join("Id=" + unit + "\nLoadState=" + ("loaded\nActiveState=active\nUnitFileState=enabled" if unit == "docker.service" else "not-found\nActiveState=inactive\nUnitFileState=")
+                                    for unit in installer.FIREWALL_LOADER_UNITS)
+            raise AssertionError("Changed multicall dispatch or unexpected inventory command: " + repr(command))
+        with mock.patch.object(Path, "exists", return_value=False), mock.patch.object(installer, "run", side_effect=execute):
+            result = installer.inventory("vpn.example.invalid", "192.0.2.10")
+        self.assertEqual(result["kernelSupport"]["wireguard"], "builtin")
+        self.assertEqual(result["kernelSupport"]["ppp_mppe"], "loadable_dry_run")
+        for key in ("iptables", "ip6tables"):
+            self.assertTrue(result[key]["verifiedReadback"])
+            self.assertEqual(result[key]["value"][-2], ["-A", "FORWARD", "-j", "REJECT"])
+            self.assertEqual(result[key + "Backend"], {"verifiedReadback": True, "value": {"version": "1.8.10", "backend": "nf_tables"}})
+            self.assertIn([self.found["iptables-save" if key == "iptables" else "ip6tables-save"], "--version"], commands)
+        self.assertTrue(result["ipv4FilterAnchors"]["verifiedReadback"])
+        self.assertEqual(result["ipv4FilterAnchors"]["value"]["nftables"][-1]["rule"]["handle"], 3)
+        self.assertTrue(result["firewallLoaderServices"]["verifiedReadback"])
+        self.assertEqual(result["firewallLoaderServices"]["value"][-1], {"Id": "firewalld.service", "LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": ""})
+        self.assertEqual(sum(Path(command[0]).name == "systemctl" for command in commands), 1)
+        self.assertTrue(result["readOnly"])
+        self.assertFalse(result["productionTunnelsVerified"])
+        self.assertFalse(result["endpointMappingVerified"])
+        self.assertTrue(commands)
+
+
 class RenderingCases(unittest.TestCase):
+    def test_filter_anchor_view_preserves_handles_order_policy_and_redacts_private_data(self):
+        table = {"family": "ip", "name": "filter", "handle": 8, "comment": "private table annotation"}
+        chain = {"family": "ip", "table": "filter", "name": "FORWARD", "handle": 9, "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}
+        common = {"family": "ip", "table": "filter", "chain": "FORWARD"}
+        rules = [{**common, "handle": 10, "expr": [{"jump": {"target": "DOCKER-USER"}}]},
+                 {**common, "handle": 11, "comment": "private rule annotation", "expr": [
+                     {"match": {"left": {"payload": {"protocol": "ether", "field": "saddr"}}, "op": "==", "right": "00:11:22:33:44:55"}},
+                     {"log": {"prefix": "private log prefix", "level": "warn"}}, {"counter": {"packets": 4, "bytes": 256}}, {"xt": {"name": "REJECT", "type": "target"}}]}]
+        raw = {"nftables": [{"metainfo": {"version": "fixture"}}, {"table": table}, {"chain": chain}, *({"rule": rule} for rule in rules)]}
+        result = installer.ipv4_filter_anchors(json.dumps(raw))
+        rows = result["nftables"]
+        self.assertEqual(rows[0]["table"], {"family": "ip", "name": "filter", "handle": 8})
+        self.assertEqual(rows[1]["chain"], chain)
+        self.assertEqual([row["rule"]["handle"] for row in rows[2:]], [10, 11])
+        self.assertEqual(rows[2]["rule"]["expr"], [{"jump": {"target": "DOCKER-USER"}}])
+        self.assertEqual(rows[3]["rule"]["expr"][-1], {"xt": {"name": "REJECT", "type": "target"}})
+        self.assertEqual(rows[3]["rule"]["expr"][1], {"log": {"level": "warn"}})
+        self.assertIn("[redacted-mac]", json.dumps(result))
+        for private in ("00:11:22:33:44:55", "private", '"packets"', '"bytes"'):
+            self.assertNotIn(private, json.dumps(result))
+        stable = installer.normalize_firewall(raw)
+        self.assertNotIn('"handle"', json.dumps(stable), "The existing ruleset representation stays unchanged")
+
+    def test_backend_and_anchor_decoders_refuse_invalid_or_oversized_evidence(self):
+        self.assertEqual(installer.iptables_backend("ip6tables-save v1.8.10 (legacy)\n", "ip6tables-save"), {"version": "1.8.10", "backend": "legacy"})
+        for text in ("iptables-save v1.8.10", "iptables-save v1.8.10 (other)", "iptables v1.8.10 (nf_tables)", "private diagnostic" * 30):
+            with self.subTest(text=text[:60]), self.assertRaises(ValueError):
+                installer.iptables_backend(text, "iptables-save")
+        base = {"nftables": [{"table": {"family": "ip", "name": "filter", "handle": 1}}]}
+        for handle in (True, 0, -1, "2", 2 ** 64):
+            invalid = copy.deepcopy(base)
+            invalid["nftables"].append({"chain": {"family": "ip", "table": "filter", "name": "INPUT", "handle": handle}})
+            with self.subTest(handle=handle), self.assertRaises(ValueError):
+                installer.ipv4_filter_anchors(json.dumps(invalid))
+        nested = "fixture"
+        for _ in range(30):
+            nested = [nested]
+        deep = copy.deepcopy(base)
+        deep["nftables"].append({"rule": {"family": "ip", "table": "filter", "chain": "INPUT", "handle": 2, "expr": nested}})
+        excessive = {"nftables": base["nftables"] * 4097}
+        oversized = copy.deepcopy(base)
+        oversized["nftables"].append({"rule": {"family": "ip", "table": "filter", "chain": "INPUT", "handle": 2, "expr": [{"fixture": "x" * (512 * 1024)}]}})
+        for text in (json.dumps(deep), json.dumps(excessive), json.dumps(oversized), " " * (1024 * 1024 + 1), '{"nftables": []}'):
+            with self.assertRaises(ValueError):
+                installer.ipv4_filter_anchors(text)
+
+    def test_firewall_loader_parser_accepts_only_complete_fixed_unit_properties(self):
+        output = "\n\n".join("Id=" + unit + "\nLoadState=not-found\nActiveState=inactive\nUnitFileState=" for unit in installer.FIREWALL_LOADER_UNITS)
+        self.assertEqual([item["Id"] for item in installer.firewall_loader_states(output)], list(installer.FIREWALL_LOADER_UNITS))
+        for invalid in (output.replace("docker.service", "unrelated.service"), output + "\nEnvironment=private", output + "\nId=duplicate", output.split("\n\n")[0], "x" * (16 * 1024 + 1)):
+            with self.assertRaises(ValueError):
+                installer.firewall_loader_states(invalid)
+
+    def test_unsupported_inventory_backend_and_anchor_probes_are_explicitly_unverified(self):
+        def execute(command, **options):
+            if command[0].endswith("tables-save"):
+                return "unsupported private diagnostic" if command[1:] == ["--version"] else "*filter\nCOMMIT\n"
+            if command[0].endswith("nft"):
+                return '{"nftables": []}'
+            if command[0].endswith("ip") and "-j" in command:
+                return "[]"
+            return ""
+        with mock.patch.object(installer, "tool", side_effect=lambda name: "/usr/bin/" + name), \
+             mock.patch.object(installer, "run", side_effect=execute), mock.patch.object(installer, "kernel_support", return_value={}):
+            result = installer.inventory()
+        for key in ("iptablesBackend", "ip6tablesBackend", "ipv4FilterAnchors", "firewallLoaderServices"):
+            self.assertEqual(result[key], {"verifiedReadback": False, "reason": "command_unavailable_failed_or_invalid_readback"})
+        self.assertTrue(result["iptables"]["verifiedReadback"])
+        self.assertTrue(result["nftables"]["verifiedReadback"])
+        self.assertNotIn("unsupported private diagnostic", json.dumps(result))
+
     def test_protected_paths_refuse_replaceable_ancestors_and_allow_owned_temp_staging(self):
         permissions = {}
         def metadata(path):
@@ -569,7 +775,7 @@ class RenderingCases(unittest.TestCase):
                             {"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"drop": None}]}}]}
         nft["nftables"].extend({"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"accept": None}]}} for _ in range(150))
         iptables = '*filter\n:FORWARD DROP [0:0]\n-A FORWARD -j DOCKER-USER\n-A FORWARD -m comment --comment "private operator annotation" -j DROP\nCOMMIT\n'
-        def execute(command):
+        def execute(command, **options):
             if command[0].endswith("nft"):
                 return json.dumps(nft)
             if command[0].endswith("tables-save"):

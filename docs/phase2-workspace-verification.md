@@ -369,3 +369,35 @@ The pinned owner-terminal review helper stages a verified source archive and
 collects privileged inventory plus a dependency plan. Its report is required to
 construct the actual installation configuration; it performs no installation.
 The resume branch must not be presented as a completed production VPN release.
+
+### First owner host review and diagnostic correction
+
+The owner executed the pinned `02f42bb39029903102c25e4f86c21ec1b238de6b`
+review. Root inventory succeeded and observed the selected hostname resolving
+to `130.210.35.101`, IPv4 forwarding already enabled, and `/dev/net/tun` plus
+`/dev/ppp` present. The existing IPv4 INPUT and FORWARD chains contain terminal
+REJECT rules; FORWARD first traverses the Docker chains. A new standalone NAT
+table cannot make those rejected flows reachable. The host's existing rules and
+services were not changed by inventory.
+
+Dependency planning refused with `unsafe_destination` before producing a plan.
+That original fixed-code result does not identify the offending ancestor. The
+old guard already permits a root-owned private review below sticky `/var/tmp`.
+A modeled application-owned `/opt/jupiterbd` reproduces the refusal, but its
+ownership on Oracle was not observed in this report. Dependencies now use the
+separate `/opt/jupiter-router-tunnel-deps` root, preserve strict ownership checks,
+and report bounded destination/ancestor metadata if another path is refused.
+
+The inventory also exposed a portability defect in standard tool resolution:
+resolving a multicall alias before execution loses names such as `modprobe` and
+`iptables-save`. The correction validates the complete root-controlled alias
+chain and retains the invocation name. It does not change the separate protected
+file rules. The next owner run must establish the actual kernel and iptables
+results; the earlier `unverified` values are not proof of missing support.
+
+Both changes passed independent review and a fresh local rerun of 21 dependency
+and 43 native/installer tests. The read-only inventory also records parsed
+iptables backend versions, bounded IPv4 filter rule handles, and the state of
+five fixed firewall-loader units. Application TypeScript, UI and frozen sources are
+unchanged. The corrected dependency plan, explicit host/cloud ingress rules,
+installation, certificate/key enrollment and native acceptance remain pending.

@@ -64,6 +64,7 @@ RUNTIME_ROOT = Path("/run/jupiter-router-tunnel")
 CONTROLLER_UNIT = "jupiter-router-tunnel-control.service"
 INSTALL_LOCK = Path("/run/jupiter-router-tunnel-install.lock")
 RUNTIME_FILES = ("control.py", "native.py", "installer.py", "gateway.py", "rest.py")
+FIREWALL_LOADER_UNITS = ("docker.service", "netfilter-persistent.service", "nftables.service", "ufw.service", "firewalld.service")
 
 
 def with_dependencies(config: dict) -> dict:
@@ -318,6 +319,95 @@ def normalize_iptables(output: str) -> list[list[str]]:
     return result
 
 
+def iptables_backend(output: str, command: str) -> dict:
+    """Only recognized, bounded --version output can identify the backend."""
+    if len(output) > 256:
+        raise ValueError("Unverified iptables backend.")
+    match = re.fullmatch(re.escape(command) + r" v([0-9]{1,3}(?:\.[0-9]{1,3}){1,3}) \((nf_tables|legacy)\)", output.strip())
+    if match is None:
+        raise ValueError("Unverified iptables backend.")
+    return {"version": match[1], "backend": match[2]}
+
+
+def ipv4_filter_anchors(output: str) -> dict:
+    """Bounded ordered handle evidence, separate from the stable ruleset view."""
+    if len(output.encode()) > 1024 * 1024:
+        raise ValueError("Unverified filter anchors.")
+    try:
+        value = json.loads(output)
+    except RecursionError as error:
+        raise ValueError("Unverified filter anchors.") from error
+    objects = value.get("nftables") if isinstance(value, dict) else None
+    if not isinstance(objects, list) or len(objects) > 4096:
+        raise ValueError("Unverified filter anchors.")
+
+    def bounded(value, depth=0):
+        if depth > 24 or isinstance(value, (list, dict)) and len(value) > 4096:
+            raise ValueError("Unverified filter anchors.")
+        if isinstance(value, list):
+            return [bounded(item, depth + 1) for item in value]
+        if isinstance(value, dict):
+            return {key: bounded(item, depth + 1) for key, item in value.items()}
+        if isinstance(value, str):
+            return re.sub(r"(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f])", "[redacted-mac]", value)
+        return value
+
+    fields = {"table": ("family", "name"), "chain": ("family", "table", "name", "type", "hook", "prio", "policy"),
+              "rule": ("family", "table", "chain", "expr")}
+    result = []
+    tables = 0
+    for item in objects:
+        if not isinstance(item, dict) or len(item) != 1:
+            raise ValueError("Unverified filter anchors.")
+        kind = next(iter(item))
+        if kind not in fields:
+            continue  # Sets/other objects remain available in the full ruleset.
+        record = item[kind]
+        if not isinstance(record, dict) or record.get("family") != "ip" or record.get("name" if kind == "table" else "table") != "filter":
+            raise ValueError("Unverified filter anchors.")
+        handle = record.get("handle")
+        if type(handle) is not int or not 0 < handle < 2 ** 64:
+            raise ValueError("Unverified filter anchors.")
+        if kind == "table":
+            tables += 1
+        elif not isinstance(record.get("name" if kind == "chain" else "chain"), str) or len(record["name" if kind == "chain" else "chain"]) > 255:
+            raise ValueError("Unverified filter anchors.")
+        if kind == "rule" and not isinstance(record.get("expr"), list):
+            raise ValueError("Unverified filter anchors.")
+        projected = {key: record[key] for key in fields[kind] if key in record}
+        normalized = normalize_firewall(bounded(projected))
+        result.append({kind: {**normalized, "handle": handle}})
+    if tables != 1:
+        raise ValueError("Unverified filter anchors.")
+    view = {"nftables": result}
+    if len(json.dumps(view, ensure_ascii=True, allow_nan=False).encode()) > 512 * 1024:
+        raise ValueError("Unverified filter anchors.")
+    return view
+
+
+def firewall_loader_states(output: str) -> list[dict]:
+    """Only fixed unit names and four requested, non-secret properties escape."""
+    if len(output) > 16 * 1024:
+        raise ValueError("Unverified firewall loader states.")
+    records = {}
+    for block in re.split(r"\n\s*\n", output.strip()):
+        fields = {}
+        for line in block.splitlines():
+            key, separator, value = line.partition("=")
+            if not separator or key not in {"Id", "LoadState", "ActiveState", "UnitFileState"} or key in fields:
+                raise ValueError("Unverified firewall loader states.")
+            fields[key] = value
+        unit = fields.get("Id")
+        if set(fields) != {"Id", "LoadState", "ActiveState", "UnitFileState"} or unit not in FIREWALL_LOADER_UNITS or unit in records:
+            raise ValueError("Unverified firewall loader states.")
+        if any(not re.fullmatch(r"[a-z][a-z-]{0,47}", fields[key]) for key in ("LoadState", "ActiveState")) or not re.fullmatch(r"(?:[a-z][a-z-]{0,47})?", fields["UnitFileState"]):
+            raise ValueError("Unverified firewall loader states.")
+        records[unit] = fields
+    if set(records) != set(FIREWALL_LOADER_UNITS):
+        raise ValueError("Unverified firewall loader states.")
+    return [records[unit] for unit in FIREWALL_LOADER_UNITS]
+
+
 def inventory(endpoint: str | None = None, public_address: str | None = None) -> dict:
     """Read-only host facts before certificates, DNS or assignments exist."""
     if endpoint is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", endpoint):
@@ -344,14 +434,20 @@ def inventory(endpoint: str | None = None, public_address: str | None = None) ->
         "nftables": ("nft", ["-j", "list", "ruleset"], lambda text: normalize_firewall(json.loads(text))),
         "iptables": ("iptables-save", [], normalize_iptables),
         "ip6tables": ("ip6tables-save", [], normalize_iptables),
+        "iptablesBackend": ("iptables-save", ["--version"], lambda text: iptables_backend(text, "iptables-save")),
+        "ip6tablesBackend": ("ip6tables-save", ["--version"], lambda text: iptables_backend(text, "ip6tables-save")),
+        "ipv4FilterAnchors": ("nft", ["-a", "-j", "list", "table", "ip", "filter"], ipv4_filter_anchors),
+        "firewallLoaderServices": ("systemctl", ["show", *FIREWALL_LOADER_UNITS, "--property=Id,LoadState,ActiveState,UnitFileState", "--all", "--no-pager"], firewall_loader_states),
     }
     if endpoint:
         commands["draftDnsAddresses"] = ("getent", ["ahostsv4", endpoint], lambda text: sorted({line.split()[0] for line in text.splitlines() if line.split()}))
     for name, (command, arguments, decode) in commands.items():
         try:
-            result[name] = {"verifiedReadback": True, "value": decode(run([tool(command), *arguments]))}
+            options = {"success_codes": (0, 4)} if name == "firewallLoaderServices" else {}
+            result[name] = {"verifiedReadback": True, "value": decode(run([tool(command), *arguments], **options))}
         except (AdapterError, OSError, ValueError):
-            result[name] = {"verifiedReadback": False, "reason": "command_unavailable_failed_or_output_exceeded_1MiB"}
+            reason = "command_unavailable_failed_or_invalid_readback" if name in {"iptablesBackend", "ip6tablesBackend", "ipv4FilterAnchors", "firewallLoaderServices"} else "command_unavailable_failed_or_output_exceeded_1MiB"
+            result[name] = {"verifiedReadback": False, "reason": reason}
     # Inventory is not a signed protocol envelope: realistic ordered firewall
     # arrays must not inherit request-schema array/depth limits.
     if len(json.dumps(result, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()) > 3 * 1024 * 1024:

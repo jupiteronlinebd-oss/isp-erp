@@ -49,8 +49,11 @@ SOURCE = {
     "commitSignature": "GitHub verified: valid; 2026-10-29T10:05:09Z",
     "checksumProvenance": "SHA-256 computed from the immutable official codeload archive; no upstream checksum asset",
 }
-PREFIX = Path("/opt/jupiterbd/router-tunnel/deps/accel-ppp") / COMMIT
-MANIFEST = Path("/opt/jupiterbd/router-tunnel/deps/dependencies.json")
+# Keep privileged dependencies outside the existing application owner's tree
+# and outside the native installer's separately created installation root.
+DEPENDENCY_ROOT = Path("/opt/jupiter-router-tunnel-deps")
+PREFIX = DEPENDENCY_ROOT / "accel-ppp" / COMMIT
+MANIFEST = DEPENDENCY_ROOT / "dependencies.json"
 FRONTEND_LOCK = Path("/var/lib/dpkg/lock-frontend")
 PACKAGE_ROOT = Path("/")
 POLICY = Path("/usr/sbin/policy-rc.d")
@@ -79,6 +82,23 @@ PACKAGE_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l",
 
 class Refusal(Exception):
     """Only fixed codes escape command, package and network failures."""
+
+
+class UnsafeDestination(Refusal):
+    """Bounded filesystem metadata explains a refusal without raw errors."""
+
+    def __init__(self, kind, path, reason, ancestor=None, info=None):
+        super().__init__("unsafe_destination")
+
+        def display(value):
+            text = str(value)
+            return text if len(text) <= 512 and re.fullmatch(r"/[A-Za-z0-9_./-]*", text) else "[non-displayable path]"
+
+        self.destination = {"kind": kind, "path": display(path), "reason": reason}
+        if ancestor is not None:
+            self.destination["ancestor"] = display(ancestor)
+        if info is not None:
+            self.destination.update({"ownerUid": info.st_uid, "mode": format(stat.S_IMODE(info.st_mode), "04o")})
 
 
 def fail(code: str):
@@ -117,16 +137,27 @@ def safe_file(path: Path, limit=128 * 1024 * 1024, executable=False) -> bytes:
         os.close(fd)
 
 
-def trusted_parent(path: Path):
+def trusted_parent(path: Path, *, destination="destination"):
     """Existing ancestors cannot redirect a privileged destination."""
     if not path.is_absolute() or any(part in ("..", ".") for part in path.parts):
-        fail("unsafe_destination")
+        raise UnsafeDestination(destination, path, "invalid_path")
     for parent in reversed(path.parents):
-        if not parent.exists():
+        try:
+            # lstat also detects dangling symlinks; exists() would hide them.
+            info = parent.lstat()
+        except FileNotFoundError:
             continue
-        info = parent.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-            fail("unsafe_destination")
+        except OSError:
+            raise UnsafeDestination(destination, path, "ancestor_unreadable", parent) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise UnsafeDestination(destination, path, "not_directory", parent, info)
+        if info.st_uid != OWNER:
+            raise UnsafeDestination(destination, path, "owner_mismatch", parent, info)
+        # Only the standard root-owned sticky temporary roots may be writable
+        # by others. Every private descendant still needs a trusted owner/mode.
+        temporary_root = parent in (Path("/tmp"), Path("/var/tmp")) and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if info.st_mode & 0o022 and not temporary_root:
+            raise UnsafeDestination(destination, path, "writable_ancestor", parent, info)
 
 
 def new_file(path: Path, data: bytes, mode=0o600):
@@ -481,8 +512,10 @@ def make_plan(system: System, bundle: Path):
     policy = policy_snapshot()
     if PREFIX.exists() or PREFIX.is_symlink() or MANIFEST.exists() or MANIFEST.is_symlink():
         fail("dependency_installation_already_present")
-    for path in (PREFIX, MANIFEST, POLICY, MASK_ROOT / "unused.service", bundle):
-        trusted_parent(path)
+    for destination, path in (("accel_prefix", PREFIX), ("dependency_manifest", MANIFEST),
+                              ("service_policy", POLICY), ("service_masks", MASK_ROOT / "unused.service"),
+                              ("review_bundle", bundle)):
+        trusted_parent(path, destination=destination)
     changes = resolve(system, records)
     artifacts = package_artifacts(system, changes)
     uid = builder_identity()
@@ -543,6 +576,7 @@ def policy_guard(expected: dict):
 def verify_bundle(system: System, bundle: Path, approved: str):
     if os.geteuid() != OWNER:
         fail("root_required")
+    trusted_parent(bundle / "plan.json", destination="review_bundle")
     info = bundle.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o077:
         fail("untrusted_review_bundle")
@@ -569,8 +603,9 @@ def verify_bundle(system: System, bundle: Path, approved: str):
         fail("dependency_installation_already_present")
     if (bundle / "apply-started.json").exists() or (bundle / "apply-started.json").is_symlink():
         fail("previous_apply_requires_review")
-    for path in (PREFIX, MANIFEST, POLICY, MASK_ROOT / "unused.service"):
-        trusted_parent(path)
+    for destination, path in (("accel_prefix", PREFIX), ("dependency_manifest", MANIFEST),
+                              ("service_policy", POLICY), ("service_masks", MASK_ROOT / "unused.service")):
+        trusted_parent(path, destination=destination)
     if sha(safe_file(bundle / "accel-source.tar.gz", limit=20 * 1024 * 1024)) != SOURCE["archiveSha256"]:
         fail("artifact_checksum_mismatch")
     derived_units, derived_scripts = set(), set()
@@ -706,7 +741,7 @@ def publish_accel(staged: Path):
         selected[relative] = data
     if not {"sbin/accel-pppd", "bin/accel-cmd", "share/accel-ppp/l2tp/dictionary"} <= selected.keys() or not {"lib/accel-ppp/" + name for name in MODULES} <= selected.keys():
         fail("build_modules_missing")
-    trusted_parent(PREFIX)
+    trusted_parent(PREFIX, destination="accel_prefix")
     PREFIX.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     PREFIX.mkdir(mode=0o755)
     for relative, data in sorted(selected.items()):
@@ -817,7 +852,10 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True, indent=2))
         return 0
     except Refusal as error:
-        print(json.dumps({"ok": False, "code": str(error), "nativeTunnelAcceptance": "not_performed"}), file=sys.stderr)
+        result = {"ok": False, "code": str(error), "nativeTunnelAcceptance": "not_performed"}
+        if isinstance(error, UnsafeDestination):
+            result["destination"] = error.destination
+        print(json.dumps(result), file=sys.stderr)
         return 1
     except Exception:
         # No raw subprocess, URL, source-list, package-script or filesystem error
