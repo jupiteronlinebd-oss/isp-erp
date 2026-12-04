@@ -459,17 +459,36 @@
  .ocm-page .client-roster-table [data-roster-group=network] .ocm-details{width:fit-content;max-width:100%}
 }
 
-/* Desktop invoice fallback before the configurable staff ledger takes over at 1000px.
-   Preserve phone cards, enabled fields and the shared frozen connection control. */
-@media screen and (min-width:801px) and (max-width:999px){
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-wrap{max-width:100%;overflow-x:auto}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table{min-width:1184px!important;width:100%}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:is(:has(>th[data-roster-order=default]),[data-ref-expanded=false]:has(>[data-roster-order=default])){grid-template-columns:32px minmax(148px,1.35fr) minmax(98px,1fr) minmax(72px,.8fr) minmax(92px,1fr) repeat(3,minmax(76px,.8fr)) minmax(85px,.85fr) minmax(90px,.9fr) minmax(100px,1fr) minmax(100px,1fr) 40px;align-items:center;min-height:42px}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>.ref-invoice-date{grid-column:12;overflow-wrap:normal;word-break:normal;white-space:normal}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>[data-roster-group=actions]{grid-column:13}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>:is(th,td){overflow-wrap:break-word;word-break:normal}
+/* Desktop Billing, including a phone requesting the desktop site. Do not
+   inherit card-mode absolute selection or gaps. The table scrolls inside
+   its own wrapper, and the source-field visibility rules remain authoritative. */
+@media screen and (min-width:801px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-wrap{width:100%;min-width:0;max-width:100%;overflow-x:auto!important;overscroll-behavior-inline:contain}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table{max-width:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>:is(thead,tbody){display:block!important;width:100%;max-width:none;min-width:0}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>:is(thead,tbody)>tr:not([data-ref-expanded=true]):has(>:is([data-roster-order=default],[data-staff-col])){box-sizing:border-box;align-items:stretch!important;align-content:start;gap:0!important;padding:0!important;margin:0!important;min-height:42px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>:is(thead,tbody)>tr:not([data-ref-expanded=true]):has(>:is([data-roster-order=default],[data-staff-col]))>:is(th,td){box-sizing:border-box;min-width:0!important;max-width:none;min-height:0!important;padding:4px 6px!important;vertical-align:middle;align-content:center;word-break:normal}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>:is(thead,tbody)>tr:not([data-ref-expanded=true])>.roster-select{position:static!important;inset:auto!important;width:auto!important;text-align:center}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>tbody>tr[data-ref-expanded=false]>td.roster-group::before{display:none}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-period-note{position:static;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;margin:2px 0;padding:0 3px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-period-note>span{position:static;clip-path:none;width:auto;height:auto;overflow:visible}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-filter>.bl-quickbar{position:static!important;inset:auto!important;display:flex;flex-wrap:wrap;margin:0 0 6px;padding:0 0 6px;border-bottom:1px solid var(--ref-line)}
 }
-
+/* The grouped reference invoice is used before StaffListTools activates at
+   1000px. Reserve every named track, including Bill due and Action, in both
+   header and data rows. Long codes can wrap within a readable column. */
+@media screen and (min-width:801px) and (max-width:999px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table{min-width:1330px!important;width:100%}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table>:is(thead,tbody)>tr:not([data-ref-expanded=true]):has(>[data-roster-order=default]){display:grid!important;grid-template-columns:36px minmax(160px,1.35fr) minmax(160px,1fr) minmax(90px,.8fr) minmax(105px,1fr) repeat(3,minmax(85px,.8fr)) minmax(105px,.85fr) minmax(120px,.9fr) minmax(112px,1fr) minmax(115px,1fr) 62px!important;grid-auto-rows:min-content;width:100%}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table tr:not([data-ref-expanded=true])>.ref-invoice-date{display:block;grid-column:12;grid-row:1;overflow-wrap:normal;word-break:normal;white-space:normal}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table tr:not([data-ref-expanded=true])>[data-roster-group=actions]{grid-column:13;grid-row:1}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table tr:not([data-ref-expanded=true])>.ref-invoice-code{overflow-wrap:anywhere;word-break:normal}
+}
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
+ /* Keep the established sort glyph space after resetting inherited card padding. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true] thead th:has(.staff-sort){padding-inline:5px 22px!important}
+}
 
 /* Mobile Clients: the default and saved custom layouts must not share implicit
    desktop tracks. No display override for permission-filtered source fields. */
