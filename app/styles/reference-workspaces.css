@@ -422,10 +422,19 @@
 
 @media(min-width:1000px){.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page :is(.ocm-compact-scroll table,.client-roster-table tr[data-ref-expanded=true]) .connection-pill{zoom:1!important}}
 
-/* Owner-approved visual size for Monitoring only. The control behavior remains shared. */
+/* The switch and the observed status below it inherit the same width on both themes. */
+.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill){
+ --connection-pill-width:40px;
+}
+.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line{
+ box-sizing:border-box;width:var(--connection-pill-width);align-self:center;padding-inline:1px;gap:1px;border-radius:6px;
+}
+.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line>span:last-child{
+ flex:0 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;
+}
 .j-shell.appearance-shell .j-content .ocm-page .connection-list-control .connection-pill{
- --connection-pill-width:40px;--connection-pill-height:22px;--connection-pill-knob:16px;
- box-sizing:border-box;width:40px!important;min-width:40px!important;max-width:40px!important;
+ --connection-pill-height:22px;--connection-pill-knob:16px;
+ box-sizing:border-box;width:var(--connection-pill-width)!important;min-width:var(--connection-pill-width)!important;max-width:var(--connection-pill-width)!important;
  height:22px!important;min-height:22px!important;max-height:22px!important;
  padding:2px;border-width:1px;font-size:8px;line-height:1;zoom:1!important;overflow:visible;
 }
