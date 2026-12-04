@@ -1,3 +1,6 @@
+import {StaffLedgerCells} from "../components/StaffLedgerCells";
+import {StaffSummaryCards} from "../components/StaffSummaryCards";
+import { StaffListTools } from "../components/StaffListTools";
 import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
@@ -66,7 +69,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const limitParam = (url.searchParams.get("limit") || String(uiTable?.pageSize||100)).toLowerCase();
   const pageSize = limitParam === "all" ? Number.MAX_SAFE_INTEGER : [10,25,50,100,250,500,1000].includes(Number(limitParam)) ? Number(limitParam) : 100;
   const sortParam = url.searchParams.get("sort") || "default";
-  const sort = ["code","username","zone","expire","due"].includes(sortParam) ? sortParam : "default";
+  const sort = ["code","username","zone","expire","due","name","package","amount","received","state","presence","server","monthly","phone","clientType","connectionType","speed","advance","paymentDate"].includes(sortParam) ? sortParam : "default";
   const direction = url.searchParams.get("dir") === "asc" ? "asc" : "desc";
   const clean = (key: string, max = 100) => (url.searchParams.get(key) || "").trim().slice(0,max);
   const layout = await mergeTable(db,"clients",await readListLayout(db,"clients"),uiTable);
@@ -85,6 +88,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canFilterConnection = mayReadColumn("C.Status") && mayReadColumn("M.Status / Last Seen");
   if ((["server","router","branch","pop"].some(key=>clean(key)) && !canFilterServer) || (clean("connection_status") && !canFilterConnection)) throw new Response("Filter permission required", {status:403});
   if (sort === "due" && !mayReadColumn("Due")) throw new Response("Sort permission required", {status:403});
+  const sortFields:Record<string,string[]>={name:["Customer Name"],code:["Customer Code"],username:["ID / PPPoE Username"],zone:["Zone / Sub Zone / Box"],package:["Package / Speed"],amount:["Monthly Bill"],received:["Received"],due:["Due"],state:["Due","Received","B.Status"],presence:["M.Status / Last Seen"],server:["Server"],expire:["Expire Date"],monthly:["Monthly Bill"],phone:["Mobile Number"],clientType:["Client Type"],connectionType:["Connection Type"],speed:["Package / Speed"],advance:["Advance"],paymentDate:["Payment Date"]};
+  const allowedSort=Object.fromEntries(Object.entries(sortFields).map(([key,fields])=>[key,(key!=="state"||filterPayments)&&fields.every(label=>mayReadColumn(label)&&!layout.items.some(item=>item.id==="c"+columnNames.clients.indexOf(label)&&item.enabled===false))]));
+  if(allowedSort[sort]===false)throw new Response("Sort permission required",{status:403});
   const payment = clean("payment_status"), internet = clean("internet_state");
   if ((payment&&!filterPayments)||(internet&&!filterInternet)) throw new Response("Filter permission required",{status:403});
   const attention = clean("attention");
@@ -223,6 +229,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const listView = await listForStaff(db,session,"clients",data,layout,env);
   if (!mayReadColumn("M.Status / Last Seen")) for (const row of data) delete row.last_online_at;
   return {
+    allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||url.hostname)+":"+session.staffId,
     data,
     listView,
     canFilterServer, canFilterConnection,canRevealSecret,canSearchMac,
@@ -283,7 +290,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, canRevealSecret, canSearchMac, canFilterAttention, networkSearchAvailable, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { allowedSort, preferenceOwner, listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, canRevealSecret, canSearchMac, canFilterAttention, networkSearchAvailable, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
@@ -477,11 +484,11 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   };
 
   return (
-    <div className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
+    <div data-staff-list-root="clients" className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
-      <div className="customer-header">
+      <div data-staff-head className="customer-header">
         <div className="roster-page-title">
           <h1><span className="ref-heading-icon"><ReferenceIcon name="clients"/></span>{t("Client List")}</h1>
           <span className="roster-title-count">{t("Subscriber workspace")} · {t("Service, billing & network")}</span>
@@ -503,15 +510,15 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
-      <section className="roster-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
-        <Link className="roster-kpi" data-menu-key="client-summary-total" data-tone="blue" aria-current={!activeFilters.length?"page":undefined} to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
-        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-online" data-tone="green" aria-current={filters.connectionStatus==="online"?"page":undefined} to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
-        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-offline" data-tone="red" aria-current={filters.connectionStatus==="offline"?"page":undefined} to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
-        <Link className="roster-kpi" data-menu-key="client-summary-active" data-tone="blue" aria-current={status==="active"?"page":undefined} to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">✓</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Active")}</small></span></Link>
-        {canFilterAttention&&<Link className="roster-kpi" data-menu-key="client-summary-attention" data-tone="amber" aria-current={filters.attention==="expired_due"?"page":undefined} to="/customers?attention=expired_due" title={t("Expired service date or unpaid invoice balance")}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.expiredDue?.toLocaleString("en-BD")??"—"}</strong><small>{t("Expired / Due")}</small></span></Link>}
-        <Link className="roster-kpi" data-menu-key="client-summary-disabled" data-tone="purple" aria-current={filters.attention==="disabled"?"page":undefined} to="/customers?attention=disabled" title={t("Blocked or deactivated client accounts")}><span className="roster-kpi-icon" aria-hidden="true">⊘</span><span><strong>{stats.disabled?.toLocaleString("en-BD")??"—"}</strong><small>{t("Disabled")}</small></span></Link>
-      </section>
-      <nav className="roster-filterbar" data-filters-open={filterDrawer} aria-label={t("Client filters")} data-erp-style="item:client-filters">
+      <StaffSummaryCards list="clients" owner={preferenceOwner}><section data-staff-kpis className="roster-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
+        <Link className="roster-kpi" data-menu-key="client-summary-total" data-card-title={t("Total Clients")} data-tone="blue" aria-current={!activeFilters.length?"page":undefined} to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
+        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-online" data-card-title={t("Online Clients")} data-tone="green" aria-current={filters.connectionStatus==="online"?"page":undefined} to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
+        {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-offline" data-card-title={t("Offline Clients")} data-tone="red" aria-current={filters.connectionStatus==="offline"?"page":undefined} to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
+        <Link className="roster-kpi" data-menu-key="client-summary-active" data-card-title={t("Active")} data-tone="blue" aria-current={status==="active"?"page":undefined} to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">✓</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Active")}</small></span></Link>
+        {canFilterAttention&&<Link className="roster-kpi" data-menu-key="client-summary-attention" data-card-title={t("Expired / Due")} data-tone="amber" aria-current={filters.attention==="expired_due"?"page":undefined} to="/customers?attention=expired_due" title={t("Expired service date or unpaid invoice balance")}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.expiredDue?.toLocaleString("en-BD")??"—"}</strong><small>{t("Expired / Due")}</small></span></Link>}
+        <Link className="roster-kpi" data-menu-key="client-summary-disabled" data-card-title={t("Disabled")} data-tone="purple" aria-current={filters.attention==="disabled"?"page":undefined} to="/customers?attention=disabled" title={t("Blocked or deactivated client accounts")}><span className="roster-kpi-icon" aria-hidden="true">⊘</span><span><strong>{stats.disabled?.toLocaleString("en-BD")??"—"}</strong><small>{t("Disabled")}</small></span></Link>
+      {stats.newThisMonth!=null&&<div className="roster-kpi" data-menu-key="client-summary-new-month" data-card-title={t("New this month")} data-optional-card><span className="roster-kpi-icon" aria-hidden="true">＋</span><span><strong>{Number(stats.newThisMonth).toLocaleString("en-BD")}</strong><small>{t("New this month")}</small></span></div>}</section></StaffSummaryCards>
+      <nav data-staff-filters className="roster-filterbar" data-filters-open={filterDrawer} aria-label={t("Client filters")} data-erp-style="item:client-filters">
         <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" key={search} defaultValue={search} maxLength={100} placeholder={t(canSearchMac?"Name / PPPoE / mobile / IP / MAC":canNetworkDetails?"Name / PPPoE / mobile / IP":"Name / code / PPPoE / mobile")} /></div>
         <button type="button" className="ref-client-filter" aria-expanded={filterDrawer} onClick={()=>setFilterDrawer(v=>!v)}>{t("Filter")}</button>
         {canFilterServer&&<select form="client-list-filters" name="router" aria-label={t("Router")} value={filters.routerId||""} onChange={e=>navigate(filterUrl({router:e.target.value}))}><option value="">{t("All Routers")}</option>{(filterOptions.routers||[]).filter((row:any)=>(!filters.branchId||String(row.branch_id)===filters.branchId)&&(!filters.popId||String(row.pop_id)===filters.popId)).map((row:any)=><option key={row.id} value={row.id}>{row.name} · #{row.id}</option>)}</select>}
@@ -599,14 +606,15 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div></section>}
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
-      <div className="customer-card">
+      <div data-staff-results className="customer-card">
+        <StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
         <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
-          <table id="customer-list-table" className="customer-table client-roster-table">
+          <table id="customer-list-table" data-flat-ledger={referenceClient} className="customer-table client-roster-table">
             <thead>
               <tr>
                 {canSelect && <th className="roster-select"><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
                 {referenceClient&&canShowPresence&&<th data-list-col="c19" className="ref-client-presence">{t("Status")}</th>}
-                <GroupedListCells groups={rosterGroups} list="clients" view={listView}>
+                <StaffLedgerCells list="clients" view={listView}/><GroupedListCells groups={rosterGroups} list="clients" view={listView}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -638,10 +646,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <tbody>
               {data.length > 0 ? (
                 data.map((customer: any) => (
-                  <tr key={customer.id} data-ref-expanded={expandedCards.includes(customer.id)}>
+                  <tr key={customer.id} data-client-id={customer.id} data-ref-expanded={expandedCards.includes(customer.id)}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     {referenceClient&&canShowPresence&&!expandedCards.includes(customer.id)&&<td data-list-col="c19" className="ref-client-presence"><span data-list-col="c20" data-line-state={customer.connection_status}>{t(customer.connection_status==="online"?"Online":customer.connection_status==="offline"?"Offline":"Unverified")}</span></td>}
-                    <GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
+                    <StaffLedgerCells list="clients" view={listView} row={customer}/><GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><div className="client-pppoe-line"><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{canRevealSecret&&sourceFieldVisible("c1")&&<ClientSecretToggle customerId={Number(customer.id)} allowed={canRevealSecret}/>}</div></td>
                     <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>

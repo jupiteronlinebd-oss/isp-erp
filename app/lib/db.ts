@@ -191,7 +191,7 @@ export async function getCustomersPaginated(
   const currentPage = Math.min(safePage, Math.max(1, totalPages));
   const offset = (currentPage - 1) * safePageSize;
   const sortColumns: Record<string, string> = {
-    code: "c.client_code", username: "c.username", zone: "z.name", expire: "c.expire_date", due: "COALESCE(inv.due,0)",
+    code: "c.client_code", username: "c.username", zone: "z.name", expire: "c.expire_date", due: "COALESCE(inv.due,0)", name:"c.name COLLATE NOCASE", package:"p.name COLLATE NOCASE", amount:"c.monthly_bill",received:"COALESCE(pay.received,0)",state:"list_payment_status",presence:"connection_status",server:"c.server_name COLLATE NOCASE",monthly:"c.monthly_bill",phone:"c.phone",clientType:"c.client_type COLLATE NOCASE",connectionType:"c.connection_type COLLATE NOCASE",speed:"p.speed_mbps",advance:"advance",paymentDate:"pay.last_payment",
   };
   const orderColumn = sortColumns[sortKey] || "c.created_at";
   const direction = sortDirection === "asc" ? "ASC" : "DESC";

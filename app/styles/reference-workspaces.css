@@ -396,3 +396,20 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control]>div{zoom:.77}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control] .connection-pill{zoom:1}
 }
+
+/* Keep the sidebar and its divider together while the staff workspace scrolls.
+   The sidebar retains its own rail width, collapsed state and Appearance colors. */
+@media screen and (min-width:1101px) and (min-device-width:761px){
+ .j-shell[data-jupiter-brand="default"]{--staff-rail-color:#13294b}
+ .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar{
+  position:sticky!important;inset-block-start:0;align-self:flex-start;flex-shrink:0;
+  height:100vh;height:100dvh;max-height:100dvh;min-height:0!important;margin:0;
+  border-inline-end:3px solid color-mix(in srgb,var(--staff-rail-color,var(--erp-sidebar,#13294b)) 83%,white)!important;
+  box-sizing:border-box;overscroll-behavior-y:contain
+ }
+ .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main{margin-inline:0;min-width:0}
+ .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-content{--staff-page-inset:clamp(10px,1vw,16px);padding-inline:var(--staff-page-inset)!important;padding-block:var(--staff-page-inset)!important;box-sizing:border-box}
+ .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0}
+}
+
+@media(min-width:1000px){.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page :is(.ocm-compact-scroll table,.client-roster-table tr[data-ref-expanded=true]) .connection-pill{zoom:1!important}}

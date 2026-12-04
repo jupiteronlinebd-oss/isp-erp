@@ -185,3 +185,7 @@
 .client-diagnostic-footer button:first-child{background:var(--jos-action,#1769c6);color:var(--jos-action-text,#fff);border-color:transparent}
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Native disclosures must never paint at the viewport origin before anchoring. */
+.roster-menu-panel[data-anchor-panel]:not([data-anchor-ready=true]){visibility:hidden!important;pointer-events:none!important}
+.roster-menu-panel[data-anchor-panel]{overflow-anchor:none;transition-property:none}

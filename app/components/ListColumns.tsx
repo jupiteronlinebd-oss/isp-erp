@@ -84,7 +84,10 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
 export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   const {t}=useUiLanguage();
   const key="jupiter-list-columns:v4:"+list+":"+view.revision;
-  const base=view.items.filter(i=>i.place==="column"&&i.showByDefault===false).map(i=>i.id);
+  // The published defaults for customized layouts and saved personal choices remain authoritative.
+  const defaultLedger=view.revision===0&&(!view.rosterOrder||view.rosterOrder==="reference");
+  const ledgerIds=new Set((list==="billing"?[0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19]:[0,1,2,3,4,5,6,8,11,12,13,14,15,16,17,18,19,22,23]).map(n=>"c"+n));
+  const base=view.items.filter(i=>i.place==="column"&&i.showByDefault===false&&!(defaultLedger&&ledgerIds.has(i.id))).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
   useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key]);
   function update(next:string[]){setHidden(next);try{localStorage.setItem(key,JSON.stringify(next));}catch{}}
@@ -117,7 +120,7 @@ type ListActionDisclosureProps={
 /** Portalled dialogs close their native menu; return to its visible summary. */
 export function restoreDisclosureFocus(target:HTMLElement|null){
   const owner=target?.closest("details"),visible=owner&&!owner.open?owner.querySelector("summary"):target;
-  if(visible instanceof HTMLElement&&visible.isConnected)visible.focus();
+  if(visible instanceof HTMLElement&&visible.isConnected)visible.focus({preventScroll:true});
 }
 
 /** One native disclosure for Action and Paid menus; opening never executes an action. */
@@ -130,16 +133,24 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
     const bounds=anchor.getBoundingClientRect(),gutter=12,gap=6;
     const width=Math.min(menu.getBoundingClientRect().width,window.innerWidth-gutter*2);
     const wanted=Math.min(menu.scrollHeight+2,440,window.innerHeight-gutter*2);
-    const below=window.innerHeight-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;
+    const dock=document.querySelector(".j-staff-dock"),dockBox=dock?.getBoundingClientRect();
+    const bottom=dockBox&&dockBox.height>0&&dockBox.top>window.innerHeight/2?Math.min(window.innerHeight,dockBox.top):window.innerHeight;
+    const below=bottom-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;
     const upwards=below<wanted&&above>below;
     const height=Math.max(1,Math.min(wanted,Math.max(80,upwards?above:below),window.innerHeight-gutter*2));
-    const top=Math.max(gutter,Math.min(upwards?bounds.top-gap-height:bounds.bottom+gap,window.innerHeight-gutter-height));
+    const top=Math.max(gutter,Math.min(upwards?bounds.top-gap-height:bounds.bottom+gap,bottom-gutter-height));
     const left=Math.max(gutter,Math.min(bounds.right-width,window.innerWidth-gutter-width));
     menu.style.setProperty("--roster-menu-left",`${left}px`);
     menu.style.setProperty("--roster-menu-top",`${top}px`);
     menu.style.setProperty("--roster-menu-height",`${height}px`);
+    // Native details opens before its toggle event. Reveal only once the real
+    // anchor has been measured, including inside a transformed workspace.
+    const placed=menu.getBoundingClientRect();
+    if(Math.abs(placed.left-left)>1)menu.style.setProperty("--roster-menu-left",`${left+(left-placed.left)}px`);
+    if(Math.abs(placed.top-top)>1)menu.style.setProperty("--roster-menu-top",`${top+(top-placed.top)}px`);
+    menu.dataset.anchorReady="true";
   }
-  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus();}
+  function close(restoreFocus=false){if(root.current)root.current.open=false;if(panel.current)delete panel.current.dataset.anchorReady;if(restoreFocus)trigger.current?.focus({preventScroll:true});}
   useEffect(()=>{
     if(!open)return;
     const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))close();};
@@ -152,10 +163,10 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
     return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);window.removeEventListener("resize",position);document.removeEventListener("scroll",position,true);};
   },[open]);
   useEffect(()=>{if(open)position();},[open,children]);
-  return <details className={className} ref={root} onToggle={()=>{const next=Boolean(root.current?.open);setOpen(next);if(next)position();onToggle?.(next);}}
+  return <details className={className} ref={root} onToggle={()=>{const next=Boolean(root.current?.open);setOpen(next);if(next)position();else if(panel.current)delete panel.current.dataset.anchorReady;onToggle?.(next);}}
     onBlur={event=>{if(event.relatedTarget instanceof Node&&!event.currentTarget.contains(event.relatedTarget))close();}}>
-    <summary {...summaryProps} ref={trigger}>{summary}</summary>
-    <nav className={`roster-menu-panel ${panelClassName}`.trim()} ref={panel}>{children}</nav>
+    <summary {...summaryProps} ref={trigger} onClick={e=>{if(!root.current?.open&&panel.current)delete panel.current.dataset.anchorReady;summaryProps?.onClick?.(e)}}>{summary}</summary>
+    <nav data-anchor-panel className={`roster-menu-panel ${panelClassName}`.trim()} ref={panel}>{children}</nav>
   </details>;
 }
 

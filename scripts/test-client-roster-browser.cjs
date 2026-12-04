@@ -843,7 +843,7 @@ async function connectionStatusOnly(){
         const columns=page.locator('.list-columns');
         await columns.locator('summary').click();await columns.getByLabel('M.Status / Last Seen',{exact:true}).uncheck();await settleLayout(page);
         assert.equal(await rows.locator('.connection-status-line:visible').count(),0,'Hiding the original status field hides the relocated line');
-        await page.reload();await page.locator(rowSelector).first().waitFor();await settleLayout(page);
+        await page.reload();await page.locator(rowSelector).first().waitFor();await openRosterDetails(page);await settleLayout(page);
         assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,'Saved status visibility survives a reload');
         await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('M.Status / Last Seen',{exact:true}).check();await settleLayout(page);
         assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),6);

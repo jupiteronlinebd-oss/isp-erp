@@ -187,7 +187,20 @@ assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), nort
 
 // V4 period values follow invoice billing month, include only completed receipts,
 // preserve older debt separately, and never expose pending entries as paid.
+sqlite.exec("SAVEPOINT ledger_sort_sample");
+try{
+ const values=[1200,630,100,500,1500,20,900,75,700,1000,500,2200,10];
+ for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
+ for(const dir of ["asc","desc"]){const q="?q=Fixture%20Grid%20Sort&sort=monthly&dir="+dir+"&limit=10&page=";const a=await call(q+"1"),b=await call(q+"2");assert.equal(a.total,values.length);assert.deepEqual([...a.rows,...b.rows].map(c=>c.monthly_bill),[...values].sort((x,y)=>dir==="asc"?x-y:y-x),"Numeric monthly bill order spans pages, with repeated values");}
+}finally{sqlite.exec("ROLLBACK TO ledger_sort_sample; RELEASE ledger_sort_sample")}
 const periodView=await call();
+for(const [sort,field] of [["monthly","monthly_bill"],["amount","period_amount"],["received","period_received"],["due","period_due"]]){
+ for(const dir of ["asc","desc"]){
+  const ranked=await call("?sort="+sort+"&dir="+dir+"&limit=10");
+  const values=Array.from(ranked.rows,x=>x[field]);assert.deepEqual(values,[...values].sort((a,b)=>dir==="asc"?a-b:b-a));
+  assert.deepEqual(sortedIds(ranked.rows),north,"Sorting must keep the same Branch/POP scope");
+ }
+}
 assert.equal(periodView.periodSummary.total_bills,north.length);
 assert.equal(periodView.periodSummary.paid_clients,1);
 assert.equal(periodView.periodSummary.partial_clients,1);
@@ -462,6 +475,9 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
     if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {};
@@ -481,6 +497,9 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
     if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};

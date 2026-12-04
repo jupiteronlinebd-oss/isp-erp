@@ -94,7 +94,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       data-menu-key="receive-bill" disabled={!props.allowed}
       title={props.allowed ? actionLabel : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
-      onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label}</span>
+      onClick={() => setOpenFor(identity)}><span className="staff-ledger-pay-label" hidden aria-hidden="true">{t("PayDue")}</span><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}

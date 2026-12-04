@@ -1,0 +1,66 @@
+import {ledgerOrder} from "./StaffLedgerCells";
+import {useEffect,useRef,useState} from "react";
+import {useUiLanguage} from "../lib/use-ui-language";
+
+import {useSearchParams} from "react-router";
+import {createPortal} from "react-dom";
+import "../styles/shared-staff-lists.css";
+
+type Column={key:string;label:string};
+type Prefs={order:string[];hidden:string[];widths:Record<string,number>};
+const empty=():Prefs=>({order:[],hidden:[],widths:{}});
+const readPrefs=(key:string):Prefs=>{try{const v=JSON.parse(localStorage.getItem(key)||"null");const safe=(a:unknown)=>Array.isArray(a)?[...new Set(a.filter((v):v is string=>typeof v==="string"&&/^[a-z0-9-]{1,55}$/i.test(v)))].slice(0,70):[];return {order:safe(v?.order),hidden:safe(v?.hidden),widths:Object.fromEntries(Object.entries(v?.widths||{}).filter(([k,n])=>/^[a-z0-9-]{1,55}$/i.test(k)&&Number.isInteger(n)&&Number(n)>=36&&Number(n)<=600)) as Record<string,number>}}catch{return empty()}};
+function columnKey(el:HTMLElement){return el.dataset.ledgerKey?"ledger-"+el.dataset.ledgerKey:el.dataset.rosterGroup||(el.classList.contains("roster-select")?"select":el.classList.contains("ref-client-presence")?"presence":Array.from(el.classList).find(c=>c.startsWith("ref-invoice-")&&c!=="ref-invoice-cell")||"")}
+const weight=(key:string)=>key==="select"?"30px":key==="actions"?"44px":key==="ledger-name"?"minmax(90px,1.5fr)":key==="ledger-package"?"minmax(83px,1.2fr)":key==="ledger-phone"?"minmax(78px,1.05fr)":key==="ledger-code"?"minmax(54px,.8fr)":"minmax(0,"+(({identity:1.75,contact:1.12,package:1.17,control:1.02,network:1.2,payment:1.1} as Record<string,number>)[key]??.9)+"fr)";
+const clamp=(n:number)=>Math.min(600,Math.max(36,Math.round(n)));
+const sortKeys:Record<string,string>={identity:"name",contact:"zone",package:"package",presence:"presence",network:"server",payment:"expire",control:"presence",status:"state","ref-invoice-code":"code","ref-invoice-month":"month","ref-invoice-amount":"amount","ref-invoice-received":"received","ref-invoice-due":"due","ref-invoice-state":"state","ref-invoice-date":"date"};
+export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort}:{list:"clients"|"billing"|"monitoring";tableId:string;owner?:string;allowedSort?:Record<string,boolean>;limit?:string|number;title:string}){
+ const {t}=useUiLanguage(),root=useRef<HTMLDivElement>(null),[columns,setColumns]=useState<Column[]>([]),[prefs,setPrefs]=useState<Prefs>(empty),[storeKey,setStoreKey]=useState(""),drag=useRef(""),heads=useRef(new Map<string,HTMLTableCellElement>()),[epoch,setEpoch]=useState(0);
+ const [search,setSearch]=useSearchParams(),params={sort:search.get("sort"),dir:search.get("dir"),column:search.get("sort_column")};
+ const updateQuery=(values:Record<string,string>)=>{const next=new URLSearchParams(search);next.delete("page");for(const [k,v] of Object.entries(values))next.set(k,v);setSearch(next,{replace:true,preventScrollReset:true})};
+ const setWidth=(k:string,n:number)=>save({...prefs,widths:{...prefs.widths,[k]:clamp(n)}});
+
+ useEffect(()=>{const key=owner?"jupiter.staff-grid.v1."+location.host+"."+encodeURIComponent(owner)+"."+list:"";setStoreKey(key);setPrefs(key?readPrefs(key):empty())},[owner,list]);
+ useEffect(()=>{
+  const section=root.current?.closest("[data-staff-list-root]");if(!section)return;
+  let frame=0;const media=window.matchMedia("(min-width:1000px)");
+  const render=()=>{frame=0;const table=document.getElementById(tableId) as HTMLTableElement|null;if(!table||!table.tHead?.rows.length)return;
+   delete table.dataset.personalGrid;
+   for(const el of table.querySelectorAll<HTMLElement>("[data-staff-col]")){delete el.dataset.staffCol;el.style.removeProperty("--staff-slot");delete el.dataset.staffColHidden}
+   for(const row of Array.from(table.tBodies[0]?.rows||[])){const id=Number(row.dataset.clientId);if(Number.isSafeInteger(id)&&id>0)row.style.setProperty("--staff-row-h",String(Math.round((id*137.508)%360)))}
+   if(!media.matches){if(heads.current.size){heads.current.clear();setEpoch(e=>e+1)}return;}
+   const flat=table.dataset.flatLedger==="true";
+   const base=Array.from(table.tHead.rows[0].cells).map(th=>({th,key:columnKey(th),label:(th.querySelector("summary")?.textContent||Array.from(th.childNodes).filter(n=>!(n instanceof Element&&n.classList.contains("staff-head-tools"))).map(n=>n.textContent).join("")||t("Select")).replace(/[↕↑↓]/g,"").trim(),box:th.getBoundingClientRect()})).filter(x=>x.key&&x.box.width>.5).sort((a,b)=>flat?ledgerOrder.indexOf(a.key)-ledgerOrder.indexOf(b.key):a.box.x-b.box.x);
+   const nextHeads=new Map(base.map(x=>[x.key,x.th] as const));if(nextHeads.size!==heads.current.size||base.some(x=>heads.current.get(x.key)!==x.th)){heads.current=nextHeads;setEpoch(e=>e+1)}
+   const ids=base.map(c=>c.key),known=new Set(ids);const seq=[...prefs.order.filter(k=>known.has(k)),...ids.filter(k=>!prefs.order.includes(k))];
+   const listCols=seq.map(key=>({key,label:flat&&key==="control"?"M.Status":flat&&key==="status"?"B.Status":base.find(x=>x.key===key)!.label}));setColumns(prev=>JSON.stringify(prev)===JSON.stringify(listCols)?prev:listCols);
+   let visible=seq.filter(k=>!prefs.hidden.includes(k));if(!visible.length)visible=seq;
+   if(!visible.length)return;
+   table.style.setProperty("--staff-grid-template",visible.map(k=>prefs.widths[k]?prefs.widths[k]+"px":weight(k)).join(" "));table.dataset.personalGrid="true";
+   table.style.setProperty("--staff-grid-min",String(visible.reduce((sum,k)=>sum+(prefs.widths[k]||({select:30,actions:38}[k as "select"|"actions"]||46)),0))+"px");
+   const slots=new Map(visible.map((key,i)=>[key,i+1]));
+   for(const row of Array.from(table.rows)){
+    if(row.dataset.refExpanded==="true"||row.cells.length===1&&row.cells[0].colSpan>1)continue;
+    for(const el of Array.from(row.cells)){const key=columnKey(el);if(!known.has(key))continue;el.dataset.staffCol=key;const slot=slots.get(key);if(slot)el.style.setProperty("--staff-slot",String(slot));else el.dataset.staffColHidden="true"}
+   }
+  };
+  const schedule=()=>{if(!frame)frame=requestAnimationFrame(render)};
+  const mo=new MutationObserver(list=>{if(list.some(m=>m.type==="attributes"||Array.from(m.addedNodes).concat(Array.from(m.removedNodes)).some(n=>n instanceof Element&&(/^(TABLE|TR|TH|TD|THEAD|TBODY|STYLE)$/.test(n.tagName)||!!n.querySelector("table")))))schedule()});
+  mo.observe(section,{childList:true,subtree:true,attributes:true,attributeFilter:["data-ref-expanded"]});section.addEventListener("change",schedule);window.addEventListener("resize",schedule);schedule();
+  return()=>{mo.disconnect();section.removeEventListener("change",schedule);window.removeEventListener("resize",schedule);cancelAnimationFrame(frame)};
+ },[prefs,tableId,t]);
+ const sortAlias=(k:string)=>k.startsWith("ledger-")?(k==="ledger-vat"?"":k.slice(7)):k==="payment"&&list==="billing"?"due":sortKeys[k];
+ const headerTools=columns.flatMap(c=>{const th=heads.current.get(c.key);if(!th||c.key==="select"||c.key==="actions"||prefs.hidden.includes(c.key))return [];const alias=sortAlias(c.key),canSort=alias&&(!allowedSort||allowedSort[alias]),current=canSort&&params.sort===alias&&(!params.column||params.column===c.key),dir=current&&params.dir==="asc"?"desc":"asc";
+ const description=t("Sort")+" · "+c.label;
+ if(current)th.setAttribute("aria-sort",params.dir==="asc"?"ascending":"descending");else th.removeAttribute("aria-sort");
+ return [createPortal(<span className="staff-head-tools">{canSort&&<button type="button" className="staff-sort" aria-label={description} data-sort-key={alias} title={description} onClick={e=>{e.stopPropagation();updateQuery({sort:alias,dir,sort_column:c.key})}}><b aria-hidden="true">{current?(params.dir==="asc"?"↑":"↓"):"↕"}</b></button>}<span className="staff-width-grip" role="separator" aria-orientation="vertical" aria-label={t("Resize column")+" · "+c.label} title={t("Drag to resize")} tabIndex={0} aria-valuenow={prefs.widths[c.key]||Math.round(th.getBoundingClientRect().width)} aria-valuemin={36} aria-valuemax={600} onKeyDown={e=>{if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();setWidth(c.key,th.getBoundingClientRect().width+(e.key==="ArrowRight"?12:-12))}}} onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();const grip=e.currentTarget,table=th.closest("table")!,start=e.clientX,initial=th.getBoundingClientRect().width;let width=initial;grip.setPointerCapture(e.pointerId);
+ const visible=columns.filter(x=>!prefs.hidden.includes(x.key));const previous=table.style.getPropertyValue("--staff-grid-template");
+ const move=(event:PointerEvent)=>{width=clamp(initial+event.clientX-start);table.style.setProperty("--staff-grid-template",visible.map(x=>x.key===c.key?width+"px":prefs.widths[x.key]?prefs.widths[x.key]+"px":weight(x.key)).join(" "))};
+ const finish=(event:PointerEvent)=>{grip.removeEventListener("pointermove",move);grip.removeEventListener("pointerup",finish);grip.removeEventListener("pointercancel",finish);if(event.type==="pointercancel")table.style.setProperty("--staff-grid-template",previous);else setWidth(c.key,width)};
+ grip.addEventListener("pointermove",move);grip.addEventListener("pointerup",finish);grip.addEventListener("pointercancel",finish)}}/></span>,th,c.key+"-head")]});
+ const save=(v:Prefs)=>{setPrefs(v);try{if(storeKey)localStorage.setItem(storeKey,JSON.stringify(v))}catch{/* Local settings are optional. */}};
+ const move=(from:string,to:string)=>{const order=columns.map(c=>c.key),a=order.indexOf(from),b=order.indexOf(to);if(a<0||b<0||a===b)return;order.splice(a,1);order.splice(b,0,from);save({...prefs,order})};
+ return <div className="staff-list-tools" ref={root} data-head-generation={epoch} data-menu-key={list+"-table-controls"}>{headerTools}<strong>{t(title)}</strong><div>
+ <label>{t("Show")} <select aria-label={t("Show entries")} value={String(limit)} onChange={e=>{updateQuery({limit:e.target.value})}}>{(list==="monitoring"?[10,25,50,100]:[10,25,50,100,250,500,1000,"all"]).map(n=><option key={n} value={String(n)}>{n==="all"?t("All"):n}</option>)}</select> {t("entries")}</label>
+ <details className="staff-col-settings"><summary>{t("Columns")}</summary><div className="staff-col-panel"><b>{t("Column order")}</b><small>{t("Drag a column or use the arrows.")}</small><ol>{columns.map((c,i)=><li key={c.key} data-col-choice={c.key} draggable onDragStart={e=>{drag.current=c.key;e.dataTransfer.setData("text/plain",c.key);e.dataTransfer.effectAllowed="move"}} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();move(drag.current,c.key);drag.current=""}}><span aria-hidden="true">⠿</span><label><input type="checkbox" checked={!prefs.hidden.includes(c.key)} disabled={!prefs.hidden.includes(c.key)&&columns.filter(x=>!prefs.hidden.includes(x.key)).length<=1} onChange={e=>save({...prefs,hidden:e.target.checked?prefs.hidden.filter(x=>x!==c.key):[...prefs.hidden,c.key]})}/>{c.label}</label><input type="number" aria-label={t("Column width")+" · "+c.label} min={36} max={600} key={c.key+"-"+(prefs.widths[c.key]||"auto")} placeholder={t("Auto")} defaultValue={prefs.widths[c.key]||""} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur()}} onBlur={e=>{const n=e.target.valueAsNumber;if(Number.isFinite(n))setWidth(c.key,n);else if(prefs.widths[c.key]){const widths={...prefs.widths};delete widths[c.key];save({...prefs,widths})}}}/><button type="button" aria-label={t("Move left")+" · "+c.label} disabled={!i} onClick={()=>move(c.key,columns[i-1].key)}>←</button><button type="button" aria-label={t("Move right")+" · "+c.label} disabled={i===columns.length-1} onClick={()=>move(c.key,columns[i+1].key)}>→</button></li>)}</ol><button type="button" onClick={()=>save(empty())}>{t("Restore default")}</button></div></details></div></div>
+}
