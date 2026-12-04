@@ -18,8 +18,10 @@ REVIEWED = (
     "2026-12-03-vpn-node-registry.sql",
     "2026-12-03-vpn-node-authorities.sql",
     "2026-12-10-router-verification-clock.sql",
+    "2026-12-06-unified-configuration.sql",
 )
 REVIEWED_SHA256 = {
+    "2026-12-06-unified-configuration.sql": "73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a",
     "2026-12-02-collector-automation.sql": "f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
     "2026-12-02-mikrotik-agent-operations.sql": "692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
     "2026-12-03-vpn-node-registry.sql": "1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
@@ -88,5 +90,8 @@ def main():
                 "SELECT n.configuration_sha256,n.secrets_ciphertext,p.scope,s.subnet_start,g.token_hash,g.consumed_at_ms,a.private_key_ciphertext,d.challenge,f.node_id,r.nonce FROM vpn_nodes n,vpn_node_port_claims p,vpn_node_network_claims s,vpn_node_enrollment_grants g,vpn_node_authorities a,vpn_node_diagnostics d,vpn_node_defaults f,vpn_node_host_reports r LIMIT 0")
         request("/d1/database/"+db+"/query","SELECT connection_config_at FROM erp_mikrotik_routers LIMIT 0")
 
+        request("/d1/database/"+db+"/query","SELECT p.vat_percent,p.assignment_mode,h.version FROM package_configuration_details p,configuration_seed_history h LIMIT 0")
+
 if __name__ == "__main__":
+    subprocess.run(["/usr/bin/bash", "/usr/local/lib/jupiter-oracle-deploy/design-gate.sh", "publish", sys.argv[3]], check=True)
     main()

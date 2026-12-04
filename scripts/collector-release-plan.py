@@ -9,10 +9,11 @@ from pathlib import Path
 MIGRATIONS=Path(__file__).resolve().parents[1]/"migrations"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
-         "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql")
+         "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql")
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
+    "2026-12-06-unified-configuration.sql":"73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a",
     "2026-12-02-collector-automation.sql":"f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
     "2026-12-02-mikrotik-agent-operations.sql":"692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
     "2026-12-03-vpn-node-registry.sql":"1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
@@ -20,6 +21,7 @@ REVIEWED_SHA256={
     "2026-12-10-router-verification-clock.sql":"4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025",
 }
 PREREQUISITES={
+    "2026-12-06-unified-configuration.sql":{"config_options":("id","category","name","code","description","status"),"packages":("id",),"customers":("id","district","upazila")},
     "2026-12-02-collector-automation.sql":{
         "staff":("id",),
         "nms_alert_events":("id","rule_id","entity_kind","entity_key","resolved_at"),
@@ -111,6 +113,10 @@ def plan_statements(cx):
                 elif (col[2].upper(),col[3],col[4],col[5],col[6])!=("TEXT",0,None,0,0):
                     raise ValueError("Existing router verification clock definition differs")
             elif file=="2026-12-10-router-verification-clock.sql" and stmt=="UPDATE erp_mikrotik_routers SET connection_config_at=updated_at WHERE connection_config_at IS NULL;":
+                if not tracked:
+                    pending.append(stmt)
+            elif file=="2026-12-06-unified-configuration.sql" and (stmt.startswith("WITH defaults(category,name,code,description) AS (VALUES") or stmt=="INSERT OR IGNORE INTO configuration_seed_history(version) VALUES(1);"):
+                # statements() verified the entire migration against its reviewed digest.
                 if not tracked:
                     pending.append(stmt)
             else:

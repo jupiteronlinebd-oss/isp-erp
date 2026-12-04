@@ -31,6 +31,7 @@ import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
 import StaffErpPageAudit from "./components/StaffErpPageAudit";
 import "./styles/jupiter-reference-ui.css";
+import "./styles/reference-workspaces.css";
 import "./styles/jupiter-brand.css";
 import "./styles/erp-responsive.css";
 import "./styles/client-list-shell.css";
@@ -398,8 +399,9 @@ export default function App() {
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
   const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
-  const hasReferencePalette = hasDirectorySearch && (!ui || Boolean(selectedPreset && shippedPreset &&
-    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
+  const usesDefaultPalette = !ui || Boolean(selectedPreset && shippedPreset &&
+    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase()));
+  const hasReferencePalette=hasDirectorySearch&&usesDefaultPalette;
   useEffect(()=>{
     const focusSearch=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
@@ -416,7 +418,7 @@ export default function App() {
   </UnifiedAppShell>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} />{["/client","/client/usage"].includes(location.pathname)&&<SupportLauncher company={brand?.companyName}/>}</UnifiedAppShell>;
   return (
-    <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
@@ -539,6 +541,7 @@ export default function App() {
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
           <button type="button" ref={sidebarTrigger} className="j-menu-toggle" aria-controls="staff-sidebar" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => drawerLayout ? setDrawerOpen(v => !v) : setDesktopSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
+          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{brand?.companyName||"JupiterBD ERP"}</b><small className="ref-bill-platform">{t("ISP Management Platform")}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
@@ -571,11 +574,22 @@ export default function App() {
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
+      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
+       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{t(name)}</small></NavLink>)}
+       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}><span aria-hidden="true">•••</span><small>{t("More")}</small></button>
+      </nav>}
     </UnifiedAppShell>
   );
 }
 
 
+const dockIconPaths:Record<string,string>={
+ "⌂":"M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9",
+ "♙":"M17 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 6a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2",
+ "▤":"M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm4 5h6m-6 4h6",
+ "⌁":"M2 12h5l3-8 4 16 3-8h5",
+ "◇":"M9 2h6v5H9zM3 17h6v5H3zM15 17h6v5h-6zM12 7v5M6 17v-5h12v5"
+};
 export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;

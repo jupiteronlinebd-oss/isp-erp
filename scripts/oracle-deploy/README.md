@@ -24,6 +24,7 @@ After exact-commit Oracle QA, the timer checks the live binding, release ancestr
 6. `2026-12-03-vpn-node-registry.sql`
 7. `2026-12-03-vpn-node-authorities.sql`
 8. `2026-12-10-router-verification-clock.sql`
+9. `2026-12-06-unified-configuration.sql`
 
 The router clock migration preserves the last configuration timestamp independently of Agent heartbeats. The schema service rehearses and backs up this addition along with the other reviewed migrations.
 
@@ -33,6 +34,7 @@ The additions are pinned in the trusted installer, preflight and schema planner.
 | --- | --- |
 | `2026-12-02-collector-automation.sql` | `f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea` |
 | `2026-12-02-mikrotik-agent-operations.sql` | `692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd` |
+| `2026-12-06-unified-configuration.sql` | `73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a` |
 | `2026-12-10-router-verification-clock.sql` | `4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025` |
 
 When changes are required, the service exports D1, encrypts and decrypts the export, verifies its digest, restores it into an isolated SQLite database and rehearses the plan twice on a second copy. It saves the encrypted snapshot and restore receipt under `/var/lib/jupiter-oracle-schema/`. Preserve the root-only `/etc/jupiter-oracle-deploy/schema-backup-key` in the installation's recovery storage. The service records a fresh Time Travel bookmark and submission intent before sending the reviewed schema changes and ledger inserts together as one D1 batch. It verifies the ledger and object definitions after the write. An already-migrated database skips the export and write.

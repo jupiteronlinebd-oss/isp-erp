@@ -27,11 +27,15 @@ class Database:
         for name in ("network_router_ping_samples", "network_traffic_samples", "network_router_link_events", "network_accounting_events"):
             self.cx.execute(f"CREATE TABLE {name}(router_id INTEGER, received_at TEXT)")
         self.cx.execute("CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY)")
+        self.cx.execute("ALTER TABLE customers ADD COLUMN district TEXT")
+        self.cx.execute("ALTER TABLE customers ADD COLUMN upazila TEXT")
+        self.cx.execute("CREATE TABLE packages(id INTEGER PRIMARY KEY)")
+        self.cx.execute("CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,description TEXT,status TEXT)")
         self.cx.execute("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
         nms=(release.scripts.parent/"migrations/0144_nms_runtime_schema.sql").read_text()
         self.cx.executescript(nms[nms.index("CREATE TABLE IF NOT EXISTS nms_alert_rules"):nms.index("CREATE TABLE IF NOT EXISTS nms_audit_logs")])
         self.cx.execute("INSERT INTO staff VALUES(1)")
-        self.cx.execute("INSERT INTO customers VALUES(37)")
+        self.cx.execute("INSERT INTO customers(id) VALUES(37)")
         self.cx.execute("ALTER TABLE erp_mikrotik_routers ADD COLUMN updated_at TEXT")
         self.cx.execute("INSERT INTO erp_mikrotik_routers(id,updated_at) VALUES(5,'2026-12-01 10:15:30')")
         self.cx.execute("INSERT INTO mikrotik_agent_commands VALUES(11)")
@@ -312,6 +316,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_reviewed_hashes_and_unreviewed_filename(self):
         expected={
+            "2026-12-06-unified-configuration.sql":"73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a",
             "2026-12-02-collector-automation.sql":"f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
             "2026-12-02-mikrotik-agent-operations.sql":"692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
             "2026-12-03-vpn-node-registry.sql":"1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",

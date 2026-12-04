@@ -26,6 +26,12 @@ const { DEFAULT_APPEARANCE_CONFIG: defaults, SHORTCUT_PLACEMENTS: pins } = a;
 assert.equal(defaults.fontScale, 100);
 assert.equal(defaults.primary, "#0088CC");
 assert.equal(defaults.accent, "#7A2382");
+const brand=a.appearanceTokens(defaults,"light");
+assert.deepEqual([brand["--bg-sidebar"],brand["--nav-end"],brand["--bg-app"],brand["--bg-surface"],brand["--surface-border"],brand["--radius-card"]],["#10233F","#13294B","#F3F6FA","#FFFFFF","#E2E8F0","0.75rem"]);
+const whiteLabel=a.appearanceTokens({...defaults,primary:"#116622",accent:"#992200",sidebarTheme:"light"},"light");
+assert.equal(whiteLabel["--bg-sidebar"],"#FFFFFF");
+assert.deepEqual([whiteLabel["--color-primary"],whiteLabel["--color-accent"]],["#116622","#992200"]);
+assert.match(whiteLabel["--brand-gradient"],/var\(--color-primary\).*var\(--color-accent\)/);
 assert.equal(Object.values(defaults.button_placements_json).some(Boolean), false);
 const studio = {...defaults, fontScale:120, fontWeight:700, fontStyle:"corporate", buttonStyle:"tactile", tableDensity:"compact",
   button_placements_json:Object.fromEntries(pins.map(p => [p, true])) };

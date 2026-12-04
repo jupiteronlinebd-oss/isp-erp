@@ -150,5 +150,5 @@ function binary(){
    }
  }
  console.log("PASS Chromium EN/BN inspector, missing enrollment, Oracle start/stop, switch and OLT add/edit round trips with six modes and four saved monitoring settings.");
- }finally{proc.kill();server.closeAllConnections();server.close();if(proc.exitCode===null&&proc.signalCode===null)await new Promise(r=>proc.once("exit",r));fs.rmSync(profile,{recursive:true,force:true,maxRetries:4})}
+ }finally{if(proc.exitCode===null&&proc.signalCode===null){const done=new Promise(r=>proc.once("exit",r)),force=setTimeout(()=>proc.kill(),4000);try{await call("Browser.close",{}).catch(()=>{});await done}finally{clearTimeout(force)}}server.closeAllConnections();server.close();fs.rmSync(profile,{recursive:true,force:true,maxRetries:12,retryDelay:150})}
 })().catch(e=>{console.error(e);process.exitCode=1});

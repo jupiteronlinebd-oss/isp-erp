@@ -38,7 +38,7 @@ function harness(initial,handler){
   assert.equal(compiled.diagnostics.filter(item=>item.category===ts.DiagnosticCategory.Error).length,0);
   const module={exports:{}};
   vm.runInNewContext(compiled.outputText,{module,exports:module.exports,console,Date,Intl,URL,URLSearchParams,AbortController,TextEncoder,
-    require(id){if(id==="react")return react;if(id==="react/jsx-runtime")return jsx;if(id.endsWith("use-ui-language"))return{useUiLanguage:()=>({t:value=>value,language:"en"})};if(id.endsWith("vpn-nodes"))return shared.load("app/lib/vpn-nodes.ts");if(id.endsWith(".css"))return{};throw Error("Unexpected dependency "+id);},
+    require(id){if(id==="./ReferenceDesign")return {ReferenceIcon:()=>null,MetricTile:()=>null};if(id==="react")return react;if(id==="react/jsx-runtime")return jsx;if(id.endsWith("use-ui-language"))return{useUiLanguage:()=>({t:value=>value,language:"en"})};if(id.endsWith("vpn-nodes"))return shared.load("app/lib/vpn-nodes.ts");if(id.endsWith(".css"))return{};throw Error("Unexpected dependency "+id);},
     setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
     navigator:{clipboard:{async writeText(value){copied.push(value);}}},
     fetch:async(url,options={})=>{const request={url,options};requests.push(request);return handler(request,requests.length-1);},

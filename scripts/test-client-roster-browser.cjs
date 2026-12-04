@@ -67,12 +67,19 @@ async function metrics(page) {
     const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
     const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
+    const wrap=table.closest('.client-roster-wrap'),wrapBox=wrap?.getBoundingClientRect();
+    const scrollableLedger=wrap && table.dataset.flatLedger==='true' && matchMedia('(min-width:1000px)').matches
+      && ['auto','scroll'].includes(getComputedStyle(wrap).overflowX) && wrap.scrollWidth>wrap.clientWidth+1
+      && wrapBox.left>=-1 && wrapBox.right<=innerWidth+1;
     const controlBounds = controls.map(element => {
       const box = element.getBoundingClientRect(), cell = element.closest('td').getBoundingClientRect();
+      const outsideCell=box.left<cell.left-1||box.right>cell.right+1;
+      const outsideViewport=box.left < -1 || box.right > innerWidth + 1;
+      const clippedLabel=element.scrollWidth > element.clientWidth + 1;
       return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
         left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
-        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
-        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right), outsideCell, outsideViewport, clippedLabel,
+        overflow: outsideCell || clippedLabel || (outsideViewport && !scrollableLedger) };
     });
     const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
       const range = document.createRange(); range.selectNodeContents(element);
@@ -99,7 +106,7 @@ async function metrics(page) {
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
       legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
-      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();
+      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.ref-mobile-title');const box=header.getBoundingClientRect();
         const shape=selector=>{const r=header.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
         return{height:Math.round(box.height),action:shape('.j-top-actions'),toggle:shape('.j-menu-toggle'),search:shape('[data-global-search]'),button:shape('.erp-search-button'),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
       duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
@@ -165,6 +172,7 @@ async function checkMonitoringDetails(page) {
   assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="unknown"]').count(),1);
   assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge').count(),0,'Payment status does not repeat the connection observation');
   const row=table.locator('tbody>tr').first();
+  await openRowDetails(row);
   assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
   const details=row.locator('.ocm-details');
   await details.locator('summary').click();
@@ -225,7 +233,19 @@ async function checkActionDialogs(page,name,label,readOnly=false){
   assert.ok(requests.some(request=>request.url==='/api/customers?view=profile&customer_id=1'));
   assert.ok(requests.some(request=>request.url==='/api/sms-send?customer_id=1'));
 }
+async function openRowDetails(row){
+  const button=row.locator('button.roster-details-item[aria-expanded="false"]');
+  if(await button.count()){if(!await button.isVisible())await row.locator('.list-row-actions>summary').click();await button.click();}
+}
+async function openRosterDetails(page) {
+  // Diagnostic and column preferences concern the full row. Reach them through the same disclosure as staff.
+  for(const row of await page.locator('table.client-roster-table tbody>tr').all())await openRowDetails(row);
+  const columns=page.locator('.list-columns>summary'),filters=page.locator('button:is(.ref-client-filter,.ref-mobile-filter)[aria-expanded="false"]:visible');
+  if(await columns.count() && !await columns.isVisible() && await filters.count())await filters.first().click();
+  await settleLayout(page);
+}
 async function checkVisibility(page, name) {
+  await openRosterDetails(page);
   const columns=page.locator('.list-columns');
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
@@ -233,11 +253,15 @@ async function checkVisibility(page, name) {
   const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
   assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  const desktopLedger=page.locator('table.client-roster-table[data-flat-ledger="true"]');
+  const ledgerHeader=(page.viewportSize().width>1200 && await desktopLedger.count())
+    ? desktopLedger.locator('thead th[data-ledger-key="server"]') : null;
+  if(ledgerHeader)assert.equal(await ledgerHeader.isVisible(),false,'The desktop Server header follows the hidden source field');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
-  await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+  await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await openRosterDetails(page);
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
@@ -246,11 +270,14 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
   assert.equal(await page.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0,'Client List also restores its separate verified Network IP field');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
-  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  if(ledgerHeader)assert.equal(await ledgerHeader.isVisible(),true,'Restoring Server restores its desktop ledger header');
+  else if(page.viewportSize().width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1,'Grouped tables restore their Network header');
 }
 async function checkRemoteIpLinks(page, name) {
+  await openRosterDetails(page);
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,ip,href] of [[0,'rafiq1081','100.64.1.11','http://100.64.1.11/'],[2,'fatema3001','2001:db8::13','http://[2001:db8::13]/']]){
+    if(name==='monitoring')await openRowDetails(rows.nth(index));
     const link=rows.nth(index).locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible');
     assert.equal(await link.count(),1,'The username has exactly one verified remote-IP link');
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
@@ -268,9 +295,16 @@ async function checkRemoteIpLinks(page, name) {
     }
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3);
-  assert.equal(await rows.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0);
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
+  // Monitoring opens one customer's Details at a time. Count each row in its
+  // own expanded state so the desktop ledger and the mobile cards use the same check.
+  let identities=0,networkLinks=0,totalLinks=0;
+  for(const row of await rows.all()){
+    if(name==='monitoring')await openRowDetails(row);
+    identities+=await row.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count();
+    networkLinks+=await row.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count();
+    totalLinks+=await row.locator('a[data-menu-key="client-remote-ip"]:visible').count();
+  }
+  assert.equal(identities,3);assert.equal(networkLinks,name==='customers'?3:0);assert.equal(totalLinks,name==='customers'?6:3);
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function assertConnectionFill(page,indicator,expected,message){
@@ -286,7 +320,7 @@ async function assertPillGeometry(button,desired){
     const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
     const box=element.getBoundingClientRect(),k=knob.getBoundingClientRect(),l=label.getBoundingClientRect();
     const spinner=knob.querySelector('.connection-pill-progress'),progress=spinner?.getBoundingClientRect();
-    return {direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
+    return {monitoring:!!element.closest(".ocm-page"),direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
       width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,knobTop:k.top-box.top,knobBottom:k.bottom-box.top,
       labelLeft:l.left-box.left,labelRight:l.right-box.left,knobColor:getComputedStyle(knob).backgroundColor,
       state:element.dataset.connectionState,busy:element.getAttribute('aria-busy'),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
@@ -299,7 +333,8 @@ async function assertPillGeometry(button,desired){
   assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
   assert.equal(shape.knobColor,'rgb(255, 255, 255)','The state knob stays white in both themes and pending state');
   assert.equal(shape.knobWidth,shape.knobHeight,'The knob remains circular');
-  assert.equal(shape.width,shape.mobile?98:88);assert.equal(shape.height,shape.mobile?44:34);
+  assert.equal(shape.width,shape.monitoring?40:shape.mobile?98:88);assert.equal(shape.height,shape.monitoring?22:shape.mobile?44:34);
+  if(shape.monitoring){assert.equal(shape.knobWidth,16);assert.equal(shape.knobHeight,16);assert.ok(shape.knobTop>=2&&shape.height-shape.knobBottom>=2,"Monitoring thumb keeps its vertical inset");}
   assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
   assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
   assert.equal(shape.pendingNodes,0,'The routine pending-text node is removed rather than CSS-hidden');
@@ -490,7 +525,17 @@ async function checkSavedCollection(page,name,label){
   }
 }
 async function paletteMetrics(page) {
-  return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
+  return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
+}
+// The approved desktop header uses 84% of the sidebar colour and 16% white.
+// Resolve the independent fixture colours in the same browser colour space.
+async function assertDesktopHeader(page,palette,sidebar){
+  const expected=await page.evaluate(base=>{
+    const swatch=document.createElement('span');
+    swatch.style.color='color-mix(in srgb, '+base+' 84%, white)';
+    document.body.append(swatch);const value=getComputedStyle(swatch).color;swatch.remove();return value;
+  },sidebar);
+  assert.equal(palette.header,expected,'Desktop header uses the approved lighter sidebar colour');
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
@@ -763,6 +808,7 @@ async function connectionStatusOnly(){
       await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=connection-status${permission?'&permissions='+permission:''}`);
       const rows=page.locator(rowSelector);
       await rows.first().waitFor();await page.locator(`.j-shell[data-theme="${theme}"]`).waitFor();await settleLayout(page);
+      if(!compact)await openRosterDetails(page);
       assert.equal(await rows.count(),6,'All six independent evidence cases render');
       assert.equal(await rows.locator('.connection-status-line').count(),6,'Exactly one compact status per customer');
       assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
@@ -833,7 +879,7 @@ async function connectionStatusOnly(){
         const columns=page.locator('.list-columns');
         await columns.locator('summary').click();await columns.getByLabel('M.Status / Last Seen',{exact:true}).uncheck();await settleLayout(page);
         assert.equal(await rows.locator('.connection-status-line:visible').count(),0,'Hiding the original status field hides the relocated line');
-        await page.reload();await page.locator(rowSelector).first().waitFor();await settleLayout(page);
+        await page.reload();await page.locator(rowSelector).first().waitFor();await openRosterDetails(page);await settleLayout(page);
         assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,'Saved status visibility survives a reload');
         await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('M.Status / Last Seen',{exact:true}).check();await settleLayout(page);
         assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),6);
@@ -1107,6 +1153,7 @@ async function main() {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
             const row = page.locator('#billing-list-table tbody > tr').first();
+            const cardDetails=row.locator('.ref-mobile-card-toggle[aria-expanded="false"]');if(await cardDetails.count()){await row.locator('.list-row-actions>summary').click();await cardDetails.click();}
             const extra = row.locator('[data-roster-group="payment"] .roster-extra');
             await extra.locator('summary').focus();
             await page.keyboard.press('Enter');
@@ -1121,20 +1168,21 @@ async function main() {
             assert.equal(await extra.getAttribute('open'), null);
           }
           const {height,action,toggle,search,button}=measured.mobileHeader;
-          assert.ok(height<=122,'Phone header fits a compact account row and search row');
-          assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=4,'Account controls stay together on the first row');
-          assert.ok(search.top>=action.bottom-1 && search.top>=toggle.bottom-1,'Search has its own row');
-          assert.equal(search.height,40);assert.equal(button.height,40);
-          assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand==='JupiterBD');
-          assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,'Company brand is not truncated to Jup…');
+          assert.ok(height<=56,"Phone reference header fits one row");
+          assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=6,"Account and menu controls align");
+          assert.ok(search.top<action.bottom&&search.bottom>action.top&&search.height>=28,"Header search stays reachable in the same row");
+          assert.ok(measured.mobileHeader.brandVisible&&(name==="billing"?/JupiterBD|ISP Management Platform/i.test(measured.mobileHeader.brand):measured.mobileHeader.brand===(name==="customers"?"Clients":"Network")),"Show the current page in the header");
+          assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,"Visible section name fits");
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');if(width<=850){assert.match(palette.headerImage,/0, 136, 204/);assert.match(palette.headerImage,/122, 35, 130/);}else await assertDesktopHeader(page,palette,'#13294b');assert.equal(palette.canvas,'rgb(243, 246, 250)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
-          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);
         }
+        // Geometry and observed status are checked in the full row, after checking collapsed controls above.
+        await openRosterDetails(page);
         // BEGIN owner-freeze: list-control-browser-check
         await checkConnectionPills(page);
         // END owner-freeze: list-control-browser-check
@@ -1222,6 +1270,16 @@ async function main() {
           const state=window.__fixtureSavedState;
           return {raw:state.raw,view:state.view,network:state.canReadNetwork,finance:state.canReadFinance,queries:state.queries.map(query=>query.sql),language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right};
         });
+        if(width>1000){
+          const ledger=await first.evaluate(row=>['username','code'].map(key=>{
+            const cell=row.querySelector('[data-ledger-key="'+key+'"]'),range=document.createRange();
+            range.selectNodeContents(cell);const r=range.getBoundingClientRect();
+            return {value:range.toString(),top:r.top,bottom:r.bottom,width:r.width};
+          }));
+          assert.deepEqual(ledger.map(f=>f.value),['demo1001','DEMO-1001']);
+          assert.ok(ledger.every(f=>f.width>0)&&Math.min(...ledger.map(f=>f.bottom))>Math.max(...ledger.map(f=>f.top)),'Visible Billing ID and customer code share a ledger line');
+        }
+        await openRowDetails(first);await settleLayout(page);
         const composition=await first.evaluate(row=>{
           const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
           const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
@@ -1310,8 +1368,21 @@ async function main() {
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
         assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
-        assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
-        assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
+        const refresh=page.locator(`[data-menu-key="${list}-refresh"]`);
+        assert.equal(await refresh.count(),1,'Exactly one configured Refresh command remains available');
+        if(name==='billing'){
+          assert.equal(await page.locator('.ref-bill-refresh [data-menu-key="billing-refresh"]:visible').count(),1,'Billing keeps Refresh on its toolbar');
+        }else{
+          assert.equal(await refresh.isVisible(),false,'Client Refresh stays in the closed toolbar menu');
+          const toolsMenu=page.locator('.roster-page-more');
+          await toolsMenu.locator(':scope>summary').click();
+          await assertMenuBounds(page,toolsMenu.locator(':scope>.roster-menu-panel'),'Client Tools');
+          assert.equal(await toolsMenu.locator('[data-menu-key="clients-refresh"]').isVisible(),true,'Client Refresh is reachable from Tools');
+          await page.keyboard.press('Escape');
+        }
+        const exportButton=page.locator(`[data-menu-key="${list}-export"]`);
+        assert.equal(await exportButton.count(),1,'Saved revisions retain the configured Export control');
+        assert.equal(await exportButton.isVisible(),name!=='billing'||width>800,'The phone Billing header reserves its space for Add and Refresh');
         if(denied){
           assert.equal(projected.network,false);assert.equal(projected.finance,false);
           assert.equal(measured.controlCount,0,'Restoration does not restore denied source controls');
@@ -1325,11 +1396,15 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);
+          assert.equal(await table.locator('tbody [data-roster-group="network"]').count(),5,'Five permitted diagnostic groups are retained in the saved layout');
+          await openRosterDetails(page);
+          assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5,'Opening Details exposes all five saved diagnostic groups');
           await checkRemoteIpLinks(page,name);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
+            await assertMenuBounds(page,first.locator(':scope>.roster-menu-panel'),'Restored customer actions');
             for(const title of ['View Profile','Extend Expire Date','Money Receipt','Edit Client'])assert.equal(await first.getByText(title,{exact:true}).isVisible(),true);
             await page.keyboard.press('Escape');
             if(width===390){await checkSavedCollection(page,name,label);await checkVisibility(page,name);}
@@ -1603,8 +1678,9 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
-        else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
+        await assertDesktopHeader(page,palette,published==='default'?'#13294b':'#e2eee5');
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(243, 246, 250)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);}
+        else{assert.equal(palette.reference,null);assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}
     }

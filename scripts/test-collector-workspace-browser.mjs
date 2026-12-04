@@ -244,7 +244,12 @@ try{
   throw error;
  }finally{
  navigation?.dispose();
- proc.kill();if(proc.exitCode===null&&proc.signalCode===null)await new Promise(resolve=>proc.once("exit",resolve));fs.rmSync(profile,{recursive:true,force:true,maxRetries:4});
+ if(proc.exitCode===null&&proc.signalCode===null){
+  const done=new Promise(resolve=>proc.once("exit",resolve));
+  const force=setTimeout(()=>proc.kill(),4000);
+  try{await call("Browser.close",{},1500).catch(()=>{});await done}finally{clearTimeout(force)}
+ }
+ fs.rmSync(profile,{recursive:true,force:true,maxRetries:12,retryDelay:150});
  if(!process.env.COLLECTOR_PREVIEW_PORT){server.closeAllConnections();server.close()}
 }
 reportCollectorCheck("passed","suite");

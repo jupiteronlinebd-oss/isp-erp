@@ -27,8 +27,12 @@ const listLayoutModule=await import('../app/lib/list-layout.ts');
 context.columnNames=listLayoutModule.columnNames;
 context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
+context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
+Object.assign(context,await import('../app/lib/ledger-network.ts'));
+const extraReader=fs.readFileSync('app/lib/ledger-network.server.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(extraReader,{mode:'strip'}).replace('export async function fillLedgerNetwork','async function fillLedgerNetwork')+'\nglobalThis.fillLedgerNetwork=fillLedgerNetwork;',context);
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
@@ -50,12 +54,12 @@ const sqlite = new DatabaseSync(':memory:');
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code TEXT,username TEXT,name TEXT,phone TEXT,mobile_number TEXT,address TEXT,email TEXT,fiber_code TEXT,device_serial TEXT,status TEXT,billing_status TEXT,server_name TEXT,protocol_type TEXT,connection_type TEXT,client_type TEXT,client_profile TEXT,is_vip INTEGER,assigned_to INTEGER,expire_date TEXT,monthly_bill REAL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,created_at TEXT);
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,speed_mbps INTEGER,is_active INTEGER,mikrotik_router_id INTEGER);
-  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT,description TEXT);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
-  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT,due_date TEXT);
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT,payment_date TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_online_at TEXT,last_checked_at TEXT,offline_since TEXT,online_since TEXT,status_source TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
@@ -66,13 +70,15 @@ sqlite.exec(`
 `);
 const timestamp = new Date().toISOString();
 const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit' }).format(new Date());
+for (const label of ['Active','Inactive','Pending','Left','Free','Personal']) sqlite.prepare("INSERT INTO config_options(name,category,status,code) VALUES(?,'billing-status','active',?)").run(label,label.toLowerCase());
 const ledger = new Map();
 for (let id = 1; id <= 14; id++) {
+  for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']]) sqlite.prepare("INSERT INTO config_options(id,name,category,status) VALUES(?,?,?,'active')").run(5000+id*10+['protocol','connection','type'].indexOf(prefix),prefix+'-'+id,category);
   const router = ({ 1: 10, 2: 20, 4: 11, 6: 10, 7: 10, 8: 30, 12: 10, 13: 0, 14: 10 })[id] ?? null;
   const packageRouter = [3, 10].includes(id) ? 10 : id === 13 ? 0 : null;
   sqlite.prepare('INSERT INTO packages VALUES(?,?,100,1,?)').run(id, `Package ${id}`, packageRouter);
   for (const [offset, category, parent] of [[1000, 'zone', null], [2000, 'sub-zone', 1000 + id], [3000, 'box', 2000 + id]]) {
-    sqlite.prepare("INSERT INTO config_options VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
+    sqlite.prepare("INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
   }
   sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
@@ -82,7 +88,7 @@ for (let id = 1; id <= 14; id++) {
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
   const received = id === 3 ? 1100 + id : 100 + id;
   const discount = id === 3 ? 0 : 10;
-  sqlite.prepare('INSERT INTO invoices VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
+  sqlite.prepare('INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
   sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
   sqlite.prepare("INSERT INTO customer_connection_state VALUES(?,'online',?,?,NULL,?,'agent')").run(id, timestamp, timestamp, timestamp);
   ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: id === 14 ? 0 : 1000 + id });
@@ -90,13 +96,14 @@ for (let id = 1; id <= 14; id++) {
 sqlite.exec(`
   INSERT INTO customer_network_devices VALUES(7,20,'active'),(9,10,'active'),(10,20,'active'),(11,10,'active'),(11,20,'active'),(12,20,'retired'),(13,10,'active');
   INSERT INTO packages VALUES(99,'Unused package',100,1,NULL);
-  INSERT INTO config_options VALUES(999,'Unused zone',NULL,'zone','active',NULL);
+  INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(999,'Unused zone',NULL,'zone','active',NULL);
 `);
 // Older debt must still count; pending payments and archived invoices must not.
-sqlite.prepare("INSERT INTO invoices VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT");
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
 sqlite.prepare("INSERT INTO payments VALUES(100,100,1,50,5,'completed','2000-01-02')").run();
 sqlite.prepare("INSERT INTO payments VALUES(101,1,1,5000,0,'pending',?)").run(`${period}-02`);
-sqlite.prepare("INSERT INTO invoices VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
 // Legacy orphan transactions stay visible to admins only; never a scoped user.
 sqlite.prepare("INSERT INTO payments VALUES(102,NULL,999,7000,0,'completed',?)").run(`${period}-02`);
 ledger.get(1).due += 445;
@@ -156,7 +163,7 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   for (const [key, prefix] of [['servers', 'server'], ['protocols', 'protocol'], ['connections', 'connection'], ['clients', 'type']]) {
     assert.deepEqual(Array.from(data[key], row => row.value).sort(), ids.map(id => `${prefix}-${id}`).sort(), `${key} values must originate from authorized customers`);
   }
-  assert.equal(data.billings.length, 5, 'Shared configured status vocabulary remains available');
+  assert.deepEqual(Array.from(data.billings,r=>r.value).sort(), ['active','free','inactive','left','pending','personal'], 'All six enabled tenant billing statuses including Pending are available');
   assert.equal(data.smsConfigured, false);
   assert.equal(data.canPay, false);
   assert.equal(data.canBulk, false);
@@ -183,7 +190,20 @@ assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), nort
 
 // V4 period values follow invoice billing month, include only completed receipts,
 // preserve older debt separately, and never expose pending entries as paid.
+sqlite.exec("SAVEPOINT ledger_sort_sample");
+try{
+ const values=[1200,630,100,500,1500,20,900,75,700,1000,500,2200,10];
+ for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
+ for(const dir of ["asc","desc"]){const q="?q=Fixture%20Grid%20Sort&sort=monthly&dir="+dir+"&limit=10&page=";const a=await call(q+"1"),b=await call(q+"2");assert.equal(a.total,values.length);assert.deepEqual([...a.rows,...b.rows].map(c=>c.monthly_bill),[...values].sort((x,y)=>dir==="asc"?x-y:y-x),"Numeric monthly bill order spans pages, with repeated values");}
+}finally{sqlite.exec("ROLLBACK TO ledger_sort_sample; RELEASE ledger_sort_sample")}
 const periodView=await call();
+for(const [sort,field] of [["monthly","monthly_bill"],["amount","period_amount"],["received","period_received"],["due","period_due"]]){
+ for(const dir of ["asc","desc"]){
+  const ranked=await call("?sort="+sort+"&dir="+dir+"&limit=10");
+  const values=Array.from(ranked.rows,x=>x[field]);assert.deepEqual(values,[...values].sort((a,b)=>dir==="asc"?a-b:b-a));
+  assert.deepEqual(sortedIds(ranked.rows),north,"Sorting must keep the same Branch/POP scope");
+ }
+}
 assert.equal(periodView.periodSummary.total_bills,north.length);
 assert.equal(periodView.periodSummary.paid_clients,1);
 assert.equal(periodView.periodSummary.partial_clients,1);
@@ -208,7 +228,7 @@ context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',per
 const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
 context.readListLayout=normalLayout;principal=actor(100);
 const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
-sqlite.prepare("INSERT INTO invoices VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
 const mixed=await call();
 assert.equal(mixed.periodSummary.total_bills,north.length+1);assert.equal(mixed.periodSummary.billed_clients,north.length,'Invoice count and customer denominator are distinct');
 assert.equal(mixed.rows.find(row=>row.id===3).period_payment_status,'partial','Paid and unpaid invoices in one month form a partially paid client');
@@ -219,7 +239,7 @@ assert.equal(mixed.periodSummary.paid_clients+mixed.periodSummary.unpaid_clients
 sqlite.exec('DELETE FROM invoices WHERE id=777');
 // Existing zero-balance invoices are billed, even if their stored status has
 // not yet changed to paid. Only an absent invoice may be called No invoice.
-sqlite.exec(`INSERT INTO invoices VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
+sqlite.exec(`INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
  (902,3,500,'unpaid',NULL,'2099-11','2099-11-01'),(903,9,500,'unpaid',NULL,'2099-11','2099-11-01');
  INSERT INTO payments(id,invoice_id,customer_id,amount,discount_amount,payment_status,payment_date,advance_amount)
  VALUES(902,902,3,450,50,'completed','2099-11-02',0),(903,903,9,500,0,'pending','2099-11-02',0);`);
@@ -340,7 +360,8 @@ for(const [status,lastChecked,expected] of [
   ['invalid',new Date(Date.now()-60_000).toISOString(),'unknown'],
 ]){
   sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(status,lastChecked);
-  assert.equal((await call()).rows.find(row=>row.id===1).connection_status,expected);
+  const snapshot=await call();assert.equal(snapshot.rows.find(row=>row.id===1).connection_status,expected);
+  for(const state of ['online','offline'])assert.equal(snapshot.periodSummary[state+'_clients'],(await call('?connection_status='+state)).total,'Scoped observation count matches filtered directory');
   for(const filter of ['online','offline','unknown'])assert.equal((await call('?connection_status='+filter)).rows.some(row=>row.id===1),filter===expected,'Rendered state and '+filter+' filter agree for '+String(lastChecked));
 }
 sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(originalConnection.connection_status,originalConnection.last_checked_at);
@@ -365,6 +386,15 @@ sqlite.exec(`
   INSERT INTO nms_onu_pppoe_mappings VALUES(101,1,'client1','manual',NULL),(103,3,'client3','auto_mac','aa-bb-cc-00-00-03'),(102,2,'client2','manual',NULL);
   INSERT INTO network_device_router_links VALUES(10,10,NULL);
 `);
+sqlite.exec("ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN tx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN last_seen_at TEXT;");
+sqlite.exec("UPDATE nms_olt_onus SET rx_power_dbm=-19.25,tx_power_dbm=2.15,last_seen_at=datetime('now')");
+principal=actor(100,["billing.view","customers.view","network.nms.view","network.olt.view"]);
+let opticalList=await call("?ledger_info=opticalRx");assert.ok(opticalList.ledgerNetwork.includes("opticalRx"));assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{opticalRx:-19.25});assert.ok(!opticalList.rows.some(r=>r.id===2));
+opticalList=await call("?ledger_info=pon,olt,opticalTx");assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{olt:"SearchOnlyNorthOLT",pon:"PON-1",opticalTx:2.15});
+sqlite.exec("UPDATE nms_olt_onus SET last_seen_at=datetime('now','-6 minutes') WHERE id=101");
+assert.equal((await call("?ledger_info=opticalTx")).rows.find(r=>r.id===1).ledgerNetworkValues,undefined);
+principal=actor(100,["billing.view","customers.view","network.nms.view"]);const noLaser=await call("?ledger_info=opticalTx,olt");assert.ok(!noLaser.ledgerNetwork.includes("opticalTx")&&noLaser.rows.every(r=>!r.ledgerNetworkValues));
+console.log("PASS selected RX/TX, PON and OLT values only; stale, unauthorized and foreign-scope observations excluded");
 for(const [term,ids] of [['SearchOnlyNorthOLT',[1,3]],['ONU-ONE',[1]],['ONT-SEARCH-THREE',[3]],['AA-BB-CC-00-00-01',[1]],['aabbcc000003',[3]],['SearchOnlyForeignOLT',[]],['ONU-FOREIGN',[]]])assert.deepEqual(sortedIds((await call('?q='+encodeURIComponent(term))).rows),ids,'Verified network lookup '+term);
 for(const permissions of [['billing.view'],['billing.view','network.nms.view']]){
   principal=actor(100,permissions);const before=executed.length;
@@ -376,9 +406,9 @@ sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='stale-identity' W
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20 WHERE id=101");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10 WHERE id=101");
 sqlite.exec("INSERT INTO nms_onu_pppoe_mappings VALUES(104,1,'client1','manual',NULL)");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Multiple eligible mappings fail closed');sqlite.exec('DELETE FROM nms_onu_pppoe_mappings WHERE onu_id=104');
 sqlite.exec("UPDATE network_device_router_links SET removed_at='2026-01-01'");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Automatic MAC mapping needs an active router/OLT link');assert.deepEqual(sortedIds((await call('?q=ONT-SEARCH-ONE')).rows),[1],'Explicit manual mapping retains its approved behavior');sqlite.exec('UPDATE network_device_router_links SET removed_at=NULL');
-sqlite.exec("INSERT INTO nms_olt_onus VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
+sqlite.exec("INSERT INTO nms_olt_onus(id,olt_device_id,pon_port_key,onu_key,serial_number,learned_mac) VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
 context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c17').permission='network.secret';return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Source column permission also gates blind searches');
-context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
+context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};const hiddenPresence=await call();assert.equal(hiddenPresence.canFilterConnection,false);assert.ok(!('online_clients' in hiddenPresence.periodSummary)&&!('offline_clients' in hiddenPresence.periodSummary));await assert.rejects(call('?connection_status=online'),e=>e.status===403);assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
 context.readListLayout=async()=>networkLayout();sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN serial_number TO unavailable_serial');assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Older optional schema falls back to ordinary search');sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN unavailable_serial TO serial_number');
 context.readListLayout=normalLayout;principal=actor(100);
 console.log('PASS Billing NMS search: scoped verified customer/router/OLT/MAC identities, mapping ambiguity, permission/field gates, and absent or older schema fallback.');
@@ -458,6 +488,11 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
@@ -475,6 +510,11 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
@@ -521,7 +561,8 @@ const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-expo
 assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
 assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
 const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
-for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.ok(!moreMenu.includes('data-menu-key="billing-refresh"'),'Default Refresh is visible beside the month without a duplicate');
+for(const key of ['billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
 assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
 const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
 assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
@@ -625,13 +666,13 @@ principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualG
 const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
 const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
 const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,16,'Authorized Billing roster includes the existing groups and seven projected invoice fields');
 assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
-assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
-const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+assert.ok(rosterHead.includes('Package')&&rosterHead.includes('Invoice Month')&&rosterHead.includes('Paid Amount'));
+const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
- assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ assert.equal((row.match(/<td\b/g)||[]).length,16,'Each authorized row has its grouped fields and the same projected invoice fields as the header');
  const controlCell=row.match(/<td\b[^>]*data-roster-group="control"[\s\S]*?<\/td>/)?.[0];
  const statusCell=row.match(/<td\b[^>]*data-roster-group="status"[\s\S]*?<\/td>/)?.[0];
  assert.ok(controlCell,'The single observation belongs to the control column');
@@ -642,7 +683,7 @@ for(const row of groupedRows){
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
+console.log('PASS actual Billing grouping: invoice fields and original controls, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

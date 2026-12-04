@@ -20,6 +20,7 @@ export type BillingStatusActionProps = {
   status: "paid" | "partial" | "unpaid" | "no-invoice";
   allowed: boolean;
   canViewPayments?: boolean;
+  compactActions?: boolean;
   canEditPayment?: boolean;
   receiptPaymentId?: number | null;
   style?: CSSProperties;
@@ -79,7 +80,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   return <div className="billing-status-action" data-menu-key="billing-status">
     {props.status === "paid" ? <ListActionDisclosure key={identity} className="billing-status-menu" panelClassName="billing-status-options"
       summaryProps={paidSummaryProps}
-      summary={<><span>{label}</span><span aria-hidden="true">⌄</span></>}
+      summary={<><span>{props.compactActions?t("View"):label}</span><span aria-hidden="true">⌄</span></>}
       onToggle={isOpen => setReceiptOpenFor(isOpen ? identity : null)}>
         {props.allowed && <button type="button" data-menu-key="collect-payment-advance" onClick={() => setOpenFor(identity)}>{bn ? "বিল / অগ্রিম আদায়" : "Collect Payment / Advance"}</button>}
         {hasReceipt ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
@@ -93,7 +94,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       data-menu-key="receive-bill" disabled={!props.allowed}
       title={props.allowed ? actionLabel : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
-      onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true"><span>{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</span>
+      onClick={() => setOpenFor(identity)}><span className="staff-ledger-pay-label" hidden aria-hidden="true">{t("Pay Now")}</span><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}

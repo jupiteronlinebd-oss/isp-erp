@@ -231,7 +231,7 @@ print("PASS bounded active-link manifest and separate generation-guarded heartbe
 
 # Execute actual Oracle control functions using a synthetic D1 adapter (no network).
 import subprocess
-subprocess.run(["node","--input-type=commonjs","-e",r"""
+subprocess.run(["node","--input-type=commonjs","-"],input=r"""
 const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),crypto=require("node:crypto");
 const source=fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8");
 require.extensions[".ts"]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,file);
@@ -605,4 +605,4 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.deepEqual((await (await globalStatus()).json()).host,{connected:false,last_seen_at:null,version:null});
  console.log("Oracle global host discovery pagination, fixed bundle auth, heartbeat/ACK isolation, TLS binding and API permission checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
-"""],check=True)
+""".encode("utf-8"),check=True)

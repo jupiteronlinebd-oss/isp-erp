@@ -1,3 +1,4 @@
+import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Link,useSearchParams} from "react-router";
@@ -41,6 +42,17 @@ export type CollectorView=typeof sections[number][0];
 export function collectorView(search:URLSearchParams):CollectorView{
   if(search.get("controls")==="devices"||search.get("controls")==="inspector")return "inspector";
   const view=search.get("view");return sections.some(s=>s[0]===view)?view as CollectorView:"matrix";
+}
+// Record only reported samples in the open, scoped view. A duplicate heartbeat adds no point.
+function CollectorHeartbeatCard({host}:{host:Host}){
+ const {t}=useUiLanguage(),health=parsed<Record<string,number>|null>(host.metrics,null);
+ const cpu=health?.cpu_percent,ram=health?.ram_percent,stamp=host.last_seen_at;
+ const [samples,setSamples]=useState<{at:string;v:number}[]>([]);
+ useEffect(()=>{if(!host.online||!stamp||typeof cpu!=="number"||!Number.isFinite(cpu)||cpu<0||cpu>100)return;
+  setSamples(old=>old.some(p=>p.at===stamp)?old:[...old,{at:stamp,v:cpu}].sort((a,b)=>a.at.localeCompare(b.at)).slice(-16));
+ },[cpu,stamp,host.online]);
+ return <div className="cw-host-readings">{([["CPU",cpu],["RAM",ram]] as const).map(([label,v])=><span key={label}>{t(label)} <b>{typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=100?v+"%":"—"}</b></span>)}
+ {host.online&&samples.length>=2&&<svg viewBox="0 0 70 20" width="70" height="20" role="img" aria-label={t("CPU history")}><polyline points={samples.map((v,i)=>(1+i*68/(samples.length-1))+","+(19-v.v*.18)).join(" ")} fill="none" stroke="currentColor" strokeWidth="2"/></svg>}</div>;
 }
 function parsed<T>(value:string|null|undefined,fallback:T):T{try{return value?JSON.parse(value) as T:fallback}catch{return fallback}}
 function array(value:string|undefined){const v=parsed<unknown>(value,[]);return Array.isArray(v)?v.filter((s):s is string=>typeof s==="string"):[]}
@@ -176,13 +188,15 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   </form>:selected&&!selected.online?<p className="cw-note">{t("This host has no current heartbeat. Remote controls become available when it reconnects.")}</p>:null;
   const actions=(board.data?.actions??[]).filter(a=>!node||a.node_id===node);
   return <main className="collector-workspace" data-section-key="ubuntu-collector">
-    <header className="cw-header"><div><p className="cw-eyebrow">{t("Network settings")}</p><h1>{t("Collector & Auto-Backup")}</h1><p>{t("Polling, host management, backups and collection evidence in one workspace.")}</p></div>
+    <header className="cw-header"><div><p className="cw-eyebrow">{t("Network settings")}</p><h1>{t("Collector Management")}</h1><p>{t("Polling, host management, backups and collection evidence in one workspace.")}</p></div>
       <div className="cw-header-tools"><label className="cw-field" data-field-key="collector-isp-scope">{t("ISP scope")}<select aria-label={t("ISP scope")} value={scopeQuery} disabled={!scope} onChange={e=>{const p=new URLSearchParams(search);p.set("isp",e.target.value);setSearch(p)}}>
         <option value="all">{t("All authorized ISPs")}</option>{scope?.options.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
         <button type="button" className="cw-primary" data-menu-key="collector-refresh" onClick={()=>{board.refresh();profiles.refresh()}}>{t("Refresh status")}</button></div>
     </header>
     {scope&&!scope.multiTenant&&<p className="cw-scope" data-section-key="collector-scope-note">{t("Showing the authorized ISP in this installation.")} <strong>{scope.options.find(option=>option.id===scope.selected)?.label??scope.selected}</strong></p>}
-    <div className="cw-stats" data-section-key="collector-summary">
+    {view==="matrix"&&<><nav className="ref-collector-tabs" aria-label={t("Collector management")}><Link aria-current="page" to={href("matrix")}>{t("Collectors")}</Link><Link to={href("inspector")}>{t("Devices")}</Link><Link to={href("alerts")}>{t("Alerts")}</Link><Link to={href("nodes")}>{t("Settings")}</Link></nav><div className="ref-network-kpis" data-section-key="collector-summary"><MetricTile icon="server" label={t("Total collectors")} value={board.data?.nodes.length??"—"}/><MetricTile icon="online" tone="green" label={t("Online")} value={board.data?.nodes.filter(n=>n.enabled&&n.online).length??"—"}/><MetricTile icon="offline" tone="red" label={t("Offline")} value={board.data?.nodes.filter(n=>n.enabled&&n.last_seen_at&&!n.online).length??"—"}/><MetricTile icon="network" tone="purple" label={t("Devices")} value={board.data?.devices.length??"—"}/></div></>}
+    <details className="ref-collector-evidence" open={view!=="matrix"||undefined}><summary>{t("Polling summary")}</summary>
+    <div className="cw-stats" data-section-key="collector-polling-summary">
       {[
         ["isps","Authorized ISPs",scope?String(scope.options.length):"—","Verified installation scope"],
         ["polling","Collection ON",profiles.data?String(rows.filter(p=>p.collection_active).length):"—","Enabled profiles in this scope"],
@@ -190,6 +204,8 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         ["ingest","Last accepted ingest",latest?stamp(latest):profiles.data?t("No accepted sample"):"—","Collection setting is separate from received data"],
       ].map(([key,label,value,note])=><section className={"cw-stat cw-stat-"+key} data-section-key={"collector-summary-"+key} key={key}><span>{t(label)}</span><strong>{value}</strong><small>{t(note)}</small></section>)}
     </div>
+    </details>
+    {view==="matrix"&&!!board.data?.nodes.length&&<section className="ref-collector-inventory" aria-label={t("Collectors")}>{board.data.nodes.map(n=><article className="ref-collector-card" key={n.id}><header><span className="ref-device-symbol"><ReferenceIcon name="server"/></span><div><h3>{n.name}</h3><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Collector")}</small></div><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></header><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/><p>{t("Last heartbeat")} · <time>{stamp(n.last_seen_at)}</time></p><footer className="ref-compact-actions"><button type="button" onClick={()=>board.refresh()}>{t("Refresh")}</button><Link to={href("nodes")} onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{t("Details")}</Link></footer></article>)}</section>}
     <div className="cw-layout"><aside className="cw-rail" data-section-key="collector-navigation"><nav aria-label={t("Collector workspace")}>
       {sections.map(([key,label])=><Link key={key} to={href(key)} data-menu-key={"collector-view-"+key} aria-current={view===key?"page":undefined}><span className="cw-nav-mark" aria-hidden="true">{key==="matrix"?"▦":key==="nodes"?"◉":key==="onboarding"?"＋":key==="backups"?"↺":key==="alerts"?"◇":key==="retention"?"◷":"⌕"}</span>{t(label)}</Link>)}
     </nav>{canViewCatalog&&<Link className="cw-catalog" to="/network/collector" data-menu-key="collector-vendor-profiles">{t("Vendor MIB & device profiles")} <span aria-hidden="true">↗</span></Link>}</aside>
@@ -216,7 +232,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       {view==="nodes"&&<>
         {contextualLinks?.upstream&&!hiddenMenuPaths.includes("/settings/upstream-failover")&&<div className="cw-actions"><Link to="/settings/upstream-failover" data-menu-key="collector-upstream-failover">{t("Upstream failover settings")}</Link></div>}
         <section className="cw-panel" data-section-key="collector-host-management"><div className="cw-panel-heading"><h3>{t("VPS nodes")}</h3><Link to={href("onboarding")}>{t("Enroll node")} ＋</Link></div>
-          {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td>{stamp(n.last_seen_at)}</td><td><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
+          {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version","Host health"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id} data-collector-node={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td data-label={t("Last heartbeat")}>{stamp(n.last_seen_at)}</td><td data-label={t("Collector version")}><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td><td className="cw-node-metrics"><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
         </section>
         {control&&<section className="cw-panel" data-section-key="collector-failover"><h3>{t("Node preferences & failover")}</h3><p className="cw-note">{t("Choose enrolled, read-capable primary and backup nodes in the same POP. A saved preference is separate from a current heartbeat.")}</p>
           <p className="cw-note" data-section-key="collector-selected-read-node">{t("Selected polling node")}: <strong>{board.data?.nodes.find(n=>n.id===control.selected_node_id)?.name??t("No eligible online node")}</strong></p>

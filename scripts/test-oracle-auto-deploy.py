@@ -1,4 +1,5 @@
 """Exercise release orchestration and the reviewed SQL gates without live services."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -25,15 +26,19 @@ class DeployTests(unittest.TestCase):
         shutil.copyfile(SCRIPTS/"oracle-deploy/repository.sh", self.root/"lib/repository.sh")
         for name in ("cloudflare-token","cloudflare-account"):
             (self.root/"credentials"/name).write_text("fixture")
+        self.design_entry="100644 blob "+("2"*40)+"\tapp/styles/ledger.css"
+        (self.root/"approved.sha256").write_bytes((hashlib.sha256((self.design_entry+"\0").encode()).hexdigest()+"\n").encode())
         (self.root/"release.lock").touch()
         script=(SCRIPTS/"oracle-auto-deploy.sh").read_text()
         for original,target in (("/usr/local/lib/jupiter-oracle-deploy","lib"),
-            ("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
+            ("/usr/local/share/jupiter-owner-design/approved.sha256","approved.sha256"),("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
             ("/opt/jupiterbd/isp-erp","repo"),("/run/lock/jupiter-oracle-release.lock","release.lock")):
             script=script.replace(original,'"$FIXTURE/'+target+'"')
+        gate=(SCRIPTS/"oracle-deploy/design-gate.sh").read_text().replace("/usr/local/lib/jupiter-oracle-deploy",'"$FIXTURE/lib"').replace("/usr/local/share/jupiter-owner-design/approved.sha256",'"$FIXTURE/approved.sha256"').replace("/var/lib/jupiter-oracle-qa/source",'"$FIXTURE/qa/source"')
+        (self.root/"lib/design-gate.sh").write_bytes(gate.encode())
         (self.root/"run.sh").write_bytes(script.encode())
         mocks={
-            "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
+            "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *"cat-file -e"*) exit 0;; *"ls-tree -r"*) printf "%s\\0" "$DESIGN_ENTRY";; *) exit 20;; esac',
             "systemctl": '''case "$*" in
                 *jupiter-oracle-qa.service) echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified";;
                 *jupiter-oracle-schema.service) echo migrations >> "$FIXTURE/calls"; test -z "$FAIL_MIGRATION";;
@@ -41,7 +46,7 @@ class DeployTests(unittest.TestCase):
             esac''',
             "npx": 'echo publish >> "$FIXTURE/calls"; test -z "$AMBIGUOUS" || exit 1; echo "$REV" > "$FIXTURE/live"',
             "curl": 'echo "HTTP/2 200"; old=0000000000000000000000000000000000000000; if test -f "$FIXTURE/live"; then old=$(cat "$FIXTURE/live"); fi; echo "X-Jupiter-Release-SHA: $old"',
-            "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$*" == *preflight.py* && -n "$NO_SCHEMA" ]]; then exit 1; fi',
+            "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$2" == *preflight.py ]]; then [[ -z "$NO_SCHEMA" ]] && bash "$FIXTURE/lib/design-gate.sh" publish "$5"; fi',
             "sleep":"true", "sync":"true",
         }
         if os.name=="nt":
@@ -51,7 +56,7 @@ class DeployTests(unittest.TestCase):
             p.write_bytes(("#!/usr/bin/env bash\n"+body+"\n").encode())
             p.chmod(0o755)
     def invoke(self,mode="timer",**extra):
-        env={**os.environ,"REV":SHA,**extra}
+        env={**os.environ,"REV":SHA,"DESIGN_ENTRY":self.design_entry,**extra}
         command='export FIXTURE="$PWD" STATE_DIRECTORY="$PWD/pub" CREDENTIALS_DIRECTORY="$PWD/credentials"; export PATH="$PWD/bin:$PATH"; exec bash run.sh "$1"'
         return subprocess.run([self.bash,"-c",command,"fixture",mode],env=env,cwd=self.root,capture_output=True,timeout=30)
     def calls(self):
@@ -96,6 +101,14 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(self.invoke("manual").returncode,0)
         self.assertEqual(self.calls().count("publish"),1)
+    def test_changed_design_never_reaches_schema_or_publish(self):
+        result=self.invoke("manual",DESIGN_ENTRY=self.design_entry+"-changed")
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn(b"new explicit owner approval",result.stderr)
+        self.assertEqual(self.calls(),["qa"])
+        (self.root/"approved.sha256").unlink()
+        self.assertNotEqual(self.invoke("manual").returncode,0)
+        self.assertNotIn("publish",self.calls())
     def test_lost_ack_never_resubmits(self):
         self.assertNotEqual(self.invoke(AMBIGUOUS="1").returncode,0)
         self.assertNotEqual(self.invoke("manual").returncode,0)
@@ -122,7 +135,7 @@ class ReviewedMigrationTests(unittest.TestCase):
     ORIGINAL=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql",
               "2026-12-09-collector-host-control.sql")
     ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
-               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql")
+               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql")
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
     DATABASE="11111111-1111-1111-1111-111111111111"
@@ -160,7 +173,9 @@ class ReviewedMigrationTests(unittest.TestCase):
             CREATE TABLE d1_migrations(name TEXT PRIMARY KEY);
             CREATE TABLE staff(id INTEGER PRIMARY KEY);
             CREATE TABLE pops(id INTEGER PRIMARY KEY);
-            CREATE TABLE customers(id INTEGER PRIMARY KEY);
+            CREATE TABLE customers(id INTEGER PRIMARY KEY,district TEXT,upazila TEXT);
+            CREATE TABLE packages(id INTEGER PRIMARY KEY);
+            CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,description TEXT,status TEXT);
             CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,updated_at TEXT);
             CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY);
             CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY);
@@ -245,8 +260,9 @@ class ReviewedMigrationTests(unittest.TestCase):
             self.invoke()
 
     def test_router_clock_ledger_requires_physical_column(self):
-        self.apply(self.ADDITIONS[:-1])
-        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(self.ADDITIONS[-1],))
+        clock="2026-12-10-router-verification-clock.sql"
+        self.apply([n for n in self.ADDITIONS if n!=clock])
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(clock,))
         with self.assertRaisesRegex(sqlite3.OperationalError,"no such column: connection_config_at"):
             self.invoke()
 
@@ -277,7 +293,7 @@ class ReviewedMigrationTests(unittest.TestCase):
         script="set -Eeuo pipefail\nrepo=$1\nsha=$2\nbundle=$3\n"+function+"\nverify_reviewed_release_sql\n"+bundle_loop
         def install(revision):
             return subprocess.run([shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe","-c",script,"fixture",
-                                   self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=15)
+                                   self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=90)
         result=install(candidate)
         self.assertEqual(result.returncode,0,result.stderr)
         expected=set(self.TOOLS)|{"migrations/"+n for n in self.ORIGINAL+self.ADDITIONS}

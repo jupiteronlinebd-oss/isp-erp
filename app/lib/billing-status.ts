@@ -1,8 +1,9 @@
 /** Shared billing-status presentation and validation. Existing database values are not migrated. */
-export const BILLING_STATUSES = ["left", "free", "personal", "inactive", "active"] as const;
+export const BILLING_STATUSES = ["pending","left", "free", "personal", "inactive", "active"] as const;
 export type BillingStatus = (typeof BILLING_STATUSES)[number];
 
 export const BILLING_STATUS_DETAILS: Record<BillingStatus, {label:string; labelBn:string; descriptionBn:string; color:string}> = {
+  pending: {label:"Pending",labelBn:"অপেক্ষমাণ",descriptionBn:"বিলিং প্রক্রিয়াধীন।",color:"amber"},
   left: {label:"Left",labelBn:"সংযোগ ছেড়েছেন",descriptionBn:"গ্রাহক সংযোগ ছেড়ে দিয়েছেন। পুনরায় সংযোগ না দেওয়া পর্যন্ত নতুন বিলিং বন্ধ।",color:"red"},
   free: {label:"Free",labelBn:"বিনামূল্যে",descriptionBn:"বিনামূল্যের সংযোগ; নিয়মিত মাসিক বিল প্রযোজ্য নয়।",color:"purple"},
   personal: {label:"Personal",labelBn:"ব্যক্তিগত",descriptionBn:"ব্যক্তিগত ব্যবহার; প্রযোজ্য প্যাকেজ ও বিদ্যমান বিলিং নিয়ম অনুসরণ করবে।",color:"blue"},

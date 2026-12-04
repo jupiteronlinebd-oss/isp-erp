@@ -33,7 +33,7 @@ function load(file){
         Form:({children,...props})=>React.createElement('form',props,children),
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
-        useLocation:()=>currentLocation,
+        useLocation:()=>currentLocation,useSearchParams:()=>[new URLSearchParams(currentLocation.search),()=>{}],
         Navigate:({to})=>React.createElement('a',{'data-redirect':to}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
@@ -59,7 +59,7 @@ const {initialItems,columnNames}=load('app/lib/list-layout.ts');
 const {UiLanguageContext}=load('app/lib/ui-language-context.ts');
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`
-  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,
+  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,customer_photo_key TEXT,
     package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,box_id INTEGER,server_name TEXT,
     protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT);
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,mikrotik_router_id INTEGER);
@@ -92,6 +92,7 @@ sqlite.exec(`
   INSERT INTO config_options VALUES(1,'North zone',NULL,'zone','active'),(2,'North subzone',1,'sub-zone','active'),(3,'North box',2,'box','active'),
     (11,'Foreign zone',NULL,'zone','active'),(12,'Foreign subzone',11,'sub-zone','active'),(13,'Foreign box',12,'box','active');
 `);
+sqlite.exec('ALTER TABLE customers ADD COLUMN client_type TEXT; ALTER TABLE customers ADD COLUMN monthly_bill REAL; ALTER TABLE customers ADD COLUMN address TEXT; ALTER TABLE packages ADD COLUMN speed_mbps REAL;');
 sqlite.exec(fs.readFileSync('migrations/0048_client_usage_btrc_accounting.sql','utf8'));
 sqlite.exec(fs.readFileSync('schema.sql','utf8').match(/CREATE TABLE IF NOT EXISTS bandwidth_sessions\b[^;]+;/)[0]);
 const now=Date.now(),time=seconds=>new Date(now+seconds*1000).toISOString();
@@ -160,9 +161,12 @@ await assert.rejects(call(),error=>error instanceof Response&&error.status===302
 principal=actor(100,'staff',[]);
 await assert.rejects(call(),error=>error instanceof Response&&error.status===403);
 assert.equal(queries.length,0,'Deny before any customer read');
+sqlite.exec("UPDATE customers SET customer_photo_key='test-private-key' WHERE id IN (1,2)");
+principal=actor(100,'staff',['customers.list']);const listOnlyPhoto=await call();assert.ok(listOnlyPhoto.clients.every(row=>!row.has_profile_photo));assert.ok(!JSON.stringify(listOnlyPhoto).includes('test-private-key'));
 for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
   principal=actor(staff);const data=await call();
   assert.deepEqual(plain(data.clients.map(row=>row.id)),expected);
+  assert.ok(data.clients.every(row=>Number(row.has_profile_photo)===(row.id===1||row.id===2?1:0)));assert.ok(!JSON.stringify(data.clients).includes("test-private-key"));
   assert.equal(data.stats.total,expected.length);assert.equal(data.matching,expected.length);
   assert.equal(data.canViewAllocatedIp,false);
   assert.equal(data.canInternet,false);
@@ -434,7 +438,9 @@ const pageHtml=renderPage();
 const responsiveRows=pageHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[];
 assert.equal(responsiveRows.length,previewData.clients.length,'One mounted row per customer across viewport sizes');
 const headers=pageHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same nine-column authorized roster');
+assert.equal((headers.match(/<th\b/g)||[]).length,26,'Monitoring uses the seventeen ledger fields plus the nine authorized action/detail cells in SSR');
+
+assert.deepEqual([...headers.matchAll(/data-ledger-key="([^"]+)"/g)].map(m=>m[1]),["code","username","name","phone","zone","clientType","connectionType","package","speed","expire","monthly","received","vat","due","advance","paymentDate","server"]);
 assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
@@ -587,7 +593,7 @@ assert.equal(details.traffic.history.length,2);assert.ok(details.traffic.history
 for(const key of ['devices','agents','onus','alerts','interfaces','allocated_ip'])assert.ok(!(key in details),'No broad network payload: '+key);
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
 assert.equal((await (await summaryRequest()).json()).optical_state,'stale');
-sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(30));
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(new Date(Date.now()+30_000).toISOString());
 assert.equal((await (await summaryRequest()).json()).optical_state,'unknown');
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");details=await (await summaryRequest()).json();
