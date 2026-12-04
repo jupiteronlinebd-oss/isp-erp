@@ -10,7 +10,7 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||process.env.BROWSER_BIN||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const page=await browser.newPage();page.on("pageerror",err=>console.error("Preview error",page.url(),err.message));await page.route("**/*",req=>new URL(req.request().url()).origin===origin?req.continue():req.abort());
-  for(const width of [360,1440])for(const view of ["customers","billing","configuration","package","dashboard","analyzer","vpn","network","collector","router-settings"]){
+  for(const width of [360,1440])for(const view of ["customers","billing","monitoring","configuration","package","dashboard","analyzer","vpn","network","collector","router-settings"]){
    await page.setViewportSize({width,height:860});await page.goto(origin+"/?page="+(view==="package"?"configuration&category=package":view)+"&theme=light&scenario=connection-status");
    await page.locator(".j-shell[data-jupiter-brand]").waitFor();await page.locator(view==="dashboard"||view==="analyzer"?".central-overview":view==="network"?".router-wide-card":view==="collector"?".ref-collector-card":view==="router-settings"?"[data-section-key=mikrotik-workspace]":view==="vpn"?".vn-workspace":".j-content table tbody tr").first().waitFor({timeout:10000});
    const metrics=await page.evaluate(()=>{
@@ -23,7 +23,13 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
-   if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");const toggle=row.locator(".ref-client-expand");if(await toggle.isVisible()){await toggle.click();assert.equal(await toggle.getAttribute("aria-expanded"),"true");await toggle.click()}}}
+   if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
+   if(["customers","billing","monitoring"].includes(view)){
+    const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();
+    assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
+    if(width===1440){const cells=row.locator(":scope>td:visible");for(const cell of await cells.all())assert.equal(await cell.evaluate(el=>getComputedStyle(el).borderRightStyle),"solid");}
+    await page.keyboard.press("Escape");assert.equal(await menu.getAttribute("open"),null);
+   }
    if(view==="billing"){
     const row=page.locator("#billing-list-table tbody>tr").first();
     const layout=await row.evaluate(el=>{

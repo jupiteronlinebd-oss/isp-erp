@@ -242,7 +242,7 @@ function CustomerRowDialogAction({kind,customerId,customerName,href,label,face,s
     {kind!=="message"&&<footer><Link to={href}>{t(kind==="history"?"Payment History":"Open full page")} ↗</Link></footer>}
   </dialog>,trigger.current?.closest(".j-shell")||document.body)}</>;
 }
-export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod,returnTo}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string;returnTo?:"clients"|"billing"|"monitoring"}) {
+export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod,returnTo,rowDetails}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string;returnTo?:"clients"|"billing"|"monitoring";rowDetails?:ReactNode}) {
   const {t,language}=useUiLanguage();
   const referenceRow=view.rosterActionsVersion===1||view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
@@ -275,8 +275,8 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
     return cloneElement(control,{key:i.id,"data-menu-key":list+"-"+i.id,style:{...control.props.style,...paint(i)}},actionFace(i,t(i.label)));
   }
   const at=(place:Place)=>view.items.filter(i=>i.place===place&&!exclude.includes(i.id)).map(render).filter(Boolean);
-  const menu=(items:ReactNode[],label:string,perRow=false)=>items.length>0&&(perRow
-    ?<ListActionDisclosure summary={label} summaryProps={{"data-menu-key":list+"-row-actions"} as ComponentPropsWithoutRef<"summary">}>{items}</ListActionDisclosure>
+  const menu=(items:ReactNode[],label:string,perRow=false)=>(items.length>0||(perRow&&Boolean(rowDetails)))&&(perRow
+    ?<ListActionDisclosure summary={<span aria-hidden="true">⋯</span>} summaryProps={{"data-menu-key":list+"-row-actions","aria-label":label+" · "+String(row?.name||row?.client_code||""),title:label} as ComponentPropsWithoutRef<"summary">}>{items}{rowDetails}</ListActionDisclosure>
     :<details className="list-menu"><summary data-menu-key={list+"-tools"}>{label}</summary><nav className="list-menu-items">{items}</nav></details>);
   if(mode==="row"){
     if(referenceRow){

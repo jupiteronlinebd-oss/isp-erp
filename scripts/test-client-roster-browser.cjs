@@ -227,7 +227,7 @@ async function checkActionDialogs(page,name,label,readOnly=false){
 }
 async function openRosterDetails(page) {
   // Diagnostic and column preferences concern the full row. Reach them through the same disclosure as staff.
-  for(const row of await page.locator('table.client-roster-table tbody>tr').all()){const button=row.locator('button:is(.ref-client-expand,.ref-mobile-card-toggle)[aria-expanded="false"]:visible');if(await button.count())await button.click();}
+  for(const row of await page.locator('table.client-roster-table tbody>tr').all()){const button=row.locator('button.roster-details-item[aria-expanded="false"]');if(await button.count()){if(!await button.isVisible())await row.locator('.list-row-actions>summary').click();await button.click();}}
   const columns=page.locator('.list-columns>summary'),filters=page.locator('button:is(.ref-client-filter,.ref-mobile-filter)[aria-expanded="false"]:visible');
   if(await columns.count() && !await columns.isVisible() && await filters.count())await filters.first().click();
   await settleLayout(page);
@@ -772,7 +772,7 @@ async function connectionStatusOnly(){
       await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=connection-status${permission?'&permissions='+permission:''}`);
       const rows=page.locator(rowSelector);
       await rows.first().waitFor();await page.locator(`.j-shell[data-theme="${theme}"]`).waitFor();await settleLayout(page);
-      if(name==='customers'||name==='billing')await openRosterDetails(page);
+      if(!compact)await openRosterDetails(page);
       assert.equal(await rows.count(),6,'All six independent evidence cases render');
       assert.equal(await rows.locator('.connection-status-line').count(),6,'Exactly one compact status per customer');
       assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
@@ -1117,7 +1117,7 @@ async function main() {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
             const row = page.locator('#billing-list-table tbody > tr').first();
-            const cardDetails=row.locator('.ref-mobile-card-toggle[aria-expanded="false"]:visible');if(await cardDetails.count())await cardDetails.click();
+            const cardDetails=row.locator('.ref-mobile-card-toggle[aria-expanded="false"]');if(await cardDetails.count()){await row.locator('.list-row-actions>summary').click();await cardDetails.click();}
             const extra = row.locator('[data-roster-group="payment"] .roster-extra');
             await extra.locator('summary').focus();
             await page.keyboard.press('Enter');
