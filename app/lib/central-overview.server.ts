@@ -50,6 +50,9 @@ export async function readCentralOverview(env:PaymentPolicyEnv,actor:StaffSessio
  };
  const [paybill,preflight,monthly]=await Promise.all([perm("payments.settlement.settings")?last("paybill"):undefined,perm("billing.view")?last("daily-preflight"):undefined,perm("billing.view")?last("monthly-billing"):undefined]);
  if([customers,cash,debt,routerRows,olt,collector,spikes,paybill,preflight,monthly].every(v=>v===undefined))return null;
- return {asOf:Date.now(),canOpenCollector:control?.enabled&&actor.role==="super_admin",customers,cash,debt,routers:routers?(routerRows?group(routerRows.map(r=>r.state)):null):undefined,
+ const billingStatuses=perm("customers.view")&&perm("billing.view")?await db.prepare(`SELECT o.name AS label,lower(coalesce(nullif(o.code,''),o.name)) AS value,coalesce(counts.n,0) AS count
+  FROM config_options o LEFT JOIN (SELECT lower(billing_status) AS value,count(*) AS n FROM customers WHERE archived_at IS NULL GROUP BY lower(billing_status)) counts
+  ON counts.value=lower(coalesce(nullif(o.code,''),o.name)) WHERE o.category='billing-status' AND o.status='active' ORDER BY o.name`).all<{label:string;value:string;count:number}>().then(r=>r.results).catch(()=>undefined):undefined;
+ return {billingStatuses,asOf:Date.now(),canOpenCollector:control?.enabled&&actor.role==="super_admin",customers,cash,debt,routers:routers?(routerRows?group(routerRows.map(r=>r.state)):null):undefined,
   tunnels:routers&&!disabled!.includes("vpn.workspace")&&!disabled!.includes("mode.tunnel_rest")?(routerRows?group(routerRows.flatMap(r=>r.tunnel?[r.tunnel]:[])):null):undefined,olt,collector,spikes,paybill,preflight,monthly};
 }

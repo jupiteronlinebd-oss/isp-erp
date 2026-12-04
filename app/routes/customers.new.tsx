@@ -1,3 +1,4 @@
+import {configuredProtocols,choicesSql,configurationChoices,invalidConfiguration} from "../lib/configuration-options";
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
 import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
 import {ClientNetworkFields} from "../components/ClientNetworkFields";
@@ -33,14 +34,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     env.DB.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
-    env.DB.prepare("SELECT category,name,code FROM config_options WHERE category IN ('billing-status','client-type','connection-type') AND status='active' ORDER BY name").all()
+    env.DB.prepare(choicesSql).all<{category:string;name:string;code:string|null;status:string}>()
   ]);
   const canManageLocations = !!session && (session.role === "admin" || session.role === "super_admin");
   const billingMonth=new Date(Date.now()+6*60*60*1000).toISOString().slice(0,7);
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
-  const policy=await networkPolicy(env.DB);
+  const policy=configuredProtocols(await networkPolicy(env.DB),configRows.results);
   return { policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
@@ -115,7 +116,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   if(form.has("entry_revision") && Number(form.get("entry_revision"))!==layout.revision) return {error:"The form settings changed. Review the updated fields and save again."};
   let extensionValues;try{extensionValues=await captureFields(env.DB,"customer",fieldInput(form));}catch(e){return {error:(e as Error).message};}
-  const policy=await networkPolicy(env.DB,{form,packageId:Number(input.package_id)});let binding:AppliedNetwork|undefined;
+  const basePolicy=await networkPolicy(env.DB,{form,packageId:Number(input.package_id)});
+  const policy=basePolicy?configuredProtocols(basePolicy,(await env.DB.prepare(choicesSql).all<{category:string;name:string;code:string;status:string}>()).results):null;let binding:AppliedNetwork|undefined;
   if(policy){try{binding=resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}}
   const conditions=Object.fromEntries(conditionSources.map(k=>[k,String(form.get(k)||"")]));
   if(binding)conditions.protocol_type=binding.protocol_type;
@@ -142,7 +144,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
   if(binding)Object.assign(input,binding);
-  if (input.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(input.protocol_type))) return {field:"protocol_type",error:"Select a valid protocol."};
+  const invalidOption=await invalidConfiguration(env.DB,input);
+  if(invalidOption)return {field:invalidOption,error:"Select an active configured option."};
   const zoneId=Number(input.zone);
   const zone=zoneId?await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number}>():null;
   if (input.zone && !zone) return {field:"zone",error:"Select an active zone."};
@@ -600,7 +603,7 @@ function CustomerAgeField({required=false,label}:{required?:boolean;label:string
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const { policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
-  const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
+  const choices=(category:string)=>configurationChoices(configOptions||[],category);
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
   const [quickTarget,setQuickTarget]=useState("");
@@ -620,7 +623,8 @@ export default function NewCustomerPage() {
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
   const selectedPackage = packages.find((item:any)=>String(item.id)===selectedPackageId);
-  const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:"active"});
+  const billingDefault=choices("billing-status").find(x=>x.value==="active")?.value||"";
+  const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:billingDefault});
   const conditions={...conditionValues,protocol_type:protocol};
   const required=(id:string)=>{const spec=layout.fields.find(f=>f.id===id);return !!spec && entryRequired(spec,conditions);};
   const serverRequired=!policy&&required("package_server");
@@ -657,8 +661,8 @@ export default function NewCustomerPage() {
     mobile_number:<Field required={required("mobile_number")} label={fieldLabel("mobile_number")} name="mobile_number" type="tel"/>,
     phone:<Field required={required("phone")} label={fieldLabel("phone")} name="phone" type="tel"/>,
     email:<div className="client-span-two"><Field required={required("email")} label={fieldLabel("email")} name="email" type="email"/></div>,
-    district:<Field required={required("district")} label={fieldLabel("district")} name="district"/>,
-    upazila:<Field required={required("upazila")} label={fieldLabel("upazila")} name="upazila"/>,
+    district:<Field required={required("district")} label={fieldLabel("district")} name="district"><select name="district" required={required("district")} style={inputStyle}><option value="">{t("Select")}</option>{choices("district").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
+    upazila:<Field required={required("upazila")} label={fieldLabel("upazila")} name="upazila"><select name="upazila" required={required("upazila")} style={inputStyle}><option value="">{t("Select")}</option>{choices("upazila").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     road_number:<Field required={required("road_number")} label={fieldLabel("road_number")} name="road_number"/>,
     house_number:<Field required={required("house_number")} label={fieldLabel("house_number")} name="house_number"/>,
     present_address:<div className="client-span-two"><Field required={required("present_address")} label={fieldLabel("present_address")} name="present_address"><textarea required={required("present_address")} name="present_address" rows={3} style={inputStyle} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></Field></div>,
@@ -671,7 +675,7 @@ export default function NewCustomerPage() {
     package_server:<Field required={required("package_server")} label={fieldLabel("package_server")} name="package_server">
           <input readOnly aria-label={t("Server")} style={inputStyle} value={selectedPackage?.server_name || ""} placeholder={selectedPackage?t("No linked server"):t("Select Package")}/>
         </Field>,
-    protocol_type:<Field required={required("protocol_type")} label={fieldLabel("protocol_type")} name="protocol_type"><select required={required("protocol_type")} name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>,
+    protocol_type:<Field required={required("protocol_type")} label={fieldLabel("protocol_type")} name="protocol_type"><select required={required("protocol_type")} name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={inputStyle}><option value="">{t("Select Protocol")}</option>{choices("protocol-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     zone:<div className="client-form-stack">
           <Field required={required("zone")} label={fieldLabel("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
           {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
@@ -684,7 +688,7 @@ export default function NewCustomerPage() {
           <Field required={required("box_id")} label={fieldLabel("box_id")} name="box_id"><select required={required("box_id")} name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
           {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
         </div>,
-    connection_type:<Field required={required("connection_type")} label={fieldLabel("connection_type")} name="connection_type"><select required={required("connection_type")} name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>,
+    connection_type:<Field required={required("connection_type")} label={fieldLabel("connection_type")} name="connection_type"><select required={required("connection_type")} name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     cable_requirement_m:<Field required={required("cable_requirement_m")} label={fieldLabel("cable_requirement_m")} name="cable_requirement_m" type="number"/>,
     fiber_code:<Field required={required("fiber_code")} label={fieldLabel("fiber_code")} name="fiber_code"/>,
     core_number:<Field required={required("core_number")} label={fieldLabel("core_number")} name="core_number"/>,
@@ -697,8 +701,8 @@ export default function NewCustomerPage() {
     package_id:<Field required={required("package_id")} label={fieldLabel("package_id")} name="package_id"><select required={required("package_id")} name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} ref={packageControl} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>,
     monthly_bill_override:<MonthlyBillField label={fieldLabel("monthly_bill_override")} key={selectedPackageId} price={selectedPackage?.price??null} editable={canEditMonthlyBill}/>,
     mikrotik_profile:<Field required={required("mikrotik_profile")} label={fieldLabel("mikrotik_profile")} name="mikrotik_profile"><input required={required("mikrotik_profile")} key={selectedPackageId} name="mikrotik_profile" style={inputStyle} readOnly={!!selectedPackage?.profile_name} defaultValue={selectedPackage?.profile_name || ""} placeholder={t("Router profile name")}/></Field>,
-    client_type:<Field required={required("client_type")} label={fieldLabel("client_type")} name="client_type"><select required={required("client_type")} name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>,
-    billing_status:<Field required={required("billing_status")} label={fieldLabel("billing_status")} name="billing_status"><select required={required("billing_status")} name="billing_status" defaultValue="active" style={inputStyle}>{["left","free","personal","inactive","active"].map((value:string)=><option key={value} value={value}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===value)?.name||value.charAt(0).toUpperCase()+value.slice(1)))}</option>)}</select></Field>,
+    client_type:<Field required={required("client_type")} label={fieldLabel("client_type")} name="client_type"><select required={required("client_type")} name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
+    billing_status:<Field required={required("billing_status")} label={fieldLabel("billing_status")} name="billing_status"><select required={required("billing_status")} name="billing_status" defaultValue={billingDefault} style={inputStyle}><option value="">{t("Select")}</option>{choices("billing-status").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     username:<Field required={required("username")} label={fieldLabel("username")} name="username" placeholder="User login or IP"/>,
     pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="new-client-password">{fieldLabel("pppoe_secret")}{required("pppoe_secret") && <em className="client-required" aria-hidden="true"> *</em>}</label>
           <div className="client-password"><input id="new-client-password" name="pppoe_secret" required={required("pppoe_secret")} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={inputStyle}/><button type="button" aria-controls="new-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"}>{t(showPppoeSecret?"Hide":"Show")}</button></div><CustomerFieldMessage name="pppoe_secret" value={required("pppoe_secret")}/>

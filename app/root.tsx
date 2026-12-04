@@ -416,7 +416,7 @@ export default function App() {
   </UnifiedAppShell>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} />{["/client","/client/usage"].includes(location.pathname)&&<SupportLauncher company={brand?.companyName}/>}</UnifiedAppShell>;
   return (
-    <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-jupiter-brand="default" className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
@@ -571,6 +571,10 @@ export default function App() {
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
+      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
+       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network/devices","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"} data-menu-key={menuToken(path)?.key}><span aria-hidden="true">{icon}</span><small>{t(name)}</small></NavLink>)}
+       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}><span aria-hidden="true">•••</span><small>{t("More")}</small></button>
+      </nav>}
     </UnifiedAppShell>
   );
 }

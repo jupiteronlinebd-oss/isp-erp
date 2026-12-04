@@ -19,7 +19,7 @@ export type AppearanceStudioConfig = {
 export const DEFAULT_APPEARANCE_CONFIG: AppearanceStudioConfig = {
   fontScale: 100, fontWeight: 400, fontStyle: "modern",
   primary: "#0088CC", accent: "#7A2382", text: "#1E293B",
-  sidebarTheme: "light", buttonStyle: "flat", tableDensity: "comfortable",
+  sidebarTheme: "dark", buttonStyle: "flat", tableDensity: "comfortable",
   button_placements_json: {
     pin_top_header: false, pin_left_sidebar: false, pin_dashboard_top_bar: false,
     pin_dashboard_widget: false, pin_floating_drawer: false,
@@ -65,9 +65,12 @@ export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Re
     "--color-on-primary": primaryLuminance > 0.179 ? "#000000" : "#FFFFFF",
     "--color-accent": c.accent,
     "--color-text-main": dark && c.text.toUpperCase() === DEFAULT_APPEARANCE_CONFIG.text ? "#E2E8F0" : c.text,
-    "--bg-app": dark ? "#0F172A" : "#F8FAFC",
+    "--bg-app": dark ? "#0F172A" : "#F3F6FA",
     "--bg-surface": dark ? "#17243A" : "#FFFFFF",
-    "--bg-sidebar": darkSidebar ? "#0F172A" : "#FFFFFF",
+    "--bg-sidebar": dark ? "#0F172A" : darkSidebar ? "#10233F" : "#FFFFFF",
+    "--nav-end": dark ? "#17243A" : darkSidebar ? "#13294B" : "#F3F6FA",
+    "--surface-border": dark ? "#334155" : "#E2E8F0",
+    "--brand-gradient": "linear-gradient(110deg, var(--color-primary), var(--color-accent))",
     "--color-sidebar-text": darkSidebar ? "#E2E8F0" : c.text,
     "--radius-card": "0.75rem",
     "--table-row-density": c.tableDensity === "compact" ? "0.375rem" : "0.625rem",

@@ -76,7 +76,7 @@ async function load(filename,{real=false}={}) {
 }
 async function route(name){const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 
-const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
+const textColumns = 'name email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
 const originalFront='customers/1/11111111-1111-4111-8111-111111111111-nid';
 const originalBack='customers/1/22222222-2222-4222-8222-222222222222-nid-back';
 const profile = {
@@ -88,20 +88,20 @@ function fixture({history=true}={}) {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
-    CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT NOT NULL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
     CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER,speed_mbps INTEGER,mikrotik_profile_name TEXT);
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
     CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,role TEXT DEFAULT 'staff');
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
-    CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
+    CREATE TABLE config_options(id INTEGER PRIMARY KEY,description TEXT,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
     CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,action TEXT,changes_json TEXT);
     CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
     INSERT INTO staff(id,name,is_active) VALUES(100,'Fixture staff',1),(200,'Other branch staff',1);
     INSERT INTO erp_mikrotik_routers VALUES(10,'Fixture router',1,100,1,'direct_api'),(20,'Other router',2,200,1,'direct_api');
     INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(1,'Fixture package',1000,1,10,20),(2,'Other package',1000,1,20,20);
-    INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');
+
     INSERT INTO staff_branch_scopes VALUES(100,1,100),(200,2,200);
   `);
   sqlite.exec("CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_mode TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY); CREATE TABLE reseller_wallet_entries(id INTEGER PRIMARY KEY)");
@@ -109,16 +109,18 @@ function fixture({history=true}={}) {
   sqlite.exec("CREATE TABLE permissions(permission_key TEXT PRIMARY KEY,module TEXT,action TEXT,description TEXT)");
   sqlite.exec(fs.readFileSync("migrations/0145_customer_entry_fields.sql","utf8"));
   sqlite.exec(fs.readFileSync("migrations/0146_customer_entry_sections.sql","utf8"));
+  sqlite.exec(fs.readFileSync('migrations/2026-12-06-unified-configuration.sql','utf8'));
+  sqlite.exec("INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');");
   const columns=Object.keys(profile);
   sqlite.prepare(`INSERT INTO customers(id,${columns.join(',')},mikrotik_router_id,nid_photo_key) VALUES(1,${columns.map(()=>'?').join(',')},10,?)`).run(...Object.values(profile),originalFront);
-  sqlite.prepare("INSERT INTO customers(id,name,package_id,mikrotik_router_id,client_code,username,nid_photo_key) VALUES(2,'Other customer',2,20,'FIXTURE-2','fixture-2','other-branch-private-file')").run();
+  sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,client_code,username,nid_photo_key) VALUES(2,'Other customer','',2,20,'FIXTURE-2','fixture-2','other-branch-private-file')").run();
   if(history){
     sqlite.exec(fs.readFileSync('migrations/0123_customer_document_history.sql','utf8'));
     sqlite.prepare("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid',?,100)").run(originalBack);
   }
   const state={sqlite,puts:[],deletes:[],reads:[],writes:0,objects:new Map([[originalFront,Uint8Array.of(1)],[originalBack,Uint8Array.of(2)]])};
   function statement(sql,args=[]){return{sql,args,bind(...values){return statement(sql,values);},async first(){state.reads.push(sql);return sqlite.prepare(sql).get(...args)??null;},async all(){state.reads.push(sql);return{results:sqlite.prepare(sql).all(...args)};},async run(){const result=sqlite.prepare(sql).run(...args);state.writes++;return{success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};}
-  const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');let results;try{results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');}catch(error){sqlite.exec('ROLLBACK');throw error;}if(state.failAfterCommit)throw new Error('Fixture lost commit response');return results;}};
+  const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');let results;try{results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');}catch(error){state.batchError=error.message;sqlite.exec('ROLLBACK');throw error;}if(state.failAfterCommit)throw new Error('Fixture lost commit response');return results;}};
   const bucket={async put(key,body,options){const bytes=new Uint8Array(await new Response(body).arrayBuffer());state.puts.push({key,bytes,options});state.objects.set(key,bytes);return{key};},async delete(key){state.deletes.push(key);state.objects.delete(key);}};
   state.env={DB:db,CUSTOMER_DOCUMENTS:bucket};
   return state;
@@ -140,6 +142,38 @@ const currentBack = (state,id=1) => state.sqlite.prepare("SELECT object_key FROM
 const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
+
+// Import leaves an unknown required-storage phone as empty text and mobile_number as NULL.
+{
+  const state=fixture(), code='IMP-'+crypto.randomUUID()+'-1', username='001fixture';
+  state.sqlite.prepare("UPDATE customers SET client_code=?,username=?,phone='',mobile_number=NULL,package_id=NULL WHERE id=1").run(code,username);
+  const {entryLayout}=await edit.loader(args(state,undefined,1,'GET'));
+  const save=(values={})=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(entryLayout.revision),client_code:code,username,phone:'',...values})));
+  // The selected package is valid for the imported customer's existing router.
+  const result=await save();
+  assertSaved(result,'An imported customer with a blank phone can be assigned a package. '+(state.batchError??''));
+  assert.equal(result.headers.get('Location'),'/customers/1?tab=logs');
+  assertSaved(await save({name:'Edited imported customer'}),'A subsequent name-only edit must save');
+  const saved=row(state);
+  assert.deepEqual([saved.name,saved.phone,saved.mobile_number,saved.client_code,saved.username,saved.package_id,saved.mikrotik_router_id],
+    ['Edited imported customer','',null,code,username,1,10]);
+  const audit=()=>JSON.parse(state.sqlite.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=1 AND action='profile_updated' ORDER BY id DESC LIMIT 1").get().changes_json);
+  assert.deepEqual(audit(),{name:{from:profile.name,to:saved.name}});
+  assert.equal(saved.nid_photo_key,originalFront);assert.equal(currentBack(state),originalBack);
+  assert.deepEqual([state.puts,state.deletes],[[],[]]);
+  assertSaved(await save({name:saved.name,phone:'01700000001'}),'A supplied phone must still save');
+  assert.equal(row(state).phone,'01700000001');assert.equal(row(state).mobile_number,null);
+  assert.deepEqual(audit().phone,{from:'',to:'01700000001'});
+  state.sqlite.exec("INSERT INTO config_options(category,name,code,status) VALUES('billing-status','Temporary Hold','temp-hold','active')");
+  const custom=()=>save({name:saved.name,phone:'01700000001',billing_status:'temp-hold'});
+  assertSaved(await custom(),'A newly configured billing status must save on an imported customer');
+  assert.equal(row(state).billing_status,'temp-hold');
+  assertSaved(await save({billing_status:'pending'}),'Pending is a configured choice');
+  state.sqlite.exec("UPDATE config_options SET status='inactive' WHERE code='temp-hold'");
+  assertFailure(await custom(),'A disabled code must not be newly assigned');
+  assert.equal(row(state).billing_status,'pending');
+  state.sqlite.close();
+}
 
 // BEGIN owner-freeze: customer-zone-roundtrip-test
 // Zone-only onboarding already retains exact configuration IDs in its creation

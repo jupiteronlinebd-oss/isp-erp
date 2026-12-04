@@ -122,7 +122,7 @@ class ReviewedMigrationTests(unittest.TestCase):
     ORIGINAL=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql",
               "2026-12-09-collector-host-control.sql")
     ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
-               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql")
+               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql")
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
     DATABASE="11111111-1111-1111-1111-111111111111"
@@ -160,7 +160,9 @@ class ReviewedMigrationTests(unittest.TestCase):
             CREATE TABLE d1_migrations(name TEXT PRIMARY KEY);
             CREATE TABLE staff(id INTEGER PRIMARY KEY);
             CREATE TABLE pops(id INTEGER PRIMARY KEY);
-            CREATE TABLE customers(id INTEGER PRIMARY KEY);
+            CREATE TABLE customers(id INTEGER PRIMARY KEY,district TEXT,upazila TEXT);
+            CREATE TABLE packages(id INTEGER PRIMARY KEY);
+            CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,description TEXT,status TEXT);
             CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,updated_at TEXT);
             CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY);
             CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY);
@@ -245,8 +247,9 @@ class ReviewedMigrationTests(unittest.TestCase):
             self.invoke()
 
     def test_router_clock_ledger_requires_physical_column(self):
-        self.apply(self.ADDITIONS[:-1])
-        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(self.ADDITIONS[-1],))
+        clock="2026-12-10-router-verification-clock.sql"
+        self.apply([n for n in self.ADDITIONS if n!=clock])
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(clock,))
         with self.assertRaisesRegex(sqlite3.OperationalError,"no such column: connection_config_at"):
             self.invoke()
 

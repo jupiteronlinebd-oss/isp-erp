@@ -28,9 +28,9 @@
   --color-primary: #0088cc;
   --color-accent: #7a2382;
   --color-text-main: #1e293b;
-  --bg-app: #f8fafc;
+  --bg-app: #f3f6fa;
   --bg-surface: #fff;
-  --bg-sidebar: #fff;
+  --bg-sidebar: #10233f;
   --radius-card: .75rem;
   --table-row-density: .625rem;
 }

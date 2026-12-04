@@ -186,6 +186,9 @@ const name = { name: "Only name", zone: "North", balance_due: "150.00" };
 const id = randomUUID();
 const first = await post(head, [name], { job_id: id });
 assert.equal(first.rows[0].decision, "create");
+const imported = sqlite.prepare("SELECT phone,mobile_number FROM customers WHERE client_code=?").get("IMP-" + id + "-1");
+assert.equal(imported.phone, "");
+assert.equal(imported.mobile_number, null);
 assert.deepEqual(await post(head, [name], { job_id: id }), first);
 assert.equal((await post(head, [name])).rows[0].decision, "skip");
 await assert.rejects(
