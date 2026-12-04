@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,10,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,12,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});

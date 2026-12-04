@@ -1,3 +1,5 @@
+import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
+import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
@@ -266,6 +268,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const observations=await loadClientNetworkObservations(db,(rows.results as any[]).map(row=>Number(row.id)),{staffId:session.staffId,allBranches:adminScope},false,Date.now(),true);
     for(const row of rows.results as any[]){const sample=observations.observations.get(Number(row.id));row.live_traffic=sample?{live_pppoe_ip:sample.ip_state==="live"?sample.live_pppoe_ip:null,ip_state:sample.ip_state,...(readable("Package")?{download_bps:sample.download_bps,upload_bps:sample.upload_bps,rate_sampled_at:sample.rate_sampled_at,rate_history:sample.rate_history||[]}:{})}:null;}
   }
+  const underlying=canNetworkDetails?await mergeTable(db,"clients",await readListLayout(db,"clients"),await tableSettings(db,"clients")):null;
+  const macField=underlying?.items.find(i=>i.id==="c10"&&i.place==="column");
+  const ledgerNetwork=allowedLedgerNetwork(canNetworkDetails&&ledgerFieldOn(listView,"c17")&&ledgerFieldOn(listView,"c18"),
+   !!macField&&macField.enabled&&[macField.permission,macField.resourcePermission].every(p=>!p||hasPermission(session,p)),adminScope,
+   (adminScope||hasPermission(session,"network.olt.view"))&&listView.items.some(i=>i.id==="laser"),ledgerFieldOn(listView,"c8"));
+  await fillLedgerNetwork(db,rows.results,{staffId:session.staffId,allBranches:adminScope},ledgerNetwork,u.searchParams.get("ledger_info"));
   const aliases:Record<string,string[]>= {"Customer Name":["has_profile_photo"],"Monthly Bill":["period_amount","period_invoice_count"],"Due":["period_due","period_payment_status"],"Received":["period_received","period_payment_status"],"Payment Date":["period_last_payment","period_payment_method","period_receipt_payment_id"],"M.Status / Last Seen":["last_online_at","status_source","connection_history"]};
   for(const [label,keys] of Object.entries(aliases))if(!readable(label))for(const row of rows.results as any[])for(const key of keys)delete row[key];
   if(!hasPermission(session,"payments.view"))for(const row of rows.results as any[])delete row.period_receipt_payment_id;
@@ -282,7 +290,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     for(const key of ["paid_clients","unpaid_clients"])if(summary)delete (summary as any)[key];
     for(const key of ["paid_clients","unpaid_clients","partial_clients","due_clients","overdue_clients","no_invoice_clients"])if(periodSummary)delete (periodSummary as any)[key];
   }
-  return {allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||u.hostname)+":"+session.staffId,listView,rows:rows.results,summary,periodSummary,currentPeriod,canNetworkDetails,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection,canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
+  return {allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||u.hostname)+":"+session.staffId,listView,rows:rows.results,summary,periodSummary,currentPeriod,ledgerNetwork,canNetworkDetails,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection,canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
@@ -538,7 +546,7 @@ export default function BillingListPage(){
     <div className="ref-mobile-list-title"><h2>{t("Billing List")} <small>({Number(d.total||0).toLocaleString("en-BD")})</small></h2><label><span className="sr-only">{t("Invoice Month")}</span><input type="month" aria-label={t("Invoice Month")} value={d.billingPeriod} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))window.location.assign(filterUrl({period:e.target.value}))}}/></label></div>
 
 
-    <StaffLedgerProvider list="billing" showPresence={canShowPresence} revalidate={revalidator.revalidate} owner={d.preferenceOwner} view={d.listView}><StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
+    <StaffLedgerProvider list="billing" networkFields={d.ledgerNetwork} showPresence={canShowPresence} revalidate={revalidator.revalidate} owner={d.preferenceOwner} view={d.listView}><StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
       <thead><tr>
         <th className="roster-select"><input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
         <StaffLedgerCells list="billing" view={d.listView}/><GroupedListCells list="billing" view={d.listView} groups={invoiceGroups}>

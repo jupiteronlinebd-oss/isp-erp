@@ -37,6 +37,8 @@ owner_design_fingerprint() (
     'public/jupiter-logo.png' \
     'app/lib/erp-appearance.ts' \
     'app/lib/list-layout.ts' \
+    'app/lib/ledger-network.ts' \
+    'app/lib/ledger-network.server.ts' \
     'app/routes/_index.tsx' \
     'app/routes/billing-list.tsx' \
     'app/routes/configuration.$type.tsx' \

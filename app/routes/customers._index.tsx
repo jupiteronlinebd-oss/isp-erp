@@ -1,3 +1,5 @@
+import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
+import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
@@ -227,9 +229,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const popOptions=[...new Map(networkOptions.filter((row:any)=>row.pop_id&&row.pop_name).map((row:any)=>[Number(row.pop_id),{id:Number(row.pop_id),branch_id:Number(row.branch_id),name:String(row.pop_name)}] as const)).values()];
 
   const listView = await listForStaff(db,session,"clients",data,layout,env);
+  const ledgerNetwork=allowedLedgerNetwork(canNetworkDetails&&ledgerFieldOn(listView,"c18")&&ledgerFieldOn(listView,"c19"),canSearchMac&&ledgerFieldOn(listView,"c10"),adminScope,(adminScope||hasPermission(session,"network.olt.view"))&&listView.items.some(i=>i.id==="laser"),ledgerFieldOn(listView,"c8"));
+  await fillLedgerNetwork(db,data,{staffId:session.staffId,allBranches:adminScope},ledgerNetwork,url.searchParams.get("ledger_info"));
   if (!mayReadColumn("M.Status / Last Seen")) for (const row of data) delete row.last_online_at;
   return {
-    allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||url.hostname)+":"+session.staffId,
+    ledgerNetwork,allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||url.hostname)+":"+session.staffId,
     data,
     listView,
     canFilterServer, canFilterConnection,canRevealSecret,canSearchMac,
@@ -290,7 +294,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { allowedSort, preferenceOwner, listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, canRevealSecret, canSearchMac, canFilterAttention, networkSearchAvailable, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { allowedSort, preferenceOwner, listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, ledgerNetwork, canFilterServer, canFilterConnection, canRevealSecret, canSearchMac, canFilterAttention, networkSearchAvailable, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
@@ -607,7 +611,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div data-staff-results className="customer-card">
-        <StaffLedgerProvider list="clients" showPresence={canShowPresence&&listView.items.some(i=>i.id==="c20"&&i.place==="column"&&i.enabled!==false)} revalidate={revalidator.revalidate} owner={preferenceOwner} view={listView}><StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
+        <StaffLedgerProvider list="clients" networkFields={ledgerNetwork} showPresence={canShowPresence&&listView.items.some(i=>i.id==="c20"&&i.place==="column"&&i.enabled!==false)} revalidate={revalidator.revalidate} owner={preferenceOwner} view={listView}><StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
         <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" data-flat-ledger={referenceClient} className="customer-table client-roster-table">
             <thead>

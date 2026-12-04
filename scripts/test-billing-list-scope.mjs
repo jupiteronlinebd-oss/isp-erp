@@ -30,6 +30,9 @@ context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-on
 context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
+Object.assign(context,await import('../app/lib/ledger-network.ts'));
+const extraReader=fs.readFileSync('app/lib/ledger-network.server.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(extraReader,{mode:'strip'}).replace('export async function fillLedgerNetwork','async function fillLedgerNetwork')+'\nglobalThis.fillLedgerNetwork=fillLedgerNetwork;',context);
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
@@ -383,6 +386,15 @@ sqlite.exec(`
   INSERT INTO nms_onu_pppoe_mappings VALUES(101,1,'client1','manual',NULL),(103,3,'client3','auto_mac','aa-bb-cc-00-00-03'),(102,2,'client2','manual',NULL);
   INSERT INTO network_device_router_links VALUES(10,10,NULL);
 `);
+sqlite.exec("ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN tx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN last_seen_at TEXT;");
+sqlite.exec("UPDATE nms_olt_onus SET rx_power_dbm=-19.25,tx_power_dbm=2.15,last_seen_at=datetime('now')");
+principal=actor(100,["billing.view","customers.view","network.nms.view","network.olt.view"]);
+let opticalList=await call("?ledger_info=opticalRx");assert.ok(opticalList.ledgerNetwork.includes("opticalRx"));assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{opticalRx:-19.25});assert.ok(!opticalList.rows.some(r=>r.id===2));
+opticalList=await call("?ledger_info=pon,olt,opticalTx");assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{olt:"SearchOnlyNorthOLT",pon:"PON-1",opticalTx:2.15});
+sqlite.exec("UPDATE nms_olt_onus SET last_seen_at=datetime('now','-6 minutes') WHERE id=101");
+assert.equal((await call("?ledger_info=opticalTx")).rows.find(r=>r.id===1).ledgerNetworkValues,undefined);
+principal=actor(100,["billing.view","customers.view","network.nms.view"]);const noLaser=await call("?ledger_info=opticalTx,olt");assert.ok(!noLaser.ledgerNetwork.includes("opticalTx")&&noLaser.rows.every(r=>!r.ledgerNetworkValues));
+console.log("PASS selected RX/TX, PON and OLT values only; stale, unauthorized and foreign-scope observations excluded");
 for(const [term,ids] of [['SearchOnlyNorthOLT',[1,3]],['ONU-ONE',[1]],['ONT-SEARCH-THREE',[3]],['AA-BB-CC-00-00-01',[1]],['aabbcc000003',[3]],['SearchOnlyForeignOLT',[]],['ONU-FOREIGN',[]]])assert.deepEqual(sortedIds((await call('?q='+encodeURIComponent(term))).rows),ids,'Verified network lookup '+term);
 for(const permissions of [['billing.view'],['billing.view','network.nms.view']]){
   principal=actor(100,permissions);const before=executed.length;
@@ -394,7 +406,7 @@ sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='stale-identity' W
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20 WHERE id=101");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10 WHERE id=101");
 sqlite.exec("INSERT INTO nms_onu_pppoe_mappings VALUES(104,1,'client1','manual',NULL)");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Multiple eligible mappings fail closed');sqlite.exec('DELETE FROM nms_onu_pppoe_mappings WHERE onu_id=104');
 sqlite.exec("UPDATE network_device_router_links SET removed_at='2026-01-01'");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Automatic MAC mapping needs an active router/OLT link');assert.deepEqual(sortedIds((await call('?q=ONT-SEARCH-ONE')).rows),[1],'Explicit manual mapping retains its approved behavior');sqlite.exec('UPDATE network_device_router_links SET removed_at=NULL');
-sqlite.exec("INSERT INTO nms_olt_onus VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
+sqlite.exec("INSERT INTO nms_olt_onus(id,olt_device_id,pon_port_key,onu_key,serial_number,learned_mac) VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
 context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c17').permission='network.secret';return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Source column permission also gates blind searches');
 context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};const hiddenPresence=await call();assert.equal(hiddenPresence.canFilterConnection,false);assert.ok(!('online_clients' in hiddenPresence.periodSummary)&&!('offline_clients' in hiddenPresence.periodSummary));await assert.rejects(call('?connection_status=online'),e=>e.status===403);assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
 context.readListLayout=async()=>networkLayout();sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN serial_number TO unavailable_serial');assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Older optional schema falls back to ordinary search');sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN unavailable_serial TO serial_number');

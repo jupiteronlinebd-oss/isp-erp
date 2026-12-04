@@ -10,6 +10,8 @@
 /public/jupiter-logo.png @jupiteronlinebd-oss
 /app/lib/erp-appearance.ts @jupiteronlinebd-oss
 /app/lib/list-layout.ts @jupiteronlinebd-oss
+/app/lib/ledger-network.ts @jupiteronlinebd-oss
+/app/lib/ledger-network.server.ts @jupiteronlinebd-oss
 /app/routes/_index.tsx @jupiteronlinebd-oss
 /app/routes/billing-list.tsx @jupiteronlinebd-oss
 /app/routes/configuration.$type.tsx @jupiteronlinebd-oss
