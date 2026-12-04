@@ -23,7 +23,7 @@ live_sha() {
 save() { printf '%s\n' "$2" > "$1.tmp"; mv -fT "$1.tmp" "$1"; }
 check_erp_checkout "$repo"
 export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$lib/git-askpass.sh"
-export CI=1 WRANGLER_SEND_METRICS=false
+export CI=1 WRANGLER_SEND_METRICS=false GIT_NO_REPLACE_OBJECTS=1
 if [[ ${1:-} == qa ]]; then
   cd "$qa"
   sha=$(cat "$pub/request")
@@ -34,14 +34,14 @@ if [[ ${1:-} == qa ]]; then
   cd source
   if ! git remote get-url origin >/dev/null 2>&1; then git remote add origin "$origin"; fi
   [[ "$(git remote get-url origin)" == "$origin" ]]
+  # Clear any earlier qualification before attempting source acquisition.
+  rm -f -- "$qa/qualified"
+  source_ref=main
   if [[ -f "$pub/bootstrap" && "$(cat "$pub/bootstrap")" == "$sha" && "$sha" == "$(cat "$lib/baseline")" ]]; then
     # Only the one-time installer provides this exact revision for pre-main qualification.
-    git -c credential.helper= fetch --no-tags origin "$sha"
-  else
-    git -c credential.helper= fetch --no-tags origin main
+    source_ref=$sha
   fi
-  [[ "$(git rev-parse FETCH_HEAD)" == "$sha" ]]
-  git merge-base --is-ancestor "$(cat "$lib/baseline")" "$sha"
+  fetch_erp_release_source "$sha" "$(cat "$lib/baseline")" "$origin" "$source_ref" "$repo"
   # This dedicated service account owns only its disposable build checkout.
   git checkout --detach --force "$sha"
   git clean -ffdx
@@ -82,7 +82,28 @@ if [[ -e "$pub/submitting" ]]; then
     exit 1
   fi
 fi
-sha=$(remote_head)
+# A GitHub DNS outage must not discard an already pinned qualification request.
+# Never infer a new main SHA from a local checkout or R2 object.
+if ! sha=$(remote_head); then
+  sha=unknown
+  if [[ -s "$pub/request" ]]; then
+    sha=$(cat "$pub/request")
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || exit 1
+    if [[ ! -e "$pub/deployed" || "$(cat "$pub/deployed")" != "$sha" ]]; then
+      if [[ ! -f "$qa/qualified" || "$(cat "$qa/qualified")" != "$sha" ]]; then
+        if [[ ${1:-timer} == manual || ! -f "$pub/offline-attempt" || "$(cat "$pub/offline-attempt")" != "$sha" ]]; then
+          save "$pub/offline-attempt" "$sha"
+          stage=qualification; event started
+          systemctl --no-ask-password start jupiter-oracle-qa.service
+        fi
+      fi
+    fi
+  fi
+  # All production rechecks remain mandatory. Offline QA never starts migrations,
+  # uses the Cloudflare deployment credential, or changes live traffic.
+  stage=fetch; event held
+  exit 1
+fi
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
 [[ ! -e "$pub/deployed" || "$sha" != "$(cat "$pub/deployed")" ]] || exit 0
 if [[ ${1:-timer} != manual && -e "$pub/attempt" && "$(cat "$pub/attempt")" == "$sha" ]]; then
