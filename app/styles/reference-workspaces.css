@@ -458,3 +458,14 @@
 @media screen and (min-width:1201px){
  .ocm-page .client-roster-table [data-roster-group=network] .ocm-details{width:fit-content;max-width:100%}
 }
+
+/* Desktop invoice fallback before the configurable staff ledger takes over at 1000px.
+   Preserve phone cards, enabled fields and the shared frozen connection control. */
+@media screen and (min-width:801px) and (max-width:999px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-wrap{max-width:100%;overflow-x:auto}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table{min-width:1184px!important;width:100%}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:is(:has(>th[data-roster-order=default]),[data-ref-expanded=false]:has(>[data-roster-order=default])){grid-template-columns:32px minmax(148px,1.35fr) minmax(98px,1fr) minmax(72px,.8fr) minmax(92px,1fr) repeat(3,minmax(76px,.8fr)) minmax(85px,.85fr) minmax(90px,.9fr) minmax(100px,1fr) minmax(100px,1fr) 40px;align-items:center;min-height:42px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>.ref-invoice-date{grid-column:12;overflow-wrap:normal;word-break:normal;white-space:normal}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>[data-roster-group=actions]{grid-column:13}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>:is(th,td){overflow-wrap:break-word;word-break:normal}
+}

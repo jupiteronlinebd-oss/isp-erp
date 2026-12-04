@@ -39,13 +39,18 @@ assert.equal(counts.total, 8);
 assert.equal(counts.online, 2);
 assert.equal(counts.offline, 1);
 assert.equal(counts.total - counts.online - counts.offline, 5);
+db.exec("ALTER TABLE customers ADD COLUMN status TEXT; ALTER TABLE customers ADD COLUMN billing_status TEXT; UPDATE customers SET status='left' WHERE id=1; UPDATE customers SET billing_status='Left' WHERE id=2");
+const rosterPredicate="lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'";
+assert.ok(helper.includes(rosterPredicate),'ordinary roster presence uses both Left classifications');
+const rosterCounts=db.prepare(sql.replace('AND 1=1','AND 1=1 AND '+rosterPredicate)).get();
+assert.equal(rosterCounts.total,6);assert.equal(rosterCounts.online,1);assert.equal(rosterCounts.offline,0);
 db.close();
 
 const dashboard = readFileSync(new URL("../app/routes/_index.tsx", import.meta.url), "utf8");
 const directory = readFileSync(new URL("../app/routes/customers._index.tsx", import.meta.url), "utf8");
 const customerQueries = readFileSync(new URL("../app/lib/db.ts", import.meta.url), "utf8");
 for (const page of [dashboard, directory]) {
-  assert.match(page, /getCustomerPresenceCounts\(db(?:,\s*session)?\)/);
+  assert.match(page, /getCustomerPresenceCounts\(db(?:,\s*session)?(?:,\s*true)?\)/);
   for (const label of ["Online Clients", "Offline Clients", "Unknown / Stale Clients"]) {
     assert.ok(page.includes(label), "missing client presence card: " + label);
   }

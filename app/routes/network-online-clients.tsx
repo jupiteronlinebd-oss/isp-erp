@@ -78,7 +78,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  });
  const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout,env);
  if(!canNetworkDetails)actionView.items=actionView.items.filter(item=>item.id!=="laser");
- const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
+ const notLeft="lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'";
+ const scope=(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL)+" AND "+notLeft,scopeArgs=admin?[]:[session.staffId];
  const customerFrom=" FROM customers c LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
  const visibleCustomers=" WHERE c.archived_at IS NULL"+scope;
  const url=new URL(request.url);
@@ -117,7 +118,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(f.olt&&(!canOlt||!cleanId(f.olt)||!olts.some(o=>o.id===Number(f.olt))))
    throw new Response("OLT not accessible",{status:403});
  for(const k of ["zone","sub_zone","box"] as const)if(f[k]&&!cleanId(f[k]))throw new Response("Invalid location filter",{status:400});
- const conditions=["c.archived_at IS NULL",...(admin?[]:[STAFF_CUSTOMER_SCOPE_SQL])],args:(string|number)[]=[...scopeArgs];
+ const conditions=["c.archived_at IS NULL",notLeft,...(admin?[]:[STAFF_CUSTOMER_SCOPE_SQL])],args:(string|number)[]=[...scopeArgs];
  for(const [key,col] of [["server","c.server_name"],["protocol","c.protocol_type"],["connection_type","c.connection_type"],["zone","z.id"],["sub_zone","sz.id"],["box","b.id"]] as const){
   if(!f[key])continue;
   conditions.push(col+"=?");

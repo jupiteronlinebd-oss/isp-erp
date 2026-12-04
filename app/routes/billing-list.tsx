@@ -95,7 +95,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // invalid timestamp is not evidence of an Online/Offline connection.
   const observedStatusSql="CASE WHEN ccs.connection_status IN ('online','offline') AND julianday(ccs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') THEN ccs.connection_status ELSE 'unknown' END";
   const periodPaymentStatusSql="CASE WHEN COALESCE(period_inv.invoice_count,0)=0 THEN 'no-invoice' WHEN COALESCE(period_inv.due,0)=0 THEN 'paid' WHEN COALESCE(period_inv.partial_count,0)>0 OR COALESCE(period_inv.paid_count,0)>0 THEN 'partial' ELSE 'unpaid' END";
-  const where:string[]=["c.archived_at IS NULL" + customerScope]; const args:(string|number)[]=[];
+  const where:string[]=["c.archived_at IS NULL" + customerScope, "lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'"]; const args:(string|number)[]=[];
   const networkFieldVisible=(label:string)=>{const field=layout.items.find(item=>item.place==="column"&&columnNames.billing[Number(item.id.slice(1))]===label);return Boolean(field?.enabled&&field.showByDefault!==false&&readable(label));};
   const canSearchNetwork=hasPermission(session,"network.nms.view")&&(adminScope||hasPermission(session,"customers.view"))&&networkFieldVisible("Server")&&networkFieldVisible("M.Status / Last Seen");
   let networkSearchAvailable=false;
@@ -186,7 +186,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     SUM(CASE WHEN ${periodPaymentStatusSql}='no-invoice' THEN 1 ELSE 0 END) no_invoice_clients,
     SUM(CASE WHEN period_inv.due>0 THEN 1 ELSE 0 END) due_clients,SUM(CASE WHEN period_inv.is_overdue=1 AND period_inv.due>0 THEN 1 ELSE 0 END) overdue_clients,COALESCE(SUM(period_inv.amount),0) billed_amount,
     COALESCE(SUM(period_inv.received),0) collected,COALESCE(SUM(period_inv.due),0) due
-    ${joins} WHERE c.archived_at IS NULL ${customerScope}`).bind(...scopeArgs,billingPeriod).first();
+    ${joins} WHERE c.archived_at IS NULL ${customerScope} AND lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'`).bind(...scopeArgs,billingPeriod).first();
   // Latest completed receipt for this invoice month; pending entries never look paid.
   type PeriodReceipt={customer_id:number;id:number;payment_method:string|null;payment_date:string|null;approved_at:string|null};
   const periodRows=rows.results as any[];
@@ -528,12 +528,12 @@ export default function BillingListPage(){
         <div className="bl-field"><label>{t("Sub Zone")}</label><select name="sub_zone" defaultValue={d.f.sub}><option value="">{t("All Sub Zones")}</option>{(d.subs as any[]).filter((x:any)=>!d.f.zone||String(x.parent_id)===d.f.zone).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Box")}</label><select name="box" defaultValue={d.f.box}><option value="">{t("All Boxes")}</option>{(d.boxes as any[]).filter((x:any)=>!d.f.sub||String(x.parent_id)===d.f.sub).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Package")}</label><select name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
-        <div className="bl-field"><label>{t("Billing Status")}</label><select name="billing_status" defaultValue={d.f.billing}><option value="">{t("All")}</option>{(d.billings as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>{t("Billing Status")}</label><select name="billing_status" defaultValue={d.f.billing}><option value="">{t("All")}</option>{(d.billings as any[]).filter(x=>String(x.value).trim().toLowerCase()!=="left").map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Payment Status")}</label><select name="payment_status" defaultValue={d.f.payment}><option value="">{allClientsLabel}</option><option value="billed">{billedMonthLabel}</option><option value="paid">{t("Paid")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="due">{t("Outstanding balance")}</option><option value="no-invoice">{noInvoiceLabel}</option></select></div>
         <div className="bl-field"><label>{t("Connection Snapshot")}</label><select disabled={!d.canFilterConnection} name="connection_status" defaultValue={d.f.live}><option value="">{t("All statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown")}</option></select></div>
         <div className="bl-field"><label>{t("Connection Type")}</label><select name="connection_type" defaultValue={d.f.connection}><option value="">{t("All")}</option>{(d.connections as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Client Type")}</label><select name="client_type" defaultValue={d.f.client}><option value="">{t("All")}</option>{(d.clients as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
-        <div className="bl-field"><label>{t("Customer Status")}</label><select name="customer_status" defaultValue={d.f.status}><option value="">{t("All")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="blocked">{t("Blocked")}</option><option value="left">{t("Left")}</option></select></div>
+        <div className="bl-field"><label>{t("Customer Status")}</label><select name="customer_status" defaultValue={d.f.status}><option value="">{t("All")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="blocked">{t("Blocked")}</option></select></div>
         <div className="bl-field"><label>{t("Expire From")}</label><input type="date" name="expire_from" defaultValue={d.f.from}/></div>
         <div className="bl-field"><label>{t("Expire To")}</label><input type="date" name="expire_to" defaultValue={d.f.to}/></div>
       </div>

@@ -60,7 +60,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) throw new Response("Authentication required", { status: 401 });
   if (!hasPermission(session, "customers.view")) throw new Response("Customer view permission required", { status: 403 });
   const adminScope = session.role === "admin" || session.role === "super_admin";
-  const scopeSql = adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
+  const scopeSql = (adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL) + " AND lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'";
   const scopeArgs = adminScope ? [] : [session.staffId];
   const url = new URL(request.url);
 
@@ -123,7 +123,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const sessionSearch=canNetworkDetails?parseSessionSearch(search,canSearchMac):null;
   const verifiedSearch=sessionSearch?await findVerifiedSessionCustomers(db,sessionSearch,{staffId:session.staffId,allBranches:adminScope}):null;
   const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status,
-    {...filters,verifiedSessionIds:verifiedSearch?.ids}, sort, direction, session, mayReadColumn("Customer Name")&&layout.items.some(item=>item.id==="c2"&&item.enabled));
+    {...filters,excludeLeft:true,verifiedSessionIds:verifiedSearch?.ids}, sort, direction, session, mayReadColumn("Customer Name")&&layout.items.some(item=>item.id==="c2"&&item.enabled));
   const { data: customerRows, pagination } = result;
   // Reuse the verified current-session reader for measured rates and sparklines.
   // It rechecks Branch/POP, router identity, duplicate usernames and sample age.
@@ -162,7 +162,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
             AND lower(py.payment_status) = 'completed'
         ), 0), 0) > 0 ${scopeSql}`).bind(...scopeArgs).first<any>(),
     db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND date(c.created_at) >= date('now', 'start of month')" + scopeSql).bind(...scopeArgs).first<any>(),
-    getCustomerPresenceCounts(db, session),
+    getCustomerPresenceCounts(db, session, true),
     filterPayments&&mayReadColumn("Expire Date")?db.prepare(`SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL
       AND (date(c.expire_date)<date('now','+6 hours') OR EXISTS(SELECT 1 FROM invoices i
         WHERE i.customer_id=c.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
@@ -531,7 +531,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
         {canFilterServer&&<select form="client-list-filters" name="branch" aria-label={t("Branch")} value={filters.branchId||""} onChange={e=>navigate(filterUrl({branch:e.target.value,pop:"",router:""}))}><option value="">{t("All Branches")}</option>{(filterOptions.branches||[]).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>}
         {canFilterServer&&<select form="client-list-filters" name="pop" aria-label={t("POP")} value={filters.popId||""} onChange={e=>navigate(filterUrl({pop:e.target.value,router:""}))}><option value="">{t("All POPs")}</option>{(filterOptions.pops||[]).filter((row:any)=>!filters.branchId||String(row.branch_id)===filters.branchId).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>}
         <select form="client-list-filters" name="package" aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
-        <select form="client-list-filters" name="status" aria-label={t("Customer Status")} value={status} onChange={e=>navigate(filterUrl({status:e.target.value,attention:""}))}><option value="">{t("All client statuses")}</option>{["active","inactive","left","blocked","deactivated","waiver"].map(value=><option key={value} value={value}>{localizedKnownStatus(value)}</option>)}</select>
+        <select form="client-list-filters" name="status" aria-label={t("Customer Status")} value={status} onChange={e=>navigate(filterUrl({status:e.target.value,attention:""}))}><option value="">{t("All client statuses")}</option>{["active","inactive","blocked","deactivated","waiver"].map(value=><option key={value} value={value}>{localizedKnownStatus(value)}</option>)}</select>
         <div className="roster-tabs">
           <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:"",attention:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState&&!filters.attention?"page":undefined}>{t("All")}</Link>
           {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
@@ -580,7 +580,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
               <label style={filterLabel}>{t("Box")}<select name="box" defaultValue={filters.box} style={filterControl}><option value="">{t("All Boxes")}</option>{filterOptions.boxes.map((x:any)=><option key={x.id} value={x.id}>{x.zone_name} / {x.sub_zone_name} / {x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Client Type")}<select name="client_type" defaultValue={filters.clientType} style={filterControl}><option value="">{t("All Client Types")}</option>{filterOptions.clientTypes.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Connection Type")}<select name="connection_type" defaultValue={filters.connectionType} style={filterControl}><option value="">{t("All Connection Types")}</option>{filterOptions.connectionTypes.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
-              <label style={filterLabel}>{t("Billing Status")}<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">{t("All Billing Statuses")}</option>{filterOptions.billingStatuses.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Billing Status")}<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">{t("All Billing Statuses")}</option>{filterOptions.billingStatuses.filter((x:any)=>String(x.value).trim().toLowerCase()!=="left").map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
               {canFilterConnection&&<label style={filterLabel}>{t("MikroTik Status")}<select name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>}
               <label style={filterLabel}>{t("Assigned To")}<select name="assigned_to" defaultValue={filters.assignedTo} style={filterControl}><option value="">{t("All Staff")}</option>{filterOptions.staff.map((x:any)=><option key={x.id} value={x.name}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Expire Date From")}<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>

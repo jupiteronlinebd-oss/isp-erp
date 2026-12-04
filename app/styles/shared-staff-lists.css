@@ -210,3 +210,16 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] [data-staff-kpis]{grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr))!important}
  .j-shell.appearance-shell[data-jupiter-brand] [data-staff-kpis] strong{font-variant-numeric:tabular-nums;white-space:nowrap}
 }
+
+/* Billing desktop only: compact reference palette and stable type. Preserve
+   configured column widths/order/visibility and all existing mobile rules. */
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead tr>th[data-staff-col]{background:color-mix(in srgb,var(--color-primary) 8%,var(--ref-white))!important;color:var(--ref-ink)!important;border-bottom:1px solid var(--ref-line)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead tr>th[data-staff-col] .staff-sort{color:var(--ref-ink)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th.staff-ledger-cell{font-size:12px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th[data-roster-group]::before{font-size:12px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-ref-expanded=false]>td.staff-ledger-cell{font-size:12px!important;line-height:1.25!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]{--staff-paper:var(--ref-white)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]:nth-child(even){--staff-paper:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
+}
