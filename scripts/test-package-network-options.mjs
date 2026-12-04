@@ -56,7 +56,7 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
       const entry=absolute.endsWith("/customer-entry.server.ts");
       const key=entry?"readEntryLayout":"customerPackages";
       module=new vm.SyntheticModule([key],function(){
-        this.setExport(key,async()=>entry?{fields:[]}:inventory.packages);
+        this.setExport(key,async()=>entry?{fields:[]}:{results:inventory.packages.filter(pkg=>pkg.router_id===7)});
       },{context,identifier:absolute});
     }else{
       module=new vm.SourceTextModule(stripTypeScriptTypes(readFileSync(absolute,"utf8"),{mode:"strip"}),{context,identifier:absolute});
@@ -119,6 +119,9 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
         return wrapped();
       }};
       const result=await readInventory(d1,actor);
+      assert.ok(Array.isArray(result.packages),label+" D1 package results contract");
+      assert.equal(result.packages.length,1,label+" scoped package fixture");
+      assert.equal(result.packages[0].id,1,label+" permitted package");
       assert.ok(result.routers.every(r=>r.id===7),label+" branch scope");
       assert.equal(Boolean(result.routers.find(r=>r.id===7)?.online),accepted,label+" observed state");
       if(accepted)assert.equal(resolvePackageNetwork(locked,result,1,{}).mikrotik_router_id,7,label+" connected package binding");
