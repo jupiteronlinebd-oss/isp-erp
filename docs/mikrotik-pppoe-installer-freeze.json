@@ -167,6 +167,15 @@
   ],
   "owner_unfreeze_records": [
     {
+      "owner_approval": "2026-12-05 (Asia/Dhaka). After being informed that the existing protected browser size check would reject a slimmer Monitoring switch, the owner explicitly authorized updating that regression and then specified a 40 px wide by 22 px high track, a 16 by 16 px thumb and 2–3 px inset. Preserve 40 px customer photos, RX/TX values and menus.",
+      "reason": "Measure the approved Monitoring-only visual size directly. Keep the shared switch behavior, permissions, queue, acknowledgments, timers, other screens and frozen RouterOS scripts unchanged.",
+      "previous_baseline": "c03ebf94edb2bc31f175d8b645884708aa6dc4df; connection-control-browser-regressions 17aa6f974b4f30cbc058bd4145a070e7c73b38f27af1064e07838e9a3ee431c6",
+      "affected_boundaries": [
+        "connection-control-browser-regressions"
+      ],
+      "acceptance_evidence": "The local preview measured the 40 by 22 track, 16 by 16 thumb, at least 2 px of vertical clearance and non-overlapping labels at 360, 390, 760, 1000 and 1440 px. This is the regression pin for the release candidate. The original owner_confirmed_baseline remains intact. Linux acceptance and a new owner inspection of the deployed design are outstanding."
+    },
+    {
       "owner_approval": "Current owner-authorized task remains unfinished through Oracle QA and exact live acceptance; on 2026-12-02 the parent coordinator explicitly approved this precise compact Monitoring CSS/test correction and the 67th boundary. This is not permission for a future feature change.",
       "reason": "Resolve the independently reproduced compact Monitoring badge CSS conflict that blocked the original Oracle browser gate, without changing any Agent/API protocol source or weakening existing checks.",
       "previous_baseline": "f1760bcb275f834a4741a1e5de0c85dd281dcc05 manifest SHA256 1e87e584bd285acd3050b62d7e5c16833cb7ebb1c9530d0b9ef3e78b5aae8aad",
@@ -317,7 +326,7 @@
     {"id":"monitoring-observed-badge","path":"app/routes/network-online-clients.tsx","kind":"typescript-declarations","names":["statusBadge"],"sha256":"884aac39707e9712d99dc7ef929626b5e59b40b83a113d0c97cde36815bdf75e"},
     {"id":"billing-observed-presence","path":"app/routes/billing-list.tsx","kind":"typescript-declarations","names":["observedPresence"],"sha256":"ab7ac6da09d7ad4909853d5720b865c2371aed64432c915c66408c5b2c831ac7"},
     {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"77694b3704e52097ef4dba73bf0a791a25430a19443714fb3e671aeabb803452"},
-    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"17aa6f974b4f30cbc058bd4145a070e7c73b38f27af1064e07838e9a3ee431c6"},
+    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"0b1b05e37327f311ffdb72d2acd768fda5935098a24d2a93e27bd2d464c6c61b"},
     {"id":"routeros-native-regression","path":"scripts/test-r5-monitor-import.py","kind":"file","sha256":"7a7dc597f8c0e4877efbd86a5caa95887db6a3bde593087dc90788d358cf6b60"},
     {"id":"connection-roster-legacy-exclusion-1","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-1 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-1 */","sha256":"af33f057a15ea4f879f383603b3d444ff8513f23307acc889b0842aa196d7cf4"},
     {"id":"connection-roster-legacy-exclusion-2","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-2 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-2 */","sha256":"89a289fbd030682e2698e312ca2f5bb4c589dc43ad0a35a1fef6299a174b9355"},

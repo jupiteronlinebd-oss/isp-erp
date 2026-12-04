@@ -421,3 +421,16 @@
 }
 
 @media(min-width:1000px){.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page :is(.ocm-compact-scroll table,.client-roster-table tr[data-ref-expanded=true]) .connection-pill{zoom:1!important}}
+
+/* Owner-approved visual size for Monitoring only. The control behavior remains shared. */
+.j-shell.appearance-shell .j-content .ocm-page .connection-list-control .connection-pill{
+ --connection-pill-width:40px;--connection-pill-height:22px;--connection-pill-knob:16px;
+ box-sizing:border-box;width:40px!important;min-width:40px!important;max-width:40px!important;
+ height:22px!important;min-height:22px!important;max-height:22px!important;
+ padding:2px;border-width:1px;font-size:8px;line-height:1;zoom:1!important;overflow:visible;
+}
+.j-shell.appearance-shell .j-content .ocm-page .connection-pill .connection-pill-knob{left:2px;width:16px;height:16px}
+.j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-knob{left:calc(100% - 18px)}
+.j-shell.appearance-shell .j-content .ocm-page .connection-pill .connection-pill-label{left:19px;right:2px;font-size:8px;letter-spacing:0}
+.j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-label{left:2px;right:19px}
+@media(pointer:coarse){.ocm-page .connection-list-control .connection-pill::after{content:"";position:absolute;inset:-11px -2px;border-radius:inherit}}

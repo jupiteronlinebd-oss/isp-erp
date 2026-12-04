@@ -295,7 +295,7 @@ async function assertPillGeometry(button,desired){
     const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
     const box=element.getBoundingClientRect(),k=knob.getBoundingClientRect(),l=label.getBoundingClientRect();
     const spinner=knob.querySelector('.connection-pill-progress'),progress=spinner?.getBoundingClientRect();
-    return {direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
+    return {monitoring:!!element.closest(".ocm-page"),direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
       width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,knobTop:k.top-box.top,knobBottom:k.bottom-box.top,
       labelLeft:l.left-box.left,labelRight:l.right-box.left,knobColor:getComputedStyle(knob).backgroundColor,
       state:element.dataset.connectionState,busy:element.getAttribute('aria-busy'),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
@@ -308,7 +308,8 @@ async function assertPillGeometry(button,desired){
   assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
   assert.equal(shape.knobColor,'rgb(255, 255, 255)','The state knob stays white in both themes and pending state');
   assert.equal(shape.knobWidth,shape.knobHeight,'The knob remains circular');
-  assert.equal(shape.width,shape.mobile?98:88);assert.equal(shape.height,shape.mobile?44:34);
+  assert.equal(shape.width,shape.monitoring?40:shape.mobile?98:88);assert.equal(shape.height,shape.monitoring?22:shape.mobile?44:34);
+  if(shape.monitoring){assert.equal(shape.knobWidth,16);assert.equal(shape.knobHeight,16);assert.ok(shape.knobTop>=2&&shape.height-shape.knobBottom>=2,"Monitoring thumb keeps its vertical inset");}
   assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
   assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
   assert.equal(shape.pendingNodes,0,'The routine pending-text node is removed rather than CSS-hidden');
