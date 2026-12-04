@@ -287,6 +287,43 @@ for(const list of ['clients','billing'])for(const label of ['Server','M.Status /
  principal.permissions.push('fixture.network.read');assert.equal((await call()).canNetworkDetails,true);
  sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
+// Both saved and published grants must prevent location/type disclosure before SQL.
+for(const list of ['clients','billing'])for(const kind of ['location','type'])for(const published of [false,true]){
+ const label=kind==='location'?(list==='clients'?'Zone / Sub Zone / Box':'Zone'):'Connection Type';
+ const field='c'+columnNames[list].indexOf(label),resource=list+'.'+field;
+ const grant=published?'ui.resource.column.'+resource+'.view':'fixture.location.type.read';
+ if(published){
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:label,bn:label},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }else{
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }
+ principal=actor(100);queries=[];const denied=await call();
+ const filters=kind==='location'?['?zone=1','?sub_zone=2','?box=3']:['?connection_type=Fiber'];
+ const optionSql=kind==='location'?/SELECT DISTINCT (z|sz|b)\.id,/:/SELECT DISTINCT c\.connection_type AS value/;
+ if(kind==='location'){
+  assert.equal(denied.canViewLocation,false);
+  assert.equal(denied.options.zones.length+denied.options.subZones.length+denied.options.boxes.length,0);
+  assert.ok(denied.clients.every(row=>row.zone_name===null&&row.sub_zone_name===null&&row.box_name===null));
+ }else{
+  assert.equal(denied.canViewConnectionType,false);assert.equal(denied.options.types.length,0);
+  assert.ok(denied.clients.every(row=>row.connection_type===null));
+ }
+ assert.ok(!queries.some(query=>optionSql.test(query.sql)),'Denied option query not executed');
+ for(const filter of filters){
+  queries=[];await assert.rejects(call(filter),error=>error.status===403);
+  assert.ok(!queries.some(query=>query.sql.includes('FROM customers c')),'Explicit denial before roster reads');
+ }
+ principal.permissions.push(grant);const allowed=await call();
+ assert.deepEqual(plain(allowed.clients.map(row=>row.id)),[3,1]);
+ assert.deepEqual(plain(allowed.options.zones.map(row=>row.name)),['North zone']);
+ assert.deepEqual(plain(allowed.options.types),['Fiber']);
+ assert.ok(!JSON.stringify(allowed).includes('Foreign'));
+ if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
 principal=collector();failedQuery='invoice_balances AS';
 await assert.rejects(call(),/Private fixture database failure/,'Financial failure never fabricates No invoice or zero due');
 principal=actor(100);assert.equal((await call()).canViewBillingStatus,false,'Network-only monitoring never depends on ledger availability');failedQuery='';
