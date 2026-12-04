@@ -4,27 +4,24 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("nod
 const {DatabaseSync}=require("node:sqlite"),ts=require("typescript");
 const transpile=path=>ts.transpileModule(fs.readFileSync(path,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const policy={pull:true,routes:[{key:"api",enabled:true},{key:"api_ssl",enabled:true},{key:"direct_rest",enabled:false}]};
-let modes=[],fail=true;
+let modes=[],fail=true,activeRows=[{name:"fixture"}],afterRead=()=>{},agentSeen=null,failedModes=new Set();
 const durationSource=fs.readFileSync("app/lib/mikrotik-direct-operations.server.ts","utf8");
 const parserSource=durationSource.slice(durationSource.indexOf("export function directSessionUptime("),durationSource.indexOf("async function proofKey("));
 const parserModule={exports:{}};vm.runInNewContext(ts.transpileModule(parserSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:parserModule.exports,Number,Math});
 const moduleUnderTest={exports:{}};
 vm.runInNewContext(transpile("app/lib/mikrotik-api-observations.server.ts"),{
- exports:moduleUnderTest.exports,Date,Map,Error,Number,
+ exports:moduleUnderTest.exports,Date,Map,Error,Number,TextEncoder,
  require(name){
-  if(name.endsWith("mikrotik-cascade.server"))return {routerTransportTenant:async(_,__,tenant)=>{assert(!tenant||tenant==="tenant-one");return "tenant-one";}};
-  if(name.endsWith("mikrotik-direct-operations.server"))return {directSessionUptime:parserModule.exports.directSessionUptime,withDirectTransport:async(_,tenant,id,mode,work)=>{assert.equal(tenant,"tenant-one");assert.equal(id,7);modes.push(mode);if(fail&&mode==="api")throw Error("unreachable");return work(async()=>[{name:"fixture"}]);}};
+  if(name.endsWith("mikrotik-cascade.server"))return {routerTransportTenant:async(_,__,tenant)=>{assert(!tenant||tenant==="tenant-one");return "tenant-one";},routerFor:async()=>({agent_last_seen:agentSeen}),agentOnline:seen=>!!seen};
+  if(name.endsWith("mikrotik-direct-operations.server"))return {directSessionUptime:parserModule.exports.directSessionUptime,withDirectTransport:async(_,tenant,id,mode,work)=>{assert.equal(tenant,"tenant-one");assert.equal(id,7);modes.push(mode);if(fail&&mode==="api"||failedModes.has(mode))throw Error("unreachable");return work(async()=>{afterRead();return activeRows;});}};
   if(name.endsWith("mikrotik-workspace.server"))return {workspacePolicy:async()=>({policy})};
-  if(name.endsWith("mikrotik-workspace"))return {orderedPaths:(p,supported)=>p.routes.filter(r=>r.enabled&&supported.includes(r.key)).map(r=>r.key)};
+  if(name.endsWith("mikrotik-workspace"))return {validPolicy:p=>!!p&&Array.isArray(p.routes),orderedPaths:(p,supported)=>p.routes.filter(r=>r.enabled&&supported.includes(r.key)).map(r=>r.key)};
+  if(name.endsWith("router-connection-evidence.server"))return {routerEvidenceColumns:async()=>({configTime:"r.updated_at"})};
+  if(name.endsWith("mikrotik-collection.server"))return {effectiveInventoryCollectionSql:"(SELECT value FROM settings WHERE key='collection')",parseCollection:raw=>raw===null?{monitoring:true}:JSON.parse(raw)};
   throw Error(name);
  }
 });
-const {apiSessionObservations,readRouterApi}=moduleUnderTest.exports;
-const workerSource=fs.readFileSync("workers/app.ts","utf8");
-const saveSource=workerSource.slice(workerSource.indexOf("function saveApiSessionObservation("),workerSource.indexOf("async function handleMikrotikSelectedClientSync("));
-const saveModule={exports:{}};
-vm.runInNewContext(ts.transpileModule(saveSource+"\nexports.saveApiSessionObservation=saveApiSessionObservation;",{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:saveModule.exports});
-const {saveApiSessionObservation}=saveModule.exports;
+const {apiSessionObservations,readRouterApi,saveApiSessionObservation,syncScheduledApiSessions}=moduleUnderTest.exports;
 const sql=new DatabaseSync(":memory:");
 sql.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,protocol_type TEXT,archived_at TEXT,mikrotik_router_id INTEGER,package_id INTEGER);
  CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
@@ -37,7 +34,10 @@ sql.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,protocol_t
  INSERT INTO erp_mikrotik_routers VALUES(7,1),(9,1);
  INSERT INTO reseller_wallet_installation VALUES(1,'tenant-one');
  INSERT INTO mikrotik_managed_routers VALUES('tenant-one',7);`);
-const db={prepare(query){const statement=sql.prepare(query);return {bind(...args){return {run:()=>statement.run(...args)}}}}};
+const db={prepare(query){const statement=sql.prepare(query);return {bind(...args){return {
+ run:()=>{const result=statement.run(...args);return {...result,meta:{changes:Number(result.changes)}};},
+ first:()=>statement.get(...args)??null,all:()=>({results:statement.all(...args)})
+ }}}},async batch(statements){sql.exec("BEGIN");try{const results=statements.map(statement=>statement.run());sql.exec("COMMIT");return results;}catch(error){sql.exec("ROLLBACK");throw error;}}};
 const now=Date.parse("2026-12-03T02:00:00.000Z");
 const observation=(rows,offset=0)=>apiSessionObservations(rows,now+offset)("fixture");
 const row=()=>sql.prepare("SELECT * FROM customer_connection_state WHERE customer_id=1").get();
@@ -68,8 +68,106 @@ const online=uptime=>[{name:"fixture",service:"pppoe","session-id":"SESSION",upt
  sql.prepare("UPDATE mikrotik_managed_routers SET tenant_id='tenant-one'").run();sql.prepare("UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=7").run();assert.equal(save(observation([],8000)).changes,0);
  for(const invalid of [null,{},[{name:"fixture"}],Array(50001).fill({})])assert.throws(()=>observation(invalid));
  for(const invalid of ["unknown","-1s","999999999999999s"]){const parsed=observation(online(invalid));assert.equal(parsed.online,true);assert.equal(parsed.onlineSince,null);}
+ const workspace=fs.readFileSync("app/lib/mikrotik-workspace.server.ts","utf8");
+ const scheduledSource=workspace.slice(workspace.indexOf("export async function runDueDiscovery("));
+ assert(scheduledSource.includes("m.syncScheduledApiSessions(env,tenant,id,lease)"));
  const worker=fs.readFileSync("workers/app.ts","utf8");
  const handler=worker.slice(worker.indexOf("async function handleMikrotikSelectedClientSync("),worker.indexOf("async function handleMikrotikInterfaceStatus("));
  assert(handler.includes("apiSessionObservations(activeRows,Date.now())"));assert(handler.includes("saveApiSessionObservation(env.DB,tenant,"));assert(!handler.includes("online_since=CASE"));
  console.log("PASS API observation failover, MikroTik uptime, missing/ambiguous fallback, offline history, tenant/mapping and stale-response guards.");
+
+ // Exercise the actual scheduled function against a real SQLite fixture and
+ // fake only device I/O. Manual sync above retains its original assertions.
+ sql.exec(`ALTER TABLE customers ADD COLUMN updated_at TEXT;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN host TEXT;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN port INTEGER;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN username TEXT;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN updated_at TEXT;
+ ALTER TABLE mikrotik_managed_routers ADD COLUMN revision INTEGER;
+ CREATE TABLE mikrotik_sync_policy(tenant_id TEXT,router_id INTEGER,config_json TEXT,revision INTEGER);
+ CREATE TABLE mikrotik_sync_schedule(tenant_id TEXT,router_id INTEGER,next_due INTEGER,lease_token TEXT);
+ CREATE TABLE router_maintenance_policies(tenant_id TEXT,router_id INTEGER,paused INTEGER,revision INTEGER);
+ CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER,priority INTEGER,endpoint_url TEXT,updated_at TEXT);
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+ UPDATE erp_mikrotik_routers SET is_active=1 WHERE id=7;
+ DELETE FROM customer_connection_state;
+ INSERT INTO customers(id,username,protocol_type,mikrotik_router_id,package_id) VALUES(2,'never','pppoe',7,1),(3,'foreign-router','pppoe',9,1),(4,'hotspot','hotspot',7,1);
+ INSERT INTO mikrotik_sync_schedule VALUES('tenant-one',7,unixepoch()+300,'lease');
+ INSERT INTO router_maintenance_policies VALUES('tenant-one',7,0,1);
+ INSERT INTO mikrotik_router_connection_modes VALUES(7,'api',1,1,NULL,'initial');`);
+ policy.interval=30;
+ sql.prepare("INSERT INTO mikrotik_sync_policy VALUES('tenant-one',7,?,1)").run(JSON.stringify(policy));
+ const schedule=()=>syncScheduledApiSessions({DB:db},"tenant-one",7,"lease");
+ const all=()=>sql.prepare("SELECT * FROM customer_connection_state ORDER BY customer_id").all();
+ activeRows=online("30s");fail=false;
+ let scheduled=await schedule();
+ assert.equal(scheduled.written,2);
+ assert.equal(all()[0].connection_status,"online");assert(all()[0].online_since);
+ assert.equal(all()[1].connection_status,"offline");assert.equal(all()[1].last_online_at,null);
+ assert.equal(all().length,2,"Other router and non-PPPoE clients must remain untouched");
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal((await schedule()).written,0,"Unchanged observations must be throttled");
+ activeRows=[{name:"fixture"}];
+ await assert.rejects(schedule(),/No enabled API route/);
+ assert.equal(all()[0].connection_status,"online","Malformed snapshot cannot disconnect a client");
+ activeRows=[];
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal((await schedule()).written,1);
+ assert.equal(all()[0].connection_status,"offline");assert(all()[0].offline_since);
+ const unchanged=JSON.stringify(all());
+ sql.exec("UPDATE router_maintenance_policies SET paused=1");
+ assert.equal((await schedule()).written,0);assert.equal(JSON.stringify(all()),unchanged);
+ sql.exec("UPDATE router_maintenance_policies SET paused=0");
+ sql.exec("INSERT INTO settings VALUES('collection','{\"monitoring\":false}')");
+ assert.equal((await schedule()).written,0);
+ sql.exec("DELETE FROM settings");
+ activeRows=online("1m");
+ afterRead=()=>sql.exec("INSERT INTO settings VALUES('collection','{\"monitoring\":false}')");
+ assert.equal((await schedule()).written,0,"Collection disabled during read");
+ sql.exec("DELETE FROM settings");
+ afterRead=()=>sql.exec("UPDATE router_maintenance_policies SET paused=1,revision=revision+1");
+ assert.equal((await schedule()).written,0,"Maintenance enabled during read");
+ sql.exec("UPDATE router_maintenance_policies SET paused=0");
+ afterRead=()=>sql.exec("UPDATE customers SET updated_at='revised' WHERE id=1");
+ assert.equal((await schedule()).written,0,"Customer revision changed during read");
+ afterRead=()=>{};
+ const originalRoutes=policy.routes;
+ policy.routes=[{key:"outbound_agent",enabled:true},...originalRoutes];agentSeen=new Date().toISOString();
+ sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1").run(JSON.stringify(policy));
+ modes=[];assert.equal((await schedule()).written,0);assert.deepEqual(modes,[],"Preferred fresh Agent owns observation");
+ policy.routes=[{key:"api",enabled:true},{key:"api_ssl",enabled:true},{key:"direct_rest",enabled:true},{key:"tunnel_rest",enabled:true}];agentSeen=null;
+ sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1").run(JSON.stringify(policy));
+ failedModes=new Set(["api","api_ssl","direct_rest"]);modes=[];
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal((await schedule()).written,1,"Verified Tunnel REST fallback may update presence");
+ assert.deepEqual(modes,["api","api_ssl","direct_rest","tunnel_rest"]);
+ activeRows=[];failedModes=new Set();await new Promise(resolve=>setTimeout(resolve,10));await schedule();
+ activeRows=online("1m");policy.routes=originalRoutes;
+ sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1").run(JSON.stringify(policy));
+ afterRead=()=>sql.exec("UPDATE mikrotik_sync_policy SET revision=revision+1");
+ assert.equal((await schedule()).written,0,"Policy revision race");
+ afterRead=()=>sql.exec("UPDATE erp_mikrotik_routers SET updated_at='changed' WHERE id=7");
+ assert.equal((await schedule()).written,0,"Router configuration race");
+ afterRead=()=>sql.exec("UPDATE mikrotik_router_connection_modes SET updated_at='changed'");
+ assert.equal((await schedule()).written,0,"Route configuration race");
+ afterRead=()=>sql.exec("UPDATE customers SET mikrotik_router_id=9 WHERE id=1");
+ assert.equal((await schedule()).written,0,"Customer remapping race");
+ sql.exec("UPDATE customers SET mikrotik_router_id=7 WHERE id=1");
+ afterRead=()=>sql.exec("UPDATE mikrotik_sync_schedule SET lease_token='other'");
+ assert.equal((await schedule()).written,0,"Lost lease");
+ afterRead=()=>{};
+ sql.exec("UPDATE mikrotik_sync_schedule SET lease_token='lease'");
+ sql.exec("UPDATE customer_connection_state SET last_checked_at=datetime('now','+1 minute') WHERE customer_id=1");
+ assert.equal((await schedule()).written,0,"Newer evidence must win");
+ sql.exec("DELETE FROM customer_connection_state");
+ sql.exec("WITH RECURSIVE n(x) AS (SELECT 100 UNION ALL SELECT x+1 FROM n WHERE x<2699) INSERT INTO customers(id,username,protocol_type,mikrotik_router_id) SELECT x,'u'||x,'pppoe',7 FROM n");
+ activeRows=[];
+ scheduled=await schedule();
+ assert.equal(scheduled.written,2500);assert.equal(scheduled.deferred,true);
+ assert.equal((await schedule()).written,102,"Oldest unchecked rows rotate through the bounded page");
+ console.log("PASS scheduled API observation, no invented history, throttling, pause/policy/config/mapping/lease/stale guards and 2602-client bounded rotation.");
+
 })().catch(error=>{console.error(error);process.exitCode=1;});

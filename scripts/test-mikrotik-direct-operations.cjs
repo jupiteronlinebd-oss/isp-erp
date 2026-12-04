@@ -103,6 +103,14 @@ async function main(){
  const router=await routerFor(db,1,tenant),route=(await modesFor(db,1,tenant)).find(r=>r.mode_key==="direct_rest");
  assert.equal(endpointUrl("https://10.20.30.40:8443/rest"),"https://10.20.30.40:8443/rest","Configured private HTTPS endpoints are allowed by default");
  assert.equal(endpointUrl("https://198.51.100.17/rest"),"https://198.51.100.17/rest","Host class does not authenticate an endpoint");
+ const normalFetch=global.fetch;
+ try{
+  for(const status of [206,200]){
+   global.fetch=async(url,options)=>new URL(url).pathname.endsWith("/ppp/active")
+    ?Response.json([],{status,headers:{"Content-Range":"items 0-0/2"}}):normalFetch(url,options);
+   await assert.rejects(withRest(env,router,route,call=>call("/ppp/active?.proplist=name,service&service=pppoe"),tenant),/Incomplete PPPoE session response/);
+  }
+ }finally{global.fetch=normalFetch;}
  const beforeBinding=calls.length;
  sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?").run(JSON.stringify({...policy,ipBinding:{enabled:true,cidrs:["10.20.30.0/24"]}}));
  await assert.rejects(withRest(env,router,route,call=>call("/system/identity?.proplist=name"),tenant),/IP binding/);

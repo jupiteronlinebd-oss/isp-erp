@@ -43,7 +43,7 @@ import {encryptRouterPassword,decryptRouterPassword,routerEndpointHostValid,save
 import {legacyApiSslSnapshot,legacyApiSslFence,legacyApiSslMetadata,legacyNewApiSslMetadata,legacyApiSslReceipts,assertLegacyApiSslBinding} from "../app/lib/mikrotik-legacy-endpoint.server";
 import {fetchCanonicalPppProfiles,refreshRouterProfiles} from "../app/lib/mikrotik-api-profiles.server";
 import {tenantForWorkspace,storedPolicy,optionalDispatchPolicy,workspacePolicy,runDueDiscovery} from "../app/lib/mikrotik-workspace.server";
-import {readRouterApi,apiSessionObservations,type ApiSessionObservation} from "../app/lib/mikrotik-api-observations.server";
+import {readRouterApi,apiSessionObservations,saveApiSessionObservation,type ApiSessionObservation} from "../app/lib/mikrotik-api-observations.server";
 import {handleRouterTunnel,handleRouterTunnelInstaller} from "../app/lib/mikrotik-tunnel.server";
 import {modesFor,routerFor,dispatchPppoe,queueCascade,withCustomerDispatch,routerTransportTenant,dispatchLeaseSeconds,routerOperationFailure,type PppoeDispatchFailure} from "../app/lib/mikrotik-cascade.server";
 function validateRouterHost(host:string):string {
@@ -1025,35 +1025,6 @@ async function networkBranchPopAllowed(db:D1Database,session:{staffId:number;rol
  return Boolean(row);
 }
 function networkIsAdmin(session:{role:string}):boolean{return session.role==="admin"||session.role==="super_admin";}
-/** A selected client's mapping is rechecked at the write, so a concurrent
- * customer/router reassignment cannot receive the earlier router's result. */
-function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,customerId:number,username:string,observation:ApiSessionObservation){
-  const status=observation.online?"online":"offline";
-  return db.prepare(`INSERT INTO customer_connection_state
-    (customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since)
-    SELECT c.id,?,'mikrotik',NULL,CASE WHEN ?='online' THEN ? ELSE NULL END,?,?,?,?
-    FROM customers c LEFT JOIN packages p ON p.id=c.package_id
-    JOIN erp_mikrotik_routers r ON r.id=coalesce(c.mikrotik_router_id,p.mikrotik_router_id)
-    JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
-    WHERE c.id=? AND c.archived_at IS NULL AND trim(c.username)=? AND lower(trim(c.protocol_type))='pppoe'
-      AND r.id=? AND r.is_active=1
-      AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
-    ON CONFLICT(customer_id) DO UPDATE SET
-      connection_status=excluded.connection_status,status_source='mikrotik',
-      offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
-        WHEN customer_connection_state.connection_status='offline' THEN customer_connection_state.offline_since
-        WHEN customer_connection_state.connection_status='online' AND
-          (julianday(customer_connection_state.last_online_at)>0 OR julianday(customer_connection_state.online_since)>0) THEN excluded.last_checked_at
-        ELSE NULL END,
-      last_online_at=CASE WHEN excluded.connection_status='online' THEN excluded.last_online_at ELSE customer_connection_state.last_online_at END,
-      online_since=excluded.online_since,last_checked_at=excluded.last_checked_at,
-      last_session_id=excluded.last_session_id,updated_at=excluded.updated_at
-    WHERE julianday(customer_connection_state.last_checked_at) IS NULL
-      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at)`)
-    .bind(status,status,observation.observedAt,observation.observedAt,observation.sessionId,observation.observedAt,
-      observation.onlineSince,tenant,customerId,username,routerId);
-}
-
 async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});

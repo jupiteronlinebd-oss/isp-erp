@@ -196,6 +196,9 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
           redirect:"error",signal:controller.signal});
       } catch {throw Error(controller.signal.aborted?"REST timed out.":"REST endpoint unreachable");}
       if (!r.ok) throw await restRejection(r);
+      // A partial active-session list cannot establish an absent subscriber.
+      if(method==="GET"&&base==="/ppp/active"&&(r.status!==200||r.headers.has("Content-Range")))
+        throw Error("Incomplete PPPoE session response.");
       if (r.status===204 || method==="DELETE")return null;
       if(!r.body)throw Error("Invalid RouterOS response.");
       const reader=r.body.getReader(),decoder=new TextDecoder();let bytes=0,bodyText="";

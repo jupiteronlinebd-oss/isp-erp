@@ -317,6 +317,10 @@ export async function runDueDiscovery(env:AuthEnv & CascadeEnv,onlyRouter:number
       if(collection.monitoring){
         try{await import("./mikrotik-monitor.server").then(m=>m.monitorInPriorityOrder(env,tenant,id,policy));}
         catch{console.warn("Scheduled router monitoring unavailable",{router:id});}
+        if(direct){
+          try{await import("./mikrotik-api-observations.server").then(m=>m.syncScheduledApiSessions(env,tenant,id,lease));}
+          catch{console.warn("Scheduled PPPoE session observation unavailable",{router:id});}
+        }
       }
       // Agent inventory remains on its existing authenticated publication path.
       // Auto-refresh direct profiles through the same fenced, read-only API used

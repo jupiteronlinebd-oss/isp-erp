@@ -40,3 +40,134 @@ export function apiSessionObservations(rows:unknown,observedMs:number){
       onlineSince:start!==null&&start>0?new Date(start).toISOString():null,observedAt};
   };
 }
+
+type ObservationRow={id:number;username:string;observation:ApiSessionObservation;revision?:string|null};
+type ScheduledFence={fingerprintSql:string;fingerprint:string;lease:string;startedAt:string};
+
+// One persistence path for selected-client and scheduled API reads. The
+// scheduled writer additionally fences policy, endpoint, lease and customer
+// revisions, and suppresses redundant unchanged observations for two minutes.
+function apiSessionStatement(db:D1Database,tenant:string,routerId:number,rows:ObservationRow[],fence?:ScheduledFence){
+ const payload=JSON.stringify(rows.map(({id,username,observation:o,revision})=>({id,username,revision:revision??null,
+   status:o.online?"online":"offline",at:o.observedAt,session:o.sessionId,since:o.onlineSince})));
+ if(new TextEncoder().encode(payload).byteLength>80_000)throw Error("API observation write batch exceeds the safe size.");
+ const guard=fence?`AND c.updated_at IS j.value->>'revision'
+    AND (${fence.fingerprintSql})=?
+    AND EXISTS(SELECT 1 FROM mikrotik_sync_schedule s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id
+      AND s.lease_token=? AND s.next_due>unixepoch())`:"";
+ const throttle=fence?`AND (julianday(customer_connection_state.last_checked_at) IS NULL
+    OR julianday(customer_connection_state.last_checked_at)<julianday(?))
+    AND (customer_connection_state.connection_status IS NOT excluded.connection_status
+      OR customer_connection_state.last_session_id IS NOT excluded.last_session_id
+      OR (customer_connection_state.online_since IS NULL)<>(excluded.online_since IS NULL)
+      OR abs(julianday(customer_connection_state.online_since)-julianday(excluded.online_since))*86400>5
+      OR julianday(customer_connection_state.last_checked_at) IS NULL
+      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at,'-120 seconds'))`:"";
+ return db.prepare(`INSERT INTO customer_connection_state
+    (customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since)
+    SELECT c.id,j.value->>'status','mikrotik',NULL,CASE WHEN j.value->>'status'='online' THEN j.value->>'at' END,
+      j.value->>'at',j.value->>'session',j.value->>'at',j.value->>'since'
+    FROM json_each(?) j JOIN customers c ON c.id=j.value->>'id' LEFT JOIN packages p ON p.id=c.package_id
+    JOIN erp_mikrotik_routers r ON r.id=coalesce(c.mikrotik_router_id,p.mikrotik_router_id)
+    JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+    WHERE c.archived_at IS NULL AND trim(c.username)=j.value->>'username' AND lower(trim(c.protocol_type))='pppoe'
+      AND r.id=? AND r.is_active=1
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+      ${guard}
+    ON CONFLICT(customer_id) DO UPDATE SET
+      connection_status=excluded.connection_status,status_source='mikrotik',
+      offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
+        WHEN customer_connection_state.connection_status='offline' THEN customer_connection_state.offline_since
+        WHEN customer_connection_state.connection_status='online' AND
+          (julianday(customer_connection_state.last_online_at)>0 OR julianday(customer_connection_state.online_since)>0) THEN excluded.last_checked_at
+        ELSE NULL END,
+      last_online_at=CASE WHEN excluded.connection_status='online' THEN excluded.last_online_at ELSE customer_connection_state.last_online_at END,
+      online_since=excluded.online_since,last_checked_at=excluded.last_checked_at,
+      last_session_id=excluded.last_session_id,updated_at=excluded.updated_at
+    WHERE (julianday(customer_connection_state.last_checked_at) IS NULL
+      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at)) ${throttle}`)
+    .bind(payload,tenant,routerId,...(fence?[fence.fingerprint,fence.lease,fence.startedAt]:[]));
+}
+export function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,customerId:number,username:string,observation:ApiSessionObservation){
+ return apiSessionStatement(db,tenant,routerId,[{id:customerId,username,observation}]);
+}
+
+const scheduledClientLimit=2500;
+const scheduledBatchSize=100;
+export async function syncScheduledApiSessions(env:AuthEnv&CascadeEnv,tenant:string,id:number,lease:string){
+ const db=env.DB;
+ await routerTransportTenant(env,id,tenant);
+ const {routerEvidenceColumns}=await import("./router-connection-evidence.server");
+ const {effectiveInventoryCollectionSql,parseCollection}=await import("./mikrotik-collection.server");
+ const {agentOnline,routerFor}=await import("./mikrotik-cascade.server");
+ const {validPolicy}=await import("./mikrotik-workspace");
+ const {configTime}=await routerEvidenceColumns(db);
+ // Non-secret configuration fingerprint, computed by the same SQL at the
+ // read and each guarded write. Include revisions and the effective pause
+ // policy, not the volatile last-seen or health measurement.
+ const fingerprintSql=`json_array(r.branch_id,r.pop_id,${configTime},r.host,r.port,r.username,r.connection_mode,
+   (SELECT json_array(revision,config_json) FROM mikrotik_sync_policy WHERE tenant_id=i.tenant_id AND router_id=r.id),
+   (SELECT revision FROM mikrotik_managed_routers WHERE tenant_id=i.tenant_id AND router_id=r.id),
+   (SELECT json_array(revision,paused) FROM router_maintenance_policies WHERE tenant_id=i.tenant_id AND router_id=r.id),
+   (${effectiveInventoryCollectionSql}),
+   (SELECT json_group_array(json_array(mode_key,enabled,priority,endpoint_url,updated_at)) FROM
+     (SELECT mode_key,enabled,priority,endpoint_url,updated_at FROM mikrotik_router_connection_modes WHERE router_id=r.id ORDER BY mode_key)))`;
+ const snapshot=await db.prepare(`SELECT ${fingerprintSql} fingerprint,p.config_json policy,
+   (${effectiveInventoryCollectionSql}) collection FROM erp_mikrotik_routers r
+   JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+   JOIN mikrotik_sync_policy p ON p.tenant_id=i.tenant_id AND p.router_id=r.id
+   JOIN mikrotik_sync_schedule s ON s.tenant_id=i.tenant_id AND s.router_id=r.id
+   WHERE r.id=? AND r.is_active=1 AND s.lease_token=? AND s.next_due>unixepoch()
+   AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+   AND NOT EXISTS(SELECT 1 FROM router_maintenance_policies m WHERE m.router_id=r.id AND m.tenant_id=i.tenant_id AND m.paused=1)`)
+   .bind(tenant,id,lease).first<{fingerprint:string;policy:string;collection:string|null}>();
+ if(!snapshot||!parseCollection(snapshot.collection).monitoring)return {written:0,deferred:false};
+ const policy:unknown=JSON.parse(snapshot.policy);
+ if(!validPolicy(policy)||!policy.pull||!policy.interval)return {written:0,deferred:false};
+ const router=await routerFor(db,id,tenant);
+ if(!router)return {written:0,deferred:false};
+ const paths=orderedPaths(policy,["api","api_ssl","direct_rest","tunnel_rest","outbound_agent"]);
+ const agentIndex=paths.indexOf("outbound_agent");
+ const allowed=(agentIndex>=0&&agentOnline(router.agent_last_seen)?paths.slice(0,agentIndex):paths)
+   .filter(path=>path!=="outbound_agent") as DirectTransport[];
+ if(!allowed.length)return {written:0,deferred:false};
+ // Read the authorized mapping before the remote I/O, oldest first. A
+ // bounded page rotates by last_checked_at instead of starving larger routers.
+ const clients=(await db.prepare(`SELECT c.id,trim(c.username) username,c.updated_at revision
+   FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+   LEFT JOIN customer_connection_state cs ON cs.customer_id=c.id
+   WHERE coalesce(c.mikrotik_router_id,p.mikrotik_router_id)=?
+   AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe'
+   AND length(trim(c.username)) BETWEEN 1 AND 255
+   ORDER BY coalesce(julianday(cs.last_checked_at),0),c.id LIMIT ?`)
+   .bind(id,scheduledClientLimit+1).all<{id:number;username:string;revision:string|null}>()).results;
+ if(!clients.length)return {written:0,deferred:false};
+ // The adapters require authenticated identity and a completed response.
+ // Validate inside the fallback callback; a malformed list can never turn
+ // missing customers into Offline observations.
+ const {value:sample}=await readRouterApi(env,id,async call=>{
+   const started=Date.now();
+   const rows:unknown=await call("/ppp/active?.proplist=name,service,session-id,uptime&service=pppoe");
+   const observed=Date.now();
+   if(observed-started>60_000||observed<started)throw Error("Stale PPPoE session read.");
+   const observe=apiSessionObservations(rows,observed);
+   if(!Array.isArray(rows)||rows.some(row=>row.name.length>255||
+     typeof row["session-id"]==="string"&&row["session-id"].length>255))throw Error("Oversized PPPoE session identifier.");
+   return {observe,started,observed};
+ },allowed);
+ if(Date.now()-sample.started>90_000)return {written:0,deferred:false};
+ const fence={fingerprintSql,fingerprint:snapshot.fingerprint,lease,startedAt:new Date(sample.started).toISOString()};
+ const observations=clients.slice(0,scheduledClientLimit).map(client=>({...client,observation:sample.observe(client.username)}));
+ const statements:D1PreparedStatement[]=[];
+ const append=(part:ObservationRow[])=>{
+   // Keep typical batches at 100 rows and split large UTF-8 identifiers.
+   if(part.length>1&&new TextEncoder().encode(JSON.stringify(part)).byteLength>60_000){
+     const middle=Math.floor(part.length/2);append(part.slice(0,middle));append(part.slice(middle));return;
+   }
+   statements.push(apiSessionStatement(db,tenant,id,part,fence));
+ };
+ for(let i=0;i<observations.length;i+=scheduledBatchSize)append(observations.slice(i,i+scheduledBatchSize));
+ // D1 batch is atomic; each statement has the same lease and configuration fence.
+ const results=await db.batch(statements);
+ return {written:results.reduce((total,result)=>total+Number(result.meta.changes??0),0),deferred:clients.length>scheduledClientLimit};
+}
