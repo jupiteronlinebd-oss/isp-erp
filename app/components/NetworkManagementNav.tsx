@@ -18,11 +18,12 @@ const fallbackPermissions:Record<string,readonly string[]>={
   "/modules/mikrotik":routerView, "/modules/mikrotik/telemetry/live":routerView,
   "/network/packet-loss":packetLoss,
   "/network/devices":[...networkView,...opticalOrSwitch,"network.mikrotik.view"],
+  "/network/vpn-nodes":[],
   "/network/traffic-graphs":[...opticalOrSwitch,"network.mikrotik.view"],
   "/network/olt-switch":opticalOrSwitch, "/network/olt-router-discovery":opticalOrSwitch, "/network/router-topology":opticalOrSwitch,
   "/network/olt-dashboard":opticalView, "/network/olt-snmp-monitoring":opticalView, "/network#olt-topology-details":opticalView,
   "/modules/olts":[...opticalView,"network.olt.manage"], "/modules/switches":["network.switch.view","network.switch.manage"],
-  "/network/collector/ubuntu":[], "/network/nms":["network.nms.view"], "/network/online-clients":["customers.view","customers.list"]
+  "/network/collector/ubuntu":[], "/network/nms":["network.nms.view"], "/network/ftth-gis":["network.nms.view"], "/network/online-clients":["customers.view","customers.list"]
 };
 
 export function isNetworkManagementPath(pathname:string){
@@ -38,7 +39,7 @@ export function networkMenuForStaff({allowed,role,permissions}:Omit<NavigationPr
   function project(item:UiNavItem):UiNavItem[] {
     const path=item.routeKey&&destinations[item.routeKey]?.path;
     const required=path&&fallbackPermissions[path];
-    const canVisit=path&&required&&allowed(path)&&(path==="/network/collector/ubuntu"?role==="super_admin":admin||required.some(p=>permissions.includes(p)));
+    const canVisit=path&&required&&allowed(path)&&(path==="/network/collector/ubuntu"?role==="super_admin":path==="/network/vpn-nodes"?role==="admin"||role==="super_admin":admin||required.some(p=>permissions.includes(p)));
     const children=item.children.flatMap(project);
     return canVisit||children.length?[{...item,routeKey:canVisit?item.routeKey:null,children}]:[];
   }

@@ -4,6 +4,7 @@ import type { UiNavItem } from "./ui-types";
 export function canonicalRoute(route: string): string {
   switch (route) {
     case "network-packet-loss-targets": return "network-packet-loss";
+    case "network-olt-topology-details": return "network-ftth-gis";
     case "modules-network": return "network-olt-router-discovery";
     case "modules-network-router-topology":
     case "network-olt-router-discovery-router-topology": return "network-router-topology";
@@ -47,11 +48,11 @@ export function networkMenu(items:UiNavItem[],defaults:UiNavItem[]):UiNavItem[]{
     }
   }
   collect(source);
-  const newRoutes=new Set(["network-devices","network-collector","network-collector-ubuntu"]);
+  const newRoutes=new Set(["network-devices","network-vpn-nodes","network-collector","network-collector-ubuntu"]);
   const destination=(n:UiNavItem)=>{
     if(!n.routeKey)return null;
     const saved=byRoute.get(n.routeKey);
-    const oldFolder=n.routeKey==="network-devices"?"nav0.4.devices":"nav0.4.settings";
+    const oldFolder=["network-devices","network-vpn-nodes"].includes(n.routeKey)?"nav0.4.devices":"nav0.4.settings";
     return saved?{...saved,key:saved.key===rootKey?n.key:saved.key}:newRoutes.has(n.routeKey)?{...n,visible:rootVisible&&folderVisibility.get(oldFolder)!==false}:null;
   };
   const sections=seed.children.map(section=>({

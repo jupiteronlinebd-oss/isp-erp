@@ -4,6 +4,9 @@ const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"mikrotik-d1-"));
 process.env.WRANGLER_REGISTRY_PATH=path.join(tmp,"registry");
 process.env.WRANGLER_LOG_PATH=path.join(tmp,"logs");process.env.WRANGLER_SEND_METRICS="false";
+// This local D1 fixture does not use request geolocation. Keep Miniflare's
+// optional Request.cf metadata lookup offline as well as its remote bindings.
+process.env.CLOUDFLARE_CF_FETCH_ENABLED="false";
 const ts=require("typescript");
 require.extensions[".ts"]=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,file);
 const {routerRecord}=require("../app/lib/mikrotik-router-records.server.ts");
@@ -31,7 +34,7 @@ async function migration(db,name){
  CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);CREATE TABLE client_import_results(tenant_id,job_id,customer_id,username,decision);
  CREATE TABLE client_import_jobs(tenant_id,job_id,router_id,staff_id);INSERT INTO branches VALUES(1,'active'),(2,'active');INSERT INTO pops VALUES(5,1,'active');
  INSERT INTO staff_branch_scopes VALUES(2,2,NULL,'read')`);
- for(const file of ["0024_mikrotik_routers.sql","0028_network_ingest_routers.sql"])await migration(db,file);
+ for(const file of ["0024_mikrotik_routers.sql","0028_network_ingest_routers.sql","0034_customer_network_devices.sql"])await migration(db,file);
  await base(db,`ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER;ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER;
  ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT NOT NULL DEFAULT 'api_ssl';
  ALTER TABLE network_ingest_routers ADD COLUMN mikrotik_router_id INTEGER REFERENCES erp_mikrotik_routers(id);
@@ -39,6 +42,8 @@ async function migration(db,name){
  INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext) VALUES('Existing fixture','old.invalid',0,'','');
  INSERT INTO mikrotik_router_agent_tokens VALUES(1,'fixture-existing-hash',1,'previous',NULL)`);
  await migration(db,"0157_mikrotik_connection_mode_health.sql");await migration(db,"2026-12-05-mikrotik-sync-workspace.sql");
+ const clockSql=fs.readFileSync("migrations/2026-12-10-router-verification-clock.sql","utf8").replace(/^\s*--[^\n]*/gm,"");
+ await base(db,clockSql);
  await db.prepare("CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT,revision INTEGER,PRIMARY KEY(tenant_id,role))").run();
  const call=(method,id,data,actor=admin,installer=false)=>routerRecord(new Request(origin+"/api/mikrotik/routers"+(id?"/"+id:"")+(installer?"/installer":""),{method,headers:{Origin:origin,"Content-Type":"application/json"},body:method==="GET"?undefined:JSON.stringify(data??{})}),env,actor,id,installer);
  const payload={...emptyRouter(),requestId:crypto.randomUUID(),name:"Branch fixture",role:"POP",branch_id:1,pop_id:5,timeout:20};
@@ -49,6 +54,7 @@ async function migration(db,name){
  const pair=await parsed(call("POST",id,null,admin,true),200);assert.notEqual(pair.agent,pair.monitor);
  assert.match(pair.agent,/^josmt_[0-9a-f]{64}$/);assert.match(pair.monitor,/^[0-9a-f]{64}$/);
  const first=await parsed(call("GET",id),200);assert.equal(first.name,payload.name);assert.equal(first.pop_id,5);assert.equal(first.revision,1);
+ await require("./phase2-router-default-d1-cases.cjs")(db,call,parsed);
  assert.deepEqual(first.collection,payload.collection);
  await parsed(call("PATCH",id,{...first,collectionVersion:"stale",requestId:crypto.randomUUID()}),409);
  const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");
@@ -68,6 +74,7 @@ async function migration(db,name){
  await db.prepare("CREATE TRIGGER reject_enrollment BEFORE INSERT ON network_ingest_credentials BEGIN SELECT RAISE(ABORT,'fixture simulated write failure'); END").run();
  await parsed(call("POST",null,{...payload,name:"Rolled back",requestId:crypto.randomUUID()}),503);
  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name='Rolled back'").first("n"),0);
+ await require("./mikrotik-credential-d1-cases.cjs")(db,env,admin,call,parsed,id);
  const {catalogRows,saveCatalog,canManageCollector}=require("../app/lib/collector-profiles.server.ts");
  const owner={...admin,role:"super_admin"};
  await base(db,fs.readFileSync("migrations/2026-12-08-collector-profile-catalog.sql","utf8"));

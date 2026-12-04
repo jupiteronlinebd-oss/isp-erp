@@ -157,7 +157,10 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
     {!loading&&!ready?<button type="button" onClick={()=>void reload()} style={{...btn,marginTop:8,padding:"8px 12px",background:"#234963",fontSize:12}}>{language==="bn"?"আবার চেষ্টা করুন":"Retry"}</button>:null}
     {!compact&&!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>{t("Select the current month to record today's punch. Buttons are disabled when viewing a past month.")}</p>:null}
     {!compact&&!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>{t("Today's check-out is complete. All four buttons remain disabled.")}</p>:null}
-    {sharedKiosk&&<p role="status">Shared kiosk mode · Complete each shift, then sign out before handing over this browser.</p>}
+    {sharedKiosk&&<div data-erp-style="attendance-kiosk-handoff">
+      <p role="status">{language==="bn"?"শেয়ার্ড কিয়স্ক। পরের কর্মীকে দেওয়ার আগে নিজের অ্যাকাউন্ট থেকে সাইন আউট করুন।":"Shared kiosk mode · Sign out of your account before handing this browser to the next employee."}</p>
+      <form method="post" action="/api/logout"><button type="submit" disabled={busy}>{language==="bn"?"সাইন আউট করে পরের কর্মীকে দিন":"Sign out for next employee"}</button></form>
+    </div>}
     {!compact&&!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>{t("Previous punch is pending HR review. New punches stay disabled until it is approved.")}</p>:null}
    </section>
    {!compact?<section style={{display:"grid",gap:11}}>

@@ -1,5 +1,20 @@
 /* The workspace frame is shared; existing pages keep their own loaders,
  * permissions, polling, controls and scroll behavior. */
+.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace{--nm-panel:var(--erp-card,var(--jos-paper,#fff));--nm-ink:var(--erp-text,var(--jos-ink,#173047));--nm-line:var(--erp-border,var(--jos-line,#dce5ee));--nm-muted:var(--erp-muted,#64748b);--nm-blue:var(--erp-accent,#0088CC);--nm-purple:var(--erp-secondary,#7A2382);color:var(--nm-ink)!important;min-width:0}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace){--nm-panel:var(--erp-card,#132336);--nm-ink:var(--erp-text,#e5edf5);--nm-line:var(--erp-border,#2b4157);--nm-muted:var(--erp-muted,#a8bbce)}
+.nm-ping-filters{padding:12px;border:1px solid var(--nm-line);border-top:3px solid var(--nm-blue);border-radius:10px;background:var(--nm-panel)}
+.nm-ping-filters label{display:grid;gap:5px;font-size:12px;font-weight:650;min-width:140px}
+.nm-ping-filters :is(select,input,button),.nm-graphs-workspace :is(select,input),.nm-health-workspace :is(select,input,textarea){color:var(--nm-ink)!important;background:var(--nm-panel)!important;border:1px solid var(--nm-line)!important;border-radius:6px;min-height:34px;box-sizing:border-box;padding:6px 9px}
+.nm-ping-filters :is(input,select,button):focus-visible,.nm-graphs-workspace :is(input,select,button,summary):focus-visible{outline:2px solid var(--nm-blue);outline-offset:2px}
+.nm-health-summary{align-items:stretch}.nm-health-summary>div{display:grid;align-content:space-between;min-height:78px;border-top:3px solid var(--nm-blue)!important;padding:12px!important;background:var(--nm-panel)!important;color:var(--nm-ink)}
+.nm-health-summary>div:nth-child(even){border-top-color:var(--nm-purple)!important}
+.nm-olt-summary{align-items:stretch}.nm-olt-summary>div{min-height:90px;display:flex;flex-direction:column;justify-content:space-between}
+.nm-olt-cards{align-items:stretch}.nm-olt-cards>article{height:100%;box-sizing:border-box;display:flex;flex-direction:column}.nm-olt-cards>article>div:last-child{margin-top:auto}
+.tg-setup>summary{cursor:pointer;display:flex;align-items:center;gap:12px;justify-content:space-between;font-size:13px;color:var(--nm-ink);list-style:none}
+.tg-setup>summary:before{content:"+";font-size:18px;color:var(--nm-purple)}.tg-setup[open]>summary:before{content:"−"}.tg-setup>summary strong{flex:1}.tg-setup>summary span{font-size:11px;font-weight:500;color:var(--nm-muted)}.tg-setup[open]>summary{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--nm-line)}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace) :is(section,div,article,table,th,td,p)[style*="background: rgb(255, 255, 255)"]{background:var(--nm-panel)!important;color:var(--nm-ink)!important;border-color:var(--nm-line)!important}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace) :is(p,small,span,label)[style*="color: rgb(100, 116, 139)"]{color:var(--nm-muted)!important}
+@media(max-width:680px){.nm-ping-page,.nm-health-workspace{padding:12px!important}.nm-ping-filters{gap:8px!important}.nm-ping-filters label{flex:1 1 145px}.nm-health-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important}.tg-setup>summary{flex-wrap:wrap;gap:7px}}
 .nm-workspace{--nm-paper:var(--jos-paper,#fff);--nm-ink:var(--jos-ink,#172b42);--nm-muted:#64748b;--nm-border:var(--jos-line,#dce5ee);--nm-accent:var(--erp-accent,#1689d5);margin:0 0 16px;border:1px solid var(--nm-border);border-radius:14px;overflow:hidden;background:var(--nm-paper);color:var(--nm-ink);box-shadow:0 5px 20px #142f5310;min-width:0}
 .nm-workspace-header{position:relative;display:flex;align-items:center;gap:13px;padding:18px 20px;background:linear-gradient(116deg,#122b48,#154963 66%,#17616a);color:#fff;isolation:isolate}
 .nm-workspace-header:after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:repeating-linear-gradient(115deg,transparent 0,transparent 35px,#ffffff08 36px,#ffffff08 37px)}
@@ -235,7 +250,9 @@
 .j-shell .j-content .ocm-page .ocm-input{min-height:38px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap table{font-size:14px;min-width:760px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap :is(th,td){font-size:14px!important;line-height:1.45;padding:10px 12px!important}
-.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small,.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* BEGIN owner-freeze: connection-monitoring-typography-1 */
+.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small:not(.connection-status-badge),.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* END owner-freeze: connection-monitoring-typography-1 */
 .j-shell .j-content .ocm-page .ocm-compact-wrap .ocm-column-menu>div{max-width:calc(100vw - 32px)}
 @media(max-width:760px),(hover:none) and (pointer:coarse) and (orientation:portrait){
  .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:24px!important}
@@ -293,8 +310,12 @@
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(th,legend),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,legend){font-weight:750!important}
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td,label),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td,label){font-weight:600}
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td strong,td b,.roster-name,[data-tone],.ocm-status),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td strong,td b){font-weight:750!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button,.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+/* BEGIN owner-freeze: connection-monitoring-typography-2 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button:not(.connection-pill),.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
+/* END owner-freeze: connection-monitoring-typography-2 */
+/* BEGIN owner-freeze: connection-monitoring-typography-3 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small:not(.connection-status-badge)),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+/* END owner-freeze: connection-monitoring-typography-3 */
 .j-shell .j-content .nm-router-table td:not(:last-child)>div{font-weight:550}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fields label,.nm-router-oracle-form label,.nm-failover-settings fieldset label){font-weight:700!important}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fieldset legend,.nm-failover-settings fieldset>legend,.router-collection-panel h3,.nm-failover-settings h3){font-weight:800!important}

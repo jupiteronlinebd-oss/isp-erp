@@ -14,7 +14,7 @@ const {buildMikrotikRouterAgentInstaller}=require("../app/lib/mikrotik-router-ag
 const sql=new DatabaseSync(":memory:");
 const db={prepare(query){
   const stmt=sql.prepare(query);let args=[];
-  return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(){return stmt.get(...args)},
+  return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(key){const row=stmt.get(...args);return key?row?.[key]??null:row},
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
 async function main(){
@@ -64,22 +64,39 @@ async function main(){
   assert.ok(!agentOnline(new Date(now-45001).toISOString(),now));assert.equal(endpointUrl("http://router.example/rest"),null);
   const key="12".repeat(32);
   const cipher=await encryptRouterPassword("test-only",key);
+  sql.exec(`ALTER TABLE erp_mikrotik_routers ADD COLUMN name TEXT DEFAULT 'fixture';
+    ALTER TABLE erp_mikrotik_routers ADD COLUMN host TEXT DEFAULT 'direct.example';
+    ALTER TABLE erp_mikrotik_routers ADD COLUMN username TEXT DEFAULT 'fixture';
+    ALTER TABLE erp_mikrotik_routers ADD COLUMN password_ciphertext TEXT;
+    ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT DEFAULT 'router_agent';
+    ALTER TABLE erp_mikrotik_routers ADD COLUMN timeout_seconds INTEGER DEFAULT 10;
+    CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+    INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
+    CREATE TABLE mikrotik_managed_routers(tenant_id TEXT,router_id INTEGER,created_operation TEXT);
+    CREATE TABLE mikrotik_sync_policy(tenant_id TEXT,router_id INTEGER,config_json TEXT);
+    CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+    CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);`);
+  sql.prepare("UPDATE erp_mikrotik_routers SET password_ciphertext=? WHERE id=1").run(cipher);
   for (const [mode,priority,endpoint] of [["direct_rest",1,"https://direct.example/rest"],["tunnel_rest",2,"https://tunnel.example/rest"],["outbound_agent",3,null]])
     sql.prepare("INSERT INTO mikrotik_router_connection_modes(router_id,mode_key,enabled,priority,endpoint_url,rest_username,rest_ciphertext) VALUES(1,?,1,?,?,?,?)").run(mode,priority,endpoint,"fixture",cipher);
-  const env={DB:db,NID_ENCRYPTION_KEY:key,PPPOE_ENCRYPTION_KEY:Buffer.alloc(32,9).toString("base64")};
+  const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:key,PPPOE_ENCRYPTION_KEY:Buffer.alloc(32,9).toString("base64")};
   const router={id:1,host:"direct.example",username:"fixture",password_ciphertext:cipher,connection_mode:"router_agent",agent_last_seen:new Date().toISOString()};
   const visited=[];let secret=null,queued=0;
   global.fetch=async(url,options)=>{
     const u=new URL(url);visited.push(u.hostname);
     if(u.hostname==="direct.example")throw Error("unavailable");
-    if(u.pathname.endsWith("/system/resource"))return Response.json([{version:"7.19"}]);
+    if(u.pathname.endsWith("/system/resource"))return Response.json([{version:"7.24.5","board-name":"CHR"}]);
+    if(u.pathname.endsWith("/system/identity"))return Response.json([{name:"fixture"}]);
+    if(u.pathname.endsWith("/system/routerboard"))return Response.json([]);
+    if(u.pathname.endsWith("/system/license"))return Response.json([{"system-id":"CASCADE-CHR"}]);
     if(options.method==="PUT"){assert.equal(JSON.parse(options.body).password,"subscriber-fixture");secret={...JSON.parse(options.body),".id":"*A"};}
     if(options.method==="PATCH")secret={...secret,...JSON.parse(options.body)};
     if(u.pathname.endsWith("/ppp/active"))return Response.json([]);
     return Response.json(options.method==="GET"?(secret?[secret]:[]):secret);
   };
   const rows=await modesFor(db,1);
-  await probeModes(env,router,rows);
+  await probeModes(env,router,rows,5);
   assert.equal(exposedModes(await modesFor(db,1),router).filter(m=>m.is_active_route).length,0);
   const subject={customerId:11,username:"sample",enabled:true,create:true,profile:"sample-plan",ciphertext:await encryptPppoeSecret("subscriber-fixture",env.PPPOE_ENCRYPTION_KEY)};
   const queue=async()=>{queued++;return true;};
@@ -92,9 +109,9 @@ async function main(){
   router.agent_last_seen="2000-01-01 00:00:00";
   assert.equal(await dispatchPppoe(env,router,rows,subject,queue),"applied");assert.equal(queued,1);
   await withCustomerDispatch(db,11,async()=>{assert.equal((await withCustomerDispatch(db,11,async()=>assert.fail())).status,409);return new Response();});
-  const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22);
-  const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor");
-  const pppoe=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe");
+  const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"both",undefined,1);
+  const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor",undefined,1);
+  const pppoe=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",undefined,1);
   const agent=pppoe.slice(pppoe.indexOf(':local scriptName "jos-erp-router-agent"'));
   assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
   const canonicalStart=pppoe.indexOf('\n\n{\n  :local scriptName "jos-erp-router-agent";');
@@ -114,4 +131,4 @@ async function main(){
   assert.ok(agent.includes("interval=15s") && agent.includes("/ack"));
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
-main().catch(e=>{console.error(e);process.exitCode=1});
+main().catch(async e=>{console.error(e instanceof Response?await e.text():e);process.exitCode=1});

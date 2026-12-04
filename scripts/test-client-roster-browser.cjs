@@ -11,6 +11,42 @@ const repo = path.resolve(__dirname, '..');
 const output = path.join(repo, 'artifacts/client-roster');
 const referenceActions=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
 
+// Oracle's qualification audit receives only bounded, predetermined checkpoint
+// IDs. Never send assertion text, browser output, page contents or request data.
+const browserCheckIds=new Set(['suite','build','launch','connection-status','network-reference','sidebar-resize','client-form-parity','roster','billing-stamped','saved-layout','daily-collection','receive-entry-parity','receive-method-month','invoice-paper-owner-settings','invoice-print','custom-v4','video-roster','published-palette','monitoring-permissions','customer-workflows','customer-update-channels','scheduler']);
+for(const width of [1536,390,980])for(const theme of ['light','dark'])browserCheckIds.add(`network-reference-${width}-${theme}`);
+for(const name of ['customers','billing','monitoring'])for(const width of [1536,1440,390,360])for(const theme of ['light','dark'])browserCheckIds.add(`${name}-${width}-${theme}`);
+for(const width of [1912,390])for(const theme of ['light','dark'])for(const suffix of ['','-denied'])browserCheckIds.add(`billing-${width}-${theme}-stamped${suffix}`);
+for(const name of ['customers','billing']){
+  for(const width of [1910,390])for(const theme of ['light','dark'])for(const suffix of ['','-denied'])browserCheckIds.add(`${name}-${width}-${theme}-legacy${suffix}`);
+  for(const layout of ['legacy-disabled','legacy-published','legacy-local'])browserCheckIds.add(`${name}-1910-light-${layout}`);
+  browserCheckIds.add(`${name}-1910-custom-v4`);
+}
+for(const width of [390,1440])browserCheckIds.add(`daily-${width}`);
+for(const width of [390,980,1280])for(const theme of ['light','dark'])browserCheckIds.add(`bill-receive-entry-parity-${width}-${theme}`);
+for(const theme of ['light','dark'])browserCheckIds.add(`bill-receive-method-month-bn-${theme}`);
+for(const status of ['paid','due'])browserCheckIds.add(`invoice-print-${status}`);
+for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark'])browserCheckIds.add(`${name}-1402-video-bn-${theme}`);
+for(const published of ['default','custom'])browserCheckIds.add(`customers-1440-published-${published}`);
+for(const permission of ['read-only','billing-hidden'])for(const width of [1440,390])browserCheckIds.add(`monitoring-${width}-${permission}`);
+for(const width of [1440,390])for(const theme of ['light','dark'])browserCheckIds.add(`customer-workflows-${width}-${theme}`);
+for(const kind of ['package','status'])for(const width of [1440,390])browserCheckIds.add(`scheduler-${kind}-${width}-light`);
+let browserCheckFailureCount=0,browserCheckWarningShown=false;
+const browserChecksSent=new Set();
+function reportBrowserCheck(outcome,detail){
+  const directory=process.env.STATE_DIRECTORY,sha=process.env.VITE_JUPITERBD_RELEASE_SHA;
+  if(directory!=='/var/lib/jupiter-oracle-qa'||!/^[a-f0-9]{40}$/.test(sha||''))return;
+  if(!['started','passed','failed'].includes(outcome)||!browserCheckIds.has(detail)||detail.length>120||!/^[A-Za-z0-9_./-]+$/.test(detail))return;
+  const key=outcome+':'+detail;
+  if(browserChecksSent.has(key)||browserChecksSent.size>=96||outcome==='failed'&&browserCheckFailureCount>=8)return;
+  browserChecksSent.add(key);if(outcome==='failed')browserCheckFailureCount++;
+  try{
+    execFileSync('/usr/bin/python3',['-I','/usr/local/lib/jupiter-oracle-deploy/events.py',directory,sha,'browser-check',outcome,detail],{timeout:2500,stdio:'ignore'});
+  }catch{
+    if(!browserCheckWarningShown){browserCheckWarningShown=true;console.warn('Oracle browser checkpoint unavailable.');}
+  }
+}
+
 async function serve() {
   const server = http.createServer((request, response) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
@@ -124,15 +160,17 @@ async function checkMenus(page, name, label) {
 async function checkMonitoringDetails(page) {
   const table=page.locator('table.client-roster-table');
   assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
-  assert.equal(await table.locator('.ocm-status[data-status="online"]').count(),3);
-  assert.equal(await table.locator('.ocm-status[data-status="offline"]').count(),1);
-  assert.equal(await table.locator('.ocm-status[data-status="unknown"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="online"]').count(),3);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="offline"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="unknown"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge').count(),0,'Payment status does not repeat the connection observation');
   const row=table.locator('tbody>tr').first();
   assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
   const details=row.locator('.ocm-details');
   await details.locator('summary').click();
   await details.getByText('Last Checked',{exact:true}).waitFor();
-  await details.getByText('Online duration',{exact:true}).waitFor();
+  assert.equal(await details.getByText('Online duration',{exact:true}).count(),0,'Connection information has one display below the switch');
+  assert.equal(await details.getByText('Last Seen',{exact:true}).count(),0);
   // The desktop panel deliberately overlays a wider area than its summary.
   // Measure the displayed panel and its fields, not the summary's scroll area.
   const panel=details.locator(':scope>div');
@@ -205,21 +243,125 @@ async function checkVisibility(page, name) {
   await page.locator('.list-columns>summary').click();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
-  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
+  assert.equal(await page.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
+  assert.equal(await page.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0,'Client List also restores its separate verified Network IP field');
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
 }
-async function checkRemoteIpLinks(page) {
+async function checkRemoteIpLinks(page, name) {
   const rows=page.locator('table.client-roster-table tbody>tr');
-  for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
-    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+  for(const [index,text,ip,href] of [[0,'rafiq1081','100.64.1.11','http://100.64.1.11/'],[2,'fatema3001','2001:db8::13','http://[2001:db8::13]/']]){
+    const link=rows.nth(index).locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await link.count(),1,'The username has exactly one verified remote-IP link');
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+    const networkLink=rows.nth(index).locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await networkLink.count(),name==='customers'?1:0);
+    if(name==='customers'){
+      assert.equal(await networkLink.innerText(),ip,'The separate Network field displays the verified current-session IP');
+      assert.equal(await networkLink.getAttribute('href'),href,'Both fields open the same verified session address');
+      assert.equal(await networkLink.getAttribute('data-ip-state'),'live');
+      assert.equal(await networkLink.getAttribute('target'),'_blank');
+      assert.equal(await networkLink.getAttribute('rel'),'noopener noreferrer');
+    }
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0);
+  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
+}
+async function assertConnectionFill(page,indicator,expected,message){
+  // The list pill animates its track color. Await the final computed color,
+  // rather than treating an intermediate animation frame as a wrong state.
+  await page.waitForFunction(({element,color})=>getComputedStyle(element).backgroundColor===color,
+    {element:await indicator.elementHandle(),color:expected},{timeout:3000});
+  assert.equal(await indicator.evaluate(element=>getComputedStyle(element).backgroundColor),expected,message);
+}
+async function assertPillGeometry(button,desired){
+  await button.evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));});
+  const shape=await button.evaluate(element=>{
+    const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
+    const box=element.getBoundingClientRect(),k=knob.getBoundingClientRect(),l=label.getBoundingClientRect();
+    const spinner=knob.querySelector('.connection-pill-progress'),progress=spinner?.getBoundingClientRect();
+    return {direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
+      width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,knobTop:k.top-box.top,knobBottom:k.bottom-box.top,
+      labelLeft:l.left-box.left,labelRight:l.right-box.left,knobColor:getComputedStyle(knob).backgroundColor,
+      state:element.dataset.connectionState,busy:element.getAttribute('aria-busy'),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
+      progress:progress?{left:progress.left-box.left,right:progress.right-box.left,top:progress.top-box.top,bottom:progress.bottom-box.top,animation:getComputedStyle(spinner).animationName}:null,
+      pendingNodes:element.closest('.connection-list-control').querySelectorAll('.connection-list-pending').length,
+      renderedText:element.closest('.connection-list-control').textContent,
+      reducedMotion:matchMedia('(prefers-reduced-motion:reduce)').matches,mobile:matchMedia('(max-width:760px)').matches};
+  });
+  assert.equal(shape.direction,'ltr','The pill retains physical LTR direction even in an RTL container');
+  assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
+  assert.equal(shape.knobColor,'rgb(255, 255, 255)','The state knob stays white in both themes and pending state');
+  assert.equal(shape.knobWidth,shape.knobHeight,'The knob remains circular');
+  assert.equal(shape.width,shape.mobile?98:88);assert.equal(shape.height,shape.mobile?44:34);
+  assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
+  assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
+  assert.equal(shape.pendingNodes,0,'The routine pending-text node is removed rather than CSS-hidden');
+  assert.doesNotMatch(shape.renderedText,/Requested (?:ON|OFF)|Pending Sync|not router-verified|Saving…/,'Routine pending text never appears below the list pill');
+  if(shape.state==='pending'){
+    assert.equal(shape.busy,'true');assert.ok(shape.progress,'Pending remains visibly indicated');
+    assert.ok(shape.progress.left>=shape.knobLeft&&shape.progress.right<=shape.knobRight&&shape.progress.top>=shape.knobTop&&shape.progress.bottom<=shape.knobBottom,'The spinner stays inside the knob and cannot overlap the ON/OFF label');
+    assert.equal(shape.progress.animation,shape.reducedMotion?'none':'connection-pill-spin','Reduced motion stops the spin while keeping the indicator');
+  }else{
+    assert.equal(shape.progress,null,'Acknowledged list states render no pending spinner');
+  }
+  if(desired==='on')assert.ok(shape.labelRight<shape.knobLeft,'ON text stays on the physical left and white knob on the right');
+  else assert.ok(shape.knobRight<shape.labelLeft,'OFF white knob stays on the physical left and text on the right');
+}
+async function assertConnectionBadges(rows){
+  const badges=await rows.locator('.connection-status-badge').evaluateAll(nodes=>nodes.filter(node=>node.getBoundingClientRect().width>0).map(node=>{
+    const style=getComputedStyle(node);return {status:node.dataset.connectionStatus,text:node.textContent.trim().replace(/\s+/g,' '),role:node.getAttribute('role'),label:node.getAttribute('aria-label'),
+      font:style.fontSize,weight:style.fontWeight,display:style.display,whiteSpace:style.whiteSpace,color:style.color,
+      width:node.clientWidth,scrollWidth:node.scrollWidth,mobile:matchMedia('(max-width:760px)').matches,dark:node.closest('.j-shell').dataset.theme==='dark'};
+  }));
+  assert.ok(badges.length>=3,'The actual route renders the shared observed-state lines');
+  for(const badge of badges){
+    const text={online:'Online',never:'Never',unknown:'Unknown'}[badge.status];
+    const normalized=badge.text.replace(/^([●○])\s*/,'$1 ');
+    if(badge.status==='offline'||badge.status==='online'&&normalized!=='● Online'){
+      assert.match(normalized,/^● \d{2,}\.\d{2}\.\d{2}\.\d{2}$/);
+      assert.match(badge.label,badge.status==='online'?/^Online uptime: \d{2,}\.\d{2}\.\d{2}\.\d{2} \(DD\.HH\.MM\.SS\)$/:/^Offline duration: \d{2,}\.\d{2}\.\d{2}\.\d{2} \(DD\.HH\.MM\.SS\)$/);
+    }else{
+      assert.ok(text);assert.equal(normalized,(badge.status==='online'?'● ':'○ ')+text);
+      assert.equal(badge.label,{online:'Online',never:'Never connected',unknown:'Connection history or current status unavailable'}[badge.status]);
+    }
+    assert.equal(badge.role,'status');
+    assert.equal(badge.font,badge.mobile?'11px':'10px','Shared badge font must survive the actual route CSS cascade');assert.equal(badge.weight,'650');assert.equal(badge.whiteSpace,'nowrap');
+    assert.ok(['inline-flex','flex'].includes(badge.display),'A standalone or flex-item badge retains its shared flex layout');
+    assert.ok(badge.scrollWidth<=badge.width+1,'Observed-state text stays inside its badge');
+    const palette=badge.dark?{online:'rgb(134, 239, 172)',offline:'rgb(252, 165, 165)',never:'rgb(203, 213, 225)',unknown:'rgb(203, 213, 225)'}:{online:'rgb(22, 101, 52)',offline:'rgb(180, 35, 44)',never:'rgb(100, 116, 139)',unknown:'rgb(100, 116, 139)'};
+    assert.equal(badge.color,palette[badge.status],'The same readable status palette applies in all three route wrappers');
+  }
+}
+async function checkConnectionPills(page,rowsSelector='table.client-roster-table tbody>tr'){
+  const rows=page.locator(rowsSelector),container=page.locator('.j-content');
+  await assertConnectionBadges(rows);
+  const previousDirection=await container.getAttribute('dir');
+  const scroll=await page.evaluate(()=>({x:scrollX,y:scrollY}));
+  const reducedMotion=await page.evaluate(()=>matchMedia('(prefers-reduced-motion:reduce)').matches);
+  try{
+    for(const direction of ['ltr','rtl']){
+      await container.evaluate((element,value)=>element.setAttribute('dir',value),direction);
+      for(const [index,desired,state,fill] of [[0,'on','on','rgb(4, 120, 87)'],[1,'off','off','rgb(181, 61, 76)'],[2,'on','pending','rgb(100, 116, 139)']]){
+        const button=rows.nth(index).locator('button.connection-pill');
+        await button.scrollIntoViewIfNeeded();await rows.nth(index).locator(`button[data-connection-state="${state}"]`).waitFor();
+        await assertConnectionFill(page,button,fill,'Acknowledged ON/OFF uses green/red while a pending request remains neutral');
+        await assertPillGeometry(button,desired);
+      }
+    }
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await assertPillGeometry(rows.nth(2).locator('button.connection-pill'),'on');
+  }finally{
+    await page.emulateMedia({reducedMotion:reducedMotion?'reduce':'no-preference'});
+    await container.evaluate((element,value)=>value===null?element.removeAttribute('dir'):element.setAttribute('dir',value),previousDirection);
+    await page.evaluate(position=>scrollTo(position.x,position.y),scroll);await settleLayout(page);
+  }
 }
 async function checkDirectConnectionToggle(page,label){
   const row=page.locator('table.client-roster-table tbody>tr').first(),button=row.locator('button[role="switch"]');
@@ -231,7 +373,9 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  assert.equal(await button.locator('.connection-pill-knob').count(),1,'All three list entry points use the shared white-knob pill');
+  await assertConnectionFill(page,button,'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  await assertPillGeometry(button,'off');assert.equal(await button.getAttribute('aria-busy'),'true','A queued list request remains accessible as pending');
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -505,6 +649,7 @@ async function verifyClientFormParity(browser) {
   const {renderToStaticMarkup}=require('react-dom/server');
   let loaderData;
   const modules=new Map();
+  const importedStyles=new Map();
   const router={
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
@@ -516,6 +661,10 @@ async function verifyClientFormParity(browser) {
     const absolute=path.resolve(repo,relative);
     if(modules.has(absolute))return modules.get(absolute);
     const exports={};modules.set(absolute,exports);
+    if(absolute.endsWith('.css')){
+      importedStyles.set(absolute,fs.readFileSync(absolute,'utf8'));
+      return exports;
+    }
     const code=ts.transpileModule(fs.readFileSync(absolute,'utf8'),{
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
@@ -548,7 +697,7 @@ async function verifyClientFormParity(browser) {
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
   const editHtml=renderToStaticMarkup(React.createElement(edit));
-  const css=['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')).join('\n');
+  const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
   for(const width of [1440,390,360])for(const theme of ['light','dark']){
     const snapshots={};
     for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
@@ -591,13 +740,156 @@ async function verifyClientFormParity(browser) {
   }
 }
 
+// Focused actual-route acceptance for the owner's single-place status display.
+// Reuses the canonical fixture/HTTP boundary and never talks to a live ERP.
+async function connectionStatusOnly(){
+  const built=await buildPreview(output),{server,origin}=await serve();
+  const captures=[],failures=[];
+  let browser;
+  const capture=async(name,width,theme,permission='')=>{
+    const label=`connection-status-${name}-${width}-${theme}${permission?'-'+permission:''}`;
+    const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1});
+    const errors=[],blockedExternal=[],executedExternal=[];
+    page.setDefaultTimeout(10000);
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('response',response=>{if(new URL(response.url()).origin!==origin)executedExternal.push(response.url());});
+    await page.route('**/*',route=>{
+      if(new URL(route.request().url()).origin===origin)return route.continue();
+      blockedExternal.push(route.request().url());return route.abort();
+    });
+    const started=Date.now(),readonly=permission==='read-only',compact=name==='network-control';
+    const rowSelector=compact?'.ocm-compact-scroll tbody>tr':'table.client-roster-table tbody>tr';
+    try{
+      await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=connection-status${permission?'&permissions='+permission:''}`);
+      const rows=page.locator(rowSelector);
+      await rows.first().waitFor();await page.locator(`.j-shell[data-theme="${theme}"]`).waitFor();await settleLayout(page);
+      assert.equal(await rows.count(),6,'All six independent evidence cases render');
+      assert.equal(await rows.locator('.connection-status-line').count(),6,'Exactly one compact status per customer');
+      assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
+      assert.equal(await rows.locator('.roster-presence-dot').count(),0,'Avatar status copies are removed');
+      assert.equal(await rows.locator('button.connection-pill').count(),readonly?0:6,'Read-only monitoring does not create a router control');
+      if(!readonly)await checkConnectionPills(page,rowSelector);
+      else await assertConnectionBadges(rows);
+      const measured=[];
+      for(let index=0;index<6;index++){
+        const row=rows.nth(index),line=row.locator('.connection-status-line');
+        await line.scrollIntoViewIfNeeded();await settleLayout(page);
+        const detail=await row.evaluate(element=>{
+          const line=element.querySelector('.connection-status-line'),pill=element.querySelector('.connection-pill'),box=line.getBoundingClientRect(),p=pill?.getBoundingClientRect(),style=getComputedStyle(line);
+          const glyphs=[...line.children].flatMap(span=>{const range=document.createRange();range.selectNodeContents(span);return [...range.getClientRects()].map(rect=>({left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom}));});
+          const action=element.querySelector('.billing-status-action'),trigger=action?.querySelector('.billing-status-button');
+          return {status:line.dataset.connectionStatus,text:line.textContent.trim().replace(/^([●○])\s*/,'$1 '),font:style.fontSize,color:style.color,
+            line:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,client:line.clientWidth,scroll:line.scrollWidth},
+            pill:p?{left:p.left,right:p.right,top:p.top,bottom:p.bottom,width:p.width}:null,glyphs,
+            otherText:element.innerText.replace(line.innerText,''),statusParent:line.closest('[data-roster-group]')?.dataset.rosterGroup,
+            payment:action?{text:action.innerText.trim(),trigger:trigger?.innerText.trim(),dateNodes:action.querySelectorAll('time,.bl-payment-meta,.roster-expiry,.bl-expiry,.ocm-expiry').length}:null,
+            expiryCount:element.querySelectorAll('[data-roster-group="payment"] .roster-expiry,[data-roster-group="payment"] .bl-expiry,[data-roster-group="payment"] .ocm-expiry').length};
+        });
+        measured.push(detail);
+        const expected=readonly?([0,5].includes(index)?'online':'unknown'):['online','offline','never','unknown','offline','online'][index];
+        assert.equal(detail.status,expected,`Row ${index+1} uses verified evidence`);
+        assert.equal(detail.statusParent,'control','The single observation belongs to the control column');
+        if(expected==='offline'||expected==='online'&&index===5&&!readonly){
+          const match=/^● (\d{2,})\.(\d{2})\.(\d{2})\.(\d{2})$/.exec(detail.text);
+          assert.ok(match,'Known online/offline starts use DD.HH.MM.SS with no day suffix');
+          const seconds=Number(match[1])*86400+Number(match[2])*3600+Number(match[3])*60+Number(match[4]);
+          const base=11050+(index===4?125*86400:0);
+          assert.ok(seconds>=base&&seconds<=base+Math.ceil((Date.now()-started)/1000)+2,'The counter uses the current-session start or real disconnection, including 125-day history');
+        }else assert.equal(detail.text,{online:'● Online',never:'○ Never',unknown:'○ Unknown'}[expected]);
+        assert.ok(Number.parseFloat(detail.font)>=10&&Number.parseFloat(detail.font)<=11,'Status font is 10–11px');
+        assert.ok(detail.line.scroll<=detail.line.client+1,'The status never overflows its own width');
+        assert.doesNotMatch(detail.otherText,/\bOffline\b|Last Seen|Never connected/,'No Offline/Last Seen copy appears elsewhere in the row');
+        if(detail.pill){
+          assert.ok(detail.line.top>=detail.pill.bottom,'Status appears below the pill');
+          assert.ok(detail.line.left>=detail.pill.left-1&&detail.line.right<=detail.pill.right+1,'Status bounds stay within the pill width');
+          assert.ok(detail.glyphs.every(glyph=>glyph.left>=detail.pill.left-1&&glyph.right<=detail.pill.right+1),'Every status glyph stays inside the pill width');
+        }
+        if(detail.payment){
+          assert.equal(detail.payment.text,detail.payment.trigger,'The payment action has only its visible button text');
+          assert.equal(detail.payment.dateNodes,0,'Receipt/expiry dates are not nested below Due/Pay');
+        }
+        if(!compact&&!readonly)assert.equal(detail.expiryCount,1,'The designated expiry column remains intact');
+      }
+      let uptimeTick=null;
+      if(!readonly){
+        const currentLine=rows.nth(5).locator('.connection-status-line');
+        await currentLine.scrollIntoViewIfNeeded();await settleLayout(page);
+        const before=await currentLine.textContent();
+        await page.waitForFunction(({selector,before})=>document.querySelectorAll(selector)[5]?.textContent!==before,{selector:rowSelector+' .connection-status-line',before},{timeout:3500});
+        const after=await currentLine.textContent();
+        const elapsed=text=>{const match=/([0-9]{2,})\.([0-9]{2})\.([0-9]{2})\.([0-9]{2})/.exec(text);assert.ok(match);return Number(match[1])*86400+Number(match[2])*3600+Number(match[3])*60+Number(match[4]);};
+        const advancedSeconds=elapsed(after)-elapsed(before);
+        assert.ok(advancedSeconds>=1&&advancedSeconds<=3,'A visible online current-session clock ticks without a loader refresh');
+        uptimeTick={before,after,advancedSeconds};
+      }
+      if(!compact&&!readonly){
+        assert.equal(await rows.locator('.billing-status-button').count(),6,'All payment actions remain available');
+        const dateField=name==='customers'?'[data-list-col="c17"]':name==='billing'?'.bl-payment-meta':'.ocm-payment-date';
+        assert.ok(await rows.first().locator(`[data-roster-group="payment"] ${dateField}`).count()>0,'The designated payment-date field remains available');
+      }
+      await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      // Saved field visibility continues to control the relocated status.
+      if(!permission&&width===1440&&theme==='light'&&['customers','billing'].includes(name)){
+        const columns=page.locator('.list-columns');
+        await columns.locator('summary').click();await columns.getByLabel('M.Status / Last Seen',{exact:true}).uncheck();await settleLayout(page);
+        assert.equal(await rows.locator('.connection-status-line:visible').count(),0,'Hiding the original status field hides the relocated line');
+        await page.reload();await page.locator(rowSelector).first().waitFor();await settleLayout(page);
+        assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,'Saved status visibility survives a reload');
+        await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('M.Status / Last Seen',{exact:true}).check();await settleLayout(page);
+        assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),6);
+        if(name==='customers'){
+          for(const field of ['C.Status','Internet ON/OFF']){
+            await page.locator('.list-columns').getByLabel(field,{exact:true}).uncheck();await settleLayout(page);
+            assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,field+' keeps its visibility contract');
+            await page.locator('.list-columns').getByLabel(field,{exact:true}).check();await settleLayout(page);
+          }
+        }
+      }
+      const requests=await page.evaluate(()=>window.__fixtureRequests);
+      const forbidden=requests.filter(request=>{
+        const url=new URL(request.url,origin),method=request.method.toUpperCase();
+        const shellWrite=method==='POST'&&['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(url.pathname);
+        return !['GET','HEAD','LOADER'].includes(method)&&!shellWrite||['/api/payments','/api/pay','/billing/collections'].includes(url.pathname)||readonly&&url.pathname==='/api/customer-connection-control';
+      });
+      assert.deepEqual(forbidden,[],'Visual checks issue no payment/router writes or unauthorized control reads');
+      assert.deepEqual(errors,[],'The real routes render without page errors');
+      assert.deepEqual(executedExternal,[],'Every external request is blocked before execution');
+      captures.push({name,width,theme,permission,rows:measured,uptimeTick,errors,blockedExternal,executedExternal,requestCount:requests.length,screenshot:label+'.png'});
+      console.log('PASS '+label);
+    }catch(error){
+      failures.push({label,error:error.message,errors});
+      await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});
+      console.error('FAIL '+label+': '+error.message);
+    }finally{await page.close();}
+  };
+  try{
+    browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
+    for(const name of ['customers','billing','monitoring','network-control'])for(const width of [1440,390,360])for(const theme of ['light','dark'])await capture(name,width,theme);
+    for(const width of [1440,390])for(const theme of ['light','dark'])await capture('monitoring',width,theme,'read-only');
+  }catch(error){
+    failures.push({label:browser?'focused-suite':'browser-launch',error:error.message});
+    throw error;
+  }finally{
+    fs.writeFileSync(path.join(output,'connection-status-results.json'),JSON.stringify({status:!browser?'blocked':failures.length?'failed':'passed',environment:{node:process.version,platform:process.platform,arch:process.arch,browserExecutable:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||'playwright-managed'},built,captures,failures},null,2));
+    await browser?.close();await new Promise(resolve=>server.close(resolve));
+  }
+  assert.deepEqual(failures,[],'Focused connection-status regressions; inspect artifacts/client-roster/connection-status-results.json');
+  console.log(`PASS connection-status-only: ${captures.length} route/viewport/theme cases`);
+}
+
 async function main() {
+  reportBrowserCheck('started','build');
   const built = await buildPreview(output);
+  reportBrowserCheck('passed','build');
   const { server, origin } = await serve();
   const all = [], failures = [];
-  let browser;
+  let browser,activePhase=null,phaseFailures=0;
+  const finishPhase=()=>{if(activePhase)reportBrowserCheck(failures.length===phaseFailures?'passed':'failed',activePhase);};
+  const startPhase=phase=>{finishPhase();activePhase=phase;phaseFailures=failures.length;reportBrowserCheck('started',phase);};
   try {
+    startPhase('launch');
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    startPhase('network-reference');
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -642,7 +934,7 @@ async function main() {
         const layout=await grid.evaluate(el=>({cols:getComputedStyle(el).gridTemplateColumns.split(' ').length,
           fits:el.scrollWidth<=el.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1,
           buttons:[...el.querySelectorAll('article footer button')].map(b=>b.getBoundingClientRect().height)}));
-        assert.equal(layout.cols,width>1000?2:1,'Device cards adapt to the workspace width');
+        assert.equal(layout.cols,1,'Every device occupies one full-width horizontal row at each viewport');
         assert.ok(layout.fits,'Card grid stays inside the viewport');
         if(width!==1536)assert.ok(layout.buttons.length>0&&layout.buttons.every(h=>h>=44),'Touch-friendly card actions');
         await page.screenshot({path:path.join(output,label+'-router-inventory.png')});
@@ -650,7 +942,8 @@ async function main() {
         const form=page.locator('dialog.mk-w-modal[open]');
         await add.click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
-        await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
+        const defaultModes=['API','API-SSL','HTTPS / REST','Router Agent','SNMP (read-only)','VPN / Tunnel'];
+        for(const mode of defaultModes)assert.equal(await form.getByRole('checkbox',{name:mode,exact:true}).isChecked(),true,mode+' starts enabled and selectable');
         const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
         assert.equal(await ping.isChecked(),true,'New router collection starts enabled');
         const discovery=form.getByRole('checkbox',{name:'Auto discovery',exact:true});
@@ -666,7 +959,10 @@ async function main() {
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         await form.waitFor({state:'hidden'});
         await add.click();
-        assert.equal(await form.getByRole('checkbox',{name:'API-SSL',exact:true}).isChecked(),false,'Cancel discards the draft');
+        await form.getByLabel('Router name',{exact:true}).waitFor();
+        assert.equal(await form.getByLabel('API-SSL port',{exact:true}).inputValue(),'','Cancel discards the unsaved endpoint port');
+        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),true,'Cancel restores the initial independent monitoring preference');
+        for(const mode of defaultModes)assert.equal(await form.getByRole('checkbox',{name:mode,exact:true}).isChecked(),true,mode+' remains enabled by default when a fresh draft opens');
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         await card.getByRole('button',{name:'Edit router',exact:true}).click();
         assert.equal(await form.getByLabel('API-SSL port',{exact:true}).inputValue(),'2207');
@@ -723,6 +1019,9 @@ async function main() {
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
+        // BEGIN owner-freeze: monitoring-compact-control-browser-check
+        await checkConnectionPills(page,'.ocm-compact-scroll tbody tr');
+        // END owner-freeze: monitoring-compact-control-browser-check
         assert.equal(await page.locator('.ocm-reference-panel input[name="q"]').count(),1);
         await page.locator('.ocm-reference-panel .ocm-column-menu summary').click();
         const menu=page.locator('.ocm-reference-panel .ocm-column-menu');
@@ -754,13 +1053,16 @@ async function main() {
         assert.deepEqual(external,[],'No unexpected external requests in network preview; all external requests remain blocked');
         console.log('PASS '+label);
       }catch(error){
-        failures.push(label+': '+error.message+' '+errors.join('; '));
+        reportBrowserCheck('failed',label);failures.push(label+': '+error.message+' '+errors.join('; '));
         await page.screenshot({path:path.join(output,label+'-failure.png')}).catch(()=>{});
         console.error('FAIL '+failures.at(-1));
       }finally{await page.close();}
     }
+    startPhase('sidebar-resize');
     await require('./test-settings-sidebar-resize.cjs')(browser,origin);
+    startPhase('client-form-parity');
     await verifyClientFormParity(browser);
+    startPhase('roster');
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
       page.setDefaultTimeout(10_000);
@@ -801,6 +1103,23 @@ async function main() {
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
+          if (name === 'billing' && width <= 400) {
+            assert.ok(Math.max(...measured.rowHeights) <= 420,
+              `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
+            const row = page.locator('#billing-list-table tbody > tr').first();
+            const extra = row.locator('[data-roster-group="payment"] .roster-extra');
+            await extra.locator('summary').focus();
+            await page.keyboard.press('Enter');
+            assert.ok(await extra.locator(':scope > div').isVisible(), 'Payment details remain keyboard accessible');
+            const fits = await extra.locator(':scope > div').evaluate(panel => {
+              const box = panel.getBoundingClientRect(), card = panel.closest('tr').getBoundingClientRect();
+              return box.left >= card.left && box.right <= card.right + 1 && box.bottom <= card.bottom + 1
+                && panel.scrollWidth <= panel.clientWidth + 1;
+            });
+            assert.ok(fits, 'Expanded payment details fit the card without clipping');
+            await page.keyboard.press('Enter');
+            assert.equal(await extra.getAttribute('open'), null);
+          }
           const {height,action,toggle,search,button}=measured.mobileHeader;
           assert.ok(height<=122,'Phone header fits a compact account row and search row');
           assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=4,'Account controls stay together on the first row');
@@ -816,8 +1135,11 @@ async function main() {
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
+        // BEGIN owner-freeze: list-control-browser-check
+        await checkConnectionPills(page);
+        // END owner-freeze: list-control-browser-check
         if(width===1440||width===390){
-          await checkRemoteIpLinks(page);
+          await checkRemoteIpLinks(page,name);
           await checkMenus(page,name,label);
           if(name==='monitoring')await checkMonitoringDetails(page);
           else await checkVisibility(page,name);
@@ -832,7 +1154,9 @@ async function main() {
           await page.screenshot({ path: path.join(output, label + '-optical.png'), fullPage: false });
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
+        // BEGIN owner-freeze: list-control-direct-click-browser-check
         if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
+        // END owner-freeze: list-control-direct-click-browser-check
         if(width===1440)await checkActionDialogs(page,name,label);
         if (width === 390 || width === 360) {
           await page.locator('.billing-status-button.unpaid').first().click();
@@ -871,11 +1195,12 @@ async function main() {
         assert.deepEqual(errors, [], 'Application interactions must not throw');
         console.log('PASS ' + label + ' ' + JSON.stringify(measured));
       } catch (error) {
-        failures.push(label + ': ' + error.message);
+        reportBrowserCheck('failed',label);failures.push(label + ': ' + error.message);
         await page.screenshot({ path: path.join(output, label + '-failure.png'), fullPage: true }).catch(() => {});
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+    startPhase('billing-stamped');
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.
     // It must not pass only because the older, marker-free fixtures migrate.
@@ -947,9 +1272,10 @@ async function main() {
         }),denied);
         assert.deepEqual(forbidden,[],'Billing layout and menu review never performs a payment, receipt, network-details read or unauthorized write');
         assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('saved-layout');
     for(const name of ['customers','billing']){
       for(const width of [1910,390])for(const theme of ['light','dark'])savedCases.push({name,width,theme,layout:'legacy',denied:false});
       for(const layout of ['legacy-disabled','legacy-published','legacy-local'])savedCases.push({name,width:1910,theme:'light',layout,denied:false});
@@ -1000,7 +1326,7 @@ async function main() {
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
           assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
-          await checkRemoteIpLinks(page);
+          await checkRemoteIpLinks(page,name);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
@@ -1010,9 +1336,10 @@ async function main() {
           }
         }
         assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('daily-collection');
     for(const width of [390,1440]){
       const page=await browser.newPage({viewport:{width,height:900}}),label='daily-'+width;
       const fixtureErrors=[];page.on('pageerror',error=>fixtureErrors.push(error.message));
@@ -1045,9 +1372,10 @@ async function main() {
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
         console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
-      }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
+    startPhase('receive-entry-parity');
     for(const {width,mobile} of [{width:390,mobile:true},{width:980,mobile:false},{width:1280,mobile:false}])for(const theme of ['light','dark']){
       const pair={}, label='bill-receive-entry-parity-'+width+'-'+theme;
       try{
@@ -1118,8 +1446,9 @@ async function main() {
         }
         for(const [entry,metrics] of Object.entries(pair))assert.deepEqual(metrics,pair.billing,entry+': same role, theme, amount and exact invoice render identically across entry paths');
         fs.writeFileSync(path.join(output,label+'.json'),JSON.stringify(pair,null,2));
-      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
     }
+    startPhase('receive-method-month');
     for(const theme of ['light','dark']){
       const label='bill-receive-method-month-bn-'+theme,page=await browser.newPage({viewport:{width:390,height:900}});
       try {
@@ -1155,9 +1484,10 @@ async function main() {
         await dialog.locator('.quick-collect-month-references ul li button').first().click();
         assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),1);
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
-      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('invoice-paper-owner-settings');
     {
       const label='invoice-paper-owner-settings',page=await browser.newPage({viewport:{width:1024,height:768}});
       try{
@@ -1169,9 +1499,10 @@ async function main() {
         const paper=page.locator('select[name="paperMode"]');
         assert.deepEqual(await paper.locator('option').evaluateAll(options=>options.map(option=>option.value)),['auto','a4']);
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
-      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('invoice-print');
     for(const [id,state] of [[101,'Paid'],[102,'Due']]){
       const label='invoice-print-'+state.toLowerCase(),page=await browser.newPage({viewport:{width:1280,height:960}});
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -1200,9 +1531,10 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         all.push({name:'invoice-print',width:1280,theme:'light',invoiceId:id,status:state});
         console.log('PASS '+label);
-      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('custom-v4');
     for(const name of ['customers','billing']){
       const label=name+'-1910-custom-v4',page=await browser.newPage({viewport:{width:1910,height:960}}),errors=[];page.setDefaultTimeout(10_000);
       page.on('pageerror',error=>errors.push(error.message));await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -1217,12 +1549,13 @@ async function main() {
         assert.equal(await menu.locator('[data-roster-action="profile"]').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(23, 75, 133)');
         await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
         assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=1911);console.log('PASS '+label);
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
     // The user's recording is Bengali, with a collapsed published sidebar,
     // 100 entries selected and 13 rows whose older invoices are outside the
     // selected billing month. Keep this distinct from the five-row reference.
+    startPhase('video-roster');
     for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark']){
       const width=1402,label=`${name}-${width}-video-bn-${theme}`,page=await browser.newPage({viewport:{width,height:912}}),errors=[];
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
@@ -1255,9 +1588,10 @@ async function main() {
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.url.startsWith('/api/nms')).length),0,'Stale rows do not start per-row optical or traffic reads while closed');
         await checkMenus(page,name,label);
         assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('published-palette');
     for(const published of ['default','custom']){
       const page=await browser.newPage({viewport:{width:1440,height:960}}),label='customers-1440-published-'+published;
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
@@ -1271,9 +1605,10 @@ async function main() {
         assert.deepEqual(errors,[]);
         if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
         else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}
     }
+    startPhase('monitoring-permissions');
     for(const permission of ['read-only','billing-hidden'])for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),label=`monitoring-${width}-${permission}`;
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
@@ -1291,7 +1626,8 @@ async function main() {
         assert.equal(measured.controlCount,permission==='read-only'?0:5,'Router controls follow their independent write permission');
         assert.equal(measured.billingStatusCount,0,'Hidden billing permission removes every collection and receipt control');
         assert.equal(measured.legacyReceiveCount,0);
-        assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
+        assert.equal(await page.locator('.client-roster-table [data-roster-group="control"] .connection-status-line').count(),5,'Connection observations remain independent of payment access');
+        assert.equal(await page.locator('.client-roster-table [data-roster-group="status"] .connection-status-badge').count(),0,'The payment column never repeats connection status');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
         assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
@@ -1308,9 +1644,10 @@ async function main() {
         assert.deepEqual(forbidden,[],'Opening a restricted monitoring page triggers no payment/receipt lookup, network-details read or unauthorized row write');
         if(permission==='read-only'&&width===390)await checkActionDialogs(page,'monitoring',label,true);
         console.log('PASS '+label+' '+JSON.stringify(measured));
-      }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('customer-workflows');
     for(const width of [1440,390])for(const theme of ['light','dark']){
       const label=`customer-workflows-${width}-${theme}`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
@@ -1320,9 +1657,10 @@ async function main() {
         await checkBillingSettingsWorkflow(page,label);await checkGeneratedBillsWorkflow(page,label);assert.deepEqual(errors,[]);
         all.push({name:'customer-workflows',width,theme,errors,updates:await page.evaluate(()=>window.__fixtureUpdates),revalidations:await page.evaluate(()=>window.__revalidations),requests:await page.evaluate(()=>window.__fixtureRequests)});
         console.log('PASS '+label);
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    startPhase('customer-update-channels');
     {
       const context=await browser.newContext({viewport:{width:1440,height:960}}),page=await context.newPage(),peer=await context.newPage(),errors=[];
       for(const tab of [page,peer]){tab.setDefaultTimeout(10_000);tab.on('pageerror',error=>errors.push(error.message));await tab.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());}
@@ -1330,9 +1668,10 @@ async function main() {
         await Promise.all([page.goto(`${origin}/?page=customers&theme=light`),peer.goto(`${origin}/?page=billing&theme=light`)]);
         await checkUpdateChannels(page,peer);assert.deepEqual(errors,[]);
         all.push({name:'customer-update-channels',width:1440,theme:'light',local:await updateCounts(page),crossTab:await updateCounts(peer),errors});console.log('PASS customer-update-channels');
-      }catch(error){failures.push('customer-update-channels: '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed','customer-update-channels');failures.push('customer-update-channels: '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await context.close();}
     }
+    startPhase('scheduler');
     for(const kind of ['package','status'])for(const width of [1440,390]){
       const from=kind==='package'?'billing':'monitoring',label=`scheduler-${kind}-${width}-light`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
@@ -1368,13 +1707,24 @@ async function main() {
         assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'The actual scheduler form remains inside the page');assert.deepEqual(measured.controlOverflows,[],'Scheduler inputs and review controls are not clipped');
         assert.deepEqual(requests.filter(request=>!['GET','HEAD','LOADER'].includes(request.method)&&!['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(new URL(request.url,origin).pathname)),[],'Selecting a target/date never submits a schedule or another mutation');
         console.log('PASS '+label+' '+JSON.stringify(measured));
-      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    finishPhase();activePhase=null;
+  } catch(error) {
+    reportBrowserCheck('failed',activePhase||'suite');
+    throw error;
   } finally {
     fs.writeFileSync(path.join(output, 'metrics.json'), JSON.stringify({ built, captures: all, failures }, null, 2));
     await browser?.close(); await new Promise(resolve => server.close(resolve));
   }
   assert.deepEqual(failures, [], 'Browser visual regressions; inspect artifacts/client-roster');
+  reportBrowserCheck('passed','suite');
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+async function run(){
+  reportBrowserCheck('started','connection-status');
+  try{await connectionStatusOnly();reportBrowserCheck('passed','connection-status');}
+  catch(error){reportBrowserCheck('failed','connection-status');throw error;}
+  if(!process.argv.includes('--connection-status-only'))await main();
+}
+run().catch(error => { reportBrowserCheck('failed','suite');console.error(error); process.exitCode = 1; });

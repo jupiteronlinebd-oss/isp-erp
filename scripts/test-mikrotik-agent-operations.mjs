@@ -31,7 +31,13 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
  "./hardware-permissions.server":{},"./hardware-permissions":{},"./mikrotik-workspace":model,"./mikrotik-cascade.server":modes,
  "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema
 });
+const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
+ "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,
+ "../../app/lib/mikrotik-collection.server":collection,"../../app/lib/mikrotik-workspace":model,
+ "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema
+});
 const agent=load("workers/lib/mikrotik-agent.ts",{
+ "./mikrotik-agent-batch":batchProtocol,
  "../../app/lib/turbo-boost.server":{turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}},
  "../../app/lib/mikrotik-workspace":model,"../../app/lib/payment-tenant-policy.server":{paymentPortalTenant:()=>"fixture-tenant"},
  "../../app/lib/router-maintenance.server":maintenance,"../../app/lib/ipam-router-binding.server":{},
@@ -66,6 +72,7 @@ sql.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER,is_active_route INTEGER);
  CREATE TABLE router_maintenance_policies(tenant_id TEXT,router_id INTEGER,paused INTEGER);
  CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER,customer_id INTEGER,operation TEXT CHECK(operation='sync'),status TEXT DEFAULT 'pending' CHECK(status IN('pending','claimed','completed','failed')),force_password INTEGER DEFAULT 0,attempt_count INTEGER DEFAULT 0,requested_at TEXT DEFAULT (datetime('now')),claimed_at TEXT,completed_at TEXT,last_error TEXT);
+ CREATE UNIQUE INDEX idx_mikrotik_agent_one_open_command ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed');
  CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,actor_staff_id INTEGER,action TEXT,changes_json TEXT);
  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,status_source TEXT,offline_since TEXT,last_online_at TEXT,last_checked_at TEXT,last_session_id TEXT,updated_at TEXT,online_since TEXT);
  CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
@@ -89,7 +96,7 @@ sql.exec(`PRAGMA foreign_keys=ON;
 for(const file of ["migrations/0143_mikrotik_service_state.sql","migrations/2026-11-13_customer_connection_queue.sql","migrations/2026-12-05-mikrotik-sync-workspace.sql","migrations/2026-12-02-mikrotik-agent-operations.sql"])
  sql.exec(read(file));
 sql.exec(read("migrations/2026-12-02-mikrotik-agent-operations.sql")); // Idempotent migration.
-let beforeBatch=null,afterMetadataRead=null,failStatement=null;
+let beforeBatch=null,afterMetadataRead=null,failStatement=null,maxBatchStatements=0;
 const statement=(query,args=[])=>({query,args,
  bind(...next){return statement(query,next);},
  async first(){const row=sql.prepare(query).get(...args)??null;
@@ -99,6 +106,7 @@ const statement=(query,args=[])=>({query,args,
  runSync(){if(failStatement?.(query)){failStatement=null;throw Error("fixture injected SQL failure");}return {meta:{changes:Number(sql.prepare(query).run(...args).changes)}};}
 });
 const DB={prepare:statement,async batch(statements){
+ maxBatchStatements=Math.max(maxBatchStatements,statements.length);
  if(beforeBatch){const fn=beforeBatch;beforeBatch=null;fn(statements);}
  sql.exec("BEGIN");try{const result=statements.map(s=>s.runSync());sql.exec("COMMIT");return result;}catch(error){sql.exec("ROLLBACK");throw error;}
 }};
@@ -114,7 +122,7 @@ async function enqueue(overrides={}){
 async function http(path,body,authorization="Bearer "+token){
  const request=new Request("https://fixture.invalid/api/mikrotik/agent/"+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:authorization},body:JSON.stringify(body)});
  const response=await (path==="poll"?agent.handleMikrotikAgentPoll:agent.handleMikrotikAgentAck)(request,env);
- return {status:response.status,body:await response.json()};
+ return {status:response.status,headers:Object.fromEntries(response.headers),body:await response.json()};
 }
 const poll=extra=>http("poll",{agent_version:"1.23",pppoe_operations_version:1,...extra});
 const ack=result=>http("ack",{results:[result]});
@@ -349,7 +357,11 @@ assert.equal(state(firstPlain).status,"claimed","A flattened dictionary cannot f
 const oneReceipt=await http("ack",{results:[flattened]});
 assert.equal(oneReceipt.status,200);assert.deepEqual(oneReceipt.body,{success:true,accepted:1,failed:0});assert.equal(state(firstPlain).status,"completed");
 assert.deepEqual((await http("ack",{results:[flattened]})).body,{success:true,accepted:0,failed:0},"An already completed ordinary command is not newly acknowledged");
-const thirdPlain=plainCommand(101);
+// The legacy four-field ACK intentionally lacks username/profile evidence, so
+// reconciliation has queued the current state. Claim that real follow-up rather
+// than creating a second open command forbidden by the production index.
+const thirdPlain=(await poll()).body.commands.find(command=>command.customer_id===101)?.id;
+assert.ok(thirdPlain,"legacy ACK reconciliation remains deliverable");
 const twoResults=[{id:thirdPlain,enabled:false,online:false,success:true,username:"array-one",profile:"0010"},{id:secondPlain,enabled:true,online:false,success:true,username:"array-two",profile:"0010"}];
 const twoReceipt=await http("ack",{results:twoResults});
 assert.equal(twoReceipt.status,200);assert.deepEqual(twoReceipt.body,{success:true,accepted:2,failed:0});
@@ -377,4 +389,316 @@ assert.ok(arraySessions().every(row=>row.active===0));
 assert.equal(connection(101).connection_status,"offline");assert.equal(connection(102).connection_status,"offline");
 assert.equal(connection(103),undefined,"Complete lists remain scoped to the authenticated router");
 assert.equal(sql.prepare("SELECT agent_version FROM mikrotik_router_agent_tokens WHERE router_id=5").get().agent_version,"1.23");
+
+// Real authenticated batched ingestion. All fixtures are isolated SQLite data;
+// no subscriber credentials, live network, router writes or paid services.
+sql.exec(read("migrations/2026-12-02-mikrotik-agent-batch-sync.sql"));
+sql.exec(read("migrations/2026-12-02-mikrotik-agent-batch-sync.sql"));
+const cardMigration=read("migrations/2026-12-07-network-vendor-profiles.sql");
+sql.exec(cardMigration.slice(cardMigration.indexOf("CREATE TABLE IF NOT EXISTS mikrotik_pppoe_card_samples")));
+const batchCall=(sync_batch,extra={},authorization)=>http("poll",{agent_version:"1.24",pppoe_operations_version:1,sync_batch,...extra},authorization);
+const allowNext=stream=>sql.prepare("UPDATE mikrotik_agent_sync_batches SET started_at_ms=started_at_ms-700000 WHERE stream=? AND completed_at_ms IS NOT NULL").run(stream);
+const manifest=count=>({pppoe:count,hotspot:0,profile:0,pool:0,queue:0});
+async function begin(stream,expected,extra={}){
+ allowNext(stream);
+ const response=await batchCall({version:1,stream,phase:"begin",expected},extra);
+ assert.equal(response.status,200,JSON.stringify(response));
+ assert.equal(response.body.commands,undefined,"begin cannot claim commands");
+ const r=response.body.sync_batch;assert.equal(r.next_offset,0);assert.equal(r.complete,false);assert.match(r.generation,/^[a-f0-9-]{36}$/);
+ return r.generation;
+}
+const page=(stream,generation,offset,rows,extra={},authorization)=>batchCall({version:1,stream,phase:"page",generation,offset,rows},extra,authorization);
+const commit=(stream,generation,extra={})=>batchCall({version:1,stream,phase:"commit",generation},extra);
+const card=()=>native(sql.prepare("SELECT total,online,offline,disabled FROM mikrotik_pppoe_card_samples WHERE tenant_id=? AND router_id=5").get(tenant));
+const stagedCount=()=>sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pages").get().n;
+const allConnections=()=>native(sql.prepare("SELECT * FROM customer_connection_state ORDER BY customer_id").all());
+const allIncarnations=()=>native(sql.prepare("SELECT * FROM mikrotik_agent_session_observations ORDER BY customer_id").all());
+
+// Exercise the real cooldown without begin()'s deliberate fixture time advance.
+// Ordinary authenticated heartbeat writes remain allowed; snapshots, sessions
+// and queued commands must stay exactly as they were before either response.
+const batchState=()=>native([
+ sql.prepare("SELECT * FROM mikrotik_agent_sync_batches ORDER BY tenant_id,router_id,stream").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_sync_pages ORDER BY tenant_id,router_id,stream,generation,page_offset").all(),
+ sql.prepare("SELECT * FROM mikrotik_sync_snapshots ORDER BY tenant_id,router_id").all(),
+ sql.prepare("SELECT * FROM mikrotik_sync_objects ORDER BY tenant_id,router_id,kind,name").all(),
+ sql.prepare("SELECT * FROM mikrotik_pppoe_card_samples ORDER BY tenant_id,router_id").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_commands ORDER BY id").all(),
+ sql.prepare("SELECT * FROM mikrotik_agent_command_metadata ORDER BY command_id").all(),
+ allConnections(),allIncarnations()
+]);
+async function verifyBatchDeferral(stream,expected){
+ const pending=Number(sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(5,101,'sync','pending')").run().lastInsertRowid);
+ const before=batchState(),request={version:1,stream,phase:"begin",expected};
+ for(const optIn of [undefined,false]){
+  const response=await batchCall({...request,...(optIn===undefined?{}:{defer_if_not_due:optIn})});
+  assert.equal(response.status,429,"legacy and explicit false retain the original cooldown rejection");
+  assert.deepEqual(response.body,{success:false,error:"Complete snapshot is not due yet."});
+  assert.ok(Number(response.headers["retry-after"])>0&&Number(response.headers["retry-after"])<=(stream==="inventory"?300:30));
+  assert.deepEqual(batchState(),before,"cooldown rejection never replaces complete data or claims work");
+ }
+ const response=await batchCall({...request,defer_if_not_due:true});
+ assert.equal(response.status,200,JSON.stringify(response));
+ assert.deepEqual(Object.keys(response.body).sort(),["success","sync_batch_deferred"]);
+ const deferred=response.body.sync_batch_deferred;
+ assert.deepEqual(Object.keys(deferred).sort(),["phase","reason","retry_after_seconds","stream","version"]);
+ assert.equal(response.body.success,true);assert.equal(deferred.version,1);assert.equal(deferred.stream,stream);assert.equal(deferred.phase,"begin");
+ assert.equal(deferred.reason,"snapshot_not_due");
+ assert.ok(Number.isInteger(deferred.retry_after_seconds)&&deferred.retry_after_seconds>0&&deferred.retry_after_seconds<=(stream==="inventory"?300:30));
+ assert.equal(response.headers["retry-after"],String(deferred.retry_after_seconds));
+ assert.equal(response.headers["cache-control"],"no-store");
+ assert.deepEqual(batchState(),before,"deferral has no generation, completion, inventory, session or command side effects");
+ assert.equal(state(pending).status,"pending","server cooldown cannot dispatch a queued command");
+ for(const invalid of [null,0,1,"true","false",[],{}]){
+  assert.equal((await batchCall({...request,defer_if_not_due:invalid})).status,400,"deferral requires a typed boolean");
+  assert.deepEqual(batchState(),before);
+ }
+ for(const phase of ["page","commit"])
+  assert.equal((await batchCall({...request,phase,defer_if_not_due:true})).status,400,"deferral is only available before an upload begins");
+ assert.equal((await batchCall({...request,expected:{},defer_if_not_due:true})).status,400,"deferral does not waive the complete typed manifest");
+ assert.equal((await batchCall({...request,defer_if_not_due:true},{},"Bearer josmt_"+"b".repeat(64))).status,401,"an invalid token never receives another router's cooldown");
+ const foreign=await batchProtocol.handleMikrotikAgentBatch(env,6,hash,{...request,defer_if_not_due:true},300,()=>null);
+ assert.equal(foreign.response.status,403,"a router's token cannot read a different router's cooldown");
+ assert.equal((await foreign.response.json()).sync_batch_deferred,undefined);
+ featureOn=false;
+ assert.equal((await batchCall({...request,defer_if_not_due:true})).status,403,"disabled workspace denies deferral before reading prior capture");
+ featureOn=true;
+ if(stream==="inventory"){
+  setting("network.collector.device.inventory.5","0");
+  assert.equal((await batchCall({...request,defer_if_not_due:true})).status,403,"disabled discovery cannot receive a successful deferral");
+  setting("network.collector.device.inventory.5",null);
+ }
+ assert.deepEqual(batchState(),before,"all invalid or unauthorized requests leave the completed generation intact");
+ sql.prepare("DELETE FROM mikrotik_agent_commands WHERE id=?").run(pending);
+ allowNext(stream);
+ const resumed=await batchCall({...request,defer_if_not_due:true});
+ assert.equal(resumed.status,200);assert.equal(resumed.body.sync_batch_deferred,undefined,"an elapsed cooldown starts a real generation");
+ assert.equal(resumed.body.sync_batch.phase,"begin");assert.equal(resumed.body.sync_batch.complete,false);assert.equal(resumed.body.sync_batch.next_offset,0);
+ assert.equal(resumed.body.commands,undefined);assert.match(resumed.body.sync_batch.generation,/^[a-f0-9-]{36}$/);
+}
+
+const summary={version:1,complete:true,total:5201,online:4000,disabled:201};
+const beforeSummary=allConnections(),beforeSummarySessions=allIncarnations();
+let upload=await begin("inventory",manifest(1),{pppoe_summary:summary});
+assert.equal(sql.prepare("SELECT total_pppoe FROM mikrotik_agent_pppoe_summaries").get().total_pppoe,5201);
+assert.deepEqual(allConnections(),beforeSummary);assert.deepEqual(allIncarnations(),beforeSummarySessions,"aggregate-only receipt never grants exact-session evidence");
+for(const invalid of [{...summary,total:"5201"},{...summary,complete:false},{...summary,version:"1"},{...summary,online:5202},{...summary,disabled:-1},{...summary,total:10000001},{...summary,online:1.5}])
+ assert.equal((await poll({pppoe_summary:invalid})).status,400);
+const initialPublished=generation(),initialRows=rows();
+const oneInventory={kind:"pppoe",name:"batch-one",profile:"default",disabled:false,service:"pppoe",password:"never-store-batch"};
+assert.equal((await page("inventory",upload,1,[oneInventory])).status,409,"out-of-order page rejected");
+assert.equal((await commit("inventory",upload)).status,409,"missing page cannot publish");
+assert.equal(generation(),initialPublished);assert.deepEqual(rows(),initialRows);
+assert.equal((await page("inventory",upload,0,[oneInventory])).status,200);
+const countAfterPage=stagedCount();
+assert.equal((await page("inventory",upload,0,[oneInventory])).status,200);assert.equal(stagedCount(),countAfterPage,"identical page replay has no second write");
+assert.equal((await page("inventory",upload,0,[{...oneInventory,name:"changed"}])).status,409);
+assert.equal(generation(),initialPublished,"all received pages still require explicit commit");
+assert.equal((await commit("inventory",upload)).status,200);assert.equal(generation(),upload);
+assert.equal(JSON.stringify(sql.prepare("SELECT payload_json FROM mikrotik_agent_sync_pages").all()).includes("never-store-batch"),false);
+assert.deepEqual(card(),{total:1,online:null,offline:null,disabled:0},"unverified active aggregate is never joined into detail counts");
+assert.equal((await commit("inventory",upload)).body.commands,undefined,"commit receipt replay cannot claim another command");
+await verifyBatchDeferral("inventory",manifest(1));
+
+// Every failure leaves the last complete inventory and all connection state.
+upload=await begin("inventory",manifest(2));
+await page("inventory",upload,0,[oneInventory]);
+assert.equal((await page("inventory",upload,1,[oneInventory])).status,200);
+assert.equal((await commit("inventory",upload)).status,409,"cross-page duplicate identity cannot pass complete row counts");
+assert.equal(rows().length,1);
+upload=await begin("inventory",manifest(1));
+await page("inventory",upload,0,[oneInventory]);
+sql.prepare("UPDATE mikrotik_agent_sync_batches SET expires_at_ms=? WHERE generation=?").run(Date.now()-1,upload);
+assert.equal((await commit("inventory",upload)).status,409);
+upload=await begin("inventory",manifest(1));
+await page("inventory",upload,0,[oneInventory]);
+const superseding=await begin("inventory",manifest(1));
+assert.equal((await commit("inventory",upload)).status,409,"a newer begin fences older uploads");
+assert.equal((await page("inventory",superseding,0,[oneInventory],{active_sessions:[]})).status,400,"batch/legacy mix cannot infer offline state");
+const huge={...oneInventory,name:"界".repeat(255)};
+assert.equal((await page("inventory",superseding,0,Array.from({length:100},(_,i)=>({...huge,name:huge.name.slice(0,250)+i})))).status,413,"request cap is UTF-8 bytes, not code units");
+assert.equal((await page("inventory",superseding,0,Array.from({length:201},()=>oneInventory))).status,400);
+setting("network.collector.device.inventory.5","0");
+assert.equal((await page("inventory",superseding,0,[oneInventory])).status,403);setting("network.collector.device.inventory.5",null);
+sql.prepare("INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation) VALUES('foreign',5,'Core','[]',1,'fixture')").run();
+assert.equal((await commit("inventory",superseding)).status,403);sql.exec("DELETE FROM mikrotik_managed_routers");
+assert.equal((await page("inventory",superseding,0,[oneInventory],{},"Bearer josmt_"+"b".repeat(64))).status,401);
+await page("inventory",superseding,0,[oneInventory]);
+const beforeAtomic=generation(),beforeAtomicRows=rows();
+failStatement=query=>query.includes("INSERT INTO mikrotik_sync_objects");
+await assert.rejects(()=>commit("inventory",superseding),/fixture injected SQL failure/);
+assert.equal(generation(),beforeAtomic);assert.deepEqual(rows(),beforeAtomicRows);
+assert.equal(sql.prepare("SELECT completed_at_ms FROM mikrotik_agent_sync_batches WHERE generation=?").get(superseding).completed_at_ms,null,"publication transaction rolls back its completion gate");
+
+// 5,201 local accounts; 5,100 active sessions include duplicate and RADIUS-only
+// names. Counts remain local distinct accounts, and list publication is complete.
+const largeInventory=Array.from({length:5201},(_,i)=>({kind:"pppoe",name:"batch-user-"+String(i).padStart(5,"0"),profile:"default",disabled:i<201,service:i%2?"pppoe":"any"}));
+sql.exec("BEGIN");
+const insertCustomer=sql.prepare("INSERT INTO customers(id,username,protocol_type,mikrotik_router_id,package_id,updated_at,mikrotik_profile,status,billing_status,expire_date,branch_id,pop_id) VALUES(?,?,'pppoe',5,1,'2026-01-01 00:00:00','0010','active','active','2999-12-31',10,20)");
+for(let i=0;i<largeInventory.length;i++)insertCustomer.run(1000+i,largeInventory[i].name);
+sql.exec("COMMIT");
+upload=await begin("inventory",manifest(largeInventory.length));
+for(let offset=0;offset<largeInventory.length;offset+=200){
+ const response=await page("inventory",upload,offset,largeInventory.slice(offset,offset+200));
+ assert.equal(response.status,200,JSON.stringify(response));assert.equal(response.body.commands,undefined);
+ assert.equal(response.body.sync_batch.next_offset,Math.min(offset+200,largeInventory.length));assert.equal(generation(),beforeAtomic);
+}
+assert.equal((await commit("inventory",upload)).status,200);assert.equal(rows().length,5201);assert.equal(card().total,5201);assert.equal(card().disabled,201);
+const largeSessions=[...largeInventory.slice(0,4000).map((r,i)=>({name:r.name,session_id:"B"+i,session_uptime:"01:00:00"})),
+ ...Array.from({length:1000},(_,i)=>({name:"radius-only-"+i,session_id:"R"+i,session_uptime:"00:20:00"})),
+ ...largeInventory.slice(0,100).map((r,i)=>({name:r.name,session_id:"D"+i,session_uptime:"00:10:00"}))];
+const beforeLargeSessions=allConnections(),beforeLargeProof=allIncarnations();
+upload=await begin("sessions",{sessions:largeSessions.length},{pppoe_summary:summary});
+for(let offset=0;offset<largeSessions.length;offset+=200){
+ const response=await page("sessions",upload,offset,largeSessions.slice(offset,offset+200));assert.equal(response.status,200,JSON.stringify(response));
+ assert.deepEqual(allConnections(),beforeLargeSessions);assert.deepEqual(allIncarnations(),beforeLargeProof,"pages never mark anybody online/offline or mint a Kick incarnation");
+}
+assert.equal((await commit("sessions",upload)).status,200);
+assert.deepEqual(card(),{total:5201,online:4000,offline:1201,disabled:201});
+assert.equal(sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE customer_id>=1000 AND connection_status='online'").get().n,4000);
+assert.equal(sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE customer_id>=1000 AND connection_status='offline'").get().n,1201);
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_session_observations WHERE customer_id>=1000 AND active=1").get().n,3900,"ambiguous duplicate usernames do not get exact-session Kick authority");
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pages WHERE stream='sessions'").get().n,26,"bounded JSON pages avoid one staging DB row per subscriber");
+assert.equal(connection(103),undefined,"the large snapshot cannot affect a foreign router's customer");
+await verifyBatchDeferral("sessions",{sessions:largeSessions.length});
+
+// Empty session/inventory sets are legitimate only after their explicit commit.
+const previousSessionCount=sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE connection_status='online'").get().n;
+upload=await begin("sessions",{sessions:0});assert.ok(previousSessionCount>0);
+assert.equal(sql.prepare("SELECT count(*) n FROM customer_connection_state WHERE connection_status='online'").get().n,previousSessionCount);
+assert.equal((await commit("sessions",upload)).status,200);assert.equal(card().online,0);assert.equal(card().offline,5201);
+upload=await begin("inventory",manifest(0));assert.equal(rows().length,5201);
+assert.equal((await commit("inventory",upload)).status,200);assert.equal(rows().length,0);assert.deepEqual(card(),{total:0,online:0,offline:0,disabled:0});
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_sync_objects WHERE router_id=5").get().n,0,"stale cache generations are cleaned only with the atomic publication");
+
+// Current authority is checked again inside the page/publication transaction.
+upload=await begin("inventory",manifest(1));
+const newToken="josmt_"+"c".repeat(64),newHash=createHash("sha256").update(newToken).digest("hex");
+sql.prepare("UPDATE mikrotik_router_agent_tokens SET token_hash=? WHERE router_id=5").run(newHash);
+assert.equal((await page("inventory",upload,0,[oneInventory])).status,401);
+assert.equal((await page("inventory",upload,0,[oneInventory],{},"Bearer "+newToken)).status,409,"new valid token cannot resume another token's staged capture");
+sql.prepare("UPDATE mikrotik_router_agent_tokens SET token_hash=? WHERE router_id=5").run(hash);
+const raceAt=(pattern,change)=>{const hook=statements=>{if(statements.some(s=>s.query.includes(pattern)))change();else beforeBatch=hook;};beforeBatch=hook;};
+raceAt("INSERT INTO mikrotik_agent_sync_pages",()=>setting("network.collector.device.inventory.5","0"));
+assert.equal((await page("inventory",upload,0,[oneInventory])).status,409);setting("network.collector.device.inventory.5",null);
+assert.equal(sql.prepare("SELECT next_offset FROM mikrotik_agent_sync_batches WHERE generation=?").get(upload).next_offset,0);
+assert.equal((await page("inventory",upload,0,[oneInventory])).status,200);
+const beforeRace=generation();
+raceAt("SET completed_at_ms",()=>setting("network.collector.device.inventory.5","0"));
+assert.equal((await commit("inventory",upload)).status,409);assert.equal(generation(),beforeRace);setting("network.collector.device.inventory.5",null);
+raceAt("SET completed_at_ms",()=>sql.prepare("UPDATE mikrotik_sync_snapshots SET generation='newer-direct-snapshot' WHERE router_id=5").run());
+assert.equal((await commit("inventory",upload)).status,409);assert.equal(generation(),"newer-direct-snapshot","direct discovery completion supersedes an older staging base");
+sql.prepare("UPDATE mikrotik_sync_snapshots SET generation=? WHERE router_id=5").run(beforeRace);
+raceAt("SET completed_at_ms",()=>sql.prepare("UPDATE mikrotik_agent_sync_batches SET expires_at_ms=? WHERE generation=?").run(Date.now()-10,upload));
+assert.equal((await commit("inventory",upload)).status,409,"expiry is rechecked against the database transaction clock, not only a prior request read");
+
+// A complete page retry also retains literal numeric/Unicode names; normalized
+// staging does not duplicate long usernames and unexpectedly exceed 48 KiB.
+upload=await begin("sessions",{sessions:120});
+const unicodeRows=Array.from({length:120},(_,i)=>({name:"界".repeat(90)+i,session_id:"U"+i,session_uptime:"00:01:00"}));
+assert.equal((await page("sessions",upload,0,unicodeRows)).status,200);
+assert.equal((await commit("sessions",upload)).status,200);
+assert.equal(sql.prepare("SELECT max(byte_count) bytes FROM mikrotik_agent_sync_pages WHERE stream='sessions'").get().bytes<48000,true);
+for(const [count,length,letter] of [[200,120,"a"],[100,255,"b"],[40,255,"界"]]){
+ const wide=Array.from({length:count},(_,i)=>({name:letter.repeat(length-4)+String(i).padStart(4,"0"),session_id:"W"+i,session_uptime:"00:01:00"}));
+ upload=await begin("sessions",{sessions:count});
+ const wire={agent_version:"1.24",pppoe_operations_version:1,sync_batch:{version:1,stream:"sessions",phase:"page",generation:upload,offset:0,rows:wide}};
+ assert.ok(new TextEncoder().encode(JSON.stringify(wire)).byteLength<48000,"maximum-length fixture is valid on the wire");
+ assert.equal((await page("sessions",upload,0,wide)).status,200,"valid wire-sized ASCII/multibyte pages remain below normalized storage limit");
+ assert.equal((await commit("sessions",upload)).status,200);
+}
+
+// A newer ACK is authoritative over a capture begun earlier, including the
+// conservative same-second fence used by ordinary ACK timestamps.
+insertCustomer.run(7000,"batch-kick");
+const sessionFor=(uptime="00:01:00",id="BATCH-KICK")=>({name:"batch-kick",session_id:id,session_uptime:uptime});
+const proofFor=()=>native(sql.prepare("SELECT * FROM mikrotik_agent_session_observations WHERE customer_id=7000").get());
+async function captureOne(row=sessionFor()){
+ const id=await begin("sessions",{sessions:1});assert.equal((await page("sessions",id,0,[row])).status,200);
+ const response=await commit("sessions",id);assert.equal(response.status,200,JSON.stringify(response));return response;
+}
+await captureOne();const originalIncarnation=proofFor().incarnation;
+let kicked=await enqueue({op:"pppoe-kick",customer_id:7000,expected_version:0,session_id:"BATCH-KICK",session_incarnation:originalIncarnation});
+assert.equal(kicked.status,202,JSON.stringify(kicked));
+const deferred=await poll({defer_operations:true});assert.equal(deferred.body.commands.some(c=>c.id===kicked.body.command_id),false);
+assert.equal(state(kicked.body.command_id).status,"pending");assert.equal(sql.prepare("SELECT value FROM settings WHERE key='mikrotik.agent.operations.5'").get().value,"1","deferral never downgrades capability");
+const delivered=await captureOne(sessionFor("00:01:15"));
+const exact=delivered.body.commands.find(c=>c.id===kicked.body.command_id);assert.ok(exact);assert.equal(exact.session_uptime_seconds,75);
+assert.equal(proofFor().incarnation,originalIncarnation,"continuous same session retains incarnation while fresh capture supplies dispatch uptime");
+assert.equal((await ack({...receipt(exact),session_uptime_seconds:60})).body.accepted,0,"stale captured uptime cannot produce a verified receipt");
+assert.equal((await ack(receipt(exact))).body.accepted,1);
+assert.equal((await commit("sessions",delivered.body.sync_batch.generation)).body.commands,undefined,"commit retry cannot replay the completed exact kick");
+await captureOne(sessionFor("00:00:02"));assert.notEqual(proofFor().incarnation,originalIncarnation,"uptime reset creates a new incarnation");
+const resetIncarnation=proofFor().incarnation;
+upload=await begin("sessions",{sessions:1});await page("sessions",upload,0,[sessionFor("00:00:04")]);
+sql.prepare("UPDATE customer_connection_state SET connection_status='online',last_session_id='NEWER-ACK',last_checked_at=datetime('now','+1 second') WHERE customer_id=7000").run();
+sql.prepare("UPDATE mikrotik_agent_session_observations SET session_id='NEWER-ACK',observed_at_ms=?,uptime_seconds=10 WHERE customer_id=7000").run(Date.now()+1000);
+assert.equal((await commit("sessions",upload)).status,200);assert.equal(connection(7000).last_session_id,"NEWER-ACK");assert.equal(proofFor().session_id,"NEWER-ACK");
+sql.prepare("UPDATE mikrotik_agent_session_observations SET observed_at_ms=?,session_id='BATCH-KICK' WHERE customer_id=7000").run(Date.now()-1000);
+sql.prepare("UPDATE customers SET mikrotik_router_id=6 WHERE id=7000").run();
+await captureOne(sessionFor("00:00:05"));assert.equal(proofFor().active,0,"swapped mapping invalidates old router's exact-session proof");
+sql.prepare("UPDATE customers SET mikrotik_router_id=5 WHERE id=7000").run();
+await captureOne(sessionFor("00:00:06","BATCH-RECONNECTED"));assert.notEqual(proofFor().incarnation,resetIncarnation);
+
+// New-secret default fallback certifies actual profile, not requested package.
+sql.prepare("UPDATE customers SET mikrotik_profile=NULL,package_id=NULL WHERE id=7000").run();
+sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(5,7000,'sync','pending')").run();
+const fallbackCommand=(await poll({agent_version:"1.24",defer_operations:true})).body.commands.find(c=>c.customer_id===7000);
+assert.ok(fallbackCommand);assert.equal(fallbackCommand.profile,"");assert.match(fallbackCommand.profile_warning,/existing valid router profile.*new secret.*verified default/);
+const fallbackReceipt={id:fallbackCommand.id,username:"batch-kick",enabled:true,online:false,success:true,profile:"default",profile_synced:false,profile_warning:"pppoe_profile_default_fallback"};
+for(const invalid of [{...fallbackReceipt,profile_synced:true},{...fallbackReceipt,profile:"requested-profile"},{...fallbackReceipt,profile_synced:"false"},{...fallbackReceipt,success:"true"}]){
+ const response=await ack(invalid);assert.equal(response.body.accepted,0);assert.equal(state(fallbackCommand.id).status,"claimed");
+}
+assert.equal((await ack(fallbackReceipt)).body.accepted,1);
+assert.equal(sql.prepare("SELECT profile_name FROM customer_mikrotik_agent_state WHERE customer_id=7000").get().profile_name,"default");
+const fallbackAudit=JSON.parse(sql.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=7000 AND action='mikrotik-agent-sync' ORDER BY id DESC LIMIT 1").get().changes_json);
+assert.equal(fallbackAudit.profile_synced,false);assert.equal(fallbackAudit.profile_name,"default");
+assert.equal(sql.prepare("SELECT mikrotik_profile FROM customers WHERE id=7000").get().mikrotik_profile,null,"fallback never rewrites the requested customer package/profile");
+const failedFallbackId=plainCommand(7000);
+const failedFallback=await ack({...fallbackReceipt,id:failedFallbackId,success:false,error:"pppoe_router_action_failed"});
+assert.equal(failedFallback.status,200);assert.equal(failedFallback.body.failed,1);assert.equal(state(failedFallbackId).status,"failed");
+assert.match(state(failedFallbackId).last_error,/pppoe_router_action_failed/);
+assert.equal(sql.prepare("SELECT last_command_id FROM customer_mikrotik_agent_state WHERE customer_id=7000").get().last_command_id,fallbackCommand.id,"failed default add/readback cannot become a successful observed profile change");
+assert.ok(maxBatchStatements<20,"large snapshots use a bounded number of set-based SQL statements, not one prepared statement per customer");
+
+// Production enforces one open command per router/customer. Repeated historical
+// profile failures must not make an authenticated poll collide with that index,
+// replace current work, or revive older commands after a newer one completes.
+for(const id of [8001,8002,8003,8004,8005])insertCustomer.run(id,"profile-recovery-"+id);
+const profileError="Selected PPPoE profile is not in the latest profile sync";
+const historical=(customer,status="failed",error=profileError)=>Number(sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status,attempt_count,completed_at,last_error) VALUES(5,?,'sync',?,1,datetime('now'),?)").run(customer,status,error).lastInsertRowid);
+const repeatedHistory=Array.from({length:10},()=>historical(8001));
+const busyHistory=historical(8002),busyCurrent=historical(8002,"pending",null);
+const completedHistory=historical(8003),completedCurrent=historical(8003,"completed",null);
+const unrelatedHistory=historical(8004),unrelatedCurrent=historical(8004,"failed","pppoe_router_action_failed");
+const olderClaim=historical(8005,"claimed",null),newerFailed=historical(8005);
+sql.prepare("UPDATE mikrotik_agent_commands SET claimed_at=datetime('now'),completed_at=NULL WHERE id=?").run(olderClaim);
+const recoveryRows=()=>native(sql.prepare("SELECT id,customer_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands WHERE customer_id BETWEEN 8001 AND 8005 ORDER BY id").all());
+const beforeRecovery=recoveryRows();
+sql.prepare("INSERT INTO router_maintenance_policies(tenant_id,router_id,paused) VALUES(?,5,1)").run(tenant);
+assert.equal((await http("poll",{agent_version:"1.24"},"Bearer invalid")).status,401);
+assert.deepEqual(recoveryRows(),beforeRecovery,"unauthenticated requests cannot recover history");
+assert.equal((await poll({agent_version:"1.3"})).status,200);
+assert.deepEqual(recoveryRows(),beforeRecovery,"old agents cannot recover profile-warning commands");
+const recoveryPoll=await poll({agent_version:"1.24"});
+assert.equal(recoveryPoll.status,200,"ten failed profile commands must not violate the real unique queue index");
+assert.equal(recoveryPoll.body.commands.length,0,"paused router does not dispatch recovered work");
+const recoveredId=repeatedHistory.at(-1);
+assert.equal(state(recoveredId).status,"pending");
+for(const id of repeatedHistory.slice(0,-1))assert.equal(state(id).status,"failed","only the latest command can recover");
+for(const id of [busyHistory,completedHistory,unrelatedHistory])assert.equal(state(id).status,"failed","newer current or terminal work supersedes old failures");
+assert.equal(state(busyCurrent).status,"pending");assert.equal(state(completedCurrent).status,"completed");
+assert.equal(state(unrelatedCurrent).last_error,"pppoe_router_action_failed");
+assert.equal(state(olderClaim).status,"claimed");assert.equal(state(newerFailed).status,"failed","an older in-flight command also prevents recovery from creating another open command");
+const recoveredRows=recoveryRows();assert.equal((await poll({agent_version:"1.24"})).status,200);assert.deepEqual(recoveryRows(),recoveredRows,"repeated polls do not revive additional history");
+sql.prepare("DELETE FROM router_maintenance_policies WHERE tenant_id=? AND router_id=5").run(tenant);
+const recoveredCommand=(await poll({agent_version:"1.24"})).body.commands[0];
+assert.equal(recoveredCommand.id,recoveredId);assert.equal((await ack(receipt(recoveredCommand))).body.accepted,1);
+const currentCommand=(await poll({agent_version:"1.24"})).body.commands[0];assert.equal(currentCommand.id,busyCurrent);assert.equal((await ack(receipt(currentCommand))).body.accepted,1);
+assert.equal((await poll({agent_version:"1.24"})).body.commands.length,0,"successful latest receipts cannot replay superseded failures");
+for(const id of [...repeatedHistory.slice(0,-1),busyHistory,completedHistory,unrelatedHistory,newerFailed])assert.equal(state(id).status,"failed");
+
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");
+console.log("PASS Agent batch protocol: 5,201 accounts/5,100 sessions, typed display-only summary, bounded byte/row pages, idempotent retries, complete atomic publication, rollback, stale/tenant/token/pause fences, and no partial-page offline or Kick authority");
+console.log("PASS batch races and fallback: token rotation, transaction-time policy/collection fences, newer ACK preservation, current mapping/incarnation continuity, exact fresh-uptime Kick receipt, capability-preserving deferral, and truthful verified-default profile ACK");
+console.log("PASS profile recovery: real one-open-command index, ten failed historical commands, authenticated capability gate, current pending/terminal preservation, and no replay after verified completion");

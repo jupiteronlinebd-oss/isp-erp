@@ -212,6 +212,12 @@ jobs:
         run: node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
       - name: NID create edit persistence and failure safety
         run: node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
+      - name: Router verification for Client Add, Edit and API monitoring
+        run: |
+          node --experimental-vm-modules --experimental-strip-types scripts/test-package-network-options.mjs
+          node scripts/test-collector-schedule-hook.mjs
+          node scripts/test-mikrotik-api-profiles.cjs
+          node scripts/test-mikrotik-api-observations.cjs
 
   dashboard-and-billing-regressions:
     # Never execute fork PR code on a persistent owner-managed runner.

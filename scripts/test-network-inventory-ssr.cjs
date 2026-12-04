@@ -260,9 +260,9 @@ if (process.env.DEVICE_PREVIEW_DIR) {
 // Exercise real component callbacks and rerenders with deferred, synthetic
 // transports. Hook state is retained; no access decision is reimplemented here.
 const lifecyclePrograms = new Map();
-function installerLifecycleFixture(file,exportName,initialProps) {
+function installerLifecycleFixture(file,exportName,initialProps,options={}) {
   let props=initialProps,cursor=0,tree,dirty=true,inComponent=false;
-  const slots=[],effects=[],pending=[],requests=[],fallbacks=[],copies=[],intervals=new Map();
+  const slots=[],effects=[],pending=[],requests=[],fallbacks=[],copies=[],intervals=new Map(),timeouts=new Map();let timeoutId=0;
   const changed=(old,deps)=>!old||!deps||deps.some((v,i)=>!Object.is(v,old.deps?.[i]));
   const react={...React,
     useState(initial) {
@@ -289,11 +289,11 @@ function installerLifecycleFixture(file,exportName,initialProps) {
     },
   };
   const enqueue=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});const result={promise,resolve,reject};pending.push(result);return result;};
-  const take=(url,init)=>{requests.push({url,method:init?.method||'GET'});assert.ok(pending.length,'An installer request must have an explicit synthetic reply');return pending.shift().promise;};
-  const snapshot={policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers'],metrics:[],push:false,pull:false},rights:{edit:true},collection:{ping:false,graph:false,monitoring:false,discovery:false},rows:[],health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
+  const take=(url,init)=>{requests.push({url,method:init?.method||'GET',signal:init?.signal});assert.ok(pending.length,'A component request must have an explicit synthetic reply');return pending.shift().promise;};
+  const snapshot=options.snapshot??{policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers'],metrics:[],push:false,pull:false},rights:{edit:true},collection:{ping:false,graph:false,monitoring:false,discovery:false},rows:[],health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
   const mockFetch=async(url,init)=>{
     if(url==='/api/mikrotik/routers'&&!init?.method)return Response.json({success:true,data:props.routers});
-    if(String(url).startsWith('/api/mikrotik/workspace?'))return Response.json(snapshot);
+    if(String(url).startsWith('/api/mikrotik/workspace?'))return file.endsWith('/RouterCardReadings.tsx')||options.pagedWorkspace&&new URL(url,'https://fixture.invalid').searchParams.get('tab')!=='routers'?take(url,init):Response.json(snapshot);
     if(url==='/api/mikrotik/agent/admin'&&init?.method==='POST')return take(url,init);
     if(/^\/api\/mikrotik\/routers\/\d+\/snmp-install$/.test(String(url))&&(!init?.method||['GET','POST'].includes(init.method)))return take(url,init);
     throw Error('Unexpected lifecycle request: '+url);
@@ -309,6 +309,7 @@ function installerLifecycleFixture(file,exportName,initialProps) {
   vm.runInNewContext(lifecyclePrograms.get(file),{
     exports:loaded,Response,Request,FormData,URL,URLSearchParams,AbortController,structuredClone,console,Error,
     fetch:mockFetch,
+    setTimeout(fn,delay){const id=++timeoutId;timeouts.set(id,{fn,delay});return id;},clearTimeout:id=>timeouts.delete(id),
     navigator:{clipboard:{async writeText(value){copies.push(value);}}},
     window:{location:{origin:'https://fixture.invalid',search:'',hash:'',pathname:'/modules/mikrotik'},
       confirm(){throw Error('Installer staging must not open a native confirmation popup');},addEventListener(){},removeEventListener(){},
@@ -316,10 +317,12 @@ function installerLifecycleFixture(file,exportName,initialProps) {
     require(specifier){
       if(specifier==='react')return react;
       if(specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react-router'&&file==='app/routes/network-devices.tsx')return {useRevalidator:()=>({state:'idle',revalidate:async()=>{}})};
       if(specifier==='../lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value})};
       if(file==='app/routes/module-placeholder.tsx')return routeRequire(specifier);
       if(specifier.endsWith('.css'))return {};
-      if(specifier==='./MikrotikRouterForm')return {...loadLocalTypescript('app/components/MikrotikRouterForm.tsx'),routerJson:take};
+      if(specifier.endsWith('.server')||specifier.endsWith('/mikrotik-frozen-ingest'))return {};
+      if(specifier.endsWith('/MikrotikRouterForm'))return {...loadLocalTypescript('app/components/MikrotikRouterForm.tsx'),routerJson:take};
       const base=path.resolve(path.dirname(file),specifier);
       const target=[base+'.ts',base+'.tsx'].find(fs.existsSync);
       assert.ok(target,'Lifecycle fixture dependency must exist: '+specifier);return loadLocalTypescript(target);
@@ -333,6 +336,8 @@ function installerLifecycleFixture(file,exportName,initialProps) {
   const button=label=>{const found=nodes(tree).find(n=>n.type==='button'&&text(n.props.children).startsWith(label));assert.ok(found,'Missing lifecycle button: '+label);return found;};
   render();
   return {enqueue,settle,button,requests,fallbacks,copies,nodes:()=>nodes(tree),text:()=>text(tree),setProps(next){props={...props,...next};return render();},
+    timerDelays:()=>[...timeouts.values()].map(value=>value.delay),
+    fireTimer(){const [id,timer]=timeouts.entries().next().value??[];assert.ok(timer,'Expected a scheduled refresh');timeouts.delete(id);void timer.fn();return timer.delay;},
     dialog:()=>nodes(tree).find(n=>n.props.title==='1-Line MikroTik Installer'),
     hasCredential:()=>nodes(tree).some(n=>n.props.pair?.agent===fixturePair.agent||n.props.token===fixturePair.agent),
     close(){const dialog=this.dialog();assert.ok(dialog,'Expected an open installer dialog');dialog.props.close();},
@@ -491,6 +496,115 @@ async function verifyInstallerSnmpChoiceLifecycle() {
   console.log('PASS actual SNMP installer lifecycle: explicit local opt-out/Copy, current profile readiness, reload/save failure blocking and stale router/token callback isolation.');
 }
 
+async function verifyRouterCardRefresh() {
+  const card=(total,online)=>({counts:{total,online,offline:total-online,disabled:100},countsBasis:'accounts',states:{outbound_agent:'Active'},metrics:{'CPU %':7},online:true,seen:null});
+  const seed=card(5000,3100),f=installerLifecycleFixture('app/components/RouterCardReadings.tsx','RouterCardReadings',{data:seed,routerId:7,interval:30,modes:[]});
+  const values=()=>f.nodes().filter(node=>node.type==='dd').map(node=>node.props.children).slice(0,4);
+  await f.settle();assert.deepEqual(f.timerDelays(),[30000]);assert.equal(f.requests.length,0,'Use the configured interval; do not add a fast global poll');
+  assert.deepEqual(values(),['5,000','3,100','1,900','100']);
+  const old=f.enqueue();f.fireTimer();await f.settle();assert.equal(f.requests.length,1);assert.match(f.requests[0].url,/card=1&router_id=7/);
+  assert.deepEqual(f.timerDelays(),[],'A slow refresh cannot create overlapping requests');
+  f.setProps({routerId:8,data:card(6000,3200)});
+  assert.deepEqual(values(),['6,000','3,200','2,800','100'],'A changed router uses its own seed before effects run');
+  await f.settle();assert.equal(f.requests[0].signal.aborted,true);
+  old.resolve(Response.json(card(1,1)));await f.settle();assert.equal(values()[0],'6,000','Late old-router replies cannot replace the current card');
+  const latest=f.enqueue();f.fireTimer();latest.resolve(Response.json(card(6000,3500)));await f.settle();assert.deepEqual(values(),['6,000','3,500','2,500','100']);
+  const failed=f.enqueue();f.fireTimer();failed.resolve(Response.json({error:'unavailable'},{status:503}));await f.settle();assert.deepEqual(values(),['—','—','—','—'],'A failed refresh cannot keep calling cached counts live');
+  const revoked=f.enqueue();f.fireTimer();revoked.resolve(Response.json({...card(0,0),counts:null}));await f.settle();
+  assert.ok(!f.nodes().some(node=>node.props.className==='subscriber-summary'),'Current permission/metric policy can remove the account summary');
+  f.setProps({interval:null});await f.settle();assert.deepEqual(f.timerDelays(),[30000],'An unconfigured legacy collection interval retains the existing thirty-second display refresh');
+  f.setProps({routerId:undefined});await f.settle();assert.deepEqual(f.timerDelays(),[],'A card without a scoped router cannot poll');f.dispose();
+  const Component=loadLocalTypescript('app/components/RouterCardReadings.tsx').RouterCardReadings;
+  const legacy=renderToStaticMarkup(React.createElement(Component,{data:{...seed,counts:{total:null,online:5001,offline:null,disabled:null},countsBasis:'sessions'},modes:[]}));
+  assert.match(legacy,/>Active sessions</);assert.doesNotMatch(legacy,/>Active \/ Online</);
+  assert.equal((legacy.match(/<dd>/g)||[]).length,5,'Keep the same four count positions plus the fixture CPU metric');
+  if(process.env.ROUTER_COUNTS_PREVIEW_DIR){
+    const {themeVariables}=loadLocalTypescript('app/components/PublishedUi.tsx'),theme=loadLocalTypescript('app/lib/ui-catalog.ts').defaultUi().theme;
+    const css=['app/styles/theme-tokens.css','app/components/mikrotik-workspace.css'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
+    fs.mkdirSync(process.env.ROUTER_COUNTS_PREVIEW_DIR,{recursive:true});
+    for(const mode of ['light','dark'])for(const viewport of ['desktop','mobile']){
+      const readings={...seed,counts:{total:5000,online:3100,offline:1900,disabled:400},metrics:{'CPU %':7,'RAM used / total':'256 / 1024 MiB','Last Poll':'2026-12-02T12:00:00Z'}};
+      const cards=[['Complete account summary',readings],['Legacy session observation',{...readings,counts:{total:null,online:5001,offline:null,disabled:null},countsBasis:'sessions'}]];
+      const markup=renderToStaticMarkup(React.createElement('div',{className:'mk-workspace',style:themeVariables(theme,mode),'data-theme':mode},
+        React.createElement('main',null,React.createElement('div',{className:'mk-w-grid'},cards.map(([title,data])=>React.createElement('article',{key:title},
+          React.createElement('header',null,React.createElement('h3',null,title)),React.createElement(Component,{data,modes:[{key:'outbound_agent',label:'Router Agent'}],interval:30})))))));
+      const inner='<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{margin:0;padding:12px;font:15px/1.5 system-ui,sans-serif}*{box-sizing:border-box}</style><body>'+markup+'</body></html>';
+      const frame=renderToStaticMarkup(React.createElement('iframe',{title:'Actual '+mode+' '+viewport+' router cards',srcDoc:inner,sandbox:'',style:{width:viewport==='mobile'?390:1280,maxWidth:'100%',height:viewport==='mobile'?850:500,border:0}}));
+      const output='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; frame-src about: \'self\'; form-action \'none\'; base-uri \'none\'"><title>Router account counts — '+mode+' '+viewport+'</title><style>body{margin:0;padding:16px;background:'+(mode==='dark'?'#141e2c;color:#e8edf4':'#eef3f7;color:#203348')+';font:15px/1.5 system-ui,sans-serif}iframe{display:block;margin:auto}header{max-width:1280px;margin:0 auto 16px}</style><header><h1>Router account counts</h1><p>Synthetic, inert rendering of the actual component and production theme. The first card shows 5,000 local accounts; the second labels a legacy raw-session observation separately.</p></header>'+frame+'</html>';
+      const outputPath=path.join(process.env.ROUTER_COUNTS_PREVIEW_DIR,'router-counts-'+(mode==='light'?'normal':'dark')+'-'+viewport+'.html');fs.writeFileSync(outputPath,output);console.log('Wrote actual router count preview: '+outputPath);
+    }
+  }
+  console.log('PASS actual router-card lifecycle: configured interval, bounded requests, summary refresh, stale router isolation, failed-read clearing and honest legacy session labels.');
+}
+
+async function verifyRouterWorkspaceHeaderRefresh() {
+  const stale={counts:null,states:{outbound_agent:'Offline'},metrics:{'Last Poll':'2026-01-01T00:00:00Z'},online:false,seen:'2026-01-01T00:00:00Z'};
+  // Deliberately distinct values prove that a numeric location/telemetry ID
+  // cannot masquerade as this inventory router's identity.
+  const router={id:7,name:'Synthetic identity router',is_active:1,can_edit:false,host:'fixture.invalid',branch_id:2,pop_id:null,branch_name:'2',telemetry_router_id:3,telemetry_online:0};
+  const snapshot={card:stale,policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers'],metrics:['poll'],push:false,pull:true,interval:30},
+    rights:{edit:false},collection:{ping:false,graph:false,monitoring:true,discovery:true},rows:[],health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
+  for(const kind of ['router','devices']){
+    const props=kind==='router'?{routers:[router],branches:[],pops:[],canAdd:false,canManage:false,recordForm:null,setRecordForm(){},onAdd(){},onEdit(){},onRecord(){},onRadius(){},onRefresh:async()=>{},filter:null}:
+      {data:{inventoryView:'active',devices:[{id:router.id,family:'mikrotik',name:router.name,vendor:'MikroTik',vendorKey:'mikrotik',role:'Router',branch_id:2,pop_id:null,location:'2',modes:[{key:'outbound_agent',enabled:true}],interval:30,retries:0,direction:'pull',revision:0,seen:stale.seen,online:false,card:stale,canEdit:false,metrics:stale.metrics}],vendors:[],disabled:[],canAdmin:false,canClients:false,canUpdateClients:false,canAdd:[],roles:[],branches:[],pops:[],canManageProfiles:false,canBackup:false}};
+    const parent=installerLifecycleFixture(kind==='router'?'app/components/MikrotikWorkspace.tsx':'app/routes/network-devices.tsx',kind==='router'?'MikrotikWorkspace':'DeviceWorkspace',props,{snapshot});
+    await parent.settle();
+    const readings=parent.nodes().find(node=>node.props.routerId===router.id&&node.props.data?.seen===stale.seen&&typeof node.props.renderHeader==='function');
+    assert.ok(readings,kind+' must delegate its header to the actual refreshing card');
+    assert.deepEqual(parent.timerDelays(),[],'The parent must not add a second card poll');
+    const child=installerLifecycleFixture('app/components/RouterCardReadings.tsx','RouterCardReadings',readings.props);
+    if(kind==='devices')child.setProps({interval:null});
+    const header=()=>child.nodes().find(node=>node.type==='header');
+    const headerHtml=()=>renderToStaticMarkup(header());
+    const headerStatus=()=>child.nodes().find(node=>node.type==='strong'&&['device-pill','mk-w-pill'].includes(node.props.className))?.props.children;
+    await child.settle();
+    assert.equal(headerStatus(),'Offline');assert.match(headerHtml(),/Router ID: #7/);assert.match(headerHtml(),/Location: 2/);
+    assert.doesNotMatch(headerHtml(),/Router · 2|Router ID: #3/);
+    assert.equal((headerHtml().match(/<header>/g)||[]).length,1,'One header remains in the article');
+    const active={...stale,online:true,states:{outbound_agent:'Active'},seen:'2026-01-01T00:01:00Z',metrics:{'Last Poll':'2026-01-01T00:01:00Z'}};
+    const next=child.enqueue();child.fireTimer();next.resolve(Response.json(active));await child.settle();
+    assert.equal(headerStatus(),'Online','The same response refreshes the parent header instead of leaving its initial Offline state');
+    assert.ok(child.nodes().some(node=>node.type==='time'&&node.props.dateTime===active.seen));
+    assert.ok(child.nodes().some(node=>node.props.className==='device-pill'&&node.props['data-status']==='Active'));
+    assert.equal(child.requests.length,1);assert.deepEqual(child.timerDelays(),[30000]);
+    const telemetryOnly=child.enqueue();child.fireTimer();telemetryOnly.resolve(Response.json({...active,states:{outbound_agent:'Offline'}}));await child.settle();
+    assert.equal(headerStatus(),'Online');
+    assert.ok(child.nodes().some(node=>node.type==='span'&&node.props.className==='device-pill'&&node.props['data-status']==='Offline'),'Overall telemetry presence does not claim an active control transport');
+    const failed=child.enqueue();child.fireTimer();failed.resolve(Response.json({error:'unavailable'},{status:503}));await child.settle();
+    assert.equal(headerStatus(),'Unverified','An unavailable read cannot keep a stale live header');
+    const malformed=child.enqueue();child.fireTimer();malformed.resolve(Response.json({...active,online:'true'}));await child.settle();
+    assert.equal(headerStatus(),'Unverified','Only a typed boolean can certify router presence');
+    child.dispose();parent.dispose();
+  }
+  console.log('PASS actual router workspace headers: one shared refresh, coherent status/Last Poll, explicit inventory ID/location, monitoring/control distinction and failed-read unknown state.');
+}
+
+async function verifyInventoryGenerationNavigation() {
+  const router={id:7,name:'Synthetic router',is_active:1,can_edit:true,host:'fixture.invalid',branch_id:null,pop_id:null,telemetry_online:0};
+  const snapshot={policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers','unmapped'],metrics:[],push:true,pull:true,interval:30},
+    rights:{edit:true,profiles:true,clients:true,create:true,update:true},collection:{ping:false,graph:false,monitoring:true,discovery:true},
+    rows:[],hasMore:false,health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
+  for(const kind of ['router','devices']){
+    const props=kind==='router'?{routers:[router],branches:[],pops:[],canAdd:false,canManage:true,recordForm:null,setRecordForm(){},onAdd(){},onEdit(){},onRecord(){},onRadius(){},onRefresh:async()=>{},filter:null}:
+      {data:{inventoryView:'active',devices:[{id:7,family:'mikrotik',name:router.name,vendor:'MikroTik',vendorKey:'mikrotik',role:'Router',branch_id:null,pop_id:null,location:'',modes:[],interval:30,retries:0,direction:'both',revision:0,seen:null,online:null,canEdit:true,metrics:{}}],vendors:[],disabled:[],canAdmin:true,canClients:true,canUpdateClients:true,canAdd:[],roles:[],branches:[],pops:[],canManageProfiles:false,canBackup:false}};
+    const f=installerLifecycleFixture(kind==='router'?'app/components/MikrotikWorkspace.tsx':'app/routes/network-devices.tsx',kind==='router'?'MikrotikWorkspace':'DeviceWorkspace',props,{snapshot,pagedWorkspace:true});
+    const reply=value=>kind==='router'?Response.json(value):value;
+    const page=(generation,name,more)=>({...snapshot,inventoryGeneration:generation,inventoryChanged:false,rows:[{kind:'pppoe',name,disabled:0}],hasMore:more});
+    await f.settle();const first=f.enqueue();f.button('Unmapped Clients').props.onClick();await f.settle();first.resolve(reply(page('generation-one','old-account',true)));await f.settle();
+    const selected=f.nodes().find(node=>node.type==='input'&&node.props.type==='checkbox');assert.ok(selected);selected.props.onChange({target:{checked:true}});await f.settle();
+    const next=f.enqueue();f.button('Next').props.onClick();f.setProps({});assert.ok(!f.text().includes('old-account'),'Old page rows must disappear before effects run');await f.settle();
+    assert.match(f.requests.at(-1).url,/page=1&generation=generation-one/);
+    const reset=f.enqueue();next.resolve(reply({...snapshot,inventoryGeneration:'generation-two',inventoryChanged:true,rows:[],hasMore:false}));await f.settle();
+    assert.match(f.requests.at(-1).url,/page=0(?:$|&)/);assert.doesNotMatch(f.requests.at(-1).url,/generation=gener/);
+    assert.ok(!f.text().includes('old-account'));reset.resolve(reply(page('generation-two','new-account',false)));await f.settle();
+    assert.ok(f.text().includes('new-account'));assert.ok(!f.text().includes('old-account'));
+    assert.equal(f.button('Add selected to ERP').props.disabled,true,'Old-generation selection cannot act on the new inventory');
+    assert.match(f.text(),/Inventory refreshed\. Showing the first page\./);
+    f.dispose();assert.ok(f.requests.every(request=>request.method==='GET'),'Paging and card reads cannot submit device commands');
+  }
+  console.log('PASS actual inventory navigation: both workspaces pin generation, hide old page rows immediately, restart after promotion and clear stale selections without commands.');
+}
+
 function verifyAllDevicesInventoryViews() {
   let data, navigation={state:'idle'}, params=new URLSearchParams('inventory_view=active&view=devices&scope=first&scope=second'), navigated;
   const values={};
@@ -599,6 +713,7 @@ const graphExports = {};
 vm.runInNewContext(graphOutput, {
   exports: graphExports,
   require(specifier) {
+    if (specifier.endsWith('.css')) return {};
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
     if (specifier === '../lib/traffic-graph') return loadLocalTypescript('app/lib/traffic-graph.ts');
@@ -724,8 +839,15 @@ async function verifyNetworkInventoryLoaderFailures() {
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
   assert.deepEqual(Array.from(networkSections,section=>section.label),['Graphs','Ping','Monitoring','FTTH GIS Map','All Devices']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,6]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,16);
+  // VPN node onboarding adds one destination to All Devices; these are menu
+  // item counts, independent of the read-only inventory queries above.
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,7]);
+  assert.equal(network.children.length,17);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,17);
+  const vpnNodeLinks=networkSections[4].items.filter(item=>item.key==='network.vpn-nodes'||item.to==='/network/vpn-nodes');
+  assert.equal(vpnNodeLinks.length,1,'All Devices must expose exactly one VPN Nodes destination');
+  assert.equal(vpnNodeLinks[0].key,'network.vpn-nodes');
+  assert.equal(vpnNodeLinks[0].to,'/network/vpn-nodes');
   assert.deepEqual(Array.from(networkEngineSettings,item=>item.label),['Collector','Vendor MIB']);
   assert.ok(networkEngineSettings.every(engine=>navGroups[0].items.find(item=>item.label==='Settings').children.some(item=>item.to===engine.to)));
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
@@ -844,9 +966,12 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
   for(const [key,to] of Object.entries(stableRoutes)){
-    const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):routeKey(to);
+    // Phase 2 places GIS/topology in its dedicated workspace while retaining
+    // the old bookmark in the catalog and its original permission identity.
+    const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):to==='/network#olt-topology-details'?routeKey('/network/ftth-gis'):routeKey(to);
+    assert.ok(catalog.destinations[routeKey(to)],to+' remains a recognized bookmark');
     assert.ok(catalog.destinations[canonical],to+' remains reachable');
-    assert.equal(routes.includes(canonical),to!=='/modules/mikrotik/telemetry/live');
+    assert.equal(routes.includes(canonical),to!=='/modules/mikrotik/telemetry/live',to+' default Network placement');
     assert.ok(catalog.defaultMenuAliases[canonical].includes(key),key+' retains its destination permission');
   }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
@@ -962,6 +1087,9 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
   await verifyGlobalNetworkNavigation();
   await verifyInstallerCredentialLifecycle();
   await verifyInstallerSnmpChoiceLifecycle();
+  await verifyRouterCardRefresh();
+  await verifyRouterWorkspaceHeaderRefresh();
+  await verifyInventoryGenerationNavigation();
   verifyAllDevicesInventoryViews();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 

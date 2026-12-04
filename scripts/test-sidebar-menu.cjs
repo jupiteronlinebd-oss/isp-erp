@@ -129,7 +129,7 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
-for(const path of ["/network/traffic-graphs","/network/packet-loss","/network/olt-dashboard","/network#olt-topology-details","/network/devices","/support/noc","/network/collector/ubuntu","/network/collector"])
+for(const path of ["/network/traffic-graphs","/network/packet-loss","/network/olt-dashboard","/network/ftth-gis","/network/devices","/support/noc","/network/collector/ubuntu","/network/collector"])
   assert.equal(hrefs.filter(h=>h===path).length,1,path);
 assert.equal((html.match(/data-network-section=/g)||[]).length,5,"Only five Network sidebar entries");
 for(const section of ["Graphs","Ping","Monitoring","FTTH GIS Map","All Devices"])assert.ok(html.includes(section+"</a>"));
@@ -151,26 +151,33 @@ assert.match(oldMarkup,/href="\/network\/packet-loss"/);
 assert.equal(hrefs.includes("/modules/network"),false);
 for(const [bookmark,target] of [
   ["/modules/network?router_id=7","/network/devices"],
-  ["/modules/network?router_id=7#router-topology","/network#olt-topology-details"],
+  ["/modules/network?router_id=7#router-topology","/network/ftth-gis"],
   ["/network/packet-loss/targets","/network/packet-loss"],
-  ["/network#olt-topology-details","/network#olt-topology-details"]
+  ["/network#olt-topology-details","/network/ftth-gis"],
+  ["/network/ftth-gis","/network/ftth-gis"]
 ]){
   const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
   const activeLinks=Array.from(markup.matchAll(/<a\b[^>]*aria-current="page"[^>]*>/g),m=>m[0]);
   assert.equal(activeLinks.length,1,bookmark);
   assert.ok(activeLinks[0].includes('href="'+target+'"'),bookmark);
 }
-for(const [bookmark,active,targetCount] of [
+const deviceTabs=["/network/devices","/modules/mikrotik","/modules/switches","/modules/olts",
+  "/network/olt-switch","/network/olt-router-discovery","/network/vpn-nodes"];
+for(const [bookmark,active,expected] of [
   ["/network/traffic-analytics","/network/traffic-analytics",3],
   ["/network/online-clients?q=abc","/network/online-clients",3],
-  ["/modules/network?router_id=7","/network/olt-router-discovery",6],
+  ["/modules/network?router_id=7","/network/olt-router-discovery",deviceTabs],
   ["/network/olt-snmp-monitoring","/network/olt-snmp-monitoring",3],
-  ["/network#olt-topology-details","/network#olt-topology-details",3],
-  ["/modules/mikrotik/telemetry/setup","/modules/mikrotik",6],
+  ["/network#olt-topology-details","/network/ftth-gis",3],
+  ["/network/ftth-gis","/network/ftth-gis",3],
+  ["/modules/mikrotik/telemetry/setup","/modules/mikrotik",deviceTabs],
+  ["/network/vpn-nodes","/network/vpn-nodes",deviceTabs],
 ]){
   for(const lang of ["en","bn"]){
     const tabs=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(NetworkWorkspaceNav,{items:defaults,allowed:()=>true,role:"super_admin",permissions:["*"],lang})));
-    assert.equal((tabs.match(/href=/g)||[]).length,targetCount,bookmark);
+    const paths=Array.from(tabs.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g),m=>m[1]);
+    if(Array.isArray(expected))assert.deepEqual(paths,expected,bookmark);
+    else assert.equal(paths.length,expected,bookmark);
     const selected=Array.from(tabs.matchAll(/<a\b[^>]*aria-current="page"[^>]*>/g),m=>m[0]);
     assert.equal(selected.length,1,bookmark);
     assert.ok(selected[0].includes('href="'+active+'"'),bookmark);

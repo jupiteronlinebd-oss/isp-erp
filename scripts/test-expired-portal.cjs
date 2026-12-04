@@ -57,10 +57,16 @@ function database(){
   sql.exec("INSERT INTO expired_portal_reseller_customers VALUES('owner_standalone',2,5)");assert.equal((await project(2)).identity.name,"My reseller");
   res.branding=false;await save("reseller:5",res,1);v=await project(2);assert.equal(v.identity.name,"My POP");assert.doesNotMatch(JSON.stringify(v),/09000000003|09000000002/);
   sql.exec("DELETE FROM expired_portal_reseller_customers");const f=new URLSearchParams({code:"C2",mobile:"01800000002"});
+  sql.prepare("INSERT INTO billing_lookup_limits(tenant_id,window_id,digest,hits) VALUES(?,?,?,1)").run("another-tenant",0,"fixture");
   const lookup=()=>p.publicBillLookup(env,new Request("https://portal.example.invalid/billing/lookup",{method:"POST",headers:{Origin:"https://portal.example.invalid"},body:f}));
-  assert.match(await (await lookup()).text(),/My POP/);
+  for(const phone of ["01800000002","+880 1800 000002","008801800000002"]){
+    f.set("mobile",phone);
+    const response=await lookup();assert.equal(response.status,200);
+    const body=await response.text();assert.match(body,/My POP/);assert.match(body,/018\*+0002/);
+    assert.doesNotMatch(body,/01800000002|8801800000002/);
+  }
   f.set("mobile","01800000009");assert.equal((await lookup()).status,404);
-  for(let i=2;i<10;i++)await lookup();assert.equal((await lookup()).status,429);
+  for(let i=4;i<10;i++)await lookup();assert.equal((await lookup()).status,429);
   async function action(block,value){return p.submitPortalAction(env,new Request("https://portal.example.invalid/api/client/expired-portal",{method:"POST",headers:{Origin:"https://portal.example.invalid",Authorization:"Bearer "+"0".repeat(64)},body:new URLSearchParams({block,value})}))}
   assert.equal((await action("evidence","Ref1234")).status,201);assert.equal((await action("evidence","Ref1234")).status,409);assert.equal(sql.prepare("SELECT count(*) n FROM payments").get().n,0);
   local.blocks=[{...p.newBlock("voucher","promo"),enabled:true,provider:"SAVE10",value:"10"}];await save("pop:3",local,1);
@@ -76,5 +82,6 @@ function database(){
   assert.throws(()=>p.parseTemplate({...t,links:[{...t.links[0],url:"file:///tmp/local"}]}));
   assert.equal((await p.projectPortal(database().env,2,false)).identity.name,"Fixture ISP");
   await assert.rejects(p.projectPortal({...env,PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"other",PAYMENT_POLICY_DB:env.DB},2,false));
+  assert.equal(sql.prepare("SELECT hits FROM billing_lookup_limits WHERE tenant_id='another-tenant'").get().hits,1);
   console.log("PASS expired portal resolution, separate tenant databases, explicit merchant and manual scope, public proof and throttling, SSR field hiding, revisions, TrxID and voucher replay.");
 })().catch(e=>{console.error(e);process.exitCode=1});

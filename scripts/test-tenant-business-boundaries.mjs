@@ -28,7 +28,8 @@ const payment=loadTs("app/lib/payment-settlement.server.ts",{
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
  "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts")
 });
-const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
+const installation=loadTs("app/lib/installation-identity.server.ts",{"./payment-tenant-policy.server":policy});
+const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts",{"./installation-identity.server":installation});
 const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
  "../../app/lib/turbo-boost.server":{turboDeliveryProfile:deny,acknowledgeTurboBoost:deny},

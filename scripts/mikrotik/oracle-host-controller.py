@@ -79,17 +79,11 @@ def load_probe():
 
 def policy(value, probe):
     if (not isinstance(value, dict) or value.get("schema") != 1
-            or value.get("mode") != "read-only" or value.get("allow_pppoe_changes") is not False
-            or type(value.get("allow_public_api_ssl")) is not bool):
+            or value.get("mode") != "read-only" or value.get("allow_pppoe_changes") is not False):
         raise ValueError("invalid host policy")
     probe.sync_endpoint(value.get("endpoint"))
-    networks = value.get("private_networks")
-    if not isinstance(networks, list) or not 1 <= len(networks) <= 32:
-        raise ValueError("invalid private network policy")
-    for item in networks:
-        network = ipaddress.ip_network(item, strict=True)
-        if network.version != 4 or not any(network.version == n.version and network.subnet_of(n) for n in probe.NETWORKS):
-            raise ValueError("outside approved private address classes")
+    # Existing host-wide network hints are not an API authorization boundary.
+    # Current ERP grants carry an optional per-router IP binding, off by default.
     ca = value.get("ca_certificate_path")
     if not isinstance(ca, str) or not Path(ca).is_absolute() or any(c in ca for c in "\r\n\0"):
         raise ValueError("invalid system trust store")
@@ -138,14 +132,12 @@ def local_for_grant(config, grant, probe):
     if any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (inv, tid)):
         raise ValueError("invalid mapping")
     transport, access = grant.get("transport"), grant.get("access_mode")
-    if transport not in ("api", "api-ssl") or access not in ("private", "dst_nat"):
+    if transport not in ("api", "api-ssl") or access not in ("private", "dst_nat", "configured"):
         raise ValueError("unsupported transport")
-    if access == "dst_nat" and (transport != "api-ssl" or config["allow_public_api_ssl"] is not True):
-        raise ValueError("public path rejected by host policy")
     local = {"enabled": True, "erp_inventory_router_id": inv, "telemetry_router_id": tid,
              "expected_routerboard_serial": probe.optional_test_serial(grant),
              "allowed_transport": transport, "allow_public_dst_nat": access == "dst_nat",
-             "private_networks": config["private_networks"], "allow_pppoe_changes": False}
+             "allow_pppoe_changes": False}
     server_name = grant.get("tls_server_name")
     if transport == "api-ssl":
         local["ca_certificate_path"] = config["ca_certificate_path"]
@@ -153,8 +145,8 @@ def local_for_grant(config, grant, probe):
             local["tls_server_name"] = server_name
     elif server_name is not None:
         raise ValueError("plain API cannot use TLS server name")
-    # Validate without creating a socket; this includes optional serial, CIDRs,
-    # source/path rules, public TLS, hostname syntax and the explicit mapping.
+    # Validate without a socket: explicit mapping/transport, optional identity
+    # and TLS trust. Only the current router grant may opt into an IP allowlist.
     probe.enrollment({"enabled": True, "mode": "read-only", "oracle_sync": "test",
                       "endpoint": config["endpoint"], "routers": [local]})
     return local
@@ -262,24 +254,19 @@ def self_test():
     assert result["passed"] == 1 and acks[0]["revision"] == "a" * 64 and len(probes) == 1
     grant["host"] = "192.168.10.1"
     result = cycle(config, "c" * 64, "b" * 64, probe, manifest, request, run)
-    assert result["failed"] == 1 and acks[-1]["reason"] == "local_policy_rejected" and len(probes) == 1
+    assert result["passed"] == 1 and len(probes) == 2
     grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", tls_server_name="router.example.net")
     local = local_for_grant(config, grant, probe)
     assert local["tls_server_name"] == "router.example.net"
-    try:
-        local_for_grant({**config, "allow_public_api_ssl": False}, grant, probe)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("public policy bypass")
+    local_for_grant({**config, "allow_public_api_ssl": False}, grant, probe)
     grant.update(transport="api", tls_server_name=None)
-    try:
-        local_for_grant(config, grant, probe)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("public plaintext bypass")
-    print("Oracle host discovery, exact revision and global network policy self-tests passed")
+    local_for_grant(config, grant, probe)
+    grant.update(host="router.example.net", access_mode="configured")
+    assert cycle(config, "c" * 64, "b" * 64, probe, manifest, request, run)["passed"] == 1
+    grant["ip_binding"] = {"enabled": True, "cidrs": ["203.0.113.0/24"]}
+    assert cycle(config, "c" * 64, "b" * 64, probe, manifest, request, run)["failed"] == 1
+    print("Oracle host discovery, exact revisions and optional per-router IP binding self-tests passed")
+
 
 
 def main():

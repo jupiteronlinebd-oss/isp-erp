@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { ConnectionDuration } from "./connection-duration";
+import type { ConnectionHistory } from "../lib/connection-duration";
+// BEGIN owner-freeze: connection-control-style-import
+import "./customer-connection-control.css";
+// END owner-freeze: connection-control-style-import
 
 type State = "on" | "off";
 type Control = {
@@ -11,8 +16,14 @@ type Control = {
 type AgentStatus = {router_name:string;connection_mode:string;agent_version:string|null;last_seen_at:string|null;agent_error:string|null;agent_online:number;command_status:string|null;command_error:string|null};
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
+/** Observed connection state is independent of the requested secret state. */
+export function connectionStatusBadge(status:string|null|undefined,t:(value:string)=>string){
+ const label=status==="online"?"Online":status==="offline"?"Offline":"Unknown";
+ return <small className="connection-actual-status connection-status-badge" data-connection-status={label.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(label)}`} title={`${t("Actual connection")}: ${t(label)}`}><span aria-hidden="true">{status==="online"?"● ":"○ "}</span>{t(label)}</small>;
+}
+
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,presentation="default",details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;presentation?:"default"|"list";details?:ReactNode}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,connectionHistory,onlineSince,offlineSince,statusVisible=true,statusSourceColumns=[],compact=false,presentation="default",details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;connectionHistory?:ConnectionHistory|null;onlineSince?:string|null;offlineSince?:string|null;statusVisible?:boolean;statusSourceColumns?:string[];compact?:boolean;presentation?:"default"|"list";details?:ReactNode}){
  const {t}=useUiLanguage();
  const minimal=presentation==="list";
  const [control,setControl]=useState<Control|null>(null);
@@ -216,16 +227,14 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={minimal?undefined:{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
     background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
-   {minimal?<><span className="connection-pill-label">{displayed==="on"?"ON":displayed==="off"?"OFF":"…"}</span><span className="connection-pill-knob" aria-hidden="true"/></>:<>
+   {minimal?<><span className="connection-pill-label">{displayed==="on"?"ON":displayed==="off"?"OFF":"…"}</span><span className="connection-pill-knob" aria-hidden="true">{awaiting&&<span className="connection-pill-progress"/>}</span></>:<>
     <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
     <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
    </>}
-   {minimal&&awaiting&&<span className="connection-pill-progress" aria-hidden="true"/>}
   </button>
-  {minimal&&awaiting&&<span className="connection-list-pending" role="status" aria-live="polite">{busy?t("Saving…"):stateDescription}</span>}
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {!minimal&&displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
-  <small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={minimal?undefined:{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact||minimal?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>
+  {statusVisible&&(minimal?statusSourceColumns.reduceRight<ReactNode>((content,column)=><span key={column} data-list-col={column} style={{display:"contents"}}>{content}</span>,<ConnectionDuration status={observedStatus} since={observedStatus==="online"?onlineSince:observedStatus==="offline"?offlineSince:undefined} history={connectionHistory} neverLabel={t("Never connected")} presentation="status"/>):<small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>)}
   {!minimal&&busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
   {minimal?(failureMessage||needsRecovery)&&<div className="connection-operation-error" role={failureMessage?"alert":"status"}><span title={failureMessage||commandStatusMessage}>{failureMessage||commandStatusMessage}</span>
    {allowed&&control&&control.sync_state!=="synced"&&mapped&&unique&&<button type="button" data-menu-key="internet-retry-sync" onClick={()=>void requestState(control.desired_state)} disabled={busy}>{t("Retry Sync")}</button>}

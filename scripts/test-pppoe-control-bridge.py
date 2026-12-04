@@ -10,6 +10,8 @@ import re
 root = Path(__file__).resolve().parents[1]
 worker = (root / "workers" / "app.ts").read_text(encoding="utf8")
 agent = (root / "workers" / "lib" / "mikrotik-agent.ts").read_text(encoding="utf8")
+system_api = (root / "app" / "lib" / "mikrotik-system-api.server.ts").read_text(encoding="utf8")
+agent_and_scoped_api = agent + "\n" + system_api
 installer = (root / "app" / "lib" / "mikrotik-router-agent-installer.ts").read_text(encoding="utf8")
 editor = (root / "app" / "routes" / "customers.$customerId.edit.tsx").read_text(encoding="utf8")
 migration = (root / "migrations" / "2026-11-13_customer_connection_queue.sql").read_text(encoding="utf8")
@@ -36,7 +38,7 @@ assert '"control_version"=$controlVersion;success=true' in installer
 assert '[/ppp active get $liveId service]="pppoe"' in installer
 assert "PPPoE session still active after disable" in installer
 assert "Router PPPoE enabled state does not match requested state" in installer
-assert 'agent_version' in installer and "1.23" in installer
+assert 'agent_version' in installer and "1.24" in installer
 assert "(resultEnabled || !resultOnline)" in agent
 
 # Saving an edited PPP profile is followed by an outbound agent command.
@@ -91,15 +93,15 @@ assert actions == ["requested","requested","synced"], actions
 # No invoice, payment, or lifecycle mutation is permitted from this agent.
 assert not re.search(
     r"\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+(?:invoices|payments)\b",
-    agent, flags=re.IGNORECASE,
-), "Router agent must never write invoices or payments"
+    agent_and_scoped_api, flags=re.IGNORECASE,
+), "Router agent/System API must never write invoices or payments"
 assert not re.search(
     r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+customers\b",
-    agent, flags=re.IGNORECASE,
-), "Router agent must never create or delete customer records"
+    agent_and_scoped_api, flags=re.IGNORECASE,
+), "Router agent/System API must never create or delete customer records"
 customer_updates = re.findall(
     r"\bUPDATE\s+customers\s+SET\s+([a-z_]+)\s*=",
-    agent, flags=re.IGNORECASE,
+    agent_and_scoped_api, flags=re.IGNORECASE,
 )
 assert customer_updates and all(field.lower() == "mikrotik_profile" for field in customer_updates), (
     "Only the audited PPPoE profile column may be updated", customer_updates

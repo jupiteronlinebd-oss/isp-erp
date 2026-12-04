@@ -10,6 +10,13 @@ const compiled=ts.transpileModule(fs.readFileSync("app/components/customer-conne
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true
 });
 assert.equal(compiled.diagnostics?.length||0,0);
+const durationCompiled=ts.transpileModule(fs.readFileSync("app/components/connection-duration.tsx","utf8"),{
+ fileName:"connection-duration.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}
+}).outputText;
+const durationLibrary={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/connection-duration.ts","utf8"),{
+ compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+}).outputText,{exports:durationLibrary});
 
 function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,component="CustomerConnectionControl",confirm=true,desired="off",readPayloads={}}={}){
  const instances=[],calls=[],observers=new Set(),timers=new Map(),listeners=new Map(),saved=new Map();
@@ -27,7 +34,25 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
    const slot=owner.hooks[index]=previous||{};if(changed){slot.deps=deps;owner.effects.push(()=>{slot.cleanup?.();slot.cleanup=effect();});}
   }
  };
- const jsx=(type,props)=>({type,props});
+ const durationExports={},nowMs=Date.now();
+ class SnapshotDate extends Date{static now(){return nowMs;}}
+ // Render the actual child status JSX with isolated hooks. Its clock effects
+ // are covered by test-connection-duration-clock; they must not count as the
+ // parent control's network polling intervals in this retained-hook harness.
+ const jsx=(type,props)=>{
+  if(type!==durationExports.ConnectionDuration)return{type,props};
+  const parent=current,child={hooks:[],cursor:0,effects:[],mounted:true};
+  current=child;
+  try{return type(props);}finally{current=parent;}
+ };
+ vm.runInNewContext(durationCompiled,{exports:durationExports,Date:SnapshotDate,
+  require:name=>{
+   if(name==="react")return react;
+   if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
+   if(name==="../lib/connection-duration")return durationLibrary;
+   throw Error("Unexpected duration rendering import "+name);
+  }
+ });
  class Observer{
   constructor(callback){this.callback=callback;observers.add(this);}
   observe(target){this.target=target;}
@@ -55,6 +80,8 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
    if(name==="react")return react;
    if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
    if(name==="../lib/use-ui-language")return{useUiLanguage:()=>({t:x=>x})};
+   if(name==="./connection-duration")return durationExports;
+   if(name.endsWith(".css"))return{};
    throw Error("Unexpected import "+name);
   }
  });
@@ -64,7 +91,7 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
   if(owner.tree?.props?.ref)owner.tree.props.ref.current=owner.node;
   for(const effect of owner.effects)effect();current=null;
  }
- const api={calls,timers,listeners,observers,instances,confirmations,
+ const api={calls,timers,listeners,observers,instances,confirmations,nowMs,
   confirm(value){confirmation=value;},
   mount(props={},name=component){const owner={component:name,props:{customerId:instances.length+1,lazy:true,allowed:true,observedStatus:"online",...props},hooks:[],mounted:true,dirty:true,node:{}};instances.push(owner);render(owner);return owner;},
   update(owner,props){owner.props={...owner.props,...props};render(owner);},
@@ -248,7 +275,6 @@ function visibleText(node){
  return shown.map(visibleText).join(" ");
 }
 function listVisibleText(node){
- if(node?.props?.className==="connection-list-pending")return "";
  if(node===null||node===undefined||typeof node==="boolean")return "";
  if(typeof node!=="object")return String(node);
  return [node.props?.children].flat(Infinity).map(listVisibleText).join(" ").replace(/\s+/g," ").trim();
@@ -258,15 +284,42 @@ const listPayload=(desired_state="on",sync_state="synced",extra={})=>({success:t
 // List presentation changes appearance only: selected desired state remains
 // independent of the observed session and exact-version mutation guards.
 for(const desired of ["on","off"]){
- f=fixture({readPayloads:{1:listPayload(desired)}});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:desired==="on"?"offline":"online"});await f.flush();
+ f=fixture({readPayloads:{1:listPayload(desired)}});
+ const history={state:"connected",lastConnectedAt:new Date(f.nowMs-7200000).toISOString(),lastDisconnectedAt:new Date(f.nowMs-3600000).toISOString()};
+ row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:desired==="on"?"offline":"online",connectionHistory:history,offlineSince:history.lastDisconnectedAt});await f.flush();
  assert.equal(control(row).props["data-desired-state"],desired);
  assert.equal(control(row).props["data-connection-state"],desired);
  assert.equal(control(row).props["aria-checked"],desired==="on");
  assert.equal(segment(row,desired.toUpperCase()).props.className,"connection-pill-label");
  assert.ok(find(control(row),node=>node.props?.className==="connection-pill-knob"),"List pill retains the physical white knob");
- assert.equal(listVisibleText(row.tree),desired.toUpperCase()+" ● "+(desired==="on"?"Offline":"Online"),"Routine list rows contain only desired state and actual session badge");
+ assert.equal(listVisibleText(row.tree),desired.toUpperCase()+(desired==="on"?" ● 00.01.00.00":" ● Online"),"Routine list rows contain only desired state and the actual compact presence/timer");
  assert.equal(find(row.tree,node=>node.type==="details"),null,"List presentation has no diagnostic subtext disclosure");
  assert.match(control(row).props["aria-label"],/Requested .* Synced/,"Router acknowledgement remains available to assistive technology");
+ f.dispose();
+}
+// Uptime follows the observed current session, even when the desired switch
+// state differs. A prior disconnect or historical login cannot fill a missing
+// current-session start.
+f=fixture({readPayloads:{1:listPayload("off")}});
+const currentSessionStart=new Date(f.nowMs-11050000).toISOString();
+const priorSessionEnd=new Date(f.nowMs-3600000).toISOString();
+row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:"online",onlineSince:currentSessionStart,offlineSince:priorSessionEnd,
+ connectionHistory:{state:"connected",lastConnectedAt:new Date(f.nowMs-86400000).toISOString(),lastDisconnectedAt:priorSessionEnd}});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● 00.03.04.10","Known current-session uptime is independent of desired OFF and prior disconnect time");
+assert.match(find(row.tree,node=>node.props?.["data-connection-status"]==="online").props["aria-label"],/^Online uptime: 00\.03\.04\.10 \(DD\.HH\.MM\.SS\)$/);
+f.update(row,{observedStatus:"offline"});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● 00.01.00.00","Offline uses the real disconnect time rather than the prior online start");
+f.update(row,{observedStatus:"online",onlineSince:null});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● Online","Missing current-session start stays Online without borrowing connection history");
+assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Displaying uptime never sends a router command");
+f.dispose();
+for(const [history,label] of [[{state:"never",lastConnectedAt:null,lastDisconnectedAt:null},"Never"],[undefined,"Unknown"]]){
+ f=fixture({readPayloads:{1:listPayload("off")}});row=f.mount({lazy:false,presentation:"list",observedStatus:"offline",connectionHistory:history,offlineSince:new Date(f.nowMs-3600000).toISOString()});await f.flush();
+ assert.equal(listVisibleText(row.tree),"OFF ○ "+label,"An offline observation alone never starts a false elapsed timer");
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Presence rendering never issues a command");
+ f.update(row,{statusVisible:false});await f.flush();
+ assert.equal(listVisibleText(row.tree),"OFF","A denied observation is removed from the list without replacing its requested state");
+ assert.equal(find(row.tree,node=>node.props?.["data-connection-status"]),null);
  f.dispose();
 }
 f=fixture({hold:true});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:null});await f.flush();
@@ -274,13 +327,46 @@ assert.equal(control(row).props["aria-checked"],"mixed");assert.equal(control(ro
 assert.match(control(row).props["aria-label"],/desired state: Unknown; Actual connection: Unknown/);
 f.calls[0].resolve(listPayload("on","pending",{agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
 assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
-assert.equal(listVisibleText(row.tree),"ON ● Unknown","Pending queue details do not expand the default list row");
-assert.ok(find(row.tree,node=>node.props?.className==="connection-pill-progress"),"Pending state has a visible cue in addition to aria-busy");
-assert.match(visibleText(find(row.tree,node=>node.props?.className==="connection-list-pending")),/Pending Sync \(not router-verified\)/);
+assert.equal(listVisibleText(row.tree),"ON ○ Unknown","Pending queue details do not expand the default list row");
+const pendingKnob=find(control(row),node=>node.props?.className==="connection-pill-knob");
+assert.ok(find(pendingKnob,node=>node.props?.className==="connection-pill-progress"),"Pending spinner is contained inside the white knob");
+assert.equal(find(row.tree,node=>node.props?.className==="connection-list-pending"),null,"Routine pending text is not rendered, even as a CSS-hidden node");
+assert.doesNotMatch(visibleText(row.tree),/Requested ON|Pending Sync|not router-verified|Saving/);
+assert.match(control(row).props["aria-label"],/Pending Sync \(not router-verified\)/,"Pending truth remains accessible on the switch");
 assert.match(control(row).props.title,/Router claimed command; waiting for acknowledgement/);
 control(row).props.onClick();await f.flush();
 assert.deepEqual(f.calls.filter(call=>call.options.method==="POST").map(call=>JSON.parse(call.options.body)),[{customer_id:1,desired_state:"off",expected_version:7}]);
 assert.equal(f.confirmations.length,0,"List switch preserves the direct guarded action without a new popup");f.dispose();
+// Both directions keep a contained spinner through queue acceptance. A late
+// pre-command response cannot clear it; only the current router-ACK read does.
+for(const target of ["on","off"]){
+ const previous=target==="on"?"off":"on";
+ f=fixture({hold:true,holdPost:true,ignoreAbort:true});row=f.mount({lazy:false,presentation:"list",observedStatus:"offline"});await f.flush();
+ f.calls[0].resolve(listPayload(previous));await f.flush();
+ f.tick();await f.flush();const oldRead=f.calls.at(-1);
+ control(row).props.onClick();await f.flush();
+ const command=f.calls.find(call=>call.options.method==="POST");
+ assert.deepEqual(JSON.parse(command.options.body),{customer_id:1,desired_state:target,expected_version:7});
+ const spinner=()=>find(find(control(row),node=>node.props?.className==="connection-pill-knob"),node=>node.props?.className==="connection-pill-progress");
+ assert.ok(spinner());assert.equal(control(row).props.disabled,true,"The spinner also covers the in-flight save");
+ command.resolve();await f.flush();
+ assert.ok(spinner());assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
+ assert.equal(find(row.tree,node=>node.props?.className==="connection-sync-toast"),null,"Queue acceptance never announces router completion");
+ oldRead.resolve(listPayload(previous));await f.flush();
+ assert.ok(spinner(),"An aborted old read cannot remove the current request's spinner");
+ assert.equal(control(row).props["data-desired-state"],target);
+ f.tick();await f.flush();
+ f.calls.at(-1).resolve(listPayload(target,"pending",{data:{desired_state:target,sync_state:"pending",version:8},agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
+ assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ○ Unknown","Routine pending is only the pill/spinner plus truthful unknown history");
+ assert.ok(spinner());assert.equal(control(row).props["aria-busy"],true);
+ f.tick();await f.flush();
+ f.calls.at(-1).resolve(listPayload(target,"synced",{data:{desired_state:target,sync_state:"synced",version:8}}));await f.flush();
+ assert.equal(spinner(),null,"The current router-verified version immediately removes the spinner");
+ assert.equal(control(row).props["data-connection-state"],target);assert.equal(control(row).props["aria-busy"],false);
+ assert.equal(listVisibleText(control(row)),target.toUpperCase());
+ assert.ok(find(row.tree,node=>node.props?.className==="connection-sync-toast"),"Only the matching acknowledgement retains the existing success notice");
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1,"Spinner and reads never resend the command");f.dispose();
+}
 for(const failure of [listPayload("off","failed",{data:{desired_state:"off",sync_state:"failed",version:7,last_error:"Synthetic command failed"}}),{success:false,error:"Synthetic status read failed"}]){
  f=fixture({readPayloads:{1:failure}});row=f.mount({lazy:false,presentation:"list"});await f.flush();
  assert.ok(find(row.tree,node=>node.props?.role==="alert"),"Actual operational failures remain visible and announced");
@@ -303,14 +389,22 @@ for(const blocked of ["permission","mapping","username"]){
  control(row).props.onClick();await f.flush();assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0);f.dispose();
 }
 // Physical geometry must be invariant under theme/global writing direction.
-const customerCss=fs.readFileSync("app/styles/customers.css","utf8");
+const customerCss=fs.readFileSync("app/components/customer-connection-control.css","utf8");
 assert.match(customerCss,/\.connection-pill\{[^}]*direction:ltr;writing-mode:horizontal-tb/);
 assert.match(customerCss,/\.connection-pill-knob\{[^}]*left:4px;[^}]*background:#fff/);
 assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connection-pill-knob\) \+ 8px\);right:9px/);
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{left:9px;right:calc\(var\(--connection-pill-knob\) \+ 8px\)\}/);
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
-assert.match(customerCss,/@media\(max-width:760px\)\{\.customers-page \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connection-pill-progress\{animation:none\}/,"Reduced motion keeps the pending ring while stopping its animation");
+assert.match(customerCss,/@media\(max-width:760px\)\{[^\n]*\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.doesNotMatch(customerCss,/\.customers-page/,"The shared pill and badge must work without a Customer List-only ancestor");
+assert.match(customerCss,/\.j-shell\[data-theme="dark"\] \.connection-status-badge/);
+// Compact Monitoring's secondary-text rule must leave the shared badge to its
+// own stylesheet; the actual browser matrix checks the resulting font/layout.
+const monitoringSource=fs.readFileSync("app/routes/network-online-clients.tsx","utf8");
+assert.match(monitoringSource,/\.ocm-compact-wrap small:not\(\.connection-status-badge\)\{/);
+assert.doesNotMatch(monitoringSource,/\.ocm-compact-wrap small\s*\{/);
 console.log("PASS actual customer list control: clean desired-state pill, independent dot badge, physical ON-right/OFF-left geometry, accessible pending/blocked state, visible failures and versioned guarded mutation.");
 if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
  const React=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),path=await import("node:path");
@@ -328,7 +422,8 @@ if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
   {key:"enabled",label:"Enabled · active session",desired:"on",observed:"online",sync:"synced"},
   {key:"disabled",label:"Disabled · no active session",desired:"off",observed:"offline",sync:"synced"},
   {key:"disconnected",label:"Enabled · session offline",desired:"on",observed:"offline",sync:"synced"},
-  {key:"pending",label:"Request awaiting router acknowledgement",desired:"on",observed:"offline",sync:"pending"},
+  {key:"pending",label:"ON request awaiting router acknowledgement",desired:"on",observed:"offline",sync:"pending"},
+  {key:"pending-off",label:"OFF request awaiting router acknowledgement",desired:"off",observed:"online",sync:"pending"},
   {key:"failed",label:"Failed operation · retry available",desired:"off",observed:null,sync:"failed"},
   {key:"permission",label:"Read-only staff · state unavailable",desired:"on",observed:null,sync:"synced",allowed:false}
  ];
@@ -338,16 +433,31 @@ if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
   const previewFixture=fixture({readPayloads:{1:fixtureValue}}),previewRow=previewFixture.mount({lazy:false,compact:true,presentation:"list",customerName:"Sample client",observedStatus:scenario.observed,allowed:scenario.allowed!==false});await previewFixture.flush();
   rendered.push({scenario,markup:renderToStaticMarkup(element(previewRow.tree))});previewFixture.dispose();
  }
- const css=["theme-tokens","jupiter-reference-ui","jupiter-brand","erp-responsive","client-list-shell","customers","client-roster"].map(name=>fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n");
+ const literalRouteStyles=file=>{
+  const source=ts.createSourceFile(file,fs.readFileSync(file,"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),styles=[];
+  function visit(node){
+   if(ts.isVariableDeclaration(node)&&node.name.getText(source)==="monitoringStyles"&&node.initializer&&ts.isNoSubstitutionTemplateLiteral(node.initializer))styles.push(node.initializer.text);
+   if(ts.isJsxElement(node)&&node.openingElement.tagName.getText(source)==="style")for(const child of node.children)if(ts.isJsxExpression(child)&&child.expression&&ts.isNoSubstitutionTemplateLiteral(child.expression))styles.push(child.expression.text);
+   ts.forEachChild(node,visit);
+  }visit(source);assert.ok(styles.length,file+" must retain its actual route CSS");return styles.join("\n");
+ };
+ const css=["theme-tokens","jupiter-reference-ui","jupiter-brand","erp-responsive","client-list-shell","customers","client-roster"].map(name=>fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n")+"\n"+
+  fs.readFileSync("app/components/network-management-nav.css","utf8")+"\n"+fs.readFileSync("app/components/customer-connection-control.css","utf8")+"\n"+
+  literalRouteStyles("app/routes/billing-list.tsx")+"\n"+literalRouteStyles("app/routes/network-online-clients.tsx");
  const rowMarkup=rendered.map(({scenario,markup})=>`<tr data-preview-case="${scenario.key}"><td data-roster-group="identity"><strong>${scenario.label}</strong><small class="preview-note">Synthetic client</small></td><td data-roster-group="control">${markup}</td></tr>`).join("");
+ const pages=[{name:"Client List",key:"clients",className:"customers-page",wrap:"customer-table-wrap client-roster-wrap",table:"customer-table client-roster-table"},
+  {name:"Billing List",key:"billing",className:"bl-page",wrap:"bl-wrap client-roster-wrap",table:"bl-table client-roster-table"},
+  {name:"Monitoring List",key:"monitoring",className:"ocm-page",wrap:"client-roster-wrap",table:"client-roster-table"}];
+ const escapeAttribute=value=>value.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  fs.mkdirSync(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,{recursive:true});
  for(const mode of ["light","dark"])for(const size of ["desktop","mobile"]){
-  const title=(mode==="light"?"Normal":"Dark")+" · "+size;
-  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
-   '<title>Customer List controls — '+title+'</title><style>'+css+'\nbody{margin:0;font:14px/1.5 system-ui,sans-serif;background:#e8eef5}.preview-shell{display:block!important;min-height:100vh;background:var(--jos-canvas);color:var(--jos-ink)}.preview-shell>.j-main{display:block!important;margin:0!important;min-height:0!important}.preview-shell .j-content{box-sizing:border-box;padding:24px!important;max-width:900px!important;margin:auto!important}.preview-shell h1{font-size:22px;margin:0 0 5px}.preview-description{margin:0 0 22px;color:var(--jos-muted)}.preview-note{display:block;margin-top:5px;font-size:11px;color:var(--jos-muted)}.preview-shell [data-roster-group="identity"]{width:auto}.preview-shell fieldset{margin:0;padding:0;border:0;min-width:0}@media(max-width:760px){.preview-shell .j-content{padding:14px!important}}\n</style>'+
-   '<body><div class="j-shell preview-shell" data-theme="'+mode+'" data-list-page="clients" data-list-reference="true"><section class="j-main"><main class="j-content"><div class="customers-page"><h1>Client List · '+title+'</h1><p class="preview-description">Actual connection-control component and production table CSS. Synthetic states only; all controls are inert.</p><fieldset inert><div class="customer-table-wrap client-roster-wrap"><table class="customer-table client-roster-table"><thead><tr><th>Client / scenario</th><th data-roster-group="control">Internet</th></tr></thead><tbody>'+rowMarkup+'</tbody></table></div></fieldset></div></main></section></div></body></html>';
+  const title=(mode==="light"?"Normal":"Dark")+" · "+size,viewport=size==="mobile"?390:1280;
+  const inner='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
+   '<title>Shared list controls — '+title+'</title><style>'+css+'\nbody{margin:0;font:14px/1.5 system-ui,sans-serif;background:#e8eef5}.preview-shell{display:block!important;min-height:0;background:var(--jos-canvas);color:var(--jos-ink)}.preview-shell>.j-main{display:block!important;margin:0!important;min-height:0!important}.preview-shell .j-content{box-sizing:border-box;padding:24px!important;max-width:none!important;margin:auto!important}.preview-shell h1{font-size:22px;margin:0 0 5px}.preview-description{margin:0 0 22px;color:var(--jos-muted)}.preview-note{display:block;margin-top:5px;font-size:11px;color:var(--jos-muted)}.preview-shell [data-roster-group="identity"]{width:auto}.preview-shell fieldset{margin:0;padding:0;border:0;min-width:0}@media(max-width:760px){.preview-shell .j-content{padding:14px!important}}\n</style><body>'+
+   pages.map(page=>'<div class="j-shell preview-shell" data-theme="'+mode+'" data-list-page="'+page.key+'" data-list-reference="true"><section class="j-main"><main class="j-content"'+(page.key==='monitoring'?' data-network-page="online-clients"':'')+'><div class="'+page.className+'"><h1>'+page.name+' · '+title+'</h1><p class="preview-description">Actual shared connection-control component and production route/table CSS. Synthetic states only; all controls are inert.</p><fieldset inert><div class="'+page.wrap+'"><table class="'+page.table+'"><thead><tr><th>Client / scenario</th><th data-roster-group="control">Internet</th></tr></thead><tbody>'+rowMarkup+'</tbody></table></div></fieldset></div></main></section></div>').join('')+'</body></html>';
+  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src \'self\' about:; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'"><title>Client, Billing and Monitoring controls — '+title+'</title><style>body{margin:0;padding:20px;background:#e8eef5;color:#172b43;font:14px/1.5 system-ui,sans-serif}h1{font-size:21px;margin:0 0 5px}p{margin:0 0 16px}iframe{display:block;border:1px solid #cbd5e1;border-radius:12px;background:white;width:'+viewport+'px;height:'+(size==='mobile'?4200:2050)+'px}</style><body><h1>Client, Billing and Monitoring · '+title+'</h1><p>Actual component; '+viewport+'px viewport. Synthetic/inert preview.</p><iframe title="Three actual list control contexts" sandbox="" srcdoc="'+escapeAttribute(inner)+'"></iframe></body></html>';
   assert.ok(!/<script\b|\b(?:href|src|action)="(?:https?:\/\/|\/api\/)/.test(html),'Preview must contain no executable scripts or active destinations');
-  const output=path.join(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,'customer-controls-'+(mode==='light'?'normal':'dark')+'-'+size+'.html');fs.writeFileSync(output,html);console.log('Wrote actual customer control preview: '+output);
+  const output=path.join(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,'list-controls-'+(mode==='light'?'normal':'dark')+'-'+size+'.html');fs.writeFileSync(output,html);console.log('Wrote actual Client/Billing/Monitoring control preview: '+output);
  }
 }
 f=fixture({hold:true});row=f.mount({lazy:false,compact:true,observedStatus:"offline"});await f.flush();

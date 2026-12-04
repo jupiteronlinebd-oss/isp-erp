@@ -421,7 +421,7 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       const tls=oracleTransport==="api-ssl",serverName=String(form.get("tls_server_name")||"").trim();
       const config={enabled:false,mode:"read-only",oracle_sync:"test",endpoint:window.location.origin+"/api/nms/agent-config",poll_interval_seconds:60,
         routers:[{enabled:false,erp_inventory_router_id:selected.id,telemetry_router_id:selected.telemetry_router_id,expected_routerboard_serial:oracleSerial,
-          allowed_transport:oracleTransport,allow_public_dst_nat:false,private_networks:[],allow_pppoe_changes:false,
+          allowed_transport:oracleTransport,allow_pppoe_changes:false,
           ...(tls?{ca_certificate_path:"/etc/jupiterbd/certs/router-ca.pem",...(serverName?{tls_server_name:serverName}:{})}:{})}]};
       const href=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+"\n"],{type:"application/json"}));
       const anchor=document.createElement("a");anchor.href=href;anchor.download="jupiterbd-oracle-router-enrollment-"+selected.id+".json";anchor.click();
@@ -442,24 +442,21 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       try{
         const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_stage",router_id:selected.id,host,port,transport:oracleTransport,
           expected_routerboard_serial:oracleSerial,tls_server_name:oracleTransport==="api-ssl"?(String(form.get("tls_server_name")||"").trim()||null):null,username:String(form.get("username")||""),password:String(form.get("password")||""),
-          read_only_confirmed:form.get("read_only_confirmed")==="on",source_restriction_confirmed:form.get("source_restriction_confirmed")==="on",private_route_confirmed:form.get("private_route_confirmed")==="on"})});
+          read_only_confirmed:form.get("read_only_confirmed")==="on"})});
         const payload=await response.json() as any;if(!response.ok||!payload.success)throw Error(payload.error||"Oracle test request failed.");
         setOracleStatus(payload);setResult({success:true,message:payload.message});
         const password=element.querySelector<HTMLInputElement>('input[name="password"]');if(password)password.value="";
       }catch(e){setResult({error:e instanceof Error?e.message:"Oracle test request failed."})}finally{setPending(false)}
       return;
     }
-    const octets=host.split(".");
-    if(octets.length!==4||octets.some(x=>! /^(0|[1-9][0-9]{0,2})$/.test(x)||Number(x)>255)||
+    if(!host||host.length>253||/[\s/@?#]/.test(host)||
        !Number.isInteger(port)||port<1||port>65535||!/^[A-Za-z0-9-]{3,64}$/.test(serial)||!iface||iface.length>128||/[\u0000-\u001f\u007f]/.test(iface)){
-      setResult({error:"Enter an IPv4 address, port, verified RouterBOARD serial and bandwidth interface."});return;
+      setResult({error:"Enter a router IP/DNS, port, verified RouterBOARD serial and bandwidth interface."});return;
     }
-    const [a,b]=octets.map(Number),privateIp=a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127;
-    if((oracleTransport==="api")!==privateIp){setResult({error:"Plain API needs a protected private IP; Oracle DST-NAT API-SSL needs the forwarded public IP."});return;}
     const tls=oracleTransport==="api-ssl",serverName=String(form.get("tls_server_name")||"").trim();
     const config={enabled:false,mode:"read-only",transport:oracleTransport,tls_verify:tls,default_port:port,poll_interval_seconds:60,
       routers:[{enabled:false,erp_inventory_router_id:selected.id,telemetry_router_id:selected.telemetry_router_id,management_host:host,port,
-        access_mode:tls?"dst_nat":"private",private_route_confirmed:false,source_restriction_confirmed:false,alternate_management_hosts:[],
+        access_mode:"configured",alternate_management_hosts:[],
         username_env:"JUPITER_MIKROTIK_API_USER",password_env:"JUPITER_MIKROTIK_API_PASSWORD",
         ...(tls?{ca_certificate_path:"/etc/jupiterbd/certs/router-ca.pem",...(serverName?{tls_server_name:serverName}:{})}:{}),
         allow_pppoe_changes:false,read_router_health:true,read_pppoe_active:true,read_interface_traffic:true,
@@ -473,7 +470,7 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
   return <div className="nm-router-setup" style={{width:"100%",minWidth:0,display:"grid",gap:12}}>
-    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} recordForm={recordForm} setRecordForm={setRecordForm} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError}
+    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} recordForm={recordForm} setRecordForm={setRecordForm} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError} canManageSystemApi={canEditTelemetry&&!routerLoadError}
       onAdd={()=>openRouterConnection()} onEdit={id=>{const r=savedRouters.find(row=>row.id===id);if(r?.can_edit&&r.is_active===1)openRouterSettings(r)}}
       onScripts={id=>{clearStagedInstaller();setScriptRouterId(id);setAux("scripts")}}
       onRecord={id=>{setScriptRouterId(id);setAux("record")}} onRadius={id=>{setScriptRouterId(id);setAux("radius")}}
@@ -529,18 +526,16 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       {registrationTransport==="https-agent"&&<p>{t("Use Router Agent in the router connection modes for HTTPS / CGNAT.")}</p>}
       {(registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle"))&&<div style={{display:"grid",gap:10}}>
         <h2 style={{fontSize:17,margin:0}}>{t("Router connection")}</h2>
-        <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
+        <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"API uses the selected port and router credentials. This protocol does not encrypt traffic. IP binding is optional and off by default.":"Use the configured IP/DNS and TCP port. Oracle verifies TLS and checks the RouterBOARD serial when provided. Optional IP binding is managed in router settings.")}</p>
         <p role="status" style={{fontSize:13,margin:0,color:"#9a6700"}}>{t("Save the router connection here. Oracle receives it automatically after the one-time ERP setup; no router-by-router Oracle installation is needed.")}</p>
         {connectionDialogOpen&&canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))?<form id="nm-oracle-router-form" className="nm-router-oracle-form" key={oracleTransport+":"+oracleSelected} onSubmit={prepareOracleConfig} data-section-key="mikrotik-oracle-probe-draft" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
           <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required disabled={pending||dialogEditId!==null} value={oracleSelected} onChange={e=>chooseOracleRouter(e.target.value)}><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select>{dialogEditId!==null&&<input type="hidden" name="router_id" value={dialogEditId}/>}</label>
-          <label style={label}>{t(oracleTransport==="api"?"Protected private IPv4":"Public DST-NAT / protected private IPv4")}<input name="host" style={input} value={oracleHostDraft} onChange={e=>{oracleEndpointEdited.current=true;setOracleHostDraft(e.target.value);}} required maxLength={15} /></label>
+          <label style={label}>{t("Router IP or DNS name")}<input name="host" style={input} value={oracleHostDraft} onChange={e=>{oracleEndpointEdited.current=true;setOracleHostDraft(e.target.value);}} required maxLength={253} /></label>
           <label style={label}>{t("Custom API port (1–65535)")}<input name="port" style={input} type="number" min={1} max={65535} value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}  required/></label>
 
           <label style={label}>{t("Read-only API username")}<input name="username" style={input} autoComplete="off" maxLength={128} required/></label>
           <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} required/></label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="read_only_confirmed" required/> {t("Dedicated read-only API credentials independently verified")}</label>
-          <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed"/> {t("Protected private route verified (private addresses only)")}</label>
-          {oracleTransport==="api-ssl"&&<label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint source restriction independently verified")}</label>}
 
           <button type="submit" value="queue" hidden tabIndex={-1} aria-hidden="true" disabled={pending}>{t("Test & Save via Oracle")}</button>
           <details style={{gridColumn:"1/-1",fontSize:13}}><summary style={{cursor:"pointer"}}>{t("Advanced setup")}</summary><div style={{display:"grid",gap:8,paddingTop:10}}>

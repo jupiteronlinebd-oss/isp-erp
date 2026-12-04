@@ -1,18 +1,22 @@
 import {readRouterLiveReadings} from "../lib/mikrotik-collection.server";
 import {readRouterCard} from "../lib/router-card.server";
+import {directHealthStatement,routerConfigStamp} from "../lib/router-connection-evidence.server";
 import {deviceOverrides,effectiveRouterPolicy} from "../lib/device-visibility.server";
 import {monitorPath,snmpProfile,saveSnmpProfile} from "../lib/mikrotik-monitor.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {hardwareAllowed} from "../lib/hardware-permissions";
 import {importAccess,processChunk} from "../lib/client-import.server";
-import {readNeighbors,currentObjects,discoverRouter,requireTab,routerAccess,saveWorkspacePolicy,unavailable,workspacePolicy,workspaceRows} from "../lib/mikrotik-workspace.server";
+import {readNeighbors,currentObjects,discoverRouter,requireTab,routerAccess,saveWorkspacePolicy,unavailable,workspacePolicy,workspacePage} from "../lib/mikrotik-workspace.server";
 import {orderedPaths,validPolicy,workspaceTabs,type WorkspaceTab} from "../lib/mikrotik-workspace";
 import {modesFor,routerFor,withRest,type CascadeEnv} from "../lib/mikrotik-cascade.server";
 import {withNativeApi} from "../lib/mikrotik-native.server";
 import type {Rest} from "../lib/mikrotik-cascade.server";
 import {routerMaintenance} from "../lib/router-maintenance.server";
 import {routerCollection} from "../lib/mikrotik-collection.server";
+import {directClientSessions,kickDirectSession,synchronizeDirectSecrets,type DirectOperations} from "../lib/mikrotik-direct-operations.server";
+import {verifyTransportIdentity} from "../lib/mikrotik-transport-identity.server";
+import {readRouterTrafficPreview} from "../lib/mikrotik-api-observations.server";
 
 const headers={"Cache-Control":"private, no-store"};
 const response=(value:unknown)=>Response.json(value,{headers});
@@ -44,7 +48,14 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const collection=await routerCollection(env.DB,"inventory",id);
   if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
   const db=env.DB;
-  if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection));
+  if(tab==="routers"&&url.searchParams.has("live_traffic")){
+    if(!collection.monitoring||!collection.graph)return unavailable(404,"Live traffic is off for this router.");
+    if((await routerMaintenance(db,id)).paused)return unavailable(409,"Router is in maintenance mode.");
+    const signal=AbortSignal.any([request.signal,AbortSignal.timeout(5000)]);
+    return response(await readRouterTrafficPreview(env,id,policy,url.searchParams.get("live_traffic")!,url.searchParams.get("interface"),signal));
+  }
+  if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection,tenant));
+  if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));
   const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
    FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
    WHERE n.mikrotik_router_id=? AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1`).bind(id).first():null;
@@ -60,15 +71,20 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }:null;
   const snmp=access.head&&mayWrite&&policy.routes.some(m=>m.enabled&&m.key==="snmp")?await snmpProfile(db,tenant,id):null;
   const page=Number(url.searchParams.get("page")??0);
-  const records=await workspaceRows(db,tenant,id,tab,access.head,page,rights.clients);
+  const {rows:pageRecords,...inventoryPage}=await workspacePage(db,tenant,id,tab,access.head,page,rights.clients,url.searchParams.has("generation")?url.searchParams.get("generation")||null:undefined);
+  let records=pageRecords,directOperations:DirectOperations|undefined;
+  if(tab==="clients"&&rights.edit&&rights.update){
+    const direct=await directClientSessions(env,tenant,id,policy,staff.staffId,records as {id:number;name:string;control_version?:number}[]);
+    records=direct.rows;directOperations=direct.directOperations;
+  }
   const agentOperations=tab==="clients"?await import("../../workers/lib/mikrotik-agent").then(m=>m.mikrotikOperationReadiness(db,id)):undefined;
   const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
   const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
-  return response({card,neighbors,policy,revision,health,snmp,monitor,agentOperations,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
+  return response({card,neighbors,policy,revision,health,snmp,monitor,agentOperations,directOperations,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
    telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
      routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),
      total_memory:policy.metrics.includes("ram"),free_memory:policy.metrics.includes("ram"),received_at:policy.metrics.includes("poll")
-   } as Record<string,boolean>)[key])):null,rows:records.slice(0,250),hasMore:records.length>250,packages});
+  } as Record<string,boolean>)[key])):null,rows:records.slice(0,250),hasMore:records.length>250,packages,...inventoryPage});
  }catch(e){return fault(e)}
 }
 export async function action({request,context}:ActionFunctionArgs){
@@ -102,35 +118,48 @@ export async function action({request,context}:ActionFunctionArgs){
   if(paused)return unavailable(409,"Router is in maintenance mode.");
   if(mode==="pppoe-caller-id"||mode==="pppoe-kick"){
     requireTab(policy,"clients");
+    if(mode==="pppoe-kick"&&data.api_session_proof!==undefined){
+      if(!policy.push||!hasPermission(staff,"customers.view")||!hasPermission(staff,"customers.update"))return unavailable(403,"Current client update permission is required.");
+      return kickDirectSession(env,tenant,id,policy,staff,access.head,data);
+    }
     if(!policy.push||!policy.routes.some(route=>route.key==="outbound_agent"&&route.enabled)||!hasPermission(staff,"customers.view")||!hasPermission(staff,"customers.update"))
       return unavailable(403,"Current client update permission and the outbound agent route are required.");
     return await import("../../workers/lib/mikrotik-agent").then(m=>m.enqueueMikrotikAgentOperation(env,staff,tenant,id,data));
   }
   if(mode==="test"){
-    const row=await routerFor(db,id);if(!row)return unavailable(409,"Router unavailable.");
-    const modes=(await modesFor(db,id)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
-    const results:string[]=[];
+    // Start before reading endpoint settings. A delayed response from a
+    // replaced configuration must not certify the newer configuration.
+    const checkedAt=new Date().toISOString();
+    const row=await routerFor(db,id,tenant);if(!row)return unavailable(409,"Router unavailable.");
+    const modes=(await modesFor(db,id,tenant)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
+    const results:string[]=[],verifications:{mode:string;status:string;identity_bound:boolean|null;diagnostic:string|null;latency_ms:number|null}[]=[];
     for(const key of orderedPaths(policy,["api","snmp","api_ssl","direct_rest","tunnel_rest","outbound_agent"])){
-      if(key==="api"||key==="snmp"){
+      if(key==="snmp"){
         if(!((await routerCollection(db,"inventory",id)).monitoring))continue;
         const start=Date.now();
         try{
           const measure=await monitorPath(env,tenant,id,policy,key);
           await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms)
-            VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL`)
-            .bind(tenant,id,key,measure.checkedAt,measure.identity??null,measure.version??null,key==="snmp"?Date.now()-start:null).run();
+            VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL
+            WHERE julianday(excluded.checked_at)>=julianday(mikrotik_sync_health.checked_at)`)
+            .bind(tenant,id,key,checkedAt,measure.identity??null,measure.version??null,Date.now()-start).run();
+          verifications.push({mode:key,status:"verified",identity_bound:null,diagnostic:null,latency_ms:Date.now()-start});
           results.push(key+" verified "+(measure.identity??"by collector")+" "+measure.checkedAt);
         }catch{
-          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,datetime('now'),'unverified')
-            ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL`).bind(tenant,id,key).run();
-          results.push(key==="api"?"API: no fresh private collector receipt":"SNMP: verify exporter, credentials, target and sysName.");
+          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,?,'unverified')
+            ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL
+            WHERE julianday(excluded.checked_at)>=julianday(mikrotik_sync_health.checked_at)`).bind(tenant,id,key,checkedAt).run();
+          verifications.push({mode:key,status:"failed",identity_bound:null,diagnostic:"SNMP: verify exporter, credentials, target and sysName.",latency_ms:null});
+          results.push("SNMP: verify exporter, credentials, target and sysName.");
         }
         continue;
       }
       if(key==="outbound_agent"){const {legacy}=await workspacePolicy(db,tenant,id);results.push("Agent · "+legacy.find(m=>m.mode_key===key)?.health_status);continue}
       const route=modes.find(m=>m.enabled&&m.mode_key===key);
-      if(key!=="api_ssl"&&!route){results.push(key+" · Configure endpoint");continue}
+      if(key!=="api"&&key!=="api_ssl"&&!route){results.push(key+" · Configure endpoint");continue}
+      let identityBound:boolean|null=null;
       const check=async(call:Rest)=>{
+        if(key!=="api"&&key!=="api_ssl")identityBound=Boolean(await verifyTransportIdentity(env,tenant,id,key,call,{enrollActorId:staff.staffId}));
         const info=await call("/system/resource?.proplist=version"),ids=await call("/system/identity?.proplist=name");
         const version=(Array.isArray(info)?info[0]:info)?.version,identity=(Array.isArray(ids)?ids[0]:ids)?.name;
         if(typeof version!=="string"||typeof identity!=="string")throw Error("Invalid identity response.");
@@ -144,19 +173,22 @@ export async function action({request,context}:ActionFunctionArgs){
         return {identity,version,publicIp,tunnelIp};
       };
       const start=Date.now();let latency:number|null=null,identity:string|null=null,version:string|null=null,reason:string|null=null,publicIp:string|null=null,tunnelIp:string|null=null;
-      try{const info=key==="api_ssl"?await withNativeApi(env,id,check):await withRest(env,row,route!,check);identity=info.identity;version=info.version;publicIp=info.publicIp;tunnelIp=info.tunnelIp;latency=Date.now()-start}
-      catch(e){const m=e instanceof Error?e.message:"";reason=/^(API-SSL timed out|No verified API-SSL endpoint configured|REST endpoint unreachable|REST timed out after 3 seconds|REST credentials required for this endpoint|Router REST HTTP [0-9]{3})[.]?$/.test(m)?m:"Router did not confirm identity and version."}
-      await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,datetime('now'),?,?,?,?,?,?,?)
-        ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip`)
-        .bind(tenant,id,key,reason?"failed":"verified",identity,version,latency,reason,publicIp,tunnelIp).run();
-      results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms")));
+      try{const info=key==="api"||key==="api_ssl"?await withNativeApi(env,id,check,{mode:key,tenantId:tenant,enrollActorId:staff.staffId,onIdentity:observed=>{identityBound=observed!==null}}):await withRest(env,row,route!,check,tenant);identity=info.identity;version=info.version;publicIp=info.publicIp;tunnelIp=info.tunnelIp;latency=Date.now()-start}
+      catch(e){const m=e instanceof Error?e.message:"";reason=/^(API(?:-SSL)? (?:timed out|connection failed)|No verified native API endpoint configured|REST endpoint unreachable|REST timed out|REST credentials required for this endpoint|Router REST HTTP [0-9]{3}|Router hardware identity does not match the confirmed router|Router hardware identity has not been confirmed\. Run Test Connection before API writes)[.]?$/.test(m)?m:"Router did not confirm identity and version."}
+      const diagnostic=reason??(identityBound===false?"Authenticated API verified; optional hardware identity metadata is unavailable.":null);
+      // Order checks by when the device read began. A late reply from before
+      // a configuration change or newer failure cannot certify this route.
+      await directHealthStatement(db,tenant,{routerId:id},key,{checkedAt:new Date(start).toISOString(),
+        status:reason?"failed":"verified",identity,version,latency,detail:diagnostic,publicIp,tunnelIp}).run();
+      verifications.push({mode:key,status:reason?"failed":"verified",identity_bound:identityBound,diagnostic,latency_ms:latency});
+      results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms"+(identityBound===false?" · optional hardware metadata unavailable":""))));
     }
-    return response({message:results.join(" / ")||"No synchronous probe is configured for the selected modes."});
+    return response({verifications,message:results.join(" / ")||"No synchronous probe is configured for the selected modes."});
   }
   if(mode==="discover"){
     if(!profiles)return unavailable(403,"Profile access required.");
     const out=await discoverRouter(env,tenant,id,policy);
-    return response({message:out.count+" inventory records refreshed via "+out.transport+"."});
+    return response({...out,message:out.count+" inventory records refreshed via "+out.transport+"."});
   }
   const writeTab=["map","assign"].includes(mode)?"discovery":mode==="export"?"clients":["cancel","retry"].includes(mode)?"queue":"unmapped";
   requireTab(policy,writeTab);
@@ -168,7 +200,8 @@ export async function action({request,context}:ActionFunctionArgs){
     if(!access.head||!profiles)return unavailable(403,"Main ISP assignment permission required.");
     const branch=data.branch_id===null?null:Number(data.branch_id),pop=data.pop_id===null?null:Number(data.pop_id);
     if([branch,pop].some(n=>n!==null&&(!Number.isSafeInteger(n)||n<1)))return unavailable(400,"Invalid Branch or POP.");
-    const [change]=await db.batch([db.prepare(`UPDATE erp_mikrotik_routers AS r SET branch_id=?,pop_id=?,updated_at=datetime('now')
+    const clock=await routerConfigStamp(db);
+    const [change]=await db.batch([db.prepare(`UPDATE erp_mikrotik_routers AS r SET branch_id=?,pop_id=?,updated_at=datetime('now')${clock.update}
       WHERE id=? AND branch_id IS ? AND pop_id IS ? AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE tenant_id=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM branches b WHERE b.id=? AND b.status='active'))
       AND (? IS NULL OR EXISTS(SELECT 1 FROM pops p WHERE p.id=? AND p.branch_id IS ? AND p.status='active'))
@@ -222,6 +255,10 @@ export async function action({request,context}:ActionFunctionArgs){
   }
   if(mode==="export"){
     requireTab(policy,"queue");
+    if(data.api_sync===true){
+      if(!hasPermission(staff,"customers.update"))return unavailable(403,"Client update permission required.");
+      return synchronizeDirectSecrets(env,tenant,id,policy,staff,access.head,data);
+    }
     if(!policy.push||!policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled)||!hasPermission(staff,"customers.update"))return unavailable(403,"Agent export is off or unavailable.");
     if(!Array.isArray(data.ids)||!data.ids.length||data.ids.length>250||!data.ids.every((n:unknown)=>Number.isSafeInteger(n)))return unavailable(400,"Select up to 250 clients.");
     const ids=Array.from(new Set<number>(data.ids.map(Number)));
@@ -254,10 +291,10 @@ export async function action({request,context}:ActionFunctionArgs){
     return response({outcome,message:outcome.ready+" eligible, "+outcome.review+" for review, "+(outcome.total-outcome.ready-outcome.review)+" skipped."});
   }
   if(!policy.push||!hasPermission(staff,"customers.update")||names.length!==1)return unavailable(403,"Single-client router access required.");
-  const target=await routerFor(db,id);if(!target)return unavailable(409,"Router unavailable.");
-  const routes=await modesFor(db,id),name=found[0].name,resource=data.kind==="pppoe"?"/ppp/secret":"/ip/hotspot/user";
-  for(const key of orderedPaths(policy,["api_ssl","direct_rest","tunnel_rest"])){
-    const route=routes.find(r=>r.mode_key===key&&r.enabled);if(!route&&key!=="api_ssl")continue;
+  const target=await routerFor(db,id,tenant);if(!target)return unavailable(409,"Router unavailable.");
+  const routes=await modesFor(db,id,tenant),name=found[0].name,resource=data.kind==="pppoe"?"/ppp/secret":"/ip/hotspot/user";
+  for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","tunnel_rest"])){
+    const route=routes.find(r=>r.mode_key===key&&r.enabled);if(!route&&key!=="api"&&key!=="api_ssl")continue;
     let mutationStarted=false;
     try{
       const change=async(call:Rest)=>{
@@ -269,7 +306,7 @@ export async function action({request,context}:ActionFunctionArgs){
         if(mode==="remove")await call(targetPath,"DELETE");else await call(targetPath,"PATCH",{disabled:mode==="disable"?"true":"false"});
         const after=await read();if(!Array.isArray(after)||(mode==="remove"?after.length!==0:after.length!==1||after[0].name!==name||String(after[0].disabled)!==String(mode==="disable")))return unavailable(409,"Readback did not confirm the change. Refresh discovery.");
       };
-      if(key==="api_ssl")await withNativeApi(env,id,change);else await withRest(env,target,route!,change);
+      if(key==="api"||key==="api_ssl")await withNativeApi(env,id,change,{mode:key,tenantId:tenant});else await withRest(env,target,route!,change,tenant);
     }catch(error){
       if(error instanceof Response)throw error;
       if(mutationStarted)return unavailable(409,"Router outcome unknown. Refresh discovery before retrying.");

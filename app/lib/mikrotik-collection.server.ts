@@ -68,16 +68,34 @@ export async function manageRouterCollection(db:D1Database,session:StaffSession,
 }
 
 // routerAccess authorizes the inventory id before this query.
-export async function readRouterLiveReadings(db:D1Database,id:number,policy:CollectionPolicy){
-  const sender="SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1";
+export async function readRouterLiveReadings(db:D1Database,id:number,policy:CollectionPolicy,tenant:string){
+  const sender=`SELECT n.id FROM network_ingest_routers n JOIN erp_mikrotik_routers r ON r.id=n.mikrotik_router_id
+    JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+    WHERE r.id=? AND r.is_active=1 AND n.is_active=1
+    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`;
   const fresh="julianday(source_timestamp) BETWEEN julianday('now','-3 minutes') AND julianday('now') AND julianday(received_at) BETWEEN julianday('now','-3 minutes') AND julianday('now')";
-  const [pings,traffic]=await Promise.all([
-    policy.ping?db.prepare(`WITH samples AS (SELECT target_key,target_label,latency_ms,packet_loss,status,
-      row_number() OVER(PARTITION BY target_key ORDER BY julianday(source_timestamp) DESC,id DESC) AS pos
-      FROM network_router_ping_samples WHERE router_id IN (${sender}) AND ${fresh})
-      SELECT target_key,target_label,latency_ms,packet_loss,status FROM samples WHERE pos=1 ORDER BY target_key`).bind(id).all():null,
-    policy.graph?db.prepare(`SELECT rx_bps,tx_bps FROM network_traffic_samples WHERE router_id IN (${sender}) AND interface_name='aggregate' AND ${fresh}
-      ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 1`).bind(id).first():null
+  const [pings,traffic,history]=await Promise.all([
+    policy.ping?db.prepare(`WITH owned AS (${sender}), samples AS (
+      SELECT id,target_key,target_label,latency_ms,packet_loss,status,source_timestamp,received_at
+      FROM network_router_ping_samples WHERE router_id IN (SELECT id FROM owned) AND ${fresh}
+      UNION ALL
+      SELECT p.id,p.target_key,t.name,p.latency_ms,p.packet_loss,p.status,p.source_timestamp,p.received_at
+      FROM network_custom_ping_samples p JOIN network_ping_targets t ON t.target_key=p.target_key AND t.is_enabled=1
+      WHERE p.router_id IN (SELECT id FROM owned) AND ${fresh.split(/\b(source_timestamp|received_at)\b/).map((part,index)=>index%2?"p."+part:part).join("")}
+        AND p.target_address=t.address AND julianday(p.source_timestamp)>=julianday(t.updated_at)
+    ), ranked AS (SELECT *,row_number() OVER(PARTITION BY target_key ORDER BY julianday(source_timestamp) DESC,id DESC) AS pos FROM samples),
+    targets AS (
+      SELECT target_key,name AS target_label FROM network_ping_targets WHERE is_enabled=1 AND EXISTS(SELECT 1 FROM owned)
+      UNION SELECT target_key,target_label FROM ranked WHERE pos=1 AND target_key NOT LIKE 'custom_%'
+    )
+    SELECT t.target_key,t.target_label,s.latency_ms,s.packet_loss,coalesce(s.status,'unknown') AS status,s.source_timestamp AS observed_at
+    FROM targets t LEFT JOIN ranked s ON s.target_key=t.target_key AND s.pos=1 ORDER BY t.target_label LIMIT 100`).bind(tenant,id).all():null,
+    policy.graph?db.prepare(`SELECT rx_bps,tx_bps,source_timestamp AS observed_at FROM network_traffic_samples WHERE router_id IN (${sender}) AND interface_name='aggregate' AND ${fresh}
+      ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 1`).bind(tenant,id).first():null,
+    policy.graph?db.prepare(`SELECT rx_bps,tx_bps,source_timestamp AS observed_at FROM network_traffic_samples
+      WHERE router_id IN (${sender}) AND interface_name='aggregate'
+      AND julianday(source_timestamp) BETWEEN julianday('now','-1 hour') AND julianday('now')
+      AND rx_bps>=0 AND tx_bps>=0 ORDER BY source_timestamp DESC,id DESC LIMIT 60`).bind(tenant,id).all():null
   ]);
-  return {...(policy.ping&&{pings:pings?.results??[]}),...(policy.graph&&{traffic})};
+  return {...(policy.ping&&{pings:pings?.results??[]}),...(policy.graph&&{traffic,history:(history?.results??[]).reverse()})};
 }

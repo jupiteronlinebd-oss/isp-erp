@@ -27,6 +27,7 @@
     "test:portable": "node scripts/test-portable-runtime.mjs"
   },
   "dependencies": {
+    "@peculiar/x509": "3.1.0",
     "@react-router/node": "^7.2.0",
     "@react-router/serve": "^7.2.0",
     "@tesseract.js-data/ben": "1.0.0",
@@ -39,6 +40,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router": "^7.2.0",
+    "reflect-metadata": "0.2.2",
     "tesseract.js": "6.0.1",
     "tesseract.js-core": "6.1.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"

@@ -30,6 +30,7 @@ npm run test:appearance
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
+node scripts/test-central-overview.cjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
@@ -83,6 +84,7 @@ node scripts/test-expired-portal.cjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
+node --experimental-vm-modules --experimental-strip-types scripts/test-package-network-options.mjs
 node scripts/test-pop-authorization.mjs
 python3 scripts/test-pop-security.py
 python3 scripts/test-pop-financial-scope.py
@@ -117,6 +119,11 @@ node scripts/test-oracle-setup-ui.cjs
 node scripts/test-bill-receive-customizer.cjs
 node scripts/test-mikrotik-router-records.cjs
 node scripts/test-mikrotik-workspace.cjs
+node scripts/test-mikrotik-api-profiles.cjs
+node scripts/test-mikrotik-api-observations.cjs
+node scripts/test-mikrotik-direct-operations.cjs
+node scripts/test-mikrotik-pppoe-freeze.mjs
+node scripts/test-collector-schedule-hook.mjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
 python3 scripts/test-olt-collector-contract.py

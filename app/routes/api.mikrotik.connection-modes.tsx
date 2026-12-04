@@ -5,35 +5,40 @@ import {hardwareAllowed} from "../lib/hardware-permissions";
 import type { ActionFunctionArgs,LoaderFunctionArgs } from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {modeKeys,endpointUrl,exposedModes,modesFor,probeModes,routerFor,type CascadeEnv,type ModeKey} from "../lib/mikrotik-cascade.server";
-import {encryptRouterPassword} from "../lib/mikrotik-credentials.server";
+import {encryptRouterPassword,routerEndpointCredentialScope} from "../lib/mikrotik-credentials.server";
+import {tenantForWorkspace} from "../lib/mikrotik-workspace.server";
 
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 async function authorize(request:Request,env:AuthEnv,id:number,manage:boolean) {
   const session=await getStaffSession(env,request);
   if(!session)return reply({success:false,error:"Sign in required"},401);
   if(!Number.isSafeInteger(id)||id<=0)return reply({success:false,error:"Valid router required"},400);
+  const tenant=await tenantForWorkspace(env);
   const admin=["admin","super_admin"].includes(session.role);
   if(!admin && !hasPermission(session,"network.mikrotik.manage") && (manage || !hasPermission(session,"network.mikrotik.view")))
     return reply({success:false,error:"Permission required"},403);
-  const assignment=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{branch_id:number|null;pop_id:number|null}>();
+  const assignment=await env.DB.prepare(`SELECT branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1
+    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)`).bind(id,tenant).first<{branch_id:number|null;pop_id:number|null}>();
   const rights=await hardwareAccess(env.DB,session);
   if(!assignment||!hardwareAllowed(rights,manage?"mikrotik.edit":"mikrotik.view",assignment.branch_id,assignment.pop_id))return reply({success:false,error:"Router permission required"},403);
   if(!admin && !await env.DB.prepare(`SELECT 1 FROM erp_mikrotik_routers r JOIN staff_branch_scopes s ON s.branch_id=r.branch_id
     AND (s.pop_id IS NULL OR s.pop_id=r.pop_id) WHERE s.staff_id=? AND r.id=?`).bind(session.staffId,id).first())
     return reply({success:false,error:"Router outside assigned scope"},403);
-  return await routerFor(env.DB,id) ?? reply({success:false,error:"Active router required"},404);
+  const router=await routerFor(env.DB,id,tenant);
+  return router?{...router,tenant,actorId:session.staffId}:reply({success:false,error:"Active router required"},404);
 }
 export async function loader({request,context}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const router=await authorize(request,env,Number(new URL(request.url).searchParams.get("router_id")),false);
   if(router instanceof Response)return router;
-  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id,router.tenant),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
   if(!isSameOrigin(request))return reply({success:false,error:"Origin rejected"},403);
   const env=context.cloudflare.env as AuthEnv & CascadeEnv;
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
+  if(!body||typeof body!=="object"||Array.isArray(body)||Object.hasOwn(body,"tenant_id"))return reply({success:false,error:"Invalid request identity"},400);
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;
   if(body.op==="maintenance"){
@@ -50,8 +55,8 @@ export async function action({request,context}:ActionFunctionArgs) {
     ]);
     return result.meta.changes?reply({success:true,maintenance:await routerMaintenance(env.DB,router.id)}):reply({success:false,error:"Settings changed; refresh"},409);
   }
-  const rows=await modesFor(env.DB,router.id);
-  if(body.op==="test_all")await probeModes(env,router,rows);
+  const rows=await modesFor(env.DB,router.id,router.tenant);
+  if(body.op==="test_all")await probeModes(env,router,rows,router.actorId);
   else if(body.op==="save"){
     if(!Array.isArray(body.modes)||body.modes.length!==3 || modeKeys.some(k=>!body.modes.some((m:any)=>m?.mode_key===k)) ||
       body.modes.some((m:any)=>typeof m.enabled!=="boolean" || ![1,2,3].includes(m.priority)) ||
@@ -69,7 +74,10 @@ export async function action({request,context}:ActionFunctionArgs) {
         if(!url || typeof m.username!=="string" || !m.username.trim() || m.username.length>128 || m.username.includes(":") ||
            typeof m.password!=="string" || !m.password || m.password.length>256)
           return reply({success:false,error:"Enter both endpoint username and password"},400);
-        user=m.username.trim();cipher=await encryptRouterPassword(m.password,env.NID_ENCRYPTION_KEY);
+        const managed=await env.DB.prepare("SELECT created_operation FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?")
+          .bind(router.tenant,router.id).first<{created_operation:string|null}>();
+        user=m.username.trim();cipher=await encryptRouterPassword(m.password,env.NID_ENCRYPTION_KEY,
+          routerEndpointCredentialScope(router.tenant,router.id,managed?.created_operation??null,key));
       }
       if(m.enabled && key!=="outbound_agent" && !cipher && (url!==inventory||!router.password_ciphertext))
         return reply({success:false,error:"Supply credentials for this endpoint"},400);
@@ -84,5 +92,5 @@ export async function action({request,context}:ActionFunctionArgs) {
     }
     await env.DB.batch(statements);
   }else return reply({success:false,error:"Unknown operation"},400);
-  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id,router.tenant),router)});
 }
