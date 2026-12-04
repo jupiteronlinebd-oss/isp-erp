@@ -398,8 +398,9 @@ export default function App() {
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
   const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
-  const hasReferencePalette = hasDirectorySearch && (!ui || Boolean(selectedPreset && shippedPreset &&
-    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
+  const usesDefaultPalette = !ui || Boolean(selectedPreset && shippedPreset &&
+    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase()));
+  const hasReferencePalette=hasDirectorySearch&&usesDefaultPalette;
   useEffect(()=>{
     const focusSearch=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
@@ -416,7 +417,7 @@ export default function App() {
   </UnifiedAppShell>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} />{["/client","/client/usage"].includes(location.pathname)&&<SupportLauncher company={brand?.companyName}/>}</UnifiedAppShell>;
   return (
-    <UnifiedAppShell data-jupiter-brand="default" className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}

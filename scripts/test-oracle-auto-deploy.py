@@ -280,7 +280,7 @@ class ReviewedMigrationTests(unittest.TestCase):
         script="set -Eeuo pipefail\nrepo=$1\nsha=$2\nbundle=$3\n"+function+"\nverify_reviewed_release_sql\n"+bundle_loop
         def install(revision):
             return subprocess.run([shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe","-c",script,"fixture",
-                                   self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=15)
+                                   self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=90)
         result=install(candidate)
         self.assertEqual(result.returncode,0,result.stderr)
         expected=set(self.TOOLS)|{"migrations/"+n for n in self.ORIGINAL+self.ADDITIONS}

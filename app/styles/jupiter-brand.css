@@ -678,10 +678,10 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    The selector stays inside the authenticated shell, leaving portals, print and dialogs independent. */
 @media screen {
  .j-shell[data-jupiter-brand][data-theme] { --brand-positive-bg:#d1fae5; --brand-positive-ink:#065f46; --brand-negative-bg:#ffe4e6; --brand-negative-ink:#9f1239; --brand-warning-bg:#fef3c7; --brand-warning-ink:#92400e; }
- .j-shell[data-jupiter-brand][data-theme] :is(.j-content,.jbd-dashboard) {background-color:var(--bg-app)!important}
- .j-shell[data-jupiter-brand][data-theme] :is(.j-sidebar,.j-sidebar .j-brand,.j-sidebar .j-nav,.j-sidebar .j-side-foot,.j-staff-dock) {background:linear-gradient(175deg,var(--bg-sidebar),var(--nav-end))!important;color:var(--color-sidebar-text)!important}
- .j-shell[data-jupiter-brand][data-theme] .j-sidebar :is(.j-nav a,.j-nav summary,.j-nav-label,.j-brand-name,.j-brand-sub) {color:var(--color-sidebar-text)!important}
- .j-shell[data-jupiter-brand][data-theme] :is(.j-sidebar .j-nav a.active,.j-staff-dock a.active) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:12px}
+ .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-content,.jbd-dashboard) {background-color:var(--bg-app)!important}
+ .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar,.j-sidebar .j-brand,.j-sidebar .j-nav,.j-sidebar .j-side-foot,.j-staff-dock) {background:linear-gradient(175deg,var(--bg-sidebar),var(--nav-end))!important;color:var(--color-sidebar-text)!important}
+ .j-shell[data-jupiter-brand="default"][data-theme] .j-sidebar :is(.j-nav a,.j-nav summary,.j-nav-label,.j-brand-name,.j-brand-sub) {color:var(--color-sidebar-text)!important}
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar .j-nav a.active,.j-sidebar a[aria-current="page"],.j-staff-dock a.active) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:12px}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {position:sticky!important;top:0;z-index:95}
  .j-shell[data-jupiter-brand][data-theme] :is(.central-overview>.jbd-panel-head,[data-brand-hero="true"],.bl-blue,.mk-w-primary,.vn-primary,.cw-primary,.nt-primary,[data-brand-primary]) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:var(--radius-card)}
  .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head {padding:12px 16px}
@@ -775,4 +775,9 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 @media screen and (max-width:850px) {
  .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+@media screen {
+ .j-shell[data-jupiter-brand="tenant"] .j-staff-dock {background:var(--jos-chrome-surface,var(--bg-sidebar));color:var(--jos-ink,var(--color-sidebar-text))}
+ .j-shell[data-jupiter-brand="tenant"] .j-staff-dock a[aria-current="page"] {background:var(--jos-action,var(--color-primary));color:white;border-radius:12px}
 }
