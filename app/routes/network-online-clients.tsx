@@ -11,7 +11,7 @@ import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 import { findVerifiedSessionCustomers, loadClientConnectionHistory, loadClientNetworkObservations, parseSessionSearch, type ClientNetworkObservation } from "../lib/online-client-monitoring.server";
 import type { ConnectionHistory } from "../lib/connection-duration";
 import { ConnectionDuration } from "../components/connection-duration";
-import { columnNames } from "../lib/list-layout";
+import { columnNames, initialItems } from "../lib/list-layout";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
 // BEGIN owner-freeze: monitoring-list-control-import
@@ -72,7 +72,17 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const action=layout.items.find(item=>item.id==="receive");
    return Boolean(action?.enabled&&permitted(action.permission)&&permitted(action.resourcePermission));
  });
- const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout,env);
+ const [actionView,billingActionView]=await Promise.all([
+  listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout,env),
+  listForStaff(db,session,"billing",[],layouts.find(source=>source.list==="billing")!.layout,env)
+ ]);
+ // Shared built-in row actions must pass both saved source-list policies.
+ // Preserve Client ordering/metadata and list-specific custom links; do not
+ // introduce Billing-only actions or change any destination authorization.
+ const isRowAction=(item:{place:string})=>item.place==="row"||item.place==="row-button";
+ const sharedBillingActions=new Set(initialItems("billing").filter(isRowAction).map(item=>item.id));
+ const allowedBillingActions=new Set(billingActionView.items.filter(isRowAction).map(item=>item.id));
+ actionView.items=actionView.items.filter(item=>!isRowAction(item)||!sharedBillingActions.has(item.id)||allowedBillingActions.has(item.id));
  if(!canNetworkDetails)actionView.items=actionView.items.filter(item=>item.id!=="laser");
  const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
  const customerFrom=" FROM customers c LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
