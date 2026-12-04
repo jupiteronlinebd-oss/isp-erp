@@ -1,4 +1,5 @@
 """Exercise release orchestration and the reviewed SQL gates without live services."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -25,15 +26,17 @@ class DeployTests(unittest.TestCase):
         shutil.copyfile(SCRIPTS/"oracle-deploy/repository.sh", self.root/"lib/repository.sh")
         for name in ("cloudflare-token","cloudflare-account"):
             (self.root/"credentials"/name).write_text("fixture")
+        self.design_entry="100644 blob "+("2"*40)+"\tapp/styles/ledger.css"
+        (self.root/"approved.sha256").write_bytes((hashlib.sha256((self.design_entry+"\0").encode()).hexdigest()+"\n").encode())
         (self.root/"release.lock").touch()
         script=(SCRIPTS/"oracle-auto-deploy.sh").read_text()
         for original,target in (("/usr/local/lib/jupiter-oracle-deploy","lib"),
-            ("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
+            ("/usr/local/share/jupiter-owner-design/approved.sha256","approved.sha256"),("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
             ("/opt/jupiterbd/isp-erp","repo"),("/run/lock/jupiter-oracle-release.lock","release.lock")):
             script=script.replace(original,'"$FIXTURE/'+target+'"')
         (self.root/"run.sh").write_bytes(script.encode())
         mocks={
-            "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
+            "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *"cat-file -e"*) exit 0;; *"ls-tree -r"*) printf "%s\\0" "$DESIGN_ENTRY";; *) exit 20;; esac',
             "systemctl": '''case "$*" in
                 *jupiter-oracle-qa.service) echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified";;
                 *jupiter-oracle-schema.service) echo migrations >> "$FIXTURE/calls"; test -z "$FAIL_MIGRATION";;
@@ -51,7 +54,7 @@ class DeployTests(unittest.TestCase):
             p.write_bytes(("#!/usr/bin/env bash\n"+body+"\n").encode())
             p.chmod(0o755)
     def invoke(self,mode="timer",**extra):
-        env={**os.environ,"REV":SHA,**extra}
+        env={**os.environ,"REV":SHA,"DESIGN_ENTRY":self.design_entry,**extra}
         command='export FIXTURE="$PWD" STATE_DIRECTORY="$PWD/pub" CREDENTIALS_DIRECTORY="$PWD/credentials"; export PATH="$PWD/bin:$PATH"; exec bash run.sh "$1"'
         return subprocess.run([self.bash,"-c",command,"fixture",mode],env=env,cwd=self.root,capture_output=True,timeout=30)
     def calls(self):
@@ -96,6 +99,14 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(self.invoke("manual").returncode,0)
         self.assertEqual(self.calls().count("publish"),1)
+    def test_changed_design_never_reaches_schema_or_publish(self):
+        result=self.invoke("manual",DESIGN_ENTRY=self.design_entry+"-changed")
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn(b"new explicit owner approval",result.stderr)
+        self.assertEqual(self.calls(),["qa"])
+        (self.root/"approved.sha256").unlink()
+        self.assertNotEqual(self.invoke("manual").returncode,0)
+        self.assertNotIn("publish",self.calls())
     def test_lost_ack_never_resubmits(self):
         self.assertNotEqual(self.invoke(AMBIGUOUS="1").returncode,0)
         self.assertNotEqual(self.invoke("manual").returncode,0)
