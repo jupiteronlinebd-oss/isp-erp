@@ -729,7 +729,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 
 @media screen and (min-width:851px) {
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme]:not([data-theme="dark"]) .j-main>.j-topbar {background:var(--bg-surface)!important;color:var(--text-main);border-bottom:1px solid var(--surface-border)}
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme]:not([data-theme="dark"]) .j-main>.j-topbar {background:var(--staff-divider,var(--bg-surface))!important;color:var(--text-main);border-bottom:1px solid var(--surface-border)}
 }
 @media screen {
  .j-shell[data-jupiter-brand][data-theme] .bl-page>.bl-stats .bl-stat[data-status] {border:1px solid var(--surface-border);border-radius:12px;background:var(--bg-surface)}

@@ -50,6 +50,21 @@ REVIEWED_SQL
 stage="verifying reviewed migration digests"
 # Reject changed or absent reviewed SQL before replacing any installed tools.
 verify_reviewed_release_sql
+# The first owner-invoked pinned installation enrolls the reviewed default.
+# A later installer may verify the anchor but may never replace its contents.
+design_dir=/usr/local/share/jupiter-owner-design
+install -d -o root -g root -m 0755 "$design_dir"
+design_anchor=$design_dir/approved.sha256
+if [[ ! -e $design_anchor && ! -L $design_anchor ]]; then
+  digest=$(owner_design_fingerprint "$repo" "$sha")
+  temp=$(mktemp "$design_dir/approval.XXXXXXXX")
+  printf '%s\n' "$digest" > "$temp"
+  chmod 0444 "$temp"
+  ln -- "$temp" "$design_anchor" || { rm -f -- "$temp"; exit 1; }
+  rm -f -- "$temp"
+fi
+[[ $(stat -c '%u:%g:%a' "$design_anchor") == 0:0:444 ]]
+verify_owner_design "$design_anchor" "$repo" "$sha"
 install -d -m 0755 "$lib"
 install -d -m 0700 "$etc"
 exec 9>"$etc/install.lock"
