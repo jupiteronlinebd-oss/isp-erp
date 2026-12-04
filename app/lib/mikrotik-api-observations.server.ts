@@ -78,60 +78,14 @@ export function apiSessionObservations(rows:unknown,observedMs:number){
   };
 }
 
-type ObservationRow={id:number;username:string;observation:ApiSessionObservation;revision?:string|null};
-type ScheduledFence={fingerprintSql:string;fingerprint:string;lease:string;startedAt:string};
+export type ObservationRow={id:number;username:string;observation:ApiSessionObservation;revision?:string|null};
+export type ScheduledFence={fingerprintSql:string;fingerprint:string;lease:string;startedAt:string};
 
-// One persistence path for selected-client and scheduled API reads. The
-// scheduled writer additionally fences policy, endpoint, lease and customer
-// revisions, and suppresses redundant unchanged observations for two minutes.
-function apiSessionStatement(db:D1Database,tenant:string,routerId:number,rows:ObservationRow[],fence?:ScheduledFence){
- const payload=JSON.stringify(rows.map(({id,username,observation:o,revision})=>({id,username,revision:revision??null,
-   status:o.online?"online":"offline",at:o.observedAt,session:o.sessionId,since:o.onlineSince})));
- if(new TextEncoder().encode(payload).byteLength>80_000)throw Error("API observation write batch exceeds the safe size.");
- const guard=fence?`AND c.updated_at IS j.value->>'revision'
-    AND (${fence.fingerprintSql})=?
-    AND EXISTS(SELECT 1 FROM mikrotik_sync_schedule s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id
-      AND s.lease_token=? AND s.next_due>unixepoch())`:"";
- const throttle=fence?`AND (julianday(customer_connection_state.last_checked_at) IS NULL
-    OR julianday(customer_connection_state.last_checked_at)<julianday(?))
-    AND (customer_connection_state.connection_status IS NOT excluded.connection_status
-      OR customer_connection_state.last_session_id IS NOT excluded.last_session_id
-      OR (customer_connection_state.online_since IS NULL)<>(excluded.online_since IS NULL)
-      OR abs(julianday(customer_connection_state.online_since)-julianday(excluded.online_since))*86400>5
-      OR julianday(customer_connection_state.last_checked_at) IS NULL
-      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at,'-120 seconds'))`:"";
- return db.prepare(`INSERT INTO customer_connection_state
-    (customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since)
-    SELECT c.id,j.value->>'status','mikrotik',NULL,CASE WHEN j.value->>'status'='online' THEN j.value->>'at' END,
-      j.value->>'at',j.value->>'session',j.value->>'at',j.value->>'since'
-    FROM json_each(?) j JOIN customers c ON c.id=j.value->>'id' LEFT JOIN packages p ON p.id=c.package_id
-    JOIN erp_mikrotik_routers r ON r.id=coalesce(c.mikrotik_router_id,p.mikrotik_router_id)
-    JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
-    WHERE c.archived_at IS NULL AND trim(c.username)=j.value->>'username' AND lower(trim(c.protocol_type))='pppoe'
-      AND r.id=? AND r.is_active=1
-      AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
-      ${guard}
-    ON CONFLICT(customer_id) DO UPDATE SET
-      connection_status=excluded.connection_status,status_source='mikrotik',
-      offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
-        WHEN customer_connection_state.connection_status='offline' THEN customer_connection_state.offline_since
-        WHEN customer_connection_state.connection_status='online' AND
-          (julianday(customer_connection_state.last_online_at)>0 OR julianday(customer_connection_state.online_since)>0) THEN excluded.last_checked_at
-        ELSE NULL END,
-      last_online_at=CASE WHEN excluded.connection_status='online' THEN excluded.last_online_at ELSE customer_connection_state.last_online_at END,
-      online_since=excluded.online_since,last_checked_at=excluded.last_checked_at,
-      last_session_id=excluded.last_session_id,updated_at=excluded.updated_at
-    WHERE (julianday(customer_connection_state.last_checked_at) IS NULL
-      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at)) ${throttle}`)
-    .bind(payload,tenant,routerId,...(fence?[fence.fingerprint,fence.lease,fence.startedAt]:[]));
-}
-export function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,customerId:number,username:string,observation:ApiSessionObservation){
- return apiSessionStatement(db,tenant,routerId,[{id:customerId,username,observation}]);
-}
+type PrepareSessionWrite=(db:D1Database,tenant:string,routerId:number,rows:ObservationRow[],fence:ScheduledFence)=>D1PreparedStatement;
 
 const scheduledClientLimit=2500;
 const scheduledBatchSize=100;
-export async function syncScheduledApiSessions(env:AuthEnv&CascadeEnv,tenant:string,id:number,lease:string){
+export async function syncScheduledApiSessions(env:AuthEnv&CascadeEnv,tenant:string,id:number,lease:string,prepareWrite:PrepareSessionWrite){
  const db=env.DB;
  await routerTransportTenant(env,id,tenant);
  const {routerEvidenceColumns}=await import("./router-connection-evidence.server");
@@ -201,7 +155,7 @@ export async function syncScheduledApiSessions(env:AuthEnv&CascadeEnv,tenant:str
    if(part.length>1&&new TextEncoder().encode(JSON.stringify(part)).byteLength>60_000){
      const middle=Math.floor(part.length/2);append(part.slice(0,middle));append(part.slice(middle));return;
    }
-   statements.push(apiSessionStatement(db,tenant,id,part,fence));
+   statements.push(prepareWrite(db,tenant,id,part,fence));
  };
  for(let i=0;i<observations.length;i+=scheduledBatchSize)append(observations.slice(i,i+scheduledBatchSize));
  // D1 batch is atomic; each statement has the same lease and configuration fence.

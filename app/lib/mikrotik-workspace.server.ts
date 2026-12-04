@@ -294,7 +294,8 @@ function scheduledCacheDue(value:string|null|undefined,now=Date.now()){
   const time=routerTimestamp(value);
   return !Number.isFinite(time)||time>now||now-time>=SCHEDULED_INVENTORY_MIN_AGE_MS;
 }
-export async function runDueDiscovery(env:AuthEnv & CascadeEnv,onlyRouter:number|null=null) {
+type ObserveDueSessions=(env:AuthEnv & CascadeEnv,tenant:string,id:number,lease:string)=>Promise<unknown>;
+export async function runDueDiscovery(env:AuthEnv & CascadeEnv,observeSessions:ObserveDueSessions,onlyRouter:number|null=null) {
   if(!await import("./enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace")))return;
   const tenant=await tenantForWorkspace(env);
   const due=await env.DB.prepare(`SELECT p.router_id,p.config_json,r.branch_id,r.pop_id FROM mikrotik_sync_policy p
@@ -321,7 +322,7 @@ export async function runDueDiscovery(env:AuthEnv & CascadeEnv,onlyRouter:number
         try{await import("./mikrotik-monitor.server").then(m=>m.monitorInPriorityOrder(env,tenant,id,policy));}
         catch{console.warn("Scheduled router monitoring unavailable",{router:id});}
         if(direct){
-          try{await import("./mikrotik-api-observations.server").then(m=>m.syncScheduledApiSessions(env,tenant,id,lease));}
+          try{await observeSessions(env,tenant,id,lease);}
           catch{console.warn("Scheduled PPPoE session observation unavailable",{router:id});}
         }
       }

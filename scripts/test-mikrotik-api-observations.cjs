@@ -21,7 +21,21 @@ vm.runInNewContext(transpile("app/lib/mikrotik-api-observations.server.ts"),{
   throw Error(name);
  }
 });
-const {apiSessionObservations,readRouterApi,saveApiSessionObservation,syncScheduledApiSessions}=moduleUnderTest.exports;
+const {apiSessionObservations,readRouterApi,syncScheduledApiSessions}=moduleUnderTest.exports;
+// Load the actual Worker write adapter and scheduler wiring without starting a Worker.
+const worker=fs.readFileSync("workers/app.ts","utf8");
+const ast=ts.createSourceFile("workers/app.ts",worker,ts.ScriptTarget.Latest,true);
+const adapterCode=["apiSessionStatement","saveApiSessionObservation","runDueDiscovery"].map(name=>{
+ const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);
+ assert.ok(fn,`Missing Worker function ${name}`);return fn.getText(ast);
+}).join("\n");
+const adapters=vm.runInNewContext(ts.transpileModule(adapterCode,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+
+ "\n({saveApiSessionObservation,runDueDiscovery})",{
+ TextEncoder,syncScheduledApiSessions,runWorkspaceDiscovery:(env,observe,router)=>{
+  assert.equal(router,7);return observe(env,"tenant-one",router,"lease");
+ }
+});
+const {saveApiSessionObservation}=adapters;
 const sql=new DatabaseSync(":memory:");
 sql.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,protocol_type TEXT,archived_at TEXT,mikrotik_router_id INTEGER,package_id INTEGER);
  CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
@@ -70,8 +84,7 @@ const online=uptime=>[{name:"fixture",service:"pppoe","session-id":"SESSION",upt
  for(const invalid of ["unknown","-1s","999999999999999s"]){const parsed=observation(online(invalid));assert.equal(parsed.online,true);assert.equal(parsed.onlineSince,null);}
  const workspace=fs.readFileSync("app/lib/mikrotik-workspace.server.ts","utf8");
  const scheduledSource=workspace.slice(workspace.indexOf("export async function runDueDiscovery("));
- assert(scheduledSource.includes("m.syncScheduledApiSessions(env,tenant,id,lease)"));
- const worker=fs.readFileSync("workers/app.ts","utf8");
+ assert(scheduledSource.includes("await observeSessions(env,tenant,id,lease)"));
  const handler=worker.slice(worker.indexOf("async function handleMikrotikSelectedClientSync("),worker.indexOf("async function handleMikrotikInterfaceStatus("));
  assert(handler.includes("apiSessionObservations(activeRows,Date.now())"));assert(handler.includes("saveApiSessionObservation(env.DB,tenant,"));assert(!handler.includes("online_since=CASE"));
  console.log("PASS API observation failover, MikroTik uptime, missing/ambiguous fallback, offline history, tenant/mapping and stale-response guards.");
@@ -100,7 +113,7 @@ const online=uptime=>[{name:"fixture",service:"pppoe","session-id":"SESSION",upt
  INSERT INTO mikrotik_router_connection_modes VALUES(7,'api',1,1,NULL,'initial');`);
  policy.interval=30;
  sql.prepare("INSERT INTO mikrotik_sync_policy VALUES('tenant-one',7,?,1)").run(JSON.stringify(policy));
- const schedule=()=>syncScheduledApiSessions({DB:db},"tenant-one",7,"lease");
+ const schedule=()=>adapters.runDueDiscovery({DB:db},7);
  const all=()=>sql.prepare("SELECT * FROM customer_connection_state ORDER BY customer_id").all();
  activeRows=online("30s");fail=false;
  let scheduled=await schedule();
@@ -168,6 +181,19 @@ const online=uptime=>[{name:"fixture",service:"pppoe","session-id":"SESSION",upt
  scheduled=await schedule();
  assert.equal(scheduled.written,2500);assert.equal(scheduled.deferred,true);
  assert.equal((await schedule()).written,102,"Oldest unchecked rows rotate through the bounded page");
+ // A selected-client sync and a scheduled sync must continue the same downtime.
+ sql.prepare("DELETE FROM customer_connection_state WHERE customer_id=1").run();
+ const at=Date.now()-5000;
+ assert.equal(save(apiSessionObservations(online("30s"),at)("fixture")).changes,1);
+ assert.equal(row().online_since,new Date(at-30000).toISOString());
+ assert.equal((await schedule()).written,1);
+ const down=row().offline_since;assert.ok(Date.parse(down)>=at);assert.equal(row().online_since,null);
+ const after=Date.parse(row().last_checked_at)+1000;
+ assert.equal(save(apiSessionObservations([],after)("fixture")).changes,1);
+ assert.equal(row().offline_since,down,"Manual and scheduled sync share the first disconnect time");
+ assert.equal(save(apiSessionObservations(online("1s"),at)("fixture")).changes,0,"Late selected-client read cannot undo scheduled disconnect");
+ assert.equal(save(apiSessionObservations(online("1s"),after+2000)("fixture")).changes,1);
+ assert.equal(row().offline_since,null);assert.equal(row().online_since,new Date(after+1000).toISOString());
  console.log("PASS scheduled API observation, no invented history, throttling, pause/policy/config/mapping/lease/stale guards and 2602-client bounded rotation.");
 
 })().catch(error=>{console.error(error);process.exitCode=1;});

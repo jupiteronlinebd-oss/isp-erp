@@ -73,10 +73,13 @@ function fixture(order=['api','outbound_agent','api_ssl']){
     assert.equal(id,7);assert.equal(options.mode,'api');assert.equal(options.verifyIdentity,true);
     return work(async path=>{assert.match(path,/^\/ppp\/profile\?/);reads++;if(fail)throw Error('fixture offline');return [{name:'automatic-profile','rate-limit':'10M/10M'}];});
    };
-   const wake=()=>workspace.runDueDiscovery(f.env);
+   let sessionReads=0;
+   const wake=()=>workspace.runDueDiscovery(f.env,async(env,tenant,id,lease)=>{
+    assert.equal(env,f.env);assert.equal(tenant,"owner_standalone");assert.equal(id,7);assert.ok(lease);sessionReads++;
+   });
    const due=()=>f.sql.exec("UPDATE mikrotik_sync_schedule SET next_due=0");
    try{
-    await wake();assert.equal(monitors,1);assert.equal(reads,1);assert.equal(f.rows()[0].profile_name,'automatic-profile');
+    await wake();assert.equal(monitors,1);assert.equal(sessionReads,1);assert.equal(reads,1);assert.equal(f.rows()[0].profile_name,'automatic-profile');
     const lease=f.sql.prepare("SELECT next_due-unixepoch() remaining,lease_token FROM mikrotik_sync_schedule").get();
     assert.equal(lease.lease_token,null);assert.ok(lease.remaining>=25&&lease.remaining<=30,'30-second minimum prevents rapid direct reads');
     await wake();assert.equal(monitors,1);assert.equal(reads,1,'lease schedule suppresses repeat');
