@@ -963,33 +963,60 @@ class OracleContinuousRead(unittest.TestCase):
         agent = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(agent)
         f = agent.field
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            peer.bind(("127.0.0.1",0))
-            peer.settimeout(5)
-            def respond():
-                raw, sender = peer.recvfrom(4096)
-                outer = agent.Reader(agent.Reader(raw).take(48))
-                self.assertEqual(outer.take(2), bytes([1]))
-                community = outer.take(4)
-                pdu = agent.Reader(outer.take(160))
-                outer.end()
-                rid = pdu.take(2)
-                self.assertEqual(pdu.take(2)+pdu.take(2), bytes(2))
-                bindings = agent.Reader(pdu.take(48))
-                for oid in agent.SCALARS:
-                    part = agent.Reader(bindings.take(48))
-                    self.assertEqual(part.take(6),oid)
-                    self.assertEqual(part.take(5),b"")
-                    part.end()
-                bindings.end()
-                pdu.end()
-                reply = b"".join(f(48,f(6,k)+f(tag,v)) for k,tag,v in zip(agent.SCALARS,(4,6,67),(b"test",bytes([43,6,1,4,1,99]),bytes([99]))))
-                peer.sendto(f(48,f(2,bytes([1]))+f(4,community)+f(162,f(2,rid)+f(2,bytes([0]))*2+f(48,reply))),sender)
-            responding = pool.submit(respond)
-            task = dict(host="127.0.0.1",port=peer.getsockname()[1],community="fixture read",sysName="test",sysObject="1.3.6.1.4.1.99")
-            result = agent.observe(task,["127.0.0.0/8"])
-            responding.result(timeout=5)
-            self.assertEqual(result["ticks"],99)
+        cases = {"valid":"read", "wrong community":"invalid_reply", "wrong request id":"invalid_reply",
+                 "wrong oid":"invalid_reply", "wrong identity":"identity_mismatch", "truncated":"invalid_reply",
+                 "trailing":"invalid_reply", "access denied":"access_denied", "oversized":"invalid_reply", "timeout":"timeout"}
+        for case, expected in cases.items():
+            with self.subTest(case=case), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                peer.bind(("127.0.0.1",0))
+                peer.settimeout(5)
+                def respond():
+                    raw, sender = peer.recvfrom(4096)
+                    message = agent.Reader(raw)
+                    outer = agent.Reader(message.take(48))
+                    message.end()
+                    self.assertEqual(outer.take(2), bytes([1]))
+                    community = outer.take(4)
+                    pdu = agent.Reader(outer.take(160))
+                    outer.end()
+                    rid = pdu.take(2)
+                    self.assertEqual(pdu.take(2)+pdu.take(2), bytes(2))
+                    bindings = agent.Reader(pdu.take(48))
+                    for oid in agent.SCALARS:
+                        part = agent.Reader(bindings.take(48))
+                        self.assertEqual(part.take(6),oid)
+                        self.assertEqual(part.take(5),b"")
+                        part.end()
+                    bindings.end()
+                    pdu.end()
+                    if case == "timeout":
+                        return
+                    if case == "wrong community":
+                        community = b"foreign"
+                    if case == "wrong request id":
+                        rid = bytes([2 if int.from_bytes(rid,"big")==1 else 1])
+                    oids = list(agent.SCALARS)
+                    if case == "wrong oid":
+                        oids[0] = oids[1]
+                    reply = b"".join(f(48,f(6,k)+f(tag,v)) for k,tag,v in zip(oids,(4,6,67),(b"foreign" if case=="wrong identity" else b"test",bytes([43,6,1,4,1,99]),bytes([99]))))
+                    status = bytes([6 if case=="access denied" else 0])
+                    packet = f(48,f(2,bytes([1]))+f(4,community)+f(162,f(2,rid)+f(2,status)+f(2,bytes([0]))+f(48,reply)))
+                    if case == "truncated":
+                        packet = packet[:-1]
+                    if case == "trailing":
+                        packet += b"\x00"
+                    if case == "oversized":
+                        packet += bytes(4097)
+                    peer.sendto(packet,sender)
+                responding = pool.submit(respond)
+                task = dict(host="127.0.0.1",port=peer.getsockname()[1],community="fixture read",sysName="test",sysObject="1.3.6.1.4.1.99")
+                result = agent.observe(task,["127.0.0.0/8"])
+                responding.result(timeout=5)
+                self.assertEqual(result["result"],expected)
+                if case == "valid":
+                    self.assertEqual(result["ticks"],99)
+                else:
+                    self.assertNotIn("ticks",result)
 
 if __name__=="__main__":
     unittest.main()
