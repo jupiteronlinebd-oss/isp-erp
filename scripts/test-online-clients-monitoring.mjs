@@ -349,6 +349,55 @@ for(const list of ['clients','billing'])for(const published of [false,true]){
  if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
  else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
+// Individual identity grants must apply before SQL search and serialization.
+for(const list of ['clients','billing'])for(const published of [false,true])for(const [label,column,flag,term,redacted] of [
+ ['Customer Name','name','canViewName','Client 1',''],
+ ['Customer Code','client_code','canViewCode','FIX-1',null],
+ [list==='clients'?'ID / PPPoE Username':'ID / PPPoE','username','canViewUsername','shared',null],
+]){
+ const field='c'+columnNames[list].indexOf(label),resource=list+'.'+field;
+ const grant=published?'ui.resource.column.'+resource+'.view':'fixture.identity.read';
+ if(published){
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:label,bn:label},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }else{
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }
+ principal=actor(100,'staff',['customers.view']);
+ for(const view of ['','view=network&']){
+  queries=[];const denied=await call('?'+view+'q='+encodeURIComponent(term));
+  assert.equal(denied[flag],false);assert.equal(denied.matching,0);
+  assert.ok(!queries.some(q=>q.sql.includes('c.'+column+' LIKE ?')),'Denied identity cannot influence search');
+  const roster=await call('?'+view+'q=01700000000');
+  assert.deepEqual(plain(roster.clients.map(row=>row.id)),[3,1]);
+  assert.ok(roster.clients.every(row=>row[column]===redacted),'Denied identity is not serialized');
+ }
+ principal.permissions.push(grant);
+ for(const view of ['','view=network&']){
+  const allowed=await call('?'+view+'q='+encodeURIComponent(term));
+  assert.equal(allowed[flag],true);
+  assert.deepEqual(plain(allowed.clients.map(row=>row.id)),[1]);
+  assert.equal(allowed.clients[0][column],term);
+ }
+ if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
+{
+ const items=plain(initialItems('clients'));
+ for(const label of ['Customer Name','Customer Code','ID / PPPoE Username','Mobile Number'])items.find(item=>item.id==='c'+columnNames.clients.indexOf(label)).permission='fixture.identity.read';
+ sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items}));
+ principal=actor(100,'staff',['customers.view']);
+ for(const view of ['','view=network&']){
+  queries=[];const denied=await call('?'+view+'q=shared');
+  assert.equal(denied.matching,0,'A search with no permitted alternatives must not become an unfiltered roster');
+  assert.ok(queries.some(q=>q.sql.includes('1=0')));
+  const roster=await call(view?'?view=network':'');
+  assert.deepEqual(plain(roster.clients.map(row=>[row.id,row.name,row.client_code,row.username,row.phone])),[[3,'',null,null,null],[1,'',null,null,null]]);
+ }
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+}
 // Common built-in row actions must be allowed by both source layouts.
 const sharedActionIds=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
 const actionActor=()=>actor(100,'staff',['customers.view','customers.update','customers.expiry.extend','network.mikrotik.manage','network.nms.view','billing.view','payments.view','payments.create']);
@@ -651,6 +700,13 @@ for(const networkView of [false,true]){
  routeData={...previewData,networkView,canViewPhone:false};
  const hiddenPhone=renderPage();
  assert.ok(!hiddenPhone.includes('01700000000')&&!hiddenPhone.includes('8801700000000'),'Stale mobile number and contact links cannot bypass the source field grant');
+}
+for(const networkView of [false,true]){
+ routeData={...previewData,networkView,canViewName:false,canViewCode:false,canViewUsername:false};
+ const hiddenIdentity=renderPage();
+ for(const value of ['Client 1','FIX-1','client-3'])assert.ok(!hiddenIdentity.includes(value),'Stale identity is redacted in both layouts: '+value);
+ assert.ok(!hiddenIdentity.includes('Copy customer code')&&!hiddenIdentity.includes('Copy PPPoE username'));
+ if(!networkView)assert.ok(!hiddenIdentity.includes('class="billing-status-action"'),'Do not mount an unscoped identifier-based ledger link; permitted balances remain in their existing column');
 }
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
