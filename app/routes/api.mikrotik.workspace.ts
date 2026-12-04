@@ -1,5 +1,6 @@
 import {readRouterLiveReadings} from "../lib/mikrotik-collection.server";
 import {readRouterCard} from "../lib/router-card.server";
+import {directHealthStatement,routerConfigStamp} from "../lib/router-connection-evidence.server";
 import {deviceOverrides,effectiveRouterPolicy} from "../lib/device-visibility.server";
 import {monitorPath,snmpProfile,saveSnmpProfile} from "../lib/mikrotik-monitor.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
@@ -163,9 +164,10 @@ export async function action({request,context}:ActionFunctionArgs){
       try{const info=key==="api"||key==="api_ssl"?await withNativeApi(env,id,check,{mode:key,tenantId:tenant,enrollActorId:staff.staffId,onIdentity:observed=>{identityBound=observed!==null}}):await withRest(env,row,route!,check,tenant);identity=info.identity;version=info.version;publicIp=info.publicIp;tunnelIp=info.tunnelIp;latency=Date.now()-start}
       catch(e){const m=e instanceof Error?e.message:"";reason=/^(API(?:-SSL)? (?:timed out|connection failed)|No verified native API endpoint configured|REST endpoint unreachable|REST timed out|REST credentials required for this endpoint|Router REST HTTP [0-9]{3}|Router hardware identity does not match the confirmed router|Router hardware identity has not been confirmed\. Run Test Connection before API writes)[.]?$/.test(m)?m:"Router did not confirm identity and version."}
       const diagnostic=reason??(identityBound===false?"Authenticated API verified; optional hardware identity metadata is unavailable.":null);
-      await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,datetime('now'),?,?,?,?,?,?,?)
-        ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip`)
-        .bind(tenant,id,key,reason?"failed":"verified",identity,version,latency,diagnostic,publicIp,tunnelIp).run();
+      // Order checks by when the device read began. A late reply from before
+      // a configuration change or newer failure cannot certify this route.
+      await directHealthStatement(db,tenant,{routerId:id},key,{checkedAt:new Date(start).toISOString(),
+        status:reason?"failed":"verified",identity,version,latency,detail:diagnostic,publicIp,tunnelIp}).run();
       verifications.push({mode:key,status:reason?"failed":"verified",identity_bound:identityBound,diagnostic,latency_ms:latency});
       results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms"+(identityBound===false?" · optional hardware metadata unavailable":""))));
     }
@@ -186,7 +188,8 @@ export async function action({request,context}:ActionFunctionArgs){
     if(!access.head||!profiles)return unavailable(403,"Main ISP assignment permission required.");
     const branch=data.branch_id===null?null:Number(data.branch_id),pop=data.pop_id===null?null:Number(data.pop_id);
     if([branch,pop].some(n=>n!==null&&(!Number.isSafeInteger(n)||n<1)))return unavailable(400,"Invalid Branch or POP.");
-    const [change]=await db.batch([db.prepare(`UPDATE erp_mikrotik_routers AS r SET branch_id=?,pop_id=?,updated_at=datetime('now')
+    const clock=await routerConfigStamp(db);
+    const [change]=await db.batch([db.prepare(`UPDATE erp_mikrotik_routers AS r SET branch_id=?,pop_id=?,updated_at=datetime('now')${clock.update}
       WHERE id=? AND branch_id IS ? AND pop_id IS ? AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE tenant_id=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM branches b WHERE b.id=? AND b.status='active'))
       AND (? IS NULL OR EXISTS(SELECT 1 FROM pops p WHERE p.id=? AND p.branch_id IS ? AND p.status='active'))

@@ -1,4 +1,5 @@
 import type {CascadeEnv,Rest} from "./mikrotik-cascade.server";
+import {directHealthStatement} from "./router-connection-evidence.server";
 import {agentOnline,modesFor,routerFor,withRest,routerTransportTenant} from "./mikrotik-cascade.server";
 import {decryptRouterPassword,encryptRouterPassword,routerEndpointHostValid} from "./mikrotik-credentials.server";
 import {withNativeApi} from "./mikrotik-native.server";
@@ -86,13 +87,25 @@ export async function monitorInPriorityOrder(env:CascadeEnv,tenant:string,id:num
   for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","outbound_agent","snmp","tunnel_rest"])){
     const startedAt=now();
     let observation:Measurement;
-    try{observation=await monitorPath(env,tenant,id,policy,key)}catch{continue}
+    try{observation=await monitorPath(env,tenant,id,policy,key)}catch{
+      if(key!=="outbound_agent"&&key!=="snmp"){
+        // Invalidate this path only. Keep trying the remaining enabled paths.
+        // Recheck ownership in the write since the device read was asynchronous.
+        await directHealthStatement(env.DB,tenant,{routerId:id},key,{checkedAt:startedAt,status:"failed"}).run();
+      }
+      continue;
+    }
     // Direct observations retain the beginning of the verified read so a
     // request started before a configuration change cannot certify the new one.
     // An Agent observation describes its already-authenticated earlier poll.
     const evidence=key==="outbound_agent"?observation:{...observation,startedAt};
-    await env.DB.prepare("INSERT INTO mikrotik_sync_monitor(tenant_id,router_id,measurement) VALUES(?,?,?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET measurement=excluded.measurement")
-      .bind(tenant,id,JSON.stringify(evidence)).run();
+    await env.DB.prepare(`INSERT INTO mikrotik_sync_monitor(tenant_id,router_id,measurement)
+      SELECT i.tenant_id,r.id,? FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+      WHERE r.id=? AND r.is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+      ON CONFLICT(tenant_id,router_id) DO UPDATE SET measurement=excluded.measurement
+      WHERE julianday(coalesce(json_extract(excluded.measurement,'$.startedAt'),json_extract(excluded.measurement,'$.checkedAt')))
+        >=julianday(coalesce(json_extract(mikrotik_sync_monitor.measurement,'$.startedAt'),json_extract(mikrotik_sync_monitor.measurement,'$.checkedAt')))`)
+      .bind(JSON.stringify(evidence),tenant,id).run();
     return observation;
   }
   return null;

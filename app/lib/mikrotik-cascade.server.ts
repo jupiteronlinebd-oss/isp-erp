@@ -255,16 +255,19 @@ export function routerOperationFailure(error:unknown) {
   return /^(Router REST HTTP \d{3}|REST timed out\.|REST endpoint unreachable|REST credentials required for this endpoint|Router tenant mismatch\.|Router outside this installation\.|REST route disabled\.|REST route changed\. Refresh before retrying\.|Router credentials changed\. Refresh before retrying\.|Configure a valid router timeout\.|No verified native API endpoint configured\.|API(?:-SSL)? (?:connection failed|timed out)\.|Router (?:connection or permissions changed during the operation|hardware identity does not match the confirmed router|hardware identity could not be verified|API rejected the request|API login was not confirmed|closed the API connection)\.|Ambiguous secret|Invalid secret|Missing provisioning data|Existing account does not match the provisioning request|The provisioning profile is not present on this router|Invalid active sessions|Invalid session|Readback mismatch|PPPoE session changed before disconnect\.|PPPoE sessions remain after disable\.)$/.test(message)
     ?message:"Router did not confirm the requested operation";
 }
-async function recordHealth(db:D1Database,tenant:string,id:number,mode:RouteMode,error:string|null,latency:number|null,applied=false) {
+async function recordHealth(db:D1Database,tenant:string,id:number,mode:RouteMode,started:number,error:string|null,latency:number|null,applied=false) {
   const status=error ? (/unreachable|timed out/.test(error)?"unreachable":"disconnected") : "connected";
   const same=`router_id=? AND mode_key=? AND endpoint_url IS ? AND updated_at=? AND enabled=1
     AND rest_username IS ? AND rest_ciphertext IS ? AND priority=?
+    AND (last_checked_at IS NULL OR julianday(last_checked_at)<julianday(?)
+      OR (julianday(last_checked_at)=julianday(?) AND ? IS NOT NULL))
     AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?)
     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=mikrotik_router_connection_modes.router_id AND m.tenant_id<>?)`;
-  const config=[id,mode.mode_key,mode.endpoint_url,mode.updated_at,mode.rest_username,mode.rest_ciphertext,mode.priority,tenant,tenant];
+  const checkedAt=new Date(started).toISOString().replace("T"," ").slice(0,-1);
+  const config=[id,mode.mode_key,mode.endpoint_url,mode.updated_at,mode.rest_username,mode.rest_ciphertext,mode.priority,checkedAt,checkedAt,error,tenant,tenant];
   const update=db.prepare(`UPDATE mikrotik_router_connection_modes SET health_status=?,last_error=?,latency_ms=?,
-    last_checked_at=datetime('now'),is_active_route=CASE WHEN ? THEN 1 WHEN ? IS NOT NULL THEN 0 ELSE is_active_route END WHERE ${same}`)
-    .bind(status,error,latency,applied?1:0,error,...config);
+    last_checked_at=?,is_active_route=CASE WHEN ? THEN 1 WHEN ? IS NOT NULL THEN 0 ELSE is_active_route END WHERE ${same}`)
+    .bind(status,error,latency,checkedAt,applied?1:0,error,...config);
   if(applied) await db.batch([db.prepare(`UPDATE mikrotik_router_connection_modes SET is_active_route=0 WHERE router_id=?
       AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes WHERE ${same})`).bind(id,...config),update]);
   else await update.run();
@@ -283,7 +286,7 @@ export async function probeModes(env:CascadeEnv,router:Router,rows:RouteMode[],e
         }
       });
     } catch(e){error=routerOperationFailure(e);}
-    await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start);
+    await recordHealth(env.DB,tenant,router.id,mode,start,error,error?null:Date.now()-start);
   }));
 }
 class AccountConflict extends Error {}
@@ -387,7 +390,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
         await withNativeApi(env,router.id,apply,{mode:path,tenantId:tenant,verifyIdentity:true});
       }else await withRest(env,router,mode!,apply,tenant,{verifyIdentity:true});
     }catch(e){if(authorizationFailed)throw e;error=routerOperationFailure(e);options.onFailure?.({transport:path,message:error,mutationStarted:wrote});if(e instanceof AccountConflict)return "failed";}
-    if(mode)await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start,!error);
+    if(mode)await recordHealth(env.DB,tenant,router.id,mode,start,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
     // After a possible write, a different path cannot establish whether it is safe to replay.
     if(wrote)return "failed";

@@ -94,6 +94,36 @@ function fixture(order=['api','outbound_agent','api_ssl']){
   }
   const f=fixture(['api']);let opened=false;native.withNativeApi=async()=>{opened=true;throw Error('not enabled')};
   await assert.rejects(readRouterApi(f.env,7,async()=>[],['api_ssl']));assert.equal(opened,false,'allowedTransports never enables a disabled route');
+  // A newer failed monitoring attempt defeats an earlier success, including
+  // one which finishes late. A different tenant cannot publish either result.
+  {
+   const f=fixture(['api']),tenant='owner_standalone';
+   const {monitorInPriorityOrder}=require('../app/lib/mikrotik-monitor.server.ts');
+   f.sql.exec(`CREATE TABLE mikrotik_sync_monitor(tenant_id TEXT,router_id INTEGER,measurement TEXT,PRIMARY KEY(tenant_id,router_id));
+    CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,checked_at TEXT,status TEXT,
+      identity TEXT,version TEXT,latency_ms INTEGER,detail TEXT,public_ip TEXT,tunnel_ip TEXT,PRIMARY KEY(tenant_id,router_id,mode));`);
+   const run=()=>monitorInPriorityOrder(f.env,tenant,7,f.policy);
+   const health=()=>f.sql.prepare('SELECT * FROM mikrotik_sync_health').get();
+   const measurement=()=>JSON.parse(f.sql.prepare('SELECT measurement FROM mikrotik_sync_monitor').get().measurement);
+   native.withNativeApi=async(_env,_id,work)=>work(async q=>q.includes('resource')?[{version:'7.fixture'}]:[{name:'Fixture'}]);
+   await run();const verified=measurement();assert.equal(verified.mode,'api');assert.ok(Date.parse(verified.startedAt)<=Date.parse(verified.checkedAt));
+   native.withNativeApi=async()=>{throw Error('fixture offline')};
+   await run();assert.equal(health().status,'failed');assert.equal(health().tenant_id,tenant);
+   const {directConnectionState,directHealthStatement}=require('../app/lib/router-connection-evidence.server.ts');
+   assert.equal(directConnectionState('api',undefined,[],[health()],verified,null,null).status,'Offline');
+   const second=Math.floor(Date.now()/1000)*1000-1000;
+   const stamp=ms=>new Date(second+ms).toISOString();
+   const check=(ms,status)=>directHealthStatement(f.env.DB,tenant,{routerId:7},'api_ssl',{checkedAt:stamp(ms),status}).run();
+   const ssl=()=>f.sql.prepare("SELECT * FROM mikrotik_sync_health WHERE mode='api_ssl'").get();
+   await check(600,'verified');
+   assert.equal(directConnectionState('api_ssl',stamp(500),[],[ssl()],null,null,null).status,'Active','Same-second post-save read retains milliseconds');
+   await check(800,'failed');await check(700,'verified');await check(800,'verified');
+   assert.equal(ssl().status,'failed','Older and tied replies cannot overwrite a failure');
+   await check(900,'verified');assert.equal(ssl().status,'verified','A later recheck recovers');
+   f.sql.exec("UPDATE mikrotik_managed_routers SET tenant_id='different'; DELETE FROM mikrotik_sync_health;");
+   await run();assert.equal(health(),undefined);assert.deepEqual(measurement(),verified);
+   f.sql.close();
+  }
  }finally{native.withNativeApi=original;}
  console.log('PASS actual profile API refresh: saved API/Agent priority, standby and stale fallback, read-only push-off operation, tenant/location/revision fences, invalid/empty response preservation, atomic rollback and allowed-mode intersection.');
 })().catch(error=>{console.error(error);process.exitCode=1});

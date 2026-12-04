@@ -140,6 +140,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     let objects:ApiInventoryObject[];
     let sessions:unknown=null;
     let neighbors:ReturnType<typeof parseNeighbors>|null=null;
+    const startedAt=new Date().toISOString().replace("T"," ").slice(0,-1);
     try{
       const collect=async(call:Rest)=>{
         const out:ApiInventoryObject[]=[],seen=new Set<string>();
@@ -171,11 +172,11 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     }catch{continue}
     const generation=crypto.randomUUID();
     const statements=[env.DB.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
-      SELECT ?,?,?,datetime('now'),? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r
+      SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r
         ON r.id=? AND r.is_active=1 WHERE i.singleton=1 AND i.tenant_id=?
         AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id))
       ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
-      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,key,id,tenant,previous?.generation??null)];
+      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,startedAt,key,id,tenant,previous?.generation??null)];
     const counts=subscriberCounts(objects.filter(o=>o.kind==="pppoe"),sessions);
     statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
       SELECT tenant_id,router_id,generation,?,?,?,? FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=? AND generation=?

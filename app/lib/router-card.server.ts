@@ -2,6 +2,7 @@ import {agentOnline} from "./mikrotik-cascade.server";
 import type {workspacePolicy} from "./mikrotik-workspace.server";
 import type {RouterCardData,SubscriberCounts,LinkStatus} from "./router-card";
 import type {CollectionPolicy} from "./mikrotik-collection.server";
+import {directConnectionState,legacyModeEvidenceSql,routerConfigBoundary,routerEvidenceColumns,type LegacyModeEvidence} from "./router-connection-evidence.server";
 
 type Source=Awaited<ReturnType<typeof workspacePolicy>>;
 type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
@@ -19,10 +20,11 @@ const AGENT_SUMMARY_MAX_AGE_MS=120000;
 const HEARTBEAT_MAX_AGE_MS=120000;
 const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
-export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
+export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean,evidenceColumns?:Awaited<ReturnType<typeof routerEvidenceColumns>>):Promise<RouterCardData>{
   const {policy,legacy}=source;
   const present=(key:string)=>policy.routes.some(r=>r.enabled&&r.key===key);
-  const row=await db.prepare(`SELECT
+  const {configTime,sslTest}=evidenceColumns??await routerEvidenceColumns(db);
+  const row=await db.prepare(`SELECT ${configTime} config_time,${sslTest} ssl_test,${legacyModeEvidenceSql} modes,
     (SELECT json_object('seen',t.received_at,'version',t.routeros_version,'cpu',t.cpu_load,'total',t.total_memory,'free',t.free_memory,'uptime',t.uptime)
       FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1) telemetry,
     (SELECT measurement FROM mikrotik_sync_monitor WHERE tenant_id=i.tenant_id AND router_id=r.id) monitor,
@@ -36,7 +38,8 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
     (SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) active
     FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE r.id=? AND r.is_active=1
     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`).bind(tenant,id)
-    .first<{telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
+    .first<{config_time:string|null;ssl_test:string|null;modes:string;telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
+  const modes:LegacyModeEvidence[]=JSON.parse(row?.modes??"[]"),boundary=routerConfigBoundary(row?.config_time??null,modes);
   const monitoring=collection.monitoring;
   const telemetry:Telemetry|null=monitoring&&row?.telemetry?JSON.parse(row.telemetry):null;
   const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
@@ -56,6 +59,12 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
       continue;
     }
     const discovery=collection.discovery&&row?.transport===r.key?row.collected:null;
+    if(r.key!=="snmp"){
+      const observed=directConnectionState(r.key,boundary,modes,health,monitor,discovery?{mode:r.key,checkedAt:discovery}:null,row?.ssl_test??null);
+      states[r.key]=observed.status;
+      if(observed.verified)polls.push(observed.seen);
+      continue;
+    }
     const check=newest(discovery,h?.checked_at,monitor?.mode===r.key?monitor.checkedAt:null,mode?.last_seen_at,mode?.last_checked_at);
     const failed=!!check&&(h?.checked_at===check?h.status==="failed":mode?.last_checked_at===check&&["unreachable","disconnected"].includes(mode.health_status));
     const success=!!check&&!failed&&(discovery===check||h?.checked_at===check&&h.status==="verified"||monitor?.mode===r.key&&monitor.checkedAt===check||mode?.last_seen_at===check||mode?.health_status==="connected");

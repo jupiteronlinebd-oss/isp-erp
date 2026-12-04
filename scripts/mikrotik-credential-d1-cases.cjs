@@ -34,7 +34,7 @@ module.exports=async function(db,env,admin,call,parsed,managedId){
  const declaration=file.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='handleMikrotikRouters');assert(declaration);
  let probeHook=null,probeCalls=0;
  const auth=require('../app/lib/auth.server.ts'),records=require('../app/lib/mikrotik-legacy-endpoint.server.ts'),collection=require('../app/lib/mikrotik-collection.server.ts');
- const values={...vault,...records,isSameOrigin:auth.isSameOrigin,hasPermission:auth.hasPermission,
+ const values={...vault,...records,...require('../app/lib/router-connection-evidence.server.ts'),isSameOrigin:auth.isSameOrigin,hasPermission:auth.hasPermission,
   networkIsAdmin:s=>['admin','super_admin'].includes(s.role),networkBranchPopAllowed:async()=>true,
   hardwareAccess:require('../app/lib/hardware-permissions.server.ts').hardwareAccess,hardwareAllowed:require('../app/lib/hardware-permissions.ts').hardwareAllowed,
   tenantForWorkspace:require('../app/lib/mikrotik-workspace.server.ts').tenantForWorkspace,
@@ -49,12 +49,16 @@ module.exports=async function(db,env,admin,call,parsed,managedId){
  await parsed(legacy(add),200);const id=await db.prepare('SELECT id FROM erp_mikrotik_routers WHERE name=?').bind(add.name).first('id');
  async function endpoint(){const row=await db.prepare('SELECT endpoints_json,created_operation FROM mikrotik_managed_routers WHERE router_id=?').bind(id).first();return {...row,endpoint:JSON.parse(row.endpoints_json).api_ssl};}
  let current=await endpoint();assert.match(current.endpoint.cipher,/^v1\./);assert.equal(current.endpoint.host,add.host);
+ const receipt=()=>db.prepare("SELECT status,version,checked_at FROM mikrotik_sync_health WHERE tenant_id='owner_standalone' AND router_id=? AND mode='api_ssl'").bind(id).first();
+ assert.equal((await receipt()).status,'verified');assert.equal((await receipt()).version,'7.24.5-fixture');
  await parsed(legacy({...add,password:'fixture-password-two'}),200);current=await endpoint();assert.match(current.endpoint.cipher,/^v2\./);assert.equal(await decrypt(current.endpoint.cipher,env.NID_ENCRYPTION_KEY,scope('owner_standalone',id,current.created_operation,'api_ssl')),'fixture-password-two');
  const edit={op:'edit-api-ssl',id,host:add.host,port:add.port,username:add.username,password:'fixture-password-three'};
  await parsed(legacy(edit),200);current=await endpoint();assert.equal(await decrypt(current.endpoint.cipher,env.NID_ENCRYPTION_KEY,scope('owner_standalone',id,current.created_operation,'api_ssl')),'fixture-password-three');
  const previousCipher=current.endpoint.cipher;
+ const beforeRace=await receipt();
  probeHook=()=>db.prepare('UPDATE mikrotik_managed_routers SET revision=revision+1 WHERE router_id=?').bind(id).run();
  await parsed(legacy({...edit,password:'fixture-stale-password'}),409);assert.equal((await endpoint()).endpoint.cipher,previousCipher);
+ assert.deepEqual(await receipt(),beforeRace,'A losing credential save cannot advance or replace the successful API-SSL receipt');
  assert.equal(await db.prepare('SELECT password_ciphertext FROM erp_mikrotik_routers WHERE id=?').bind(id).first('password_ciphertext'),previousCipher);
  await parsed(legacy({...edit,host:'10.46.2.2',password:'fixture-moved-password'}),200);assert.equal((await endpoint()).endpoint.host,'10.46.2.2');
  const boundPolicy=require('../app/lib/mikrotik-workspace.ts').legacyPolicy([],false);boundPolicy.ipBinding={enabled:true,cidrs:['10.46.2.0/24']};
@@ -69,5 +73,12 @@ module.exports=async function(db,env,admin,call,parsed,managedId){
  await parsed(legacy({...add,name:'Rejected installation race',host:'10.46.3.1'}),409);
  assert.equal(await db.prepare("SELECT COUNT(*) FROM erp_mikrotik_routers WHERE name='Rejected installation race'").first('COUNT(*)'),0);
  await db.prepare("UPDATE reseller_wallet_installation SET tenant_id='owner_standalone'").run();
+ await parsed(legacy({op:'archive',id}),200);await parsed(legacy({op:'restore',id}),200);
+ assert.equal(await db.prepare('SELECT is_active FROM erp_mikrotik_routers WHERE id=?').bind(id).first('is_active'),1);
+ await db.prepare('ALTER TABLE mikrotik_sync_health RENAME TO fixture_saved_health').run();
+ try{
+  await parsed(legacy({...add,host:'legacy-only.invalid',name:'No optional health table'}),200);
+  assert.equal(await db.prepare("SELECT last_test_status FROM erp_mikrotik_routers WHERE name='No optional health table'").first('last_test_status'),'connected');
+ }finally{await db.prepare('ALTER TABLE fixture_saved_health RENAME TO mikrotik_sync_health').run();}
  console.log('PASS real D1 credential saves: scoped v2 per mode, placeholder denial, v1 API adoption, no default IP lock, health invalidation, copied-context rejection, actual legacy create/edit canonical synchronization, pre-credential optional binding and stale probe/tenant CAS.');
 };

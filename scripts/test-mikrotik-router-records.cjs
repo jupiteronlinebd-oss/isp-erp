@@ -34,7 +34,7 @@ async function migration(db,name){
  CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);CREATE TABLE client_import_results(tenant_id,job_id,customer_id,username,decision);
  CREATE TABLE client_import_jobs(tenant_id,job_id,router_id,staff_id);INSERT INTO branches VALUES(1,'active'),(2,'active');INSERT INTO pops VALUES(5,1,'active');
  INSERT INTO staff_branch_scopes VALUES(2,2,NULL,'read')`);
- for(const file of ["0024_mikrotik_routers.sql","0028_network_ingest_routers.sql"])await migration(db,file);
+ for(const file of ["0024_mikrotik_routers.sql","0028_network_ingest_routers.sql","0034_customer_network_devices.sql"])await migration(db,file);
  await base(db,`ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER;ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER;
  ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT NOT NULL DEFAULT 'api_ssl';
  ALTER TABLE network_ingest_routers ADD COLUMN mikrotik_router_id INTEGER REFERENCES erp_mikrotik_routers(id);
@@ -42,6 +42,8 @@ async function migration(db,name){
  INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext) VALUES('Existing fixture','old.invalid',0,'','');
  INSERT INTO mikrotik_router_agent_tokens VALUES(1,'fixture-existing-hash',1,'previous',NULL)`);
  await migration(db,"0157_mikrotik_connection_mode_health.sql");await migration(db,"2026-12-05-mikrotik-sync-workspace.sql");
+ const clockSql=fs.readFileSync("migrations/2026-12-10-router-verification-clock.sql","utf8").replace(/^\s*--[^\n]*/gm,"");
+ await base(db,clockSql);
  await db.prepare("CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT,revision INTEGER,PRIMARY KEY(tenant_id,role))").run();
  const call=(method,id,data,actor=admin,installer=false)=>routerRecord(new Request(origin+"/api/mikrotik/routers"+(id?"/"+id:"")+(installer?"/installer":""),{method,headers:{Origin:origin,"Content-Type":"application/json"},body:method==="GET"?undefined:JSON.stringify(data??{})}),env,actor,id,installer);
  const payload={...emptyRouter(),requestId:crypto.randomUUID(),name:"Branch fixture",role:"POP",branch_id:1,pop_id:5,timeout:20};

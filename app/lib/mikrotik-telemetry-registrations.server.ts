@@ -1,4 +1,5 @@
 import {collectionKeyPrefix,collectionPreset,type CollectionPolicy} from "./mikrotik-collection.server";
+import {routerConfigStamp} from "./router-connection-evidence.server";
 export type TelemetryRegistration = {
   id: number;
   name: string;
@@ -36,10 +37,11 @@ export async function registerScopedHttpsRouter(db: D1Database, session: {staffI
     named AS (SELECT r.* FROM erp_mikrotik_routers r JOIN location q ON r.branch_id=q.branch
       AND r.pop_id IS q.pop AND lower(trim(r.name))=lower(q.name)) `;
   const prepare = (sql: string) => db.prepare(context + sql).bind(...inputs);
+  const clock=await routerConfigStamp(db);
   const results = await db.batch([
     prepare("SELECT 1 AS allowed FROM location"),
-    prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,branch_id,pop_id)
-      SELECT q.name,q.host,0,'router-agent','','router_agent',q.branch,q.pop FROM location q
+    prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,branch_id,pop_id${clock.column})
+      SELECT q.name,q.host,0,'router-agent','','router_agent',q.branch,q.pop${clock.value} FROM location q
       WHERE NOT EXISTS (SELECT 1 FROM named)
       AND (q.registration IS NULL OR EXISTS(SELECT 1 FROM network_ingest_routers t WHERE t.id=q.registration
         AND t.is_active=1 AND t.mikrotik_router_id IS NULL AND lower(trim(t.name))=lower(q.name)))

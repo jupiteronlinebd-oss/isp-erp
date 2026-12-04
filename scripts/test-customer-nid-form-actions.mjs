@@ -60,7 +60,7 @@ async function load(filename,{real=false}={}) {
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
-    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
+    const imports = source.split(/\r?\n/).filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});
@@ -706,4 +706,31 @@ principal=actor();
 }
 
 // END owner-freeze: customer-zone-component-test
+// Run both existing Save actions with the connected-router lock enabled.
+for(const mode of ['api','api_ssl','direct_rest','outbound_agent','tunnel_rest']){
+  const state=fixture(),db=state.sqlite;
+  try{
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      UPDATE packages SET network_protocol='ipoe' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const error='A recently verified connected router is required.',before=state.writes;
+    const add=()=>call(create.action,args(state,newForm({net_client_form_mode:'package'})));
+    const update=()=>call(edit.action,args(state,form({net_client_form_mode:'package',name:'Verified edit'})));
+    assert.equal((await add()).error,error);assert.equal((await update()).error,error);
+    assert.equal(state.writes,before,'Rejected forms made no writes');
+    const at=new Date().toISOString();
+    if(mode==='outbound_agent')db.prepare('INSERT INTO mikrotik_router_agent_tokens VALUES(10,1,?)').run(at);
+    else if(mode==='api_ssl'){
+      for(const col of ['last_test_at','last_test_status','last_test_message','routeros_version','updated_at'])db.exec('ALTER TABLE erp_mikrotik_routers ADD COLUMN '+col+' TEXT');
+      db.prepare("UPDATE erp_mikrotik_routers SET last_test_status='connected',last_test_at=?,routeros_version='7.fixture',last_test_message='7.fixture',updated_at=? WHERE id=10").run(at,at);
+    }else db.prepare("INSERT INTO mikrotik_sync_health VALUES('fixture',10,?,'verified',?)").run(mode,at);
+    assertSaved(await add(),mode+' Client Add');assertSaved(await update(),mode+' Client Edit');
+    assert.equal(db.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,1);
+    assert.equal(row(state).name,'Verified edit');assert.equal(row(state).mikrotik_router_id,10);
+  }finally{db.close();}
+}
+console.log('PASS Client Add and Edit Save actions: both reject absent verification without writes, then save for each of five verified transports');
 console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');

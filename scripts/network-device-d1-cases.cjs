@@ -43,6 +43,22 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  source.policy.routes.forEach(r=>r.enabled=true);source.policy.interval=60;
  const collection={monitoring:true,discovery:true,graph:true,ping:true};
  const reads=async(tenant=scope.tenant,rights=true)=>readRouterCard(db,tenant,router,source,collection,rights);
+ // A ten-second UI refresh previously made the native API badge go dark
+ // between minute polls even with a successful, current scoped check.
+ {
+  const created=await db.prepare("INSERT INTO erp_mikrotik_routers(name,host,username,password_ciphertext,updated_at) VALUES('Card timing fixture','card.invalid','fixture','fixture',datetime('now','-1 hour')) RETURNING id").first();
+  const id=created.id,p=await workspacePolicy(db,scope.tenant,id);p.policy.interval=10;
+  p.policy.routes.forEach(r=>r.enabled=r.key==="api");
+  const read=async(tenant=scope.tenant)=>readRouterCard(db,tenant,id,p,collection,false);
+  const record=(age,status)=>db.prepare("INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,status,checked_at) VALUES(?,?,'api',?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at")
+    .bind(scope.tenant,id,status,new Date(Date.now()-age).toISOString()).run();
+  for(const age of [20000,70000,119000]){await record(age,"verified");const card=await read();assert.equal(card.states.api,"Active");assert.equal(card.online,true);}
+  assert.notEqual((await read("another")).online,true);
+  await record(121000,"verified");assert.equal((await read()).online,false);
+  await record(1000,"failed");assert.equal((await read()).states.api,"Offline");
+  await record(-60000,"verified");assert.notEqual((await read()).online,true);
+  await db.prepare("UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=?").bind(id).run();
+ }
  assert.equal((await reads()).counts.total,null);
  // An unchanged active-session count is written at most every five minutes,
  // independently of the card's selected 10-second measurement interval.
