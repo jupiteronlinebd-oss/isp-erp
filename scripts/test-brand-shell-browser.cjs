@@ -109,6 +109,55 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    if(view==="package")await page.locator("tbody tr").first().getByRole("button",{name:/Edit/i}).first().click();
    if(process.env.JUPITER_BRAND_PREVIEW_DIR)await page.screenshot({path:path.join(process.env.JUPITER_BRAND_PREVIEW_DIR,view+"-"+width+".png")});
   }
+
+  // Owner's live phone screenshots showed one-letter-wide cells and a
+  // tall drawer. Test actual geometry, not only document scrollWidth.
+  for(const width of [360,390])for(const theme of ["light","dark"])for(const view of ["customers","monitoring"]){
+   await page.setViewportSize({width,height:844});
+   await page.goto(origin+"/?page="+view+"&theme="+theme+"&scenario=connection-status");
+   const table=page.locator(view==="customers"?"#customer-list-table":"#monitoring-list-table");
+   const rows=table.locator("tbody>tr[data-client-id]");
+   await rows.first().waitFor();
+   const assertPhoneCells=async row=>{
+    const metrics=await row.evaluate(el=>{
+     const box=el.getBoundingClientRect();
+     const cells=Array.from(el.querySelectorAll(":scope>td[data-roster-group]")).map(cell=>({group:cell.dataset.rosterGroup,rect:cell.getBoundingClientRect()})).filter(({rect})=>rect.width>0&&rect.height>0);
+     const bad=cells.filter(({rect:r})=>r.width<20||r.left<box.left-1||r.right>box.right+1||r.top<box.top-1||r.bottom>box.bottom+1).map(c=>c.group);
+     const overlaps=[];
+     for(let i=0;i<cells.length;i++)for(let j=i+1;j<cells.length;j++){
+      const a=cells[i],b=cells[j];
+      if(Math.min(a.rect.right,b.rect.right)-Math.max(a.rect.left,b.rect.left)>2&&Math.min(a.rect.bottom,b.rect.bottom)-Math.max(a.rect.top,b.rect.top)>2)overlaps.push([a.group,b.group]);
+     }
+     return {height:box.height,bad,overlaps,overflow:document.documentElement.scrollWidth-innerWidth};
+    });
+    assert.deepEqual(metrics.bad,[],view+" phone cells fit the card "+JSON.stringify(metrics));
+    assert.deepEqual(metrics.overlaps,[],view+" phone cells must not overlap");
+    assert.ok(metrics.overflow<=1,view+" phone document width");
+    return metrics.height;
+   };
+   for(const row of await rows.all())assert.ok(await assertPhoneCells(row)<=300,view+" compact collapsed card");
+   const first=rows.first();
+   await first.locator(".list-row-actions>summary").click();
+   await first.locator(".roster-details-item").click();
+   assert.equal(await first.getAttribute("data-ref-expanded"),"true");
+   await assertPhoneCells(first);
+   const dock=page.locator(".j-staff-dock");
+   assert.equal(await dock.locator("a[aria-current=page]").count(),1,view+" one active bottom navigation destination");
+   assert.equal(await dock.locator("a[aria-current=page]").getAttribute("href"),view==="customers"?"/customers":"/network/online-clients");
+   await page.locator(".j-menu-toggle").click();
+   const drawer=page.locator(".j-sidebar.j-sidebar-open");
+   await drawer.waitFor();
+   const geometry=await drawer.evaluate(el=>{
+    const b=el.querySelector(".j-brand").getBoundingClientRect(),nav=el.querySelector(".j-nav"),n=nav.getBoundingClientRect(),foot=el.querySelector(".j-mobile-logout").getBoundingClientRect();
+    const links=Array.from(nav.querySelectorAll("a,summary")).filter(x=>x.getClientRects().length>0).map(x=>({height:x.getBoundingClientRect().height,scroll:x.scrollWidth,client:x.clientWidth}));
+    return {header:b.height,navHeight:n.height,headerBottom:b.bottom,navTop:n.top,navBottom:n.bottom,footerTop:foot.top,links};
+   });
+   assert.ok(geometry.header<=55&&geometry.navHeight>0,view+" compact independent drawer header");
+   assert.ok(geometry.headerBottom<=geometry.navTop+1&&geometry.navBottom<=geometry.footerTop+1,view+" drawer header/list/footer do not overlap");
+   assert.ok(geometry.links.length&&geometry.links.every(l=>l.height>=32&&l.height<=76&&l.scroll<=l.client+1),view+" compact readable menu items "+JSON.stringify(geometry.links));
+   await page.locator(".j-sidebar-backdrop").click({position:{x:width-10,y:100}});
+   await page.waitForFunction(()=>!document.querySelector(".j-sidebar").classList.contains("j-sidebar-open"));
+  }
   console.log("PASS actual staff shell on Clients, Billing, Billing Status, Edit Package, Analyzer, VPN, Network, MikroTik and Collectors at 360 and 1440 px, navigation, gradient, tenant color tokens and page width.");
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});
