@@ -158,6 +158,52 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await page.locator(".j-sidebar-backdrop").click({position:{x:width-10,y:100}});
    await page.waitForFunction(()=>!document.querySelector(".j-sidebar").classList.contains("j-sidebar-open"));
   }
+
+  // Desktop site on a phone uses a ~980 CSS-pixel viewport, while tablets
+  // and PCs can enter the configurable ledger immediately above 1000px.
+  // Keep actual header/row geometry correct on both sides of that boundary.
+  for(const width of [980,1024,1440,1536])for(const theme of ["light","dark"]){
+   const desktop=await browser.newPage({viewport:{width,height:width<1100?1440:900},hasTouch:width<1100,isMobile:false});
+   const errors=[];desktop.on("pageerror",error=>errors.push(error.message));
+   await desktop.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+   try{
+    await desktop.goto(origin+"/?page=billing&theme="+theme+"&scenario=connection-status&long_label=1");
+    const ledger=desktop.locator("#billing-list-table"),rows=ledger.locator("tbody>tr[data-client-id]");
+    await rows.first().waitFor();
+    if(width>=1000)await desktop.waitForFunction(()=>document.querySelector("#billing-list-table")?.dataset.personalGrid==="true");
+    const geometry=await ledger.evaluate(el=>{
+     const wrap=el.closest(".bl-wrap"),visible=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
+     const key=c=>c.dataset.staffCol||c.dataset.ledgerKey||c.dataset.rosterGroup||(c.classList.contains("roster-select")?"select":Array.from(c.classList).find(k=>k.startsWith("ref-invoice-")&&k!=="ref-invoice-cell"));
+     const heads=new Map(Array.from(el.tHead.rows[0].cells).filter(visible).map(c=>[key(c),c.getBoundingClientRect()]));
+     const problems=[],heights=[];
+     for(const row of el.tBodies[0].rows){
+      if(!row.dataset.clientId)continue;
+      const bounds=row.getBoundingClientRect();heights.push(bounds.height);
+      for(const cell of Array.from(row.cells).filter(visible)){
+       const id=key(cell),box=cell.getBoundingClientRect(),header=heads.get(id);
+       if(!header||Math.abs(header.left-box.left)>2||Math.abs(header.width-box.width)>2||box.left<bounds.left-1||box.right>bounds.right+1||box.top<bounds.top-1||box.bottom>bounds.bottom+1)problems.push(id||cell.className);
+      }
+     }
+     const note=document.querySelector(".bl-period-note").getBoundingClientRect(),quick=document.querySelector(".bl-quickbar").getBoundingClientRect(),filter=document.querySelector(".bl-main-filters").getBoundingClientRect();
+     return {problems,heights,headerKeys:[...heads.keys()],width:el.getBoundingClientRect().width,wrap:wrap.clientWidth,scrollWidth:wrap.scrollWidth,overflow:document.documentElement.scrollWidth-innerWidth,toolbarSeparated:note.bottom<=quick.top+1&&quick.bottom<=filter.top+1};
+    });
+    assert.ok(geometry.headerKeys.length>=10,"Desktop Billing headings are visible "+width);
+    assert.ok(geometry.headerKeys.includes(width<1000?"ref-invoice-date":"ledger-expire"),"Expiry has its own aligned heading");
+    assert.deepEqual(geometry.problems,[],"Desktop Billing header/cell geometry "+width+" "+theme+" "+JSON.stringify(geometry));
+    assert.ok(geometry.heights.length&&geometry.heights.every(h=>h<=150),"No tall single-letter-wrapped rows "+width+" "+JSON.stringify(geometry.heights));
+    assert.ok(geometry.overflow<=1&&geometry.width>=geometry.wrap-2,"The ledger scrolls internally, not the entire page");
+    if(width<1100)assert.ok(geometry.scrollWidth>geometry.wrap,"Narrow desktop site retains readable horizontal tracks");
+    assert.ok(geometry.toolbarSeparated,"Month information, status filters and search must not overlap");
+    const row=rows.first(),trigger=row.locator(".list-row-actions>summary"),url=desktop.url();
+    await trigger.scrollIntoViewIfNeeded();await trigger.click();
+    const panel=row.locator(".roster-menu-panel");await panel.waitFor();
+    const menu=await panel.boundingBox();assert.ok(menu&&menu.x>=-1&&menu.x+menu.width<=width+1&&menu.y>=-1&&menu.y+menu.height<=desktop.viewportSize().height+1,"Action menu is reachable inside desktop viewport");
+    assert.equal(desktop.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");
+    await desktop.keyboard.press("Escape");
+    assert.deepEqual(errors,[],"Desktop Billing browser errors");
+    if(process.env.JUPITER_BRAND_PREVIEW_DIR)await desktop.screenshot({path:path.join(process.env.JUPITER_BRAND_PREVIEW_DIR,"billing-desktop-site-"+width+"-"+theme+".png")});
+   }finally{await desktop.close()}
+  }
   console.log("PASS actual staff shell on Clients, Billing, Billing Status, Edit Package, Analyzer, VPN, Network, MikroTik and Collectors at 360 and 1440 px, navigation, gradient, tenant color tokens and page width.");
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});
