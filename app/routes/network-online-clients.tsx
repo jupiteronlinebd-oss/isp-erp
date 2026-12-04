@@ -2,7 +2,7 @@ import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import type { LoaderFunctionArgs } from "react-router";
 import { Form, Link, redirect, useLoaderData, useNavigation, useRevalidator } from "react-router";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { translateText } from "../locales";
 import { UiLanguageContext } from "../lib/ui-language-context";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -63,8 +63,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  // Location and connection-type fields inherit grants from both source lists.
  const canViewLocation=fieldsPermitted(["Zone / Sub Zone / Box","Zone"]);
  const canViewConnectionType=fieldsPermitted(["Connection Type"]);
+ const canViewServer=fieldsPermitted(["Server"]);
  const canViewBillingStatus=(hasPermission(session,"billing.view")||canViewPayments)&&fieldsPermitted(["Due","Received","B.Status"]);
- const canNetworkDetails=(admin||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&fieldsPermitted(["Server","M.Status / Last Seen"]);
+ const canNetworkDetails=(admin||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&canViewServer&&fieldsPermitted(["M.Status / Last Seen"]);
  const canSearchMac=canNetworkDetails&&fieldsPermitted(["Device MAC / Serial"]);
  const canViewExpiry=canViewBillingStatus&&fieldsPermitted(["Expire Date","R.Days"]);
  const canViewPaymentMetadata=canViewBillingStatus&&canViewPayments&&fieldsPermitted(["Payment Date"]);
@@ -95,14 +96,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
           zone:val("zone",12),sub_zone:val("sub_zone",12),box:val("box",12),
           connection_type:val("connection_type"),olt:val("olt",12),interface:networkView&&canReadCompactOptical?val("interface",64):""};
  if(!["","online","offline","unknown"].includes(f.status))f.status="";
- if((!canViewLocation&&(f.zone||f.sub_zone||f.box))||(!canViewConnectionType&&f.connection_type))throw new Response("Filter permission required",{status:403});
+ if((!canViewLocation&&(f.zone||f.sub_zone||f.box))||(!canViewConnectionType&&f.connection_type)||(!canViewServer&&f.server))throw new Response("Filter permission required",{status:403});
  const pageRaw=Number(val("page",8)||"1"),page=Number.isSafeInteger(pageRaw)?Math.max(1,Math.min(100000,pageRaw)):1;
  const [oltsR,zonesR,subZonesR,boxesR,serversR,protocolsR,typesR]=await Promise.all([
   canOlt?db.prepare("SELECT d.id,d.name FROM network_devices d WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 300").bind(admin?1:0,session.staffId).all<Option>():Promise.resolve({results:[] as Option[]}),
   canViewLocation?db.prepare("SELECT DISTINCT z.id,z.name"+customerFrom+visibleCustomers+" AND z.status='active' ORDER BY z.name").bind(...scopeArgs).all<Option>():Promise.resolve({results:[] as Option[]}),
   canViewLocation?db.prepare("SELECT DISTINCT sz.id,sz.name,sz.parent_id"+customerFrom+visibleCustomers+" AND sz.status='active' ORDER BY sz.name").bind(...scopeArgs).all<Option>():Promise.resolve({results:[] as Option[]}),
   canViewLocation?db.prepare("SELECT DISTINCT b.id,b.name,b.parent_id"+customerFrom+visibleCustomers+" AND b.status='active' ORDER BY b.name").bind(...scopeArgs).all<Option>():Promise.resolve({results:[] as Option[]}),
-  db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c"+visibleCustomers+" AND trim(coalesce(c.server_name,''))<>'' ORDER BY value LIMIT 200").bind(...scopeArgs).all<{value:string}>(),
+  canViewServer?db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c"+visibleCustomers+" AND trim(coalesce(c.server_name,''))<>'' ORDER BY value LIMIT 200").bind(...scopeArgs).all<{value:string}>():Promise.resolve({results:[] as {value:string}[]}),
   db.prepare("SELECT DISTINCT c.protocol_type AS value FROM customers c"+visibleCustomers+" AND trim(coalesce(c.protocol_type,''))<>'' ORDER BY value LIMIT 50").bind(...scopeArgs).all<{value:string}>(),
   canViewConnectionType?db.prepare("SELECT DISTINCT c.connection_type AS value FROM customers c"+visibleCustomers+" AND trim(coalesce(c.connection_type,''))<>'' ORDER BY value LIMIT 100").bind(...scopeArgs).all<{value:string}>():Promise.resolve({results:[] as {value:string}[]})
  ]);
@@ -160,7 +161,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const stats={total:Number(summary?.total||0),online:Number(summary?.online||0),offline:Number(summary?.offline||0),unknown:Number(summary?.unknown||0)};
  const matching=f.status?stats[f.status as "online"|"offline"|"unknown"]:stats.total;
  const totalPages=Math.max(1,Math.ceil(matching/100)),currentPage=Math.min(page,totalPages);
- const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,"+(canViewConnectionType?"c.connection_type,":"NULL AS connection_type,")+"c.mikrotik_profile,pkg.name AS package_name,"+(canViewExpiry?"c.expire_date,":"")+(canViewLocation?"b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,":"NULL AS box_name,NULL AS sub_zone_name,NULL AS zone_name,")+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
+ const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,"+(canViewServer?"c.server_name,":"NULL AS server_name,")+"c.protocol_type,"+(canViewConnectionType?"c.connection_type,":"NULL AS connection_type,")+"c.mikrotik_profile,pkg.name AS package_name,"+(canViewExpiry?"c.expire_date,":"")+(canViewLocation?"b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,":"NULL AS box_name,NULL AS sub_zone_name,NULL AS zone_name,")+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
  const clients=result.results||[];
  if(canViewBillingStatus&&clients.length){
   // Only enrich this already scoped page. Recheck scope in the same statement
@@ -207,7 +208,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
    }
   }
  }
- const network=await loadClientNetworkObservations(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},admin,Date.now(),true,networkView&&canSearchMac);
+ // A denied Server field cannot be reconstructed through router observation data.
+ const network=canViewServer?await loadClientNetworkObservations(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},admin,Date.now(),true,networkView&&canSearchMac):{observations:new Map<number,ClientNetworkObservation>(),availability:{sessions:true,usage:true,allocations:true}};
  for(const client of clients){client.network=network.observations.get(client.id);client.online_since=null;}
  if(canNetworkDetails){
   const history=await loadClientConnectionHistory(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin});
@@ -244,7 +246,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   }catch{compactOpticalAvailable=false;}
  }
  return {networkView,canReadCompactOptical,compactOpticalAvailable,canSearchMac,networkSearchUnavailable,interfaceSourceUnavailable,clients,stats,options:{interfaces:interfaceOptions,olts,zones:zonesR.results||[],subZones:subZonesR.results||[],boxes:boxesR.results||[],servers:(serversR.results||[]).map(o=>o.value),protocols:(protocolsR.results||[]).map(o=>o.value),types:(typesR.results||[]).map(o=>o.value)},
-         f,matching,currentPage,totalPages,actionView,canOlt,canAccounting,canInternet,canNetworkDetails,canViewLocation,canViewConnectionType,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp:admin,availability:network.availability};
+         f,matching,currentPage,totalPages,actionView,canOlt,canAccounting,canInternet,canNetworkDetails,canViewLocation,canViewConnectionType,canViewServer,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp:admin&&canViewServer,availability:network.availability};
 }
 function bd(v:string|null){
  if(!v)return "—";
@@ -286,7 +288,15 @@ const monitoringStyles=`
 export default function OnlineClientMonitoring(){
  const language=useContext(UiLanguageContext);
  const tr=(text:string)=>translateText(text,language);
- const {networkView=false,canReadCompactOptical=false,compactOpticalAvailable=true,canSearchMac=false,networkSearchUnavailable=false,interfaceSourceUnavailable=false,clients,stats,options,f,matching,currentPage,totalPages,actionView,canOlt,canAccounting,canInternet,canNetworkDetails,canViewLocation,canViewConnectionType,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp,availability}=useLoaderData<typeof loader>();
+ const {networkView=false,canReadCompactOptical:loadedCompactOptical=false,compactOpticalAvailable=true,canSearchMac:loadedSearchMac=false,networkSearchUnavailable=false,interfaceSourceUnavailable=false,clients:loadedClients,stats,options,f:loadedFilters,matching,currentPage,totalPages,actionView:loadedActionView,canOlt,canAccounting,canInternet,canNetworkDetails:loadedNetworkDetails,canViewLocation,canViewConnectionType,canViewServer,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp:loadedAllocatedIp,availability}=useLoaderData<typeof loader>();
+ // Redact stale loader payloads as well as fresh SQL projections; retain the independent observed presence and administrative control.
+ const canNetworkDetails=canViewServer&&loadedNetworkDetails;
+ const canReadCompactOptical=canViewServer&&loadedCompactOptical;
+ const canSearchMac=canViewServer&&loadedSearchMac;
+ const canViewAllocatedIp=canViewServer&&loadedAllocatedIp;
+ const clients=useMemo(()=>canViewServer?loadedClients:loadedClients.map(client=>({...client,server_name:null,network:undefined,compactOptical:undefined})),[loadedClients,canViewServer]);
+ const f=canViewServer?loadedFilters:{...loadedFilters,server:"",interface:""};
+ const actionView=canViewServer?loadedActionView:{...loadedActionView,items:loadedActionView.items.filter(item=>item.id!=="laser")};
  const revalidator=useRevalidator(),navigation=useNavigation();
  const [selected,setSelected]=useState<number[]>([]),[copyNotice,setCopyNotice]=useState("");
  const defaultCompactColumns=["router","olt","switch","optical","traffic"];
@@ -315,7 +325,7 @@ export default function OnlineClientMonitoring(){
  const select=(name:string,values:{value:string;label:string}[],all:string)=><select name={name} className="ocm-input" defaultValue={String(f[name as keyof typeof f]||"")} key={name+":"+f[name as keyof typeof f]}><option value="">{tr(all)}</option>{values.map(v=><option key={v.value} value={v.value}>{v.label}</option>)}</select>;
  const nameOpt=(items:Option[])=>items.map(i=>({value:String(i.id),label:i.name})),stringOpt=(items:string[])=>items.map(i=>({value:i,label:i}));
  const filterFields=[
-   {name:"server",label:"Server",values:stringOpt(options.servers),all:"All Servers"},
+   ...(canViewServer?[{name:"server",label:"Server",values:stringOpt(options.servers),all:"All Servers"}]:[]),
    ...(networkView&&canReadCompactOptical?[{name:"interface",label:"Recorded router interface",values:stringOpt(options.interfaces||[]),all:"All recorded interfaces"}]:[]),
    ...(canViewLocation?[{name:"zone",label:"ZONE",values:nameOpt(options.zones),all:"All Zones"}]:[]),
    {name:"protocol",label:"PROTOCOL",values:stringOpt(options.protocols),all:"All Protocols"},
@@ -338,11 +348,11 @@ export default function OnlineClientMonitoring(){
    {canViewConnectionType&&<div><dt>{tr("Connection Type")}</dt><dd>{client.connection_type||"—"}</dd></div>}
    {canOlt&&<div><dt>{tr("OLT Mapping")}</dt><dd>{client.olt_name||tr("Unmapped")}</dd></div>}
    <div><dt>{tr("Last Checked")}</dt><dd>{bd(client.last_checked_at)}</dd></div>
-   <div><dt>{tr("Live PPPoE IP")}</dt><dd>{client.network?.live_pppoe_ip||"—"}<small>{ipState(client.network?.ip_state)} · {bd(client.network?.ip_checked_at||null)}</small></dd></div>
-   <div><dt>{tr("Live Bandwidth")}</dt><dd className="ocm-observation">{sampleNote(client)}</dd></div>
+   {canViewServer&&<><div><dt>{tr("Live PPPoE IP")}</dt><dd>{client.network?.live_pppoe_ip||"—"}<small>{ipState(client.network?.ip_state)} · {bd(client.network?.ip_checked_at||null)}</small></dd></div>
+   <div><dt>{tr("Live Bandwidth")}</dt><dd className="ocm-observation">{sampleNote(client)}</dd></div></>}
    {canViewAllocatedIp&&<div data-erp-style="item:client-saved-ip"><dt>{tr("Saved allocation")}</dt><dd>{client.network?.allocated_ip||"—"}<small>{tr(availability.allocations?"Saved allocation, not live IP":"Saved allocation unavailable")}</small></dd></div>}
   </dl></div></details>;
- const optionalColumns=[{key:"router",label:"Router / Interface",allowed:true},{key:"olt",label:"OLT / PON / ONU",allowed:canReadCompactOptical},{key:"switch",label:"Switch Port",allowed:canReadCompactOptical},{key:"optical",label:"Optical Power (dBm)",allowed:canReadCompactOptical},{key:"traffic",label:"Live speed",allowed:true},{key:"ip",label:"Live PPPoE IP",allowed:true},{key:"mac",label:"PPPoE Caller MAC",allowed:canSearchMac},{key:"package",label:"Package / Profile",allowed:true}].filter(item=>item.allowed);
+ const optionalColumns=[{key:"router",label:"Router / Interface",allowed:canViewServer},{key:"olt",label:"OLT / PON / ONU",allowed:canReadCompactOptical},{key:"switch",label:"Switch Port",allowed:canReadCompactOptical},{key:"optical",label:"Optical Power (dBm)",allowed:canReadCompactOptical},{key:"traffic",label:"Live speed",allowed:canViewServer},{key:"ip",label:"Live PPPoE IP",allowed:canViewServer},{key:"mac",label:"PPPoE Caller MAC",allowed:canSearchMac},{key:"package",label:"Package / Profile",allowed:true}].filter(item=>item.allowed);
  const shown=(key:string)=>optionalColumns.some(item=>item.key===key)&&compactColumns.includes(key);
  const columnMenu=<details className="ocm-column-menu"><summary>{tr("Customize Columns")} <span aria-hidden="true">⌄</span></summary><div>{optionalColumns.map(item=><label key={item.key}><input type="checkbox" checked={shown(item.key)} onChange={e=>setCompactColumns(previous=>e.target.checked?[...new Set([...previous,item.key])]:previous.filter(key=>key!==item.key))}/>{tr(item.label)}</label>)}<button type="button" className="ocm-btn" onClick={()=>setCompactColumns(defaultCompactColumns)}>{tr("Reset")}</button></div></details>;
  const opticalRecent=(value:string|null|undefined)=>{if(!value)return false;const raw=value.replace(" ","T"),at=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");return Number.isFinite(at)&&at<=Date.now()&&at>=Date.now()-300000;};
@@ -359,7 +369,7 @@ export default function OnlineClientMonitoring(){
  };
  return <main className={networkView?"ocm-page ocm-reference-panel":"ocm-page"} data-erp-style="item:network-online-clients">
   <style>{monitoringStyles}</style>
-  <header className="ocm-heading"><div><div className="roster-breadcrumb"><span>{tr("Network / Client Monitoring")}</span></div><div className="roster-page-title"><h1>{networkView?tr("Client, Port & ONU Control Panel"):tr("Online Clients Monitoring")}</h1></div>{networkView&&<p className="ocm-router-context">{tr("Router")}: {f.server||tr("All Servers")}</p>}<p className="ocm-live-note">{tr("Auto-refresh every 30 seconds")} · {tr("Verified within 5 min")}</p></div><div className="ocm-actions"><Link className="ocm-btn" to={changeView(!networkView)}>{tr(networkView?"Standard client view":"Client, Port & ONU View")}</Link>{canOlt&&<Link data-menu-key="client-monitoring-olt" className="ocm-btn" to="/network/olt-dashboard">{tr("OLT Dashboard")}</Link>}<button data-erp-style="item:client-monitoring-refresh" className="ocm-btn ocm-btn-primary" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"||navigation.state!=="idle"} type="button">{revalidator.state==="idle"?tr("↻ Refresh"):tr("Refreshing…")}</button></div></header>
+  <header className="ocm-heading"><div><div className="roster-breadcrumb"><span>{tr("Network / Client Monitoring")}</span></div><div className="roster-page-title"><h1>{networkView?tr("Client, Port & ONU Control Panel"):tr("Online Clients Monitoring")}</h1></div>{networkView&&canViewServer&&<p className="ocm-router-context">{tr("Router")}: {f.server||tr("All Servers")}</p>}<p className="ocm-live-note">{tr("Auto-refresh every 30 seconds")} · {tr("Verified within 5 min")}</p></div><div className="ocm-actions"><Link className="ocm-btn" to={changeView(!networkView)}>{tr(networkView?"Standard client view":"Client, Port & ONU View")}</Link>{canOlt&&<Link data-menu-key="client-monitoring-olt" className="ocm-btn" to="/network/olt-dashboard">{tr("OLT Dashboard")}</Link>}<button data-erp-style="item:client-monitoring-refresh" className="ocm-btn ocm-btn-primary" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"||navigation.state!=="idle"} type="button">{revalidator.state==="idle"?tr("↻ Refresh"):tr("Refreshing…")}</button></div></header>
   <span className="ocm-copy-notice" role="status" aria-live="polite">{copyNotice}</span>
   {!networkView&&<nav className="ocm-stats roster-kpis" aria-label={tr("Connection status")} data-erp-style="item:client-monitoring-summary">{([["Total Users",stats.total,"","♙"],["Online Users",stats.online,"online","◉"],["Offline Users",stats.offline,"offline","◌"],["Unknown / Stale",stats.unknown,"unknown","?"]] as const).map(([name,value,status,icon])=><Link key={name} className="ocm-stat roster-kpi" data-status={status||"all"} data-menu-key={"client-monitoring-status-"+(status||"all")} aria-current={f.status===status?"page":undefined} to={pageLink(1,status)}><span className="roster-kpi-icon" aria-hidden="true">{icon}</span><span><strong>{Number(value).toLocaleString("en-BD")}</strong><small>{tr(name)}</small></span></Link>)}</nav>}
   {interfaceSourceUnavailable&&<p className="ocm-notice" role="status">{tr("Recorded interface data unavailable; no physical port is inferred.")}</p>}
@@ -381,9 +391,9 @@ export default function OnlineClientMonitoring(){
    {canInternet&&<td className="roster-select"><input type="checkbox" aria-label={tr("Select")+" "+client.name} checked={selected.includes(client.id)} onChange={event=>setSelected(previous=>event.target.checked?[...new Set([...previous,client.id])]:previous.filter(id=>id!==client.id))}/></td>}
    <td className="roster-group" data-roster-group="identity" data-roster-label={tr("Client")}>{identity(client)}</td>
    <td className="roster-group" data-roster-group="contact" data-roster-label={tr("Contact & Location")}><div className="roster-group-content"><span className="ocm-phone">{client.phone?<><a href={"tel:"+encodeURIComponent(client.phone)}>{client.phone}</a>{/\d{10,}/.test(client.phone.replace(/\D/g,""))&&<a className="ocm-whatsapp" href={"https://wa.me/"+(client.phone.replace(/\D/g,"").startsWith("0")?"88":"")+client.phone.replace(/\D/g,"")} target="_blank" rel="noopener noreferrer" title={tr("Open WhatsApp")} aria-label={tr("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</>:"—"}</span>{canViewLocation&&<small className="roster-code">⌖ {[client.zone_name,client.sub_zone_name,client.box_name].filter(Boolean).join(" · ")||tr("Not assigned")}</small>}</div></td>
-   <td className="roster-group" data-roster-group="package" data-roster-label={tr("Package & Live Bandwidth")} data-erp-style="item:client-live-traffic"><span className="roster-package">{client.mikrotik_profile||client.package_name||"—"}</span><div className="ocm-rate" title={sampleNote(client)}><span className="ocm-down" title={tr("Download")}>↓ <strong>{rate(client.network?.download_bps)}</strong></span><span className="ocm-up" title={tr("Upload")}>↑ <strong>{rate(client.network?.upload_bps)}</strong></span></div><ClientTrafficSparkline history={client.network?.rate_history} compact/><div className="ocm-traffic-meta"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails} mode="traffic" label={tr("Live graph")}/></div></td>
+   <td className="roster-group" data-roster-group="package" data-roster-label={tr("Package & Live Bandwidth")} data-erp-style="item:client-live-traffic"><span className="roster-package">{client.mikrotik_profile||client.package_name||"—"}</span>{canViewServer&&<><div className="ocm-rate" title={sampleNote(client)}><span className="ocm-down" title={tr("Download")}>↓ <strong>{rate(client.network?.download_bps)}</strong></span><span className="ocm-up" title={tr("Upload")}>↑ <strong>{rate(client.network?.upload_bps)}</strong></span></div><ClientTrafficSparkline history={client.network?.rate_history} compact/><div className="ocm-traffic-meta"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails} mode="traffic" label={tr("Live graph")}/></div></>}</td>
    <td className="roster-group" data-roster-group="payment" data-roster-label={tr("Payment & Expiry")}>{canViewBillingStatus?<><div className="ocm-payment-main"><strong className="ocm-payment-value" data-payment={client.payment_status}>{client.payment_status==="paid"?money(client.received):client.payment_status==="partial"?tr("Partial")+": "+money(client.due):client.payment_status==="unpaid"?tr("Due")+": "+money(client.due):client.payment_status==="no-invoice"?tr("No Invoice"):"—"}</strong>{canViewPaymentMetadata&&client.payment_method&&<PaymentMethodBadge method={client.payment_method}/>} {canViewPaymentMetadata&&client.last_payment&&<span className="ocm-payment-date" title={client.last_payment}>{shortDate(client.last_payment)}</span>}</div>{canViewExpiry&&<CustomerBillingSettings customerId={client.id} customerName={client.name} expiry={client.expire_date} allowed={actionView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="monitoring" variant="inline">{expiry(client)}</CustomerBillingSettings>}</>:<span className="ocm-muted">—</span>}</td>
-   <td className="roster-group" data-roster-group="network" data-roster-label={tr("Router / OLT / ONU")} data-erp-style="item:client-live-pppoe-ip"><div className="roster-group-content"><span className="roster-package">◉ {client.server_name||tr("Not assigned")}</span>{canOlt&&<small className="ocm-muted">{tr("OLT")}: {client.olt_name||tr("Unmapped")}</small>}{clientDetails(client)}</div></td>
+   <td className="roster-group" data-roster-group="network" data-roster-label={tr("Router / OLT / ONU")} data-erp-style="item:client-live-pppoe-ip"><div className="roster-group-content">{canViewServer&&<span className="roster-package">◉ {client.server_name||tr("Not assigned")}</span>}{canOlt&&<small className="ocm-muted">{tr("OLT")}: {client.olt_name||tr("Unmapped")}</small>}{clientDetails(client)}</div></td>
    <td className="roster-group" data-roster-group="control" data-roster-label={tr(canInternet?"ON / OFF":"Connection status")}>{canInternet?<>{/* BEGIN owner-freeze: monitoring-list-internet-control */}<CustomerConnectionControl customerId={client.id} customerName={client.name||undefined} customerCode={client.client_code||undefined} observedStatus={client.live_status} connectionHistory={canNetworkDetails?client.connection_history:undefined} onlineSince={canNetworkDetails?client.online_since:undefined} offlineSince={canNetworkDetails?client.offline_since:undefined} allowed={canInternet} lazy compact presentation="list"/>{/* END owner-freeze: monitoring-list-internet-control */}</>:statusBadge(client)}</td>
    <td className="roster-group" data-roster-group="status" data-roster-label={tr("Status")}><div className="roster-group-content">{canViewBillingStatus&&client.payment_status&&<BillingStatusAction customerId={client.id} customerCode={client.client_code||client.username||""} customerName={client.name} phone={client.phone||undefined} due={client.due} received={client.received} expiry={canViewExpiry?client.expire_date||undefined:undefined} status={client.payment_status} allowed={canPay&&canViewPayments} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>}</div></td>
    <td className="roster-group roster-actions" data-roster-group="actions" data-roster-label={tr("Action")}><ListActions returnTo="monitoring" list="clients" mode="row" view={actionView} row={{...client,connection_status:client.live_status}} exclude={["receive"]} commands={{}}/></td>

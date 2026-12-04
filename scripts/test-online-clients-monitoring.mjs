@@ -287,6 +287,37 @@ for(const list of ['clients','billing'])for(const label of ['Server','M.Status /
  principal.permissions.push('fixture.network.read');assert.equal((await call()).canNetworkDetails,true);
  sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
+// A denied Server column must also prevent indirect router observation disclosure.
+for(const list of ['clients','billing'])for(const published of [false,true]){
+ const field='c'+columnNames[list].indexOf('Server'),resource=list+'.'+field;
+ const grant=published?'ui.resource.column.'+resource+'.view':'fixture.server.read';
+ if(published){
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:'Server',bn:'Server'},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }else{
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }
+ principal=actor(100,'staff',['customers.view','network.nms.view']);
+ for(const view of ['','?view=network']){
+  queries=[];const denied=await call(view);
+  assert.equal(denied.canViewServer,false);assert.equal(denied.canNetworkDetails,false);
+  assert.deepEqual(plain(denied.options.servers),[]);
+  assert.deepEqual(plain(denied.clients.map(row=>row.id)),[3,1]);
+  assert.ok(denied.clients.every(row=>row.server_name===null&&!row.network&&!row.compactOptical));
+  assert.ok(!queries.some(q=>/SELECT DISTINCT c\.server_name AS value|network_pppoe_sessions|network_pppoe_usage_samples/.test(q.sql)),'No denied server/observation reads');
+ }
+ queries=[];await assert.rejects(call('?server=North+server'),error=>error.status===403);
+ assert.ok(!queries.some(q=>q.sql.includes('FROM customers c')),'Reject explicit denied server filter before roster reads');
+ principal.permissions.push(grant);const allowed=await call('?server=North+server');
+ assert.equal(allowed.canViewServer,true);assert.equal(allowed.canNetworkDetails,true);
+ assert.deepEqual(plain(allowed.options.servers),['North server']);
+ assert.deepEqual(plain(allowed.clients.map(row=>row.id)),[3,1]);
+ assert.ok(allowed.clients.every(row=>row.server_name==='North server'&&row.network));
+ if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
 // Common built-in row actions must be allowed by both source layouts.
 const sharedActionIds=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
 const actionActor=()=>actor(100,'staff',['customers.view','customers.update','customers.expiry.extend','network.mikrotik.manage','network.nms.view','billing.view','payments.view','payments.create']);
@@ -579,6 +610,12 @@ for(const row of restricted.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||
 }
 assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
 assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data-payment-method='),'Hidden financial group never reintroduces receipt or expiry metadata');
+for(const networkView of [false,true]){
+ routeData={...previewData,networkView,canViewServer:false,f:{...previewData.f,server:'North server'}};
+ const hiddenServer=renderPage();
+ assert.ok(!hiddenServer.includes('North server')&&!hiddenServer.includes('name="server"'),'Stale server names and filters are redacted in both layouts');
+ assert.ok(!hiddenServer.includes('192.0.2.1')&&!hiddenServer.includes('192.0.2.99'),'Stale network and saved IP data cannot reconstruct a denied Server field');
+}
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
 assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includes('data-payment-method='),'Individual metadata gates also protect stale browser loader fields');
