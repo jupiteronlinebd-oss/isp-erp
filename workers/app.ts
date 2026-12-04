@@ -1883,8 +1883,15 @@ export default {
       }
       return;
     }
+    if (event.cron === "* * * * *") {
+      // Dedicated router wakeup; never accelerate billing, support or retention.
+      ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
+      return;
+    }
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(collectorAutomation());
+      // Fallback during cron configuration propagation; the existing lease
+      // and due timestamp also protect against simultaneous minute wakeups.
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
       ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));

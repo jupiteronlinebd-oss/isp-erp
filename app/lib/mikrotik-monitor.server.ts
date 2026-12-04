@@ -84,10 +84,15 @@ export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:
 }
 export async function monitorInPriorityOrder(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy){
   for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","outbound_agent","snmp","tunnel_rest"])){
+    const startedAt=now();
     let observation:Measurement;
     try{observation=await monitorPath(env,tenant,id,policy,key)}catch{continue}
+    // Direct observations retain the beginning of the verified read so a
+    // request started before a configuration change cannot certify the new one.
+    // An Agent observation describes its already-authenticated earlier poll.
+    const evidence=key==="outbound_agent"?observation:{...observation,startedAt};
     await env.DB.prepare("INSERT INTO mikrotik_sync_monitor(tenant_id,router_id,measurement) VALUES(?,?,?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET measurement=excluded.measurement")
-      .bind(tenant,id,JSON.stringify(observation)).run();
+      .bind(tenant,id,JSON.stringify(evidence)).run();
     return observation;
   }
   return null;

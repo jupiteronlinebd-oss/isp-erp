@@ -118,6 +118,8 @@ node scripts/test-oracle-setup-ui.cjs
 node scripts/test-bill-receive-customizer.cjs
 node scripts/test-mikrotik-router-records.cjs
 node scripts/test-mikrotik-workspace.cjs
+node scripts/test-mikrotik-api-profiles.cjs
+node scripts/test-collector-schedule-hook.mjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
 python3 scripts/test-olt-collector-contract.py
