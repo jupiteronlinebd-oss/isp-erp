@@ -74,12 +74,19 @@
  [data-flat-ledger=true] tbody tr:not([data-ref-expanded=true]) .list-row-actions>summary{writing-mode:vertical-rl;text-orientation:sideways;margin-inline:auto}
 }
 
+/* A single, stable payment face in the compact ledger. The original button
+   handles authorization, collection, receipts and keyboard activation. */
 .staff-ledger-pay-label{display:none}
-@media screen and (min-width:1000px){
- .j-shell [data-flat-ledger=true] tbody tr[data-ref-expanded=false] td[data-roster-group=status] .billing-status-button:is(.unpaid,.partial):not(:hover) .staff-ledger-pay-label{display:inline;font-weight:700}
- .j-shell [data-flat-ledger=true] tbody tr[data-ref-expanded=false] td[data-roster-group=status] .billing-status-button:is(.unpaid,.partial):not(:hover) .billing-status-label{display:none}
+.j-shell.appearance-shell[data-jupiter-brand] [data-staff-list-root] table[data-flat-ledger=true] tbody tr[data-ref-expanded=false] [data-roster-group=status] .billing-status-button:is(.unpaid,.partial):enabled{
+ display:inline-flex!important;align-items:center;justify-content:center;vertical-align:middle;box-sizing:border-box;gap:0!important;
+ width:100%!important;min-width:0!important;max-width:78px!important;height:25px!important;min-height:25px!important;margin:0!important;
+ padding:2px 4px!important;line-height:1.1!important;white-space:nowrap!important;transform:none!important
 }
-
+.j-shell [data-flat-ledger=true] tbody tr[data-ref-expanded=false] [data-roster-group=status] .billing-status-button:is(.unpaid,.partial):enabled .staff-ledger-pay-label{display:inline!important;visibility:visible!important;white-space:nowrap!important;font-weight:700;line-height:1.1}
+.j-shell [data-flat-ledger=true] tbody tr[data-ref-expanded=false] [data-roster-group=status] .billing-status-button:is(.unpaid,.partial):enabled :is(.billing-status-label,.billing-status-hover){display:none!important}
+@media screen and (min-width:1000px){
+ .j-shell [data-flat-ledger=true] tr[data-ref-expanded=false] [data-roster-group=status] .billing-status-action{display:flex;justify-content:center;align-items:center;width:100%;min-width:0;margin:0}
+}
 @media(max-width:999px){.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#billing-list-table,#customer-list-table,#monitoring-list-table) tr>.staff-ledger-cell{display:none!important}}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table:not([data-flat-ledger=true]) tr>.staff-ledger-cell{display:none!important}
 
@@ -94,3 +101,11 @@
 }
 
 .j-shell[data-jupiter-brand=default]{--staff-head-ink:#fff}
+
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-period-note{position:static;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;min-height:20px;margin:2px 0;padding:0 3px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-period-note>span{position:static;clip-path:none;width:auto;height:auto;overflow:visible;font-size:11px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-filter{margin-top:0!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true]>.bl-filter>.bl-quickbar{position:static!important;inset:auto!important;width:100%;display:flex;align-items:center;flex-wrap:wrap;min-height:30px;margin:0 0 6px;padding:0 0 6px;border-bottom:1px solid var(--ref-line,#e2e8f0)}
+ .j-shell .bl-quickbar .bl-quick-pills{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+}

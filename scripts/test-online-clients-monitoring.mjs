@@ -590,7 +590,7 @@ assert.equal(details.traffic.history.length,2);assert.ok(details.traffic.history
 for(const key of ['devices','agents','onus','alerts','interfaces','allocated_ip'])assert.ok(!(key in details),'No broad network payload: '+key);
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
 assert.equal((await (await summaryRequest()).json()).optical_state,'stale');
-sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(30));
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(new Date(Date.now()+30_000).toISOString());
 assert.equal((await (await summaryRequest()).json()).optical_state,'unknown');
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");details=await (await summaryRequest()).json();
