@@ -318,6 +318,37 @@ for(const list of ['clients','billing'])for(const published of [false,true]){
  if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
  else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
+// Mobile Number grants cover SQL projection, search and both monitoring views.
+for(const list of ['clients','billing'])for(const published of [false,true]){
+ const field='c'+columnNames[list].indexOf('Mobile Number'),resource=list+'.'+field;
+ const grant=published?'ui.resource.column.'+resource+'.view':'fixture.mobile.read';
+ if(published){
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:'Mobile Number',bn:'Mobile Number'},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }else{
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }
+ principal=actor(100,'staff',['customers.view']);
+ for(const view of ['','view=network&']){
+  queries=[];const denied=await call('?'+view+'q=01700000000');
+  assert.equal(denied.canViewPhone,false);assert.equal(denied.matching,0);
+  assert.ok(!queries.some(q=>q.sql.includes('c.phone LIKE ?')),'Denied phone cannot influence search');
+  const roster=await call('?'+view+'q=FIX-1');
+  assert.deepEqual(plain(roster.clients.map(row=>row.id)),[1]);
+  assert.ok(roster.clients.every(row=>row.phone===null),'Denied mobile number is not serialized');
+ }
+ principal.permissions.push(grant);
+ for(const view of ['','view=network&']){
+  const allowed=await call('?'+view+'q=01700000000');
+  assert.equal(allowed.canViewPhone,true);
+  assert.deepEqual(plain(allowed.clients.map(row=>row.id)),[3,1]);
+  assert.ok(allowed.clients.every(row=>row.phone==='01700000000'));
+ }
+ if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
 // Common built-in row actions must be allowed by both source layouts.
 const sharedActionIds=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
 const actionActor=()=>actor(100,'staff',['customers.view','customers.update','customers.expiry.extend','network.mikrotik.manage','network.nms.view','billing.view','payments.view','payments.create']);
@@ -615,6 +646,11 @@ for(const networkView of [false,true]){
  const hiddenServer=renderPage();
  assert.ok(!hiddenServer.includes('North server')&&!hiddenServer.includes('name="server"'),'Stale server names and filters are redacted in both layouts');
  assert.ok(!hiddenServer.includes('192.0.2.1')&&!hiddenServer.includes('192.0.2.99'),'Stale network and saved IP data cannot reconstruct a denied Server field');
+}
+for(const networkView of [false,true]){
+ routeData={...previewData,networkView,canViewPhone:false};
+ const hiddenPhone=renderPage();
+ assert.ok(!hiddenPhone.includes('01700000000')&&!hiddenPhone.includes('8801700000000'),'Stale mobile number and contact links cannot bypass the source field grant');
 }
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
