@@ -10,8 +10,8 @@ const DB={prepare(query){let values=[];const s={bind(...v){values=v;return s;},a
 const env={DB,tenant:'report-tenant'},id='11111111-1111-4111-8111-111111111111';
 function current(){const row=sql.prepare('SELECT * FROM vpn_nodes WHERE tenant_id=? AND id=?').get(env.tenant,id);return {...JSON.parse(row.config_json),id:row.id,tenantId:row.tenant_id,configurationSha256:row.configuration_sha256,lifecycle:row.lifecycle,enrollment:JSON.parse(row.enrollment_json)};}
 function load(file){const full=path.resolve(ROOT,file);if(cache.has(full))return cache.get(full);
- if(full.endsWith('/installation-identity.server.ts'))return {installationTenant:async env=>env.tenant};
- if(full.endsWith('/vpn-nodes.server.ts'))return {loadVpnNodePrivate:async(env,tenant,nodeId)=>{const row=sql.prepare('SELECT id FROM vpn_nodes WHERE tenant_id=? AND id=?').get(tenant,nodeId);if(!row)throw Response.json({error:'Missing node'},{status:404});return {node:current(),secrets:{}};}};
+ if(path.basename(full)==='installation-identity.server.ts')return {installationTenant:async env=>env.tenant};
+ if(path.basename(full)==='vpn-nodes.server.ts')return {loadVpnNodePrivate:async(env,tenant,nodeId)=>{const row=sql.prepare('SELECT id FROM vpn_nodes WHERE tenant_id=? AND id=?').get(tenant,nodeId);if(!row)throw Response.json({error:'Missing node'},{status:404});return {node:current(),secrets:{}};}};
  const exports={};cache.set(full,exports);const code=ts.transpileModule(fs.readFileSync(full,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(code,{exports,require:name=>load(path.resolve(path.dirname(full),name+'.ts')),crypto:crypto.webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Date,URL,Response,Request,Error,atob,btoa,console},{filename:full});return exports;}
 const api=load('app/lib/vpn-node-host-report.server.ts'),bridge=load('app/lib/router-tunnel-bridge.server.ts');

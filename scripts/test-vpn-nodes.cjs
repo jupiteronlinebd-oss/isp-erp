@@ -14,7 +14,7 @@ const modules = new Map();
 function load(file) {
   const full = path.resolve(ROOT, file);
   if (modules.has(full)) return modules.get(full);
-  if (full.endsWith('/auth.server.ts')) return {hasPermission: (s, p) => s.permissions.includes('*') || s.permissions.includes(p)};
+  if (path.basename(full)==='auth.server.ts') return {hasPermission: (s, p) => s.permissions.includes('*') || s.permissions.includes(p)};
   const exports = {};
   modules.set(full, exports);
   const compiled = ts.transpileModule(fs.readFileSync(full, 'utf8'), {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS}}).outputText;

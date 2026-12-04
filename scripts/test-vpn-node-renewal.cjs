@@ -25,18 +25,18 @@ function load(file) {
   if (!/\.(?:ts|tsx|mjs|json)$/.test(full)) full += '.ts';
   if (modules.has(full)) return modules.get(full);
   if (full.endsWith('.json')) return JSON.parse(fs.readFileSync(full, 'utf8'));
-  if (full.endsWith('/auth.server.ts')) return {
+  if (path.basename(full)==='auth.server.ts') return {
     getStaffSession: async () => session,
     currentStaffPermissions: async (_db, _id, role) => ['admin', 'super_admin'].includes(role) ? ['*'] : [],
     hasPermission: (actor, permission) => actor.permissions.includes('*') || actor.permissions.includes(permission),
     isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
   };
-  if (full.endsWith('/ui-settings.server.ts')) return {
+  if (path.basename(full)==='ui-settings.server.ts') return {
     sidebarPublication: async () => ({revision: 1}),
     staffProjection: async () => ({navigation: {items: menuVisible ? [{key: 'vpn', routeKey: 'network-vpn-nodes', children: []}] : []}}),
   };
-  if (full.endsWith('/vpn-node-source.server.ts')) return {vpnNodeSourceArtifacts: async () => { throw Error('Renewal must not issue host source or grants'); }};
-  if (full.endsWith('/vpn-node-ingress.server.ts')) return {};
+  if (path.basename(full)==='vpn-node-source.server.ts') return {vpnNodeSourceArtifacts: async () => { throw Error('Renewal must not issue host source or grants'); }};
+  if (path.basename(full)==='vpn-node-ingress.server.ts') return {};
   const exports = {}; modules.set(full, exports);
   const code = ts.transpileModule(fs.readFileSync(full, 'utf8'), {compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,

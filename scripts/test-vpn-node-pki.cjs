@@ -6,7 +6,7 @@ const {execFileSync}=require('node:child_process'),{DatabaseSync}=require('node:
 const ROOT=path.resolve(__dirname,'..'),modules=new Map();let clockOffset=0;
 class FixtureDate extends Date{static now(){return Date.now()+clockOffset;}}
 function load(file){const full=path.resolve(ROOT,file);if(modules.has(full))return modules.get(full);
- if(full.endsWith('/auth.server.ts'))return {hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
+ if(path.basename(full)==='auth.server.ts')return {hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
  const exports={};modules.set(full,exports);
  const code=ts.transpileModule(fs.readFileSync(full,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(code,{exports,require:name=>name.startsWith('.')?load(path.resolve(path.dirname(full),name+'.ts')):require(name),crypto:crypto.webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Date:FixtureDate,URL,Response,Request,Error,atob,btoa,console},{filename:full});return exports;}
