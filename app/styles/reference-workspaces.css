@@ -319,8 +319,8 @@
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>.ref-invoice-state{grid-area:state!important;display:block;width:auto;justify-self:start}
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>.ref-invoice-amount{grid-area:amount!important;display:block;align-self:center}
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>.ref-invoice-date{grid-area:date!important;display:block}
-.j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] .client-roster-wrap #billing-list-table tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){grid-template-columns:69px minmax(0,1fr) 62px 18px!important;grid-template-areas:"avatar id state more" "avatar pkg amount amount" "ctrl date pay pay"!important;grid-template-rows:minmax(25px,auto) minmax(15px,auto) minmax(23px,auto);gap:2px 5px!important;min-height:82px!important;margin-bottom:5px}
-.j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>.roster-group[data-roster-group=control]{justify-self:start;align-self:center}
+.j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] .client-roster-wrap #billing-list-table tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){grid-template-columns:80px minmax(0,1fr) 62px 18px!important;grid-template-areas:"avatar id state more" "avatar pkg amount amount" "ctrl date pay pay"!important;grid-template-rows:minmax(25px,auto) minmax(15px,auto) minmax(23px,auto);gap:2px 5px!important;min-height:82px!important;margin-bottom:5px}
+.j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>.roster-group[data-roster-group=control]{justify-self:stretch;align-self:center;width:auto!important;padding-inline:0!important}
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false] .ref-mobile-card-toggle{height:23px!important;min-height:23px!important;width:18px!important;background:var(--ref-white)!important}
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false] .roster-group-content{padding:0!important;gap:1px!important;min-height:0!important}
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] .bl-main-filters .erp-search-button span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
@@ -442,4 +442,13 @@
 .j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-knob{left:calc(100% - 18px)}
 .j-shell.appearance-shell .j-content .ocm-page .connection-pill .connection-pill-label{left:19px;right:2px;font-size:8px;letter-spacing:0}
 .j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-label{left:2px;right:19px}
-@media(pointer:coarse){.ocm-page .connection-list-control .connection-pill::after{content:"";position:absolute;inset:-11px -2px;border-radius:inherit}}
+/* Extend the touch target vertically without adding horizontal scroll to the switch. */
+@media(pointer:coarse){.ocm-page .connection-list-control .connection-pill::after{content:"";position:absolute;inset:-11px 0;border-radius:inherit}}
+
+@media screen and (min-width:1000px){
+ /* The collapsed ledger has separate ID and code columns. In Details put the
+    same two permitted fields side by side, below the customer name. */
+ #billing-list-table tbody tr[data-ref-expanded=true]>td[data-roster-order=default][data-roster-group=identity]{flex-basis:230px}
+ #billing-list-table td[data-roster-order=default][data-roster-group=identity]>.roster-group-content{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+ #billing-list-table td[data-roster-order=default][data-roster-group=identity]>.roster-group-content>:is([data-list-col=c2],.roster-extra){grid-column:1/-1}
+}

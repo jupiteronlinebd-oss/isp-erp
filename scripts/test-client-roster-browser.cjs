@@ -67,12 +67,19 @@ async function metrics(page) {
     const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
     const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
+    const wrap=table.closest('.client-roster-wrap'),wrapBox=wrap?.getBoundingClientRect();
+    const scrollableLedger=wrap && table.dataset.flatLedger==='true' && matchMedia('(min-width:1000px)').matches
+      && ['auto','scroll'].includes(getComputedStyle(wrap).overflowX) && wrap.scrollWidth>wrap.clientWidth+1
+      && wrapBox.left>=-1 && wrapBox.right<=innerWidth+1;
     const controlBounds = controls.map(element => {
       const box = element.getBoundingClientRect(), cell = element.closest('td').getBoundingClientRect();
+      const outsideCell=box.left<cell.left-1||box.right>cell.right+1;
+      const outsideViewport=box.left < -1 || box.right > innerWidth + 1;
+      const clippedLabel=element.scrollWidth > element.clientWidth + 1;
       return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
         left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
-        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
-        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right), outsideCell, outsideViewport, clippedLabel,
+        overflow: outsideCell || clippedLabel || (outsideViewport && !scrollableLedger) };
     });
     const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
       const range = document.createRange(); range.selectNodeContents(element);
@@ -225,9 +232,13 @@ async function checkActionDialogs(page,name,label,readOnly=false){
   assert.ok(requests.some(request=>request.url==='/api/customers?view=profile&customer_id=1'));
   assert.ok(requests.some(request=>request.url==='/api/sms-send?customer_id=1'));
 }
+async function openRowDetails(row){
+  const button=row.locator('button.roster-details-item[aria-expanded="false"]');
+  if(await button.count()){if(!await button.isVisible())await row.locator('.list-row-actions>summary').click();await button.click();}
+}
 async function openRosterDetails(page) {
   // Diagnostic and column preferences concern the full row. Reach them through the same disclosure as staff.
-  for(const row of await page.locator('table.client-roster-table tbody>tr').all()){const button=row.locator('button.roster-details-item[aria-expanded="false"]');if(await button.count()){if(!await button.isVisible())await row.locator('.list-row-actions>summary').click();await button.click();}}
+  for(const row of await page.locator('table.client-roster-table tbody>tr').all())await openRowDetails(row);
   const columns=page.locator('.list-columns>summary'),filters=page.locator('button:is(.ref-client-filter,.ref-mobile-filter)[aria-expanded="false"]:visible');
   if(await columns.count() && !await columns.isVisible() && await filters.count())await filters.first().click();
   await settleLayout(page);
@@ -501,6 +512,16 @@ async function checkSavedCollection(page,name,label){
 }
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
+}
+// The approved desktop header uses 84% of the sidebar colour and 16% white.
+// Resolve the independent fixture colours in the same browser colour space.
+async function assertDesktopHeader(page,palette,sidebar){
+  const expected=await page.evaluate(base=>{
+    const swatch=document.createElement('span');
+    swatch.style.color='color-mix(in srgb, '+base+' 84%, white)';
+    document.body.append(swatch);const value=getComputedStyle(swatch).color;swatch.remove();return value;
+  },sidebar);
+  assert.equal(palette.header,expected,'Desktop header uses the approved lighter sidebar colour');
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
@@ -1142,10 +1163,12 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');if(width<=850){assert.match(palette.headerImage,/0, 136, 204/);assert.match(palette.headerImage,/122, 35, 130/);}else assert.equal(palette.header,'rgb(255, 255, 255)');assert.equal(palette.canvas,'rgb(243, 246, 250)');
+          assert.equal(palette.reference,'true');if(width<=850){assert.match(palette.headerImage,/0, 136, 204/);assert.match(palette.headerImage,/122, 35, 130/);}else await assertDesktopHeader(page,palette,'#13294b');assert.equal(palette.canvas,'rgb(243, 246, 250)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);
         }
+        // Geometry and observed status are checked in the full row, after checking collapsed controls above.
+        await openRosterDetails(page);
         // BEGIN owner-freeze: list-control-browser-check
         await checkConnectionPills(page);
         // END owner-freeze: list-control-browser-check
@@ -1233,6 +1256,16 @@ async function main() {
           const state=window.__fixtureSavedState;
           return {raw:state.raw,view:state.view,network:state.canReadNetwork,finance:state.canReadFinance,queries:state.queries.map(query=>query.sql),language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right};
         });
+        if(width>1000){
+          const ledger=await first.evaluate(row=>['username','code'].map(key=>{
+            const cell=row.querySelector('[data-ledger-key="'+key+'"]'),range=document.createRange();
+            range.selectNodeContents(cell);const r=range.getBoundingClientRect();
+            return {value:range.toString(),top:r.top,bottom:r.bottom,width:r.width};
+          }));
+          assert.deepEqual(ledger.map(f=>f.value),['demo1001','DEMO-1001']);
+          assert.ok(ledger.every(f=>f.width>0)&&Math.min(...ledger.map(f=>f.bottom))>Math.max(...ledger.map(f=>f.top)),'Visible Billing ID and customer code share a ledger line');
+        }
+        await openRowDetails(first);await settleLayout(page);
         const composition=await first.evaluate(row=>{
           const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
           const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
@@ -1321,8 +1354,20 @@ async function main() {
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
         assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
-        assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
-        assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
+        const refresh=page.locator(`[data-menu-key="${list}-refresh"]`);
+        assert.equal(await refresh.count(),1,'Exactly one configured Refresh command remains available');
+        if(name==='billing'){
+          assert.equal(await page.locator('.ref-bill-refresh [data-menu-key="billing-refresh"]:visible').count(),1,'Billing keeps Refresh on its toolbar');
+        }else{
+          assert.equal(await refresh.isVisible(),false,'Client Refresh stays in the closed toolbar menu');
+          const toolsMenu=page.locator('.roster-page-more');
+          await toolsMenu.locator(':scope>summary').click();
+          assert.equal(await toolsMenu.locator('[data-menu-key="clients-refresh"]').isVisible(),true,'Client Refresh is reachable from Tools');
+          await page.keyboard.press('Escape');
+        }
+        const exportButton=page.locator(`[data-menu-key="${list}-export"]`);
+        assert.equal(await exportButton.count(),1,'Saved revisions retain the configured Export control');
+        assert.equal(await exportButton.isVisible(),name!=='billing'||width>800,'The phone Billing header reserves its space for Add and Refresh');
         if(denied){
           assert.equal(projected.network,false);assert.equal(projected.finance,false);
           assert.equal(measured.controlCount,0,'Restoration does not restore denied source controls');
@@ -1336,7 +1381,10 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);
+          assert.equal(await table.locator('tbody [data-roster-group="network"]').count(),5,'Five permitted diagnostic groups are retained in the saved layout');
+          await openRosterDetails(page);
+          assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5,'Opening Details exposes all five saved diagnostic groups');
           await checkRemoteIpLinks(page,name);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
@@ -1614,8 +1662,9 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(255, 255, 255)');assert.equal(palette.canvas,'rgb(243, 246, 250)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);}
-        else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
+        await assertDesktopHeader(page,palette,published==='default'?'#13294b':'#e2eee5');
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(243, 246, 250)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);}
+        else{assert.equal(palette.reference,null);assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}
     }
