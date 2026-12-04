@@ -1150,6 +1150,11 @@ async function main() {
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
           if(name==='customers')assert.ok(Math.max(...measured.rowHeights)<=300,'Mobile Client cards must not create narrow implicit tracks or full-screen rows');
+          if(name==='customers'||name==='monitoring'){
+            const cards=await page.locator('table.client-roster-table tbody>tr[data-client-id][data-ref-expanded=false]').evaluateAll(rows=>rows.map(row=>{const box=row.getBoundingClientRect(),avatar=row.querySelector('.roster-avatar')?.getBoundingClientRect();return {height:box.height,margin:getComputedStyle(row).marginBottom,avatar:avatar&&{width:avatar.width,height:avatar.height}};}));
+            assert.ok(cards.length>0,'Phone uses one ordinary customer-card row per record');
+            for(const card of cards){assert.ok(card.height>=82&&card.height<=300,'Billing-reference mobile density: '+JSON.stringify(card));assert.equal(card.margin,'5px');if(card.avatar&&card.avatar.width>0){assert.ok(Math.abs(card.avatar.width-46)<=1&&Math.abs(card.avatar.height-40)<=1,'Billing-reference portrait geometry');}}
+          }
           if (name === 'billing' && width <= 400) {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);

@@ -493,3 +493,57 @@
  .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table :is(.roster-group-content,.roster-field,.roster-field-value,.roster-identity,.roster-name){min-width:0;max-width:100%;overflow-wrap:break-word;word-break:normal}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table .roster-avatar{width:34px;height:34px;flex-basis:34px;flex-shrink:0}
 }
+
+
+/* Match the existing Billing phone card's surface, portrait and density in the
+   other customer lists. Billing selectors and frozen control styles are not
+   changed. Leave enough room for the existing full-width Client switch. */
+@media screen and (max-width:600px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table,.left-card-table)>tbody{display:grid!important;grid-template-columns:minmax(0,1fr);width:100%;gap:10px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]{position:relative;box-sizing:border-box;width:100%;min-width:0;max-width:100%;min-height:82px!important;padding:6px!important;margin:0 0 5px;gap:2px 5px!important;border:1px solid var(--ref-line)!important;border-radius:12px;background:var(--ref-white)!important;box-shadow:0 1px 3px #10233f0a}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table{display:block!important;width:100%!important;min-width:0!important;max-width:100%}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>thead{display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-columns:minmax(0,1fr);align-content:start;align-items:start}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id]>td{grid-area:auto;min-width:0!important;width:auto!important;max-width:100%;min-height:0!important;box-sizing:border-box;overflow-wrap:break-word;word-break:normal}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id]>td:is([data-roster-group=identity],[data-roster-group=actions]){grid-column:1/-1}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id]>.staff-ledger-cell{display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-columns:minmax(98px,28%) minmax(0,1fr) 85px!important;grid-template-areas:"photo id more" "photo pkg status" "ctrl date status"!important;grid-auto-rows:min-content;align-items:start}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=identity]{grid-area:id!important;padding:0!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=package]{grid-area:pkg!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=payment]{grid-area:date!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=status]{grid-area:status!important;align-self:end}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;justify-self:stretch;align-self:end}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=actions]{grid-area:more!important;justify-self:end}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td:is([data-roster-group=contact],[data-roster-group=network]){display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>.roster-select{position:absolute;inset:8px auto auto 62px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]) :is(.roster-field-label,.roster-optical-link,.ocm-optical,.ocm-copy,.ocm-traffic-meta,.client-traffic-sparkline,.roster-extra){display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group]::before{display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]) .roster-avatar{position:absolute;left:7px;top:7px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table) .roster-avatar,.j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-avatar{width:46px;height:40px;flex:0 0 46px;border-radius:7px;background:color-mix(in srgb,var(--color-primary) 13%,var(--ref-white));color:var(--jos-action);font-size:14px;overflow:hidden}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table) :is(.roster-name,.ocm-identity){min-width:0;max-width:100%;font-size:12px;line-height:1.15;overflow-wrap:break-word}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table) :is(.roster-code,.ocm-code){font-size:10px;line-height:1.2;overflow-wrap:break-word}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]) .roster-group-content{gap:1px!important;padding:0!important;min-height:0!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]) [data-roster-group=payment] .roster-field[data-list-col=c11]{display:block}
+ /* Left Client uses its existing history/recovery fields, not a fabricated
+    live ON/OFF control. Details expand the same row and preserve all cells. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table{display:block!important;width:100%!important;min-width:0!important;max-width:100%;color:var(--jos-ink)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table>thead{display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table>tbody>tr[data-left-row]{position:relative;display:grid;grid-template-columns:80px minmax(0,1fr) 85px;grid-template-areas:"portrait name more" "portrait code billing" "select package balance" "select date recover";grid-auto-rows:min-content;align-content:start;gap:2px 5px;box-sizing:border-box;width:100%;min-width:0;min-height:82px;margin:0 0 5px;padding:6px;border:1px solid var(--ref-line);border-radius:12px;background:var(--ref-white);color:var(--jos-ink)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table>tbody>tr[data-left-row]>td{min-width:0;max-width:100%;padding:0!important;border:0!important;white-space:normal!important;overflow-wrap:break-word;word-break:normal;font-size:10px;line-height:1.3}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=name]{grid-area:name;font-size:12px!important;font-weight:750}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=name]>a{color:inherit}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table .left-card-avatar{position:absolute;left:7px;top:7px;display:grid;place-items:center;font-weight:800}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=code]{grid-area:code}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=package]{grid-area:package}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=billing]{grid-area:billing;color:var(--jos-muted)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=balance]{grid-area:balance;font-size:12px!important;font-weight:750}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=date]{grid-area:date;color:var(--jos-muted)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=select]{grid-area:select;align-self:end}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=action]{grid-area:recover;align-self:end}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table .left-card-toggle{position:absolute;right:7px;top:7px;display:inline-grid;place-items:center;width:25px;height:24px;padding:0;border:1px solid var(--ref-line);border-radius:6px;color:inherit;background:var(--ref-white);cursor:pointer}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table [data-left-field=action] form button{max-width:100%;min-height:24px;padding:2px 6px!important;font-size:10px!important;background:var(--brand-gradient)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table tr[data-left-expanded=false]>td[data-left-detail]{display:none}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table tr[data-left-expanded=true]>td[data-left-detail]{grid-column:2/-1;padding-block:3px!important;border-top:1px solid var(--ref-line)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table tr[data-left-expanded=true]>td[data-left-detail]::before{content:attr(data-left-label) ": ";color:var(--jos-muted);font-weight:650}
+}
+.left-card-avatar,.left-card-toggle{display:none}
