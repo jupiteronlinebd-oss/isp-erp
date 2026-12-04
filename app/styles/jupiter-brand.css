@@ -178,6 +178,11 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   font-size:calc(var(--erp-body-size,14.5px) - 1px); font-weight:600;
   padding:9px 10px;
 }
+/* A parent route's landing link is emitted without an icon by PublishedMenu.
+   Reserve the same icon column as its sibling links, independently of selection. */
+.j-shell[data-theme] .j-sidebar .j-nav .j-subnav > a:not(:has(> .j-nav-icon))::before {
+  content:""; display:block; width:22px; height:22px; flex:0 0 22px;
+}
 .j-shell[data-theme] .j-sidebar .j-nav a.active {
   background:var(--jos-sidebar-selected,var(--jos-nav-active)) !important;
   color:var(--jos-sidebar-selected-text,var(--jos-nav-current)) !important;

@@ -52,6 +52,24 @@ module.exports = async function checkSettingsSidebar(browser, origin) {
     await sidebar.waitFor({state:'hidden'});
     await toggle.click();
     await general.scrollIntoViewIfNeeded();
+    // Compare the actual label text positions, not the outer link boxes.
+    // A landing link has no DOM icon; its sibling has a real icon.
+    const offsets=await sidebar.locator('.j-subnav').evaluateAll(groups=>groups.flatMap(group=>{
+      const links=Array.from(group.children).filter(el=>el.tagName==='A'&&el.getBoundingClientRect().width>0);
+      const landing=links.find(link=>!link.querySelector(':scope > .j-nav-icon'));
+      const sibling=links.find(link=>link.querySelector(':scope > .j-nav-icon'));
+      if(!landing||!sibling)return [];
+      const labelX=link=>{
+        const node=Array.from(link.childNodes).find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());
+        if(!node)return null;
+        const range=document.createRange();range.selectNodeContents(node);
+        return range.getBoundingClientRect().left-link.getBoundingClientRect().left;
+      };
+      const a=labelX(landing),b=labelX(sibling);
+      return a===null||b===null?[]:[{a,b}];
+    }));
+    assert.ok(offsets.length>0,'A rendered submenu has both landing and icon-bearing sibling links');
+    for(const {a,b} of offsets)assert.ok(Math.abs(a-b)<=1,'Sibling submenu label alignment: '+a+' vs '+b);
     await backdrop.click({position:{x:380,y:100}});
     await sidebar.waitFor({state:'hidden'});
     await width(1440);
