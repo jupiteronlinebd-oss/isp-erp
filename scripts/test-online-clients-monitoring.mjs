@@ -287,6 +287,32 @@ for(const list of ['clients','billing'])for(const label of ['Server','M.Status /
  principal.permissions.push('fixture.network.read');assert.equal((await call()).canNetworkDetails,true);
  sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
+// Common built-in row actions must be allowed by both source layouts.
+const sharedActionIds=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
+const actionActor=()=>actor(100,'staff',['customers.view','customers.update','customers.expiry.extend','network.mikrotik.manage','network.nms.view','billing.view','payments.view','payments.create']);
+const saveActionLayout=(list,items)=>sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:3,revision:1,rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1,...(list==='billing'?{billingRosterVersion:1}:{}),items}));
+const actionIds=result=>result.actionView.items.filter(item=>item.place==='row'||item.place==='row-button').map(item=>item.id);
+principal=actionActor();const defaultActions=actionIds(await call());
+for(const id of sharedActionIds)assert.ok(defaultActions.includes(id),'Authorized default action '+id);
+for(const list of ['clients','billing'])for(const id of sharedActionIds)for(const property of ['permission','resourcePermission','enabled']){
+ const items=plain(initialItems(list)),item=items.find(item=>item.id===id),grant='fixture.row.action';
+ item[property]=property==='enabled'?false:grant;
+ saveActionLayout(list,items);
+ principal=actionActor();const denied=await call();
+ assert.ok(!actionIds(denied).includes(id),list+' '+id+' '+property+' denied');
+ assert.equal(denied.canInternet,true,'Row action grants never replace connection control RBAC');
+ if(property!=='enabled'){
+  principal.permissions.push(grant);
+  assert.ok(actionIds(await call()).includes(id),list+' '+id+' restored by grant');
+ }
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
+principal=actor(100,'staff',['customers.view']);
+const minimalActions=actionIds(await call());
+for(const id of ['extend-date','package-scheduler','status-scheduler','history','laser','edit'])assert.ok(!minimalActions.includes(id),'No base RBAC widening: '+id);
+principal=actionActor();
+assert.deepEqual(actionIds(await call()),defaultActions,'No persistent action changes from read-only projection');
+
 // Both saved and published grants must prevent location/type disclosure before SQL.
 for(const list of ['clients','billing'])for(const kind of ['location','type'])for(const published of [false,true]){
  const label=kind==='location'?(list==='clients'?'Zone / Sub Zone / Box':'Zone'):'Connection Type';
