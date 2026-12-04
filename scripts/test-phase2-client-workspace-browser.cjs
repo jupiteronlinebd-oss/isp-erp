@@ -59,17 +59,17 @@ async function main(){
    const form=await page.evaluate(()=>{const form=new FormData(document.getElementById("client-list-filters"));return Object.fromEntries(["q","router","zone","sub_zone","branch","pop","package","status","limit"].map(name=>[name,form.getAll(name).length]));});
    for(const [field,count] of Object.entries(form))assert.equal(count,1,"Form has exactly one "+field);
    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(row=>row.body?.intent==="reveal-secret").length),0,"Page load does not fetch secrets");
-   checkpoint("reveal");const eye=rows.first().locator('[name="client_secret_reveal"]');await eye.click();await rows.first().locator(".client-secret-value").waitFor();
+   checkpoint("reveal");const firstDetails=rows.first().locator('.ref-client-expand[aria-expanded="false"]');if(await firstDetails.isVisible())await firstDetails.click();const eye=rows.first().locator('[name="client_secret_reveal"]');await eye.click();await rows.first().locator(".client-secret-value").waitFor();
    assert.equal(await rows.first().locator(".client-secret-value").innerText(),"fixture-only-pppoe-secret");
    assert.equal(await eye.evaluate(element=>document.activeElement===element),true,"The reveal eye retains focus while its request completes");
    const request=await page.evaluate(()=>window.__fixtureRequests.filter(row=>row.body?.intent==="reveal-secret"));
    assert.equal(request.length,1);assert.equal(request[0].url,"/customers/1/edit");assert.equal(request[0].method,"POST");
    checkpoint("erase");await page.locator('input[name="q"][form="client-list-filters"]').focus();await page.waitForFunction(()=>!document.querySelector(".client-secret-value"));
    assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes("fixture-only-pppoe-secret")),false,"Secret never enters local storage");
-   checkpoint("uptime");const live=rows.nth(5).locator(".connection-status-line");await live.scrollIntoViewIfNeeded();const before=await live.innerText();
+   checkpoint("uptime");const timerDetails=rows.nth(5).locator('.ref-client-expand[aria-expanded="false"]');if(await timerDetails.isVisible())await timerDetails.click();const live=rows.nth(5).locator(".connection-status-line");await live.scrollIntoViewIfNeeded();const before=await live.innerText();
    await page.waitForFunction(before=>document.querySelectorAll(".client-roster-table tbody>tr .connection-status-line")[5]?.innerText!==before,before,{timeout:3500});
    assert.match(await live.innerText(),/●\s*\d{2,}\.\d{2}\.\d{2}\.\d{2}/,"Frozen uptime still ticks");
-   checkpoint("layout");await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+   checkpoint("layout");const filter=page.locator(".ref-client-filter");await filter.click();assert.equal(await filter.getAttribute("aria-expanded"),"true");await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
    const measurements=currentMeasurements=await page.evaluate(()=>({documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,
     search:(()=>{const input=document.querySelector('.roster-filterbar input[name="q"]'),style=getComputedStyle(input),context=document.createElement('canvas').getContext('2d');context.font=style.font;return {width:input.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),required:context.measureText(input.placeholder).width};})(),
     filters:[...document.querySelectorAll(".roster-filterbar select")].map(element=>{const rect=element.getBoundingClientRect();return {name:element.name,width:rect.width,left:rect.left,right:rect.right};}),
@@ -78,7 +78,7 @@ async function main(){
    currentCheckpoint="layout-search";assert.ok(measurements.search.width>=measurements.search.required,"The full search placeholder fits its input");
    currentCheckpoint="layout-filter";for(const filter of measurements.filters)assert.ok(filter.width>40&&filter.left>=-1&&filter.right<=width+1,filter.name+" filter is fully available");
    currentCheckpoint="layout-timer";for(const status of measurements.statuses){assert.ok(status.font>=10&&status.font<=11);assert.ok(status.scroll<=status.client+1,"Timer remains within own width");}
-   checkpoint("screenshot");
+   await filter.click();assert.equal(await filter.getAttribute("aria-expanded"),"false");checkpoint("screenshot");
    await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(output,theme+"-"+width+".png"),fullPage:true});
    checkpoint("network");
    assert.deepEqual(errors,[],"No runtime errors");assert.deepEqual(external,[],"No external requests");

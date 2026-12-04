@@ -301,7 +301,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const canShowPresence = sourceFieldVisible("c19") && sourceFieldVisible("c20");
   // A read-only status remains available when the separate control field is
   // denied/disabled. The normal combined control is rendered only once.
-  const rosterGroups = clientGroups.map(group=>group.id==="control"&&!sourceFieldVisible("c23")?{...group,columns:[19]}:group);
+  const referenceClient=listView.rosterOrder==="reference"||(!listView.rosterOrder&&listView.revision===0);
+  const rosterGroups = clientGroups.map(group=>group.id==="control"&&!sourceFieldVisible("c23")?{...group,columns:[19]}:group).map(g=>referenceClient?{...g,label:({identity:"Client",package:"Package",status:"Payment",network:"IP & MAC",control:"Connection",actions:"Actions",payment:"Expiry / Payment Date"} as Record<string,string>)[g.id]||g.label}:g);
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkOpen,setBulkOpen]=useState(false);
   const [filterDrawer,setFilterDrawer]=useState(false),[expandedCards,setExpandedCards]=useState<number[]>([]);
@@ -604,6 +605,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <thead>
               <tr>
                 {canSelect && <th className="roster-select"><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
+                {referenceClient&&canShowPresence&&<th data-list-col="c19" className="ref-client-presence">{t("Status")}</th>}
                 <GroupedListCells groups={rosterGroups} list="clients" view={listView}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
@@ -638,6 +640,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                 data.map((customer: any) => (
                   <tr key={customer.id} data-ref-expanded={expandedCards.includes(customer.id)}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
+                    {referenceClient&&canShowPresence&&<td data-list-col="c19" className="ref-client-presence"><span data-list-col="c20" data-line-state={customer.connection_status}>{t(customer.connection_status==="online"?"Online":customer.connection_status==="offline"?"Offline":"Unverified")}</span></td>}
                     <GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><div className="client-pppoe-line"><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{canRevealSecret&&sourceFieldVisible("c1")&&<ClientSecretToggle customerId={Number(customer.id)} allowed={canRevealSecret}/>}</div></td>
@@ -663,7 +666,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div><ConfiguredBillingStatus options={filterOptions.billingStatuses} value={customer.billing_status} customerId={Number(customer.id)} canEdit={canBulk&&listView.items.some(item=>item.id==="edit")}/>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:null}</div></td>
                     <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={canShowPresence?customer.connection_status:undefined} connectionHistory={canShowPresence?customer.connection_history:undefined} onlineSince={canShowPresence?customer.online_since:undefined} offlineSince={canShowPresence?customer.offline_since:undefined} statusVisible={canShowPresence} statusSourceColumns={["c19","c20"]} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
-                    <td><button type="button" className="ref-client-expand" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={()=>setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id])}>{expandedCards.includes(customer.id)?t("Less"):t("Details")}</button><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
+                    <td><button type="button" className="ref-client-expand" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={()=>setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id])}>{expandedCards.includes(customer.id)?t("Less"):"⋯"}</button><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>
                 ))

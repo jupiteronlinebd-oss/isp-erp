@@ -36,6 +36,7 @@ function harness(kind,initialProps,handler,{clipboard=async()=>{},formData=FormD
  const sandbox={module,exports:module.exports,require(id){
   if(id==="react")return react;if(id==="react/jsx-runtime")return jsx;
   if(id==="react-router")return {Link:child("Link")};
+  if(id==="./ReferenceDesign")return {MetricTile:child("MetricTile"),ReferenceIcon:child("ReferenceIcon")};
   if(id==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value})};
   if(id==="../lib/mikrotik-tunnel")return require(path.join(root,"app/lib/mikrotik-tunnel.ts"));
   if(id==="../lib/mikrotik-workspace")return policyModule;if(id==="../lib/mikrotik-ip-binding")return bindingModule;

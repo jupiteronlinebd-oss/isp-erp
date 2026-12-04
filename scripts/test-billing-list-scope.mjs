@@ -56,7 +56,7 @@ sqlite.exec(`
   CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
-  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT,due_date TEXT);
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT,payment_date TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_online_at TEXT,last_checked_at TEXT,offline_since TEXT,online_since TEXT,status_source TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
@@ -85,7 +85,7 @@ for (let id = 1; id <= 14; id++) {
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
   const received = id === 3 ? 1100 + id : 100 + id;
   const discount = id === 3 ? 0 : 10;
-  sqlite.prepare('INSERT INTO invoices VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
+  sqlite.prepare('INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
   sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
   sqlite.prepare("INSERT INTO customer_connection_state VALUES(?,'online',?,?,NULL,?,'agent')").run(id, timestamp, timestamp, timestamp);
   ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: id === 14 ? 0 : 1000 + id });
@@ -96,10 +96,11 @@ sqlite.exec(`
   INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(999,'Unused zone',NULL,'zone','active',NULL);
 `);
 // Older debt must still count; pending payments and archived invoices must not.
-sqlite.prepare("INSERT INTO invoices VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT");
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
 sqlite.prepare("INSERT INTO payments VALUES(100,100,1,50,5,'completed','2000-01-02')").run();
 sqlite.prepare("INSERT INTO payments VALUES(101,1,1,5000,0,'pending',?)").run(`${period}-02`);
-sqlite.prepare("INSERT INTO invoices VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
 // Legacy orphan transactions stay visible to admins only; never a scoped user.
 sqlite.prepare("INSERT INTO payments VALUES(102,NULL,999,7000,0,'completed',?)").run(`${period}-02`);
 ledger.get(1).due += 445;
@@ -211,7 +212,7 @@ context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',per
 const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
 context.readListLayout=normalLayout;principal=actor(100);
 const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
-sqlite.prepare("INSERT INTO invoices VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
 const mixed=await call();
 assert.equal(mixed.periodSummary.total_bills,north.length+1);assert.equal(mixed.periodSummary.billed_clients,north.length,'Invoice count and customer denominator are distinct');
 assert.equal(mixed.rows.find(row=>row.id===3).period_payment_status,'partial','Paid and unpaid invoices in one month form a partially paid client');
@@ -222,7 +223,7 @@ assert.equal(mixed.periodSummary.paid_clients+mixed.periodSummary.unpaid_clients
 sqlite.exec('DELETE FROM invoices WHERE id=777');
 // Existing zero-balance invoices are billed, even if their stored status has
 // not yet changed to paid. Only an absent invoice may be called No invoice.
-sqlite.exec(`INSERT INTO invoices VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
+sqlite.exec(`INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
  (902,3,500,'unpaid',NULL,'2099-11','2099-11-01'),(903,9,500,'unpaid',NULL,'2099-11','2099-11-01');
  INSERT INTO payments(id,invoice_id,customer_id,amount,discount_amount,payment_status,payment_date,advance_amount)
  VALUES(902,902,3,450,50,'completed','2099-11-02',0),(903,903,9,500,0,'pending','2099-11-02',0);`);
@@ -528,7 +529,8 @@ const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-expo
 assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
 assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
 const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
-for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.ok(!moreMenu.includes('data-menu-key="billing-refresh"'),'Default Refresh is visible beside the month without a duplicate');
+for(const key of ['billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
 assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
 const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
 assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
@@ -632,13 +634,13 @@ principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualG
 const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
 const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
 const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,16,'Authorized Billing roster includes the existing groups and seven projected invoice fields');
 assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
-assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
+assert.ok(rosterHead.includes('Package')&&rosterHead.includes('Invoice Month')&&rosterHead.includes('Paid Amount'));
 const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
- assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ assert.equal((row.match(/<td\b/g)||[]).length,16,'Each authorized row has its grouped fields and the same projected invoice fields as the header');
  const controlCell=row.match(/<td\b[^>]*data-roster-group="control"[\s\S]*?<\/td>/)?.[0];
  const statusCell=row.match(/<td\b[^>]*data-roster-group="status"[\s\S]*?<\/td>/)?.[0];
  assert.ok(controlCell,'The single observation belongs to the control column');
@@ -649,7 +651,7 @@ for(const row of groupedRows){
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
+console.log('PASS actual Billing grouping: invoice fields and original controls, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

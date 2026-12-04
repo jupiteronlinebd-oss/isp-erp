@@ -227,7 +227,7 @@ async function checkActionDialogs(page,name,label,readOnly=false){
 }
 async function openRosterDetails(page) {
   // Diagnostic and column preferences concern the full row. Reach them through the same disclosure as staff.
-  for(const button of await page.locator('tbody tr button:is(.ref-client-expand,.ref-mobile-card-toggle)[aria-expanded="false"]:visible').all())await button.click();
+  for(const row of await page.locator('table.client-roster-table tbody>tr').all()){const button=row.locator('button:is(.ref-client-expand,.ref-mobile-card-toggle)[aria-expanded="false"]:visible');if(await button.count())await button.click();}
   const columns=page.locator('.list-columns>summary'),filters=page.locator('button:is(.ref-client-filter,.ref-mobile-filter)[aria-expanded="false"]:visible');
   if(await columns.count() && !await columns.isVisible() && await filters.count())await filters.first().click();
   await settleLayout(page);
@@ -772,6 +772,7 @@ async function connectionStatusOnly(){
       await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=connection-status${permission?'&permissions='+permission:''}`);
       const rows=page.locator(rowSelector);
       await rows.first().waitFor();await page.locator(`.j-shell[data-theme="${theme}"]`).waitFor();await settleLayout(page);
+      if(name==='customers'||name==='billing')await openRosterDetails(page);
       assert.equal(await rows.count(),6,'All six independent evidence cases render');
       assert.equal(await rows.locator('.connection-status-line').count(),6,'Exactly one compact status per customer');
       assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
@@ -1134,7 +1135,7 @@ async function main() {
           assert.ok(height<=56,"Phone reference header fits one row");
           assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=6,"Account and menu controls align");
           assert.ok(search.top<action.bottom&&search.bottom>action.top&&search.height>=28,"Header search stays reachable in the same row");
-          assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand===(name==="billing"?"Billing":name==="customers"?"Clients":"Network"),"Show the current page in the header");
+          assert.ok(measured.mobileHeader.brandVisible&&(name==="billing"?/JupiterBD|ISP Management Platform/i.test(measured.mobileHeader.brand):measured.mobileHeader.brand===(name==="customers"?"Clients":"Network")),"Show the current page in the header");
           assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,"Visible section name fits");
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');

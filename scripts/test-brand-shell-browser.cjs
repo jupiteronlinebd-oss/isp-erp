@@ -24,6 +24,17 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");const toggle=row.locator(".ref-client-expand");if(await toggle.isVisible()){await toggle.click();assert.equal(await toggle.getAttribute("aria-expanded"),"true");await toggle.click()}}}
+   if(view==="billing"){
+    const row=page.locator("#billing-list-table tbody>tr").first();
+    const layout=await row.evaluate(el=>{
+      const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
+      const get=q=>box(el.querySelector(q)),fields=["identity","package","control","status"].map(key=>get('[data-roster-group="'+key+'"]'));
+      return {row:box(el),fields,cells:["state","amount","date","month","received","due"].map(key=>get(".ref-invoice-"+key)),title:box(document.querySelector(".bl-head h1")),search:box(document.querySelector(".bl-main-filters")),tools:box(document.querySelector(".bl-head-actions"))};
+    });
+    const [id,plan,control,action]=layout.fields,[state,amount,date,month,received,due]=layout.cells;
+    if(width===360){assert.ok(layout.row.h<=120&&layout.row.y<350,"Compact first invoice on phone");assert.ok(control.x<id.x&&id.x<state.x&&state.y<amount.y&&amount.y<action.y,"Photo/control, client metadata, and payment occupy the reference columns");assert.ok(date.x>=plan.x-1&&month.w===0&&received.w===0&&due.w===0,"Secondary ledger columns are folded on mobile");assert.ok(layout.tools.y>=layout.title.y+layout.title.h-1,"Toolbar clears the Billing title");}
+    else{assert.ok(layout.row.h<=55&&id.x<month.x&&month.x<plan.x&&plan.x<amount.x&&amount.x<received.x&&received.x<due.x&&due.x<state.x&&state.x<action.x&&action.x<control.x,"Compact invoice ledger in reference column order");}
+   }
    if(view==="billing"){const field=page.locator('[name=q][type=search]').last();assert.ok((await field.boundingBox()).width>100,"Readable billing search at "+width)}
    if(view==="package")await page.locator("tbody tr").first().getByRole("button",{name:/Edit/i}).first().click();
    if(process.env.JUPITER_BRAND_PREVIEW_DIR)await page.screenshot({path:path.join(process.env.JUPITER_BRAND_PREVIEW_DIR,view+"-"+width+".png")});

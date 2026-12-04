@@ -313,7 +313,7 @@ const monitoring={clients:monitoringClients,stats:{total:5,online:3,offline:1,un
 if(connectionStatusScenario){
  clients.total=6;clients.stats.active=6;
  clients.stats.presence={available:true,total:6,online:2,offline:3,unknown:1};
- billing.total=6;Object.assign(billing.periodSummary,{total_clients:6,total_bills:6,billed_clients:6,paid_clients:4,collected:2900});
+ billing.total=6;Object.assign(billing.periodSummary,{total_clients:6,total_bills:6,billed_clients:6,paid_clients:4,collected:2900,billed_amount:billing.rows.reduce((sum,r)=>sum+Number(r.period_amount||0),0),overdue_clients:0});
  monitoring.matching=6;monitoring.stats={total:6,online:2,offline:3,unknown:1};
 }
 if(compactNetwork){
