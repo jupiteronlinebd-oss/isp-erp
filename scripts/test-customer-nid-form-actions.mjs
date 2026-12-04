@@ -734,3 +734,31 @@ for(const mode of ['api','api_ssl','direct_rest','outbound_agent','tunnel_rest']
 }
 console.log('PASS Client Add and Edit Save actions: both reject absent verification without writes, then save for each of five verified transports');
 console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');
+
+// Actual edit action: a stale/unavailable router cannot prevent ordinary
+// profile corrections when the saved binding and service identity are unchanged.
+{
+  const state=fixture(),db=state.sqlite;
+  try{
+    principal=actor();
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      UPDATE packages SET network_protocol='ipoe';
+      UPDATE customers SET protocol_type='ipoe',server_name='Fixture router' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const update=fields=>call(edit.action,args(state,form({net_client_form_mode:'package',...fields})));
+    const error='A recently verified connected router is required.',before=state.writes;
+    assert.equal((await call(create.action,args(state,newForm({net_client_form_mode:'package'})))).error,error);
+    for(const fields of [{username:'changed-user'},{pppoe_secret:'changed-password'},{status:'inactive'},{package_id:'2'}]){
+      assert.equal((await update(fields)).error,error,'Network/service change still requires verification');
+    }
+    assert.equal(state.writes,before,'Rejected changes did not write');
+    assertSaved(await update({name:'Contact corrected',phone:'01800000000',present_address:'Updated address'}),'Existing profile with unavailable router');
+    const saved=row(state);
+    assert.equal(saved.name,'Contact corrected');assert.equal(saved.phone,'01800000000');assert.equal(saved.present_address,'Updated address');
+    assert.equal(saved.package_id,1);assert.equal(saved.mikrotik_router_id,10);assert.equal(saved.protocol_type,'ipoe');assert.equal(saved.username,'fixture-1');
+  }finally{db.close();}
+}
+console.log('PASS existing profile edit without router evidence; new clients and changed service/network bindings still require verified connectivity');

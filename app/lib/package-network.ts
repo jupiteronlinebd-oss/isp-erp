@@ -40,3 +40,18 @@ export function resolvePackageNetwork(policy:NetworkPolicy,inventory:NetworkInve
  if((server&&!allowed.some(p=>p.pppoe_server===server))||(pool&&!allowed.some(p=>p.ip_pool===pool)))throw Error("Select a PPPoE server or IP pool configured for this router.");
  return {protocol_type:protocol,mikrotik_router_id:router?.id??null,server_name:router?.name??null,mikrotik_profile:profile,pppoe_server:server,ip_pool:pool};
 }
+
+// An existing customer's ordinary profile edit must not depend on transient
+// router polling. A new or changed binding still needs the original live gate.
+// Re-resolve all package, protocol, profile and scope checks before allowing
+// the exception; never manufacture an online observation.
+export function resolveExistingPackageNetwork(policy:NetworkPolicy,inventory:NetworkInventory,packageId:number,submitted:Record<string,unknown>,previous:{packageId:unknown;unchanged:boolean;network:Partial<Record<keyof AppliedNetwork,unknown>>}):AppliedNetwork {
+ try{return resolvePackageNetwork(policy,inventory,packageId,submitted);}
+ catch(error){
+  if(!(error instanceof Error)||error.message!=="A recently verified connected router is required."||!previous.unchanged||String(previous.packageId??"")!==String(packageId))throw error;
+  const binding=resolvePackageNetwork({...policy,requireConnected:false},inventory,packageId,submitted);
+  const normalized=(value:unknown)=>value==null||value===""?null:String(value);
+  if(binding.mikrotik_router_id===null||!(Object.keys(binding) as (keyof AppliedNetwork)[]).every(key=>normalized(binding[key])===normalized(previous.network[key])))throw error;
+  return binding;
+ }
+}
