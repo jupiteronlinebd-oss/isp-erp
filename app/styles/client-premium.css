@@ -72,8 +72,8 @@
 .customer-profile .cp-cover{height:125px!important}
 .customer-profile .cp-avatar{width:128px!important;height:128px!important;margin:-62px auto 14px!important;font-size:44px!important;border-width:5px!important}
 .customer-profile .cp-name{font-size:24px!important;font-weight:800!important;line-height:1.35!important}
-.customer-profile .cp-summary div{font-size:14px!important;line-height:1.5!important;padding:11px 0!important}
-.customer-profile .cp-summary b{font-weight:800!important}
+.customer-profile .cp-summary>div{font-size:14px!important;line-height:1.5!important;padding:11px 0!important}
+.customer-profile .cp-summary>div>b{font-weight:800!important}
 .customer-profile .cp-actions a{font-size:14px!important;font-weight:800!important;min-height:44px!important;display:flex!important;align-items:center!important;justify-content:center!important}
 .customer-profile .cp-tabs a{font-size:14px!important;font-weight:750!important}
 .customer-profile .cp-info>div{font-size:14px!important;line-height:1.45!important}
@@ -84,7 +84,7 @@
  .customer-profile .cp-cover{height:135px!important}
  .customer-profile .cp-avatar{width:142px!important;height:142px!important;margin-top:-70px!important;font-size:48px!important}
  .customer-profile .cp-name{font-size:25px!important}
- .customer-profile .cp-summary div{font-size:15px!important}
+ .customer-profile .cp-summary>div{font-size:15px!important}
  .customer-profile .cp-tabs a{font-size:14px!important;padding:12px 14px!important}
  .customer-profile .cp-info{grid-template-columns:minmax(0,1fr)!important}
  .customer-profile .cp-info>div{padding:12px!important}
@@ -94,8 +94,8 @@
 
 /* Mobile finishing pass: compact summary, accessible controls, readable tables. */
 .customer-profile .cp-summary>div:not(.cp-actions){font-size:14px!important;line-height:1.45!important}
-.customer-profile .cp-summary>div:not(.cp-actions) span{font-size:13px!important;line-height:1.35!important}
-.customer-profile .cp-summary>div:not(.cp-actions) b{font-size:14px!important;font-weight:800!important}
+.customer-profile .cp-summary>div:not(.cp-actions)>span{font-size:13px!important;line-height:1.35!important}
+.customer-profile .cp-summary>div:not(.cp-actions)>b{font-size:14px!important;font-weight:800!important}
 .customer-profile .cp-tabs a{line-height:1.4!important;min-height:44px!important;text-decoration:none}
 .customer-profile .cp-tabs a:focus-visible,
 .customer-profile .cp-actions a:focus-visible{outline:3px solid #f59e0b!important;outline-offset:2px}
@@ -105,8 +105,8 @@
  .customer-profile .cp-layout{gap:12px!important}
  .customer-profile .cp-summary{padding:0 12px 14px!important}
  .customer-profile .cp-summary>div:not(.cp-actions){padding:9px 0!important;gap:8px!important}
- .customer-profile .cp-summary>div:not(.cp-actions) span{flex:0 0 42%;min-width:0;overflow-wrap:anywhere}
- .customer-profile .cp-summary>div:not(.cp-actions) b{flex:1;min-width:0;text-align:right!important;overflow-wrap:anywhere}
+ .customer-profile .cp-summary>div:not(.cp-actions)>span{flex:0 0 42%;min-width:0;overflow-wrap:anywhere}
+ .customer-profile .cp-summary>div:not(.cp-actions)>b{flex:1;min-width:0;text-align:right!important;overflow-wrap:anywhere}
  .customer-profile .cp-summary .cp-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important;margin-top:12px!important}
  .customer-profile .cp-summary .cp-actions a{font-size:13px!important;line-height:1.3!important;padding:10px 7px!important;min-width:0}
  .customer-profile .cp-tabs{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;scroll-snap-type:x proximity;gap:8px!important;padding:10px!important}
@@ -120,8 +120,8 @@
 
 /* Mobile screenshot QA: improve readability without changing data or behavior. */
 @media(max-width:600px){
- .customer-profile .cp-summary>div:not(.cp-actions) span{font-size:14px!important;font-weight:650!important}
- .customer-profile .cp-summary>div:not(.cp-actions) b{font-size:15px!important}
+ .customer-profile .cp-summary>div:not(.cp-actions)>span{font-size:14px!important;font-weight:650!important}
+ .customer-profile .cp-summary>div:not(.cp-actions)>b{font-size:15px!important}
  .customer-profile .cp-tabs a{font-size:14px!important;font-weight:800!important;min-height:46px!important}
  .customer-profile .cp-content table th,.customer-profile .cp-content table td{font-size:14px!important;line-height:1.5!important}
  .customer-profile .cp-info small{font-size:14px!important;font-weight:700!important}
@@ -170,8 +170,8 @@
  .customer-profile .cp-info>div{min-width:0;padding:13px 14px!important;gap:12px!important}
  .customer-profile .cp-info small{font-size:15px!important;font-weight:700!important;max-width:48%}
  .customer-profile .cp-info b{font-size:15px!important;font-weight:800!important;max-width:52%}
- .customer-profile .cp-summary>div:not(.cp-actions) span{font-size:15px!important;font-weight:700!important}
- .customer-profile .cp-summary>div:not(.cp-actions) b{font-size:16px!important}
+ .customer-profile .cp-summary>div:not(.cp-actions)>span{font-size:15px!important;font-weight:700!important}
+ .customer-profile .cp-summary>div:not(.cp-actions)>b{font-size:16px!important}
  .customer-profile .cp-tabs{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;gap:8px!important;padding:12px!important;scrollbar-width:thin}
  .customer-profile .cp-tabs a{flex:0 0 auto!important;white-space:nowrap!important;font-size:15px!important;font-weight:800!important;min-height:48px!important}
  .customer-profile .cp-content{min-width:0;padding:14px!important}

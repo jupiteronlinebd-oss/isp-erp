@@ -266,3 +266,39 @@ assert.equal(deniedLoader.histories.length,0,"Denied profile reads cannot retrie
 assert.equal((await loadProfileFixture({admin:false,scoped:false})).observations.length,0,"Out-of-scope customers never reach the observation service");
 assert.equal((await loadProfileFixture({admin:false,scoped:false})).histories.length,0,"Out-of-scope customers never reach the history service");
 console.log("PASS profile loader: optional location fallback preserves packages/router, exact authorized customer observation, no allocation substitution and correct history filters.");
+
+
+// Profile uses the actual shared roster control, not a second switch.
+// Customer lifecycle remains informational here, and independent of Internet state.
+{
+ const view=profileFixture({tab:"service"});
+ const history={state:"online",currentSessionStartedAt:stamp(60000)};
+ view.data.canInternet=true;view.data.canToggle=true;
+ Object.assign(view.data.customer,{id:7,name:"Fixture Client",client_code:"FIX-7",username:"fixture-pppoe",status:"active",billing_status:"active",connection_status:"online",connection_history:history,offline_since:null});
+ for(const status of ["active","inactive"]){
+  view.data.customer.status=status;view.render();
+  const summary=elements(view.tree,node=>node.props.className==="cp-summary");
+  assert.equal(summary.length,1);
+  const connection=elements(summary[0],node=>node.props.className==="cp-connection-row");
+  assert.equal(connection.length,1);
+  const controls=elements(connection[0],node=>node.props.presentation==="list"&&node.props.customerId===7);
+  assert.equal(controls.length,1,"Use one canonical compact roster connection control");
+  const props=controls[0].props;
+  assert.equal(props.compact,true);assert.equal(props.allowed,true);
+  assert.equal(props.customerName,"Fixture Client");assert.equal(props.customerCode,"FIX-7");
+  assert.equal(props.observedStatus,"online");assert.equal(props.connectionHistory,history);
+  assert.equal(props.onlineSince,history.currentSessionStartedAt);
+  assert.equal(elements(connection[0],node=>node.props.neverLabel!==undefined).length,0,"No duplicate duration below shared control");
+  assert.equal(elements(summary[0],node=>node.props.id===7&&node.props.status===status).length,0,"No separate lifecycle mutation control");
+  const html=renderToStaticMarkup(summary[0]);
+  assert.match(html,/Client Status/);assert.match(html,new RegExp(">"+status+"<","i"));
+ }
+ view.data.canInternet=false;view.render();
+ assert.equal(elements(view.tree,node=>node.props.className==="cp-connection-row").length,0,"Preserve Internet permission gating");
+ view.unmount();
+ assert.doesNotMatch(code,/CustomerStatusToggle/,"Profile must not import/render redundant lifecycle toggle");
+ const profileCss=readFileSync(new URL("../app/styles/client-premium.css",import.meta.url),"utf8");
+ assert.doesNotMatch(profileCss,/\.cp-summary\s+div\{|\.cp-summary>div:not\(\.cp-actions\)\s+span\{/,"Profile styles must not override nested shared switch geometry or typography");
+ assert.match(code,/\.cp-summary>\.cp-connection-row\{align-items:flex-start;flex-wrap:wrap\}/);
+ console.log("PASS profile uses one canonical list ON/OFF, one observed status and duration, read-only lifecycle display, permission gate and isolated CSS");
+}
