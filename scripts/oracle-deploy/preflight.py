@@ -80,13 +80,13 @@ def main():
         if cfg.get("vars",{}).get(name, bindings.get(name,{}).get("text")) != value:
             raise ValueError("Validate production staff login/passkey binding: "+name)
     if not before:
-        request("/d1/database/"+db+"/query","SELECT connection_config_at FROM erp_mikrotik_routers LIMIT 0")
         request("/d1/database/"+db+"/query",
                 "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
         request("/d1/database/"+db+"/query",
                 "SELECT s.revision,r.capture_id,h.rule_ids,d.status,o.session_incarnation,a.uptime_seconds FROM network_config_backup_schedules s,network_config_backup_schedule_runs r,collector_host_alert_settings h,collector_host_alert_deliveries d,mikrotik_agent_command_metadata o,mikrotik_agent_session_observations a LIMIT 0")
         request("/d1/database/"+db+"/query",
                 "SELECT n.configuration_sha256,n.secrets_ciphertext,p.scope,s.subnet_start,g.token_hash,g.consumed_at_ms,a.private_key_ciphertext,d.challenge,f.node_id,r.nonce FROM vpn_nodes n,vpn_node_port_claims p,vpn_node_network_claims s,vpn_node_enrollment_grants g,vpn_node_authorities a,vpn_node_diagnostics d,vpn_node_defaults f,vpn_node_host_reports r LIMIT 0")
+        request("/d1/database/"+db+"/query","SELECT connection_config_at FROM erp_mikrotik_routers LIMIT 0")
 
 if __name__ == "__main__":
     main()

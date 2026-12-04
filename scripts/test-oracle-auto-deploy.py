@@ -244,6 +244,12 @@ class ReviewedMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError,"no such table: network_config_backup_schedules"):
             self.invoke()
 
+    def test_router_clock_ledger_requires_physical_column(self):
+        self.apply(self.ADDITIONS[:-1])
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(self.ADDITIONS[-1],))
+        with self.assertRaisesRegex(sqlite3.OperationalError,"no such column: connection_config_at"):
+            self.invoke()
+
     def test_binding_login_and_ancestry_gates_remain(self):
         cfg=json.loads(self.config.read_text())
         cfg["d1_databases"][0]["database_id"]="22222222-2222-2222-2222-222222222222"
