@@ -461,6 +461,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
     if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
@@ -479,6 +480,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
     if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
@@ -633,7 +635,7 @@ const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
 assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
 assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
-const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
  assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');

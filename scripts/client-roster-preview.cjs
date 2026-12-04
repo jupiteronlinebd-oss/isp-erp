@@ -132,7 +132,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   const fixtureSource=fs.readFileSync(path.join(__dirname,'fixtures/client-roster-preview.js'),'utf8');
   const savedStates=await savedRosterStates(fixtureSource);
   const modules = new Map(), styles = [];
-  const serverOnly = /(?:\.server\.(?:ts|tsx)$|\/lib\/(?:db|sms|email|ui-contract|software-subscription)\.(?:ts|tsx)$)/;
+  const serverOnly = /(?:\.server\.(?:ts|tsx|mjs)$|\/lib\/(?:db|sms|email|ui-contract|software-subscription)\.(?:ts|tsx)$)/;
   function resolveFile(specifier, parent) {
     const base = path.resolve(path.dirname(parent), specifier);
     for (const suffix of ['', '.tsx', '.ts', '.json', '/index.ts', '/index.tsx']) {
@@ -175,7 +175,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
     modules.set(id, code); return id;
   }
   const extra=brandPages?{
-    config:gather(path.join(repo,'app/routes/configuration.$type.tsx')),analyzer:gather(path.join(repo,'app/components/CentralOverview.tsx')),
+    dashboard:gather(path.join(repo,'app/routes/_index.tsx')),network:gather(path.join(repo,'app/routes/network-devices.tsx')),collector:gather(path.join(repo,'app/components/CollectorHosts.tsx')),config:gather(path.join(repo,'app/routes/configuration.$type.tsx')),analyzer:gather(path.join(repo,'app/components/CentralOverview.tsx')),
     vpn:gather(path.join(repo,'app/components/VpnNodeWorkspace.tsx')),vpnData:require('./fixtures/vpn-node-ui.cjs').board(),
     dashboardStyles:fs.readFileSync(path.join(repo,'app/routes/_index.tsx'),'utf8').match(/<style>\{\x60(.*?)\x60\}<\/style>/s)[1]
   }:null;
@@ -203,7 +203,7 @@ const brandPagesFixture=${JSON.stringify(extra)};
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=brandPagesFixture&&page==="configuration"?__r(brandPagesFixture.config).default:brandPagesFixture&&page==="analyzer"?()=>React.createElement("main",{className:"jbd-dashboard"},React.createElement("style",null,brandPagesFixture.dashboardStyles),React.createElement(__r(brandPagesFixture.analyzer).CentralOverview,{initial:analyzerPreview,bn:false})):brandPagesFixture&&page==="vpn"?()=>React.createElement(__r(brandPagesFixture.vpn).VpnNodeWorkspace,{initial:brandPagesFixture.vpnData}):__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
+const Route=brandPagesFixture&&page==="dashboard"?__r(brandPagesFixture.dashboard).default:brandPagesFixture&&page==="network"?()=>React.createElement(__r(brandPagesFixture.network).DeviceWorkspace,{data:devicePreview}):brandPagesFixture&&page==="collector"?()=>React.createElement(__r(brandPagesFixture.collector).default,{setup:null,backups:null,endpoint:"/api/collector/hosts"}):brandPagesFixture&&page==="configuration"?__r(brandPagesFixture.config).default:brandPagesFixture&&page==="analyzer"?()=>React.createElement("main",{className:"jbd-dashboard"},React.createElement("style",null,brandPagesFixture.dashboardStyles),React.createElement(__r(brandPagesFixture.analyzer).CentralOverview,{initial:analyzerPreview,bn:false,presence:{available:true,online:4,offline:2},billed:3900,traffic:trafficPreview})):brandPagesFixture&&page==="vpn"?()=>React.createElement(__r(brandPagesFixture.vpn).VpnNodeWorkspace,{initial:brandPagesFixture.vpnData}):__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');

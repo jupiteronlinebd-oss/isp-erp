@@ -99,7 +99,7 @@ async function metrics(page) {
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
       legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
-      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();
+      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.ref-mobile-title');const box=header.getBoundingClientRect();
         const shape=selector=>{const r=header.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
         return{height:Math.round(box.height),action:shape('.j-top-actions'),toggle:shape('.j-menu-toggle'),search:shape('[data-global-search]'),button:shape('.erp-search-button'),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
       duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
@@ -225,7 +225,15 @@ async function checkActionDialogs(page,name,label,readOnly=false){
   assert.ok(requests.some(request=>request.url==='/api/customers?view=profile&customer_id=1'));
   assert.ok(requests.some(request=>request.url==='/api/sms-send?customer_id=1'));
 }
+async function openRosterDetails(page) {
+  // Diagnostic and column preferences concern the full row. Reach them through the same disclosure as staff.
+  for(const button of await page.locator('tbody tr button:is(.ref-client-expand,.ref-mobile-card-toggle)[aria-expanded="false"]:visible').all())await button.click();
+  const columns=page.locator('.list-columns>summary'),filters=page.locator('button:is(.ref-client-filter,.ref-mobile-filter)[aria-expanded="false"]:visible');
+  if(await columns.count() && !await columns.isVisible() && await filters.count())await filters.first().click();
+  await settleLayout(page);
+}
 async function checkVisibility(page, name) {
+  await openRosterDetails(page);
   const columns=page.locator('.list-columns');
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
@@ -237,7 +245,7 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
-  await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+  await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await openRosterDetails(page);
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
@@ -249,6 +257,7 @@ async function checkVisibility(page, name) {
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
 }
 async function checkRemoteIpLinks(page, name) {
+  await openRosterDetails(page);
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,ip,href] of [[0,'rafiq1081','100.64.1.11','http://100.64.1.11/'],[2,'fatema3001','2001:db8::13','http://[2001:db8::13]/']]){
     const link=rows.nth(index).locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible');
@@ -1107,6 +1116,7 @@ async function main() {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
             const row = page.locator('#billing-list-table tbody > tr').first();
+            const cardDetails=row.locator('.ref-mobile-card-toggle[aria-expanded="false"]:visible');if(await cardDetails.count())await cardDetails.click();
             const extra = row.locator('[data-roster-group="payment"] .roster-extra');
             await extra.locator('summary').focus();
             await page.keyboard.press('Enter');
@@ -1121,12 +1131,11 @@ async function main() {
             assert.equal(await extra.getAttribute('open'), null);
           }
           const {height,action,toggle,search,button}=measured.mobileHeader;
-          assert.ok(height<=122,'Phone header fits a compact account row and search row');
-          assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=4,'Account controls stay together on the first row');
-          assert.ok(search.top>=action.bottom-1 && search.top>=toggle.bottom-1,'Search has its own row');
-          assert.equal(search.height,40);assert.equal(button.height,40);
-          assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand==='JupiterBD');
-          assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,'Company brand is not truncated to Jup…');
+          assert.ok(height<=56,"Phone reference header fits one row");
+          assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=6,"Account and menu controls align");
+          assert.ok(search.top<action.bottom&&search.bottom>action.top&&search.height>=28,"Header search stays reachable in the same row");
+          assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand===(name==="billing"?"Billing":name==="customers"?"Clients":"Network"),"Show the current page in the header");
+          assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,"Visible section name fits");
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);

@@ -1005,7 +1005,8 @@ export default function DashboardPage() {
       }
     `}</style>
     <style>{workspaceStyles}</style>
-    <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
+    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"} presence={showCustomers?presence:undefined} traffic={showNetwork?trafficSamples:undefined} billed={showBilling?(billingHistory==null?null:Number(billingHistory.find((row:BillingMonth)=>row.month===dhakaCalendarDate(new Date()).slice(0,7))?.billed??0)):undefined}/>}
+    <div className="ref-dashboard-command"><header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
         <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{masterDashboard?roleDashboard:tr("Dashboard")}</h1>
       </div>
@@ -1018,8 +1019,7 @@ export default function DashboardPage() {
         })}
         <button type="button" className="jbd-settings-gear" onClick={()=>setSettingsTab("cards")} popoverTarget="dashboard-card-settings" aria-label={tr("Dashboard settings")} title={tr("Dashboard settings")}>⚙</button>
       </div>
-    </header>
-    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"}/>}
+    </header></div>
     <DashboardCardRows order={sharedLayout.order}>
     <CardRow className="jbd-attendance-row">
       {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>

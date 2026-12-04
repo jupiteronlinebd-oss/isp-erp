@@ -1,0 +1,213 @@
+/* The reference screens use one staff shell. Tenant tokens still determine the palette. */
+@media screen {
+.j-shell[data-jupiter-brand] {--ref-line:var(--surface-border,#e2e8f0);--ref-white:var(--bg-surface,#fff);--ref-pad:clamp(9px,1.2vw,16px);--ref-muted:var(--jos-muted,#536479)}
+.ref-mobile-title{display:none}
+.ref-heading-icon,.ref-device-symbol,.ref-metric-icon{display:inline-grid;place-items:center;flex:none}
+.ref-heading-icon{width:34px;height:34px;margin-right:9px;vertical-align:middle;border-radius:9px;background:linear-gradient(125deg,var(--color-primary),color-mix(in srgb,var(--color-primary) 65%,#10233f));color:white}
+.ref-heading-icon svg,.ref-device-symbol svg,.ref-metric-icon svg{width:65%;height:65%}
+.ref-device-symbol{width:44px;height:44px;border-radius:12px;background:linear-gradient(130deg,#e7f1ff,#f1ecfc);color:var(--color-primary)}
+.ref-client-grid,.ref-network-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
+.ref-metric{min-width:0;display:flex;align-items:center;gap:10px;border:1px solid var(--ref-line);background:var(--ref-white);border-radius:12px;padding:11px;box-shadow:0 2px 4px #10233f08}
+.ref-metric strong,.ref-metric small{display:block}.ref-metric strong{font-size:clamp(17px,1.5vw,24px);line-height:1.12;font-weight:730;font-variant-numeric:tabular-nums}.ref-metric small{font-size:12px;margin-top:2px}
+.ref-metric-icon{width:34px;height:34px;border-radius:10px;background:#e3f2ff;color:#0074ae}.ref-tone-green .ref-metric-icon{background:#d8f7e9;color:#068054}.ref-tone-red .ref-metric-icon{background:#ffe8ed;color:#c33357}.ref-tone-amber .ref-metric-icon{background:#fff2d1;color:#ae6d07}.ref-tone-purple .ref-metric-icon{background:#efe5fc;color:#7a2382}
+.ref-tone-primary,.ref-tone-accent{color:white;background:linear-gradient(105deg,color-mix(in srgb,var(--color-primary) 88%,#10233f),var(--color-primary))}.ref-tone-accent{background:linear-gradient(105deg,var(--color-accent),color-mix(in srgb,var(--color-accent) 85%,#3626c1))}.ref-tone-primary .ref-metric-icon,.ref-tone-accent .ref-metric-icon{color:white;background:transparent}
+.ref-bills,.ref-chart,.ref-revenue,.ref-collector-card,.ref-vpn-card{border:1px solid var(--ref-line);border-radius:13px;background:var(--ref-white);padding:var(--ref-pad);min-width:0}
+.ref-bills h3,.ref-chart h3,.ref-revenue h3{display:flex;align-items:center;gap:8px;font-size:16px;line-height:1.25;margin:0 0 8px}
+.ref-bills svg,.ref-chart h3 svg,.ref-revenue h3 svg{width:21px;height:21px;color:var(--color-accent)}
+.central-overview .ref-bills dl{display:flex;border-top:1px solid var(--ref-line);padding-top:7px}
+.central-overview .ref-bills dl div{flex:1;min-width:0;text-align:center;padding:2px 4px;border:0;border-inline-end:1px solid var(--ref-line)}.central-overview .ref-bills dl div:last-child{border:0}
+.central-overview .ref-bills dd{font-size:clamp(14px,2vw,23px);color:var(--color-primary);font-weight:750}.central-overview .ref-bills dl div:nth-child(2) dd{color:#067748}.central-overview .ref-bills dl div:nth-child(3) dd{color:#c52e4e}
+.central-overview .ref-revenue{background:var(--brand-gradient);color:white;align-self:stretch;min-height:86px}.ref-revenue strong{display:block;font-size:clamp(20px,2vw,30px)}.ref-revenue h3 svg{color:inherit}
+.central-overview .overview-business{order:5}.central-overview details.overview-business{font-size:12px}.central-overview .overview-groups>div[aria-live]{order:1}.central-overview .overview-groups>div:not([aria-live]){order:2}
+.ref-chart{margin-top:10px}.ref-chart header{display:flex;align-items:center;justify-content:space-between;gap:8px}.ref-chart header small,.ref-axis{color:var(--ref-muted);font-size:10px}
+.ref-chart-inner{display:grid;grid-template-columns:minmax(88px,25%) 1fr;gap:8px}.ref-chart-inner>div{min-width:0}.ref-chart-inner>div>svg{display:block;width:100%;height:100px}.central-overview .ref-chart dl>div{padding:5px 8px;background:color-mix(in srgb,var(--color-primary) 8%,var(--ref-white));border:0;border-radius:8px;margin-bottom:5px}.ref-chart .ref-axis{display:flex;justify-content:space-between}.ref-chart p{color:var(--ref-muted)}
+.j-shell[data-jupiter-brand] :is(.mk-w-head,.vn-mast,.cw-header,.bl-head,.roster-page-title) h1{line-height:1.22;letter-spacing:-.018em}
+.ref-device-search{display:flex;align-items:center;gap:8px;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:10px;padding:0 9px;margin:8px 0;min-width:0}.ref-device-search svg{width:18px;height:18px;color:var(--ref-muted)}.ref-device-search input{min-width:0;width:100%;background:transparent;border:0;color:inherit;padding:8px 0;font:inherit}
+.ref-compact-actions{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;overflow-x:auto}.ref-compact-actions :is(button,a){white-space:nowrap;flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;min-height:32px;border:1px solid var(--ref-line);border-radius:7px;padding:4px 7px;background:var(--ref-white);color:inherit;text-decoration:none;font:inherit;font-size:12px}
+.ref-vpn-card{padding:10px}.ref-vpn-card>button{width:100%;text-align:start;display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:8px;background:transparent;border:0;color:inherit;padding:0;cursor:pointer}.ref-vpn-card .ref-device-symbol{grid-row:1/4;width:38px;height:38px}.ref-vpn-card :is(.vn-list-top,.vn-endpoint,.vn-list-bottom){grid-column:2}.ref-vpn-meta{display:flex;gap:6px;border-block:1px solid var(--ref-line);margin:8px 0;padding:6px 0}.ref-vpn-meta div{min-width:0;flex:1}.ref-vpn-meta small,.ref-vpn-meta strong{display:block;overflow-wrap:anywhere}.ref-vpn-meta small{font-size:10px;color:var(--ref-muted)}.ref-vpn-meta strong{font-size:12px}.ref-vpn-card:has(>button[aria-current=true]){border-color:var(--color-primary)}
+.ref-collector-inventory{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:9px;margin-block:10px}.ref-collector-card header{display:flex;align-items:center;gap:8px}.ref-collector-card header .cw-pill{margin-left:auto}.ref-collector-card h3{margin:0;font-size:16px}.ref-collector-card p{font-size:11px;margin:6px 0}.ref-collector-card .cw-host-readings{padding-block:7px}
+.j-shell[data-jupiter-brand] .bl-page .bl-stat-icon svg{width:18px;height:18px}
+}
+@media screen and (min-width:851px){
+.j-shell[data-jupiter-brand] .ref-network-kpis{gap:10px}
+.j-shell[data-jupiter-brand] :is(.vn-summary,.bl-stats,.roster-kpis){gap:9px}
+.j-shell[data-jupiter-brand] .central-overview .overview-groups{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+}
+@media screen and (max-width:850px){
+.j-shell[data-jupiter-brand] .j-main .j-topbar .ref-mobile-title{display:inline-block;flex:1;min-width:0;font-size:18px;font-weight:700;line-height:1.1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff}
+.j-shell[data-jupiter-brand] .j-main .j-topbar:has(.ref-mobile-title) .j-list-mobile-brand{display:none!important}
+.j-shell[data-jupiter-brand] :is(.mk-w-head,.vn-mast,.cw-header){border-radius:12px;border:1px solid var(--ref-line);background:var(--ref-white);padding:10px}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace{display:flex;flex-direction:column;gap:8px}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace>aside{position:static;flex:0 0 auto;display:flex;align-items:center;gap:5px;overflow-x:auto;border:1px solid var(--ref-line);padding:4px;border-radius:9px;max-width:100%}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace>aside h2{display:none}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace>aside nav,.j-shell[data-jupiter-brand] .mk-w-category-tabs{display:flex;flex-wrap:nowrap;overflow:auto;align-items:center;gap:5px}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace>aside :is(a,button),.j-shell[data-jupiter-brand] .mk-w-category-tabs>button {flex:none;white-space:nowrap;min-height:32px;border-radius:8px}
+.j-shell[data-jupiter-brand] .mk-w-split.mk-w-wide-workspace>main{min-width:0;width:100%}
+.j-shell[data-jupiter-brand] .router-wide-card{min-width:0;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:13px;padding:10px}
+.j-shell[data-jupiter-brand] .router-wide-card>header{display:flex;gap:7px;align-items:center}
+}
+@media screen and (max-width:600px){
+.ref-client-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.ref-network-kpis{gap:4px;margin:7px 0}
+.ref-network-kpis .ref-metric{display:grid;grid-template-columns:17px 1fr;gap:4px;align-items:start;padding:7px 4px}.ref-network-kpis .ref-metric-icon{width:18px;height:18px}.ref-network-kpis .ref-metric small{font-size:9px;line-height:1.2}
+.ref-client-grid .ref-metric{padding:8px;min-height:46px;gap:7px}.ref-client-grid .ref-metric-icon{width:24px;height:24px}.ref-client-grid .ref-metric small{font-size:10px}
+.j-shell[data-jupiter-brand] .central-overview .overview-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.central-overview .overview-groups>div:not([aria-live]),.central-overview .overview-business{grid-column:1/-1}
+.j-shell[data-jupiter-brand] .central-overview .overview-groups>div,.j-shell[data-jupiter-brand] .central-overview .ref-revenue{padding:8px}.central-overview .overview-groups h3,.central-overview .ref-bills h3,.central-overview .ref-chart h3{font-size:13px}.central-overview .overview-groups ul{margin:3px 0;padding-inline-start:14px;font-size:10px}
+.ref-chart-inner>div>svg{height:85px}.ref-collector-inventory{grid-template-columns:1fr}.ref-device-search input{font-size:16px}
+.j-shell[data-jupiter-brand] .bl-page>.bl-stats{display:flex!important;flex-wrap:nowrap;gap:5px;overflow-x:auto;scroll-snap-type:x proximity;margin:6px 0;padding-bottom:2px}
+.j-shell[data-jupiter-brand] .bl-page>.bl-stats .bl-stat[data-status]{flex:0 0 calc((100% - 15px)/4);padding:6px;min-width:0;min-height:51px;scroll-snap-align:start}
+.j-shell[data-jupiter-brand] .bl-stats .bl-stat strong{font-size:15px}.j-shell[data-jupiter-brand] .bl-stats .bl-stat small{font-size:9px}
+.j-shell[data-jupiter-brand] .bl-page .bl-head[data-brand-hero]{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;padding:8px 10px;margin-bottom:6px}
+.j-shell[data-jupiter-brand] .bl-head h1{font-size:19px;margin:0;border:0;padding:0}.j-shell[data-jupiter-brand] .bl-head .bl-breadcrumb{margin:0;font-size:9px}.j-shell[data-jupiter-brand] .bl-head .bl-period{margin-top:3px;gap:4px}.j-shell[data-jupiter-brand] .bl-period nav a{min-height:23px;height:23px;width:23px}
+.ref-heading-icon{width:25px;height:25px;margin-right:6px}
+.j-shell[data-jupiter-brand] .bl-page .bl-main-filters :is(input,select,button){height:32px;min-height:32px}
+.j-shell[data-jupiter-brand] .bl-period-note{padding:2px 0;font-size:9px}
+.j-shell[data-jupiter-brand] .bl-head .bl-head-actions :is(a,button,summary){min-height:28px}
+.j-shell[data-jupiter-brand] .client-roster-wrap .client-roster-table tbody>tr:has(>[data-roster-order="default"]){border:1px solid var(--ref-line)!important;border-radius:12px!important;background:var(--ref-white)!important;box-shadow:0 1px 3px #10233f0a;column-gap:7px;row-gap:3px}
+.j-shell[data-jupiter-brand] .client-roster-table tbody>tr>td[data-roster-order="default"]::before{font-size:8px;letter-spacing:.01em;margin-bottom:1px}
+.j-shell[data-jupiter-brand] .client-roster-table .roster-avatar{border-radius:9px;width:30px;height:30px;background:linear-gradient(145deg,color-mix(in srgb,var(--color-primary) 18%,var(--ref-white)),color-mix(in srgb,var(--color-accent) 12%,var(--ref-white)));color:var(--color-primary)}
+}
+
+@media screen and (max-width:600px) {
+ .j-shell[data-jupiter-brand] .client-roster-wrap #billing-list-table tbody>tr:has(>[data-roster-order="default"]) {display:grid!important;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)!important;grid-template-areas:"id id" "contact pkg" "contact payment" "net payment" "control status" "actions actions";align-items:start;row-gap:3px!important}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="identity"]{grid-area:id}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="contact"]{grid-area:contact}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="package"]{grid-area:pkg}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="payment"]{grid-area:payment}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="network"]{grid-area:net}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="control"]{grid-area:control}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="status"]{grid-area:status}
+ #billing-list-table tr:has(>[data-roster-order="default"])>[data-roster-group="actions"]{grid-area:actions}
+ #billing-list-table tr:has(>[data-roster-order="default"]) .roster-group-content{gap:2px 5px}
+}
+
+.ref-mobile-filter,.ref-mobile-card-toggle,.ref-mobile-pay-actions{display:none!important}
+@media screen and (max-width:600px){
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {display:grid!important;grid-template-rows:40px!important;grid-template-columns:34px minmax(49px,1fr) 30px auto!important;gap:4px!important;align-items:center!important;align-content:center!important;min-height:49px!important;height:49px!important;padding:4px 7px!important;overflow:visible}
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar :is(.j-menu-toggle,.ref-mobile-title,.j-top-search-wrap,.j-top-actions){grid-row:1!important;width:auto!important;min-width:0!important;margin:0!important}
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar .j-menu-toggle{grid-column:1!important;border:0!important;background:transparent!important;color:white!important;font-size:24px}
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar .ref-mobile-title{grid-column:2!important}
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar .j-top-actions{grid-column:4!important;display:flex!important;flex-wrap:nowrap!important;gap:3px!important}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-actions>:is(a,button),.j-shell[data-jupiter-brand] .j-topbar .j-top-actions>div>button {max-width:30px!important;min-width:25px!important;min-height:31px!important;padding:3px!important;font-size:11px;overflow:hidden}
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar .j-top-search-wrap{grid-column:3!important;position:relative!important;justify-self:end;z-index:3}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:not(:focus-within) {width:30px!important;height:32px!important;overflow:hidden}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:not(:focus-within)::after{content:"";position:absolute;inset:5px 6px;pointer-events:none;background:center/20px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='m15 15 6 6'/%3E%3C/svg%3E")}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:not(:focus-within) :is(form,.erp-search-bar,input){width:30px!important;min-width:30px!important;max-width:30px!important;height:32px!important;min-height:32px!important;padding:0!important;margin:0!important;border:0!important;background:transparent!important}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:not(:focus-within) input{color:transparent!important;cursor:text}.j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:not(:focus-within) input::placeholder{color:transparent}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:focus-within{position:absolute!important;top:3px;left:40px;right:6px;width:auto!important;padding:3px;background:var(--ref-white);border-radius:9px}
+ .j-shell[data-jupiter-brand] .j-topbar .j-top-search-wrap:focus-within form{width:100%}
+ .j-shell[data-jupiter-brand] .bl-page .bl-main-filters{grid-template-columns:minmax(0,1fr) auto!important}
+ .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.erp-search-bar {grid-column:1!important}
+ .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.ref-mobile-filter{display:block!important;grid-column:2;border:1px solid var(--ref-line);border-radius:8px;background:var(--ref-white);color:inherit}
+ .j-shell[data-jupiter-brand] .bl-page .bl-main-filters[data-filters-open=false]>select{display:none}
+ .j-shell[data-jupiter-brand] .bl-period-note>span,.j-shell[data-jupiter-brand] .bl-head .bl-breadcrumb {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-card-toggle{display:inline-flex!important;align-items:center;min-height:26px;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:7px;color:inherit;font:inherit;font-size:11px}
+ .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-pay-actions{display:inline-flex!important;align-items:center;gap:3px;vertical-align:middle}
+ .ref-mobile-pay-actions button,.ref-mobile-pay-actions a{color:#fff!important;background:#08754b!important;border:0!important;border-radius:6px;min-height:26px!important;padding:3px 6px!important;font:inherit;font-size:11px;text-decoration:none}
+ .ref-mobile-pay-actions a{background:var(--color-accent)!important}
+ .j-shell[data-jupiter-brand] #billing-list-table tr[data-ref-expanded=false]:has(>[data-roster-order="default"]) :is(.bl-optical-link,.roster-extra,.bl-copy),.j-shell[data-jupiter-brand] #billing-list-table tr[data-ref-expanded=false]>td[data-roster-order="default"][data-roster-group="network"] {display:none!important}
+ .j-shell[data-jupiter-brand] #billing-list-table tr[data-ref-expanded=false]>td[data-roster-order="default"]::before {display:none}
+ .j-shell[data-jupiter-brand] #billing-list-table tr[data-ref-expanded=false]>td[data-roster-order="default"][data-roster-group="payment"]{grid-row:2/4}
+ .j-shell[data-jupiter-brand] .client-roster-wrap #billing-list-table tbody>tr[data-ref-expanded=false]:has(>[data-roster-order="default"]){grid-template-areas:"id id" "contact payment" "pkg payment" "control status" "actions actions";padding:7px!important}
+ .j-shell[data-jupiter-brand] .ref-collector-inventory{margin:5px 0}.j-shell[data-jupiter-brand] .collector-workspace>.cw-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:7px}
+ .j-shell[data-jupiter-brand] .cw-header h1{font-size:17px}.j-shell[data-jupiter-brand] .cw-eyebrow{font-size:9px}.j-shell[data-jupiter-brand] .cw-header-tools{flex-direction:row;align-items:center}.j-shell[data-jupiter-brand] .collector-workspace .cw-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+ .j-shell[data-jupiter-brand] .collector-workspace .cw-stats .cw-stat{padding:6px;min-height:52px}.j-shell[data-jupiter-brand] .cw-stat small{font-size:9px}
+}
+
+.ref-collector-tabs{display:flex;align-items:center;gap:4px;overflow:auto;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:10px;padding:4px}
+.ref-collector-tabs a{flex:1;text-align:center;padding:5px;border-radius:7px;color:inherit;text-decoration:none;font-size:12px}
+.ref-collector-tabs a[aria-current=page]{background:var(--brand-gradient);color:white}
+.ref-collector-evidence{font-size:11px;margin:4px 0}.ref-collector-evidence summary{cursor:pointer;color:var(--ref-muted)}
+@media screen and (min-width:851px) {
+.j-shell[data-jupiter-brand] .roster-page-title {display:grid!important;grid-template-columns:auto 1fr;column-gap:8px;row-gap:2px;justify-content:start}
+.j-shell[data-jupiter-brand] .roster-page-title h1 {grid-column:1/-1;font-size:23px!important;margin:0}.j-shell[data-jupiter-brand] .roster-page-title .roster-title-count {grid-column:1/-1;margin-inline-start:43px}
+}
+
+@media screen {
+.ref-client-filter,.ref-client-expand{border:1px solid var(--ref-line);border-radius:7px;background:var(--ref-white);color:inherit;font:inherit;cursor:pointer}
+.ref-client-expand{display:none}.j-shell[data-jupiter-brand] #customer-list-table tbody tr:has([data-roster-order="default"]) .ref-client-expand{display:inline-flex;font-size:10px;min-height:23px;padding:3px 5px}
+.j-shell[data-jupiter-brand] :is(.j-content:has(.jbd-dashboard),.jbd-dashboard,.jbd-dashboard .jbd-panel,.jbd-reference-row,.jbd-reference-tables){min-width:0;max-width:100%;box-sizing:border-box}
+.j-shell[data-jupiter-brand] .jbd-dashboard .jbd-table-wrap{max-width:100%;overflow-x:auto}
+}
+@media screen and (min-width:851px){
+.j-shell[data-jupiter-brand] #customer-list-table tbody tr:has([data-roster-order="default"])>td{padding:4px 5px!important;line-height:1.15;font-size:12px;vertical-align:middle}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) :is(.roster-extra,.client-optical-link,.bl-optical-link,.roster-field-label,.roster-copy){display:none!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] .roster-group-content{gap:1px 3px}
+.j-shell[data-jupiter-brand] #customer-list-table .roster-avatar{width:27px;height:27px;border-radius:50%}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>select:is([name=sub_zone],[name=branch],[name=pop]){display:none}
+}
+@media screen and (max-width:600px){
+.j-shell[data-jupiter-brand] .j-content .customers-page{padding:7px!important;min-width:0}
+.j-shell[data-jupiter-brand] .customers-page .roster-breadcrumb{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.j-shell[data-jupiter-brand] .customers-page .customer-header{margin:0 0 5px!important;gap:3px!important;padding:0!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-page-title{display:flex!important;align-items:center;gap:5px;margin:0!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-page-title h1{margin:0!important;padding:0!important;border:0!important;font-size:19px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-title-count{display:none}
+.j-shell[data-jupiter-brand] .customers-page .customer-header>div:last-child{gap:4px!important;flex-wrap:nowrap!important}
+.j-shell[data-jupiter-brand] .customers-page .customer-header :is(a,button,summary){min-height:25px!important;font-size:10px!important;padding:3px 6px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-kpis{display:flex!important;gap:4px!important;flex-wrap:nowrap;overflow-x:auto;margin:5px 0!important;scroll-snap-type:x proximity}
+.j-shell[data-jupiter-brand] .customers-page .roster-kpis .roster-kpi{display:flex!important;flex:0 0 calc((100% - 12px)/4);align-items:center;min-width:0;border:1px solid var(--ref-line)!important;border-radius:9px;padding:5px!important;min-height:39px!important;height:auto!important;scroll-snap-align:start;background:var(--ref-white)}
+.j-shell[data-jupiter-brand] .customers-page .roster-kpi strong{font-size:15px!important;line-height:1.1;margin:0!important}.j-shell[data-jupiter-brand] .customers-page .roster-kpi small{font-size:9px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar{display:grid!important;grid-template-columns:minmax(0,1fr) auto;gap:4px!important;padding:5px!important;margin:0!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .list-search{grid-column:1!important;margin:0!important;min-width:0;width:100%!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .erp-search-bar{display:flex!important;flex-direction:row!important;align-items:center!important;gap:3px;min-width:0}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .erp-search-input{flex:1!important;min-width:0!important;width:100%;min-height:32px!important;height:32px!important;padding:3px 7px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .erp-search-button{min-height:32px!important;height:32px!important;width:32px!important;min-width:32px!important;flex:0 0 32px;padding:4px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .erp-search-button span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.j-shell[data-jupiter-brand] .customers-page .ref-client-filter{grid-column:2;grid-row:1;min-height:32px!important;padding:4px 8px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>select{display:none!important}
+.j-shell[data-jupiter-brand] .roster-filterbar .roster-tabs{grid-column:1/-1;display:flex!important;flex-wrap:nowrap;gap:4px}
+.j-shell[data-jupiter-brand] .roster-filterbar .roster-tabs a{flex:1;padding:3px 6px!important;min-height:23px!important;line-height:1.1;font-size:10px}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>:has(>details),.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>details{display:none}
+.j-shell[data-jupiter-brand] .client-roster-wrap #customer-list-table tbody>tr:has([data-roster-order="default"]){display:grid!important;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)!important;padding:7px!important;gap:3px 6px!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]){grid-template-areas:"id status" "pkg payment" "control actions"}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) :is(td[data-roster-group="network"],td[data-roster-group="contact"],.roster-extra,.roster-field-label,.client-optical-link,.roster-identity~div,.roster-copy,.client-live-rates){display:none!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-order="default"]::before {display:none}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] .roster-group-content{gap:2px 3px!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) [data-roster-group="payment"] .roster-field:not([data-list-col="c12"]){display:none}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) [data-roster-group="identity"] .roster-field[data-list-col="c1"]{display:none}
+.j-shell[data-jupiter-brand] #customer-list-table .roster-avatar{width:26px;height:26px}.j-shell[data-jupiter-brand] #customer-list-table .roster-name{font-size:12px}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="identity"]{grid-area:id;min-height:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="package"]{grid-area:pkg;min-height:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="status"]{grid-area:status;min-height:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="payment"]{grid-area:payment;min-height:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="control"]{grid-area:control;min-height:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]>td[data-roster-group="actions"]{grid-area:actions;min-height:0!important}
+}
+
+@media screen {
+.j-shell[data-jupiter-brand] .jbd-dashboard .jbd-command-bar{position:relative!important;inset:auto!important;width:100%!important;max-width:100%!important;box-sizing:border-box;min-width:0}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) :is(.roster-bandwidth,.roster-optical-link){display:none!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] [data-roster-group="actions"] .roster-field-value{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+}
+@media screen and (max-width:600px){
+.j-shell[data-jupiter-brand] .customers-page .customer-header{display:grid!important;grid-template-columns:auto minmax(0,1fr)!important;align-items:center!important;gap:6px!important}
+.j-shell[data-jupiter-brand] .customers-page .customer-header>div:last-child{overflow-x:auto;scrollbar-width:thin;max-width:100%;justify-content:flex-start}
+.j-shell[data-jupiter-brand] .customers-page .customer-header>div:last-child>*{flex:none}
+.j-shell[data-jupiter-brand] .customers-page[data-ref-filters=false] #client-list-filters>.list-filters{display:none}
+.j-shell[data-jupiter-brand] .customers-page .customer-card:has(#client-list-filters){padding:4px!important;margin-top:3px}
+.j-shell[data-jupiter-brand] .customers-page .list-snapshot-info,.j-shell[data-jupiter-brand] .customers-page .roster-filterbar~p{margin:2px 0}
+.j-shell[data-jupiter-brand] .client-roster-wrap #customer-list-table tbody>tr[data-ref-expanded=false]:has([data-roster-order="default"]){grid-template-columns:minmax(0,1fr) 106px!important;grid-template-areas:"id control" "pkg control" "payment control" "status actions";grid-auto-rows:min-content;align-content:start;gap:2px 5px!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] td[data-roster-group="control"]{align-self:center;justify-self:end}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] td[data-roster-group="actions"]{align-self:center}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] td[data-roster-group="actions"] .roster-field-value{display:flex;flex-wrap:nowrap;align-items:center}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] :is(td[data-roster-group="actions"] summary,.ref-client-expand){min-height:24px!important;height:24px!important;padding:2px 4px!important;font-size:10px!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] td[data-roster-group="status"] .billing-status-button{height:25px!important;min-height:25px!important;font-size:11px!important;padding:2px 6px!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] td[data-roster-group="payment"] .roster-field-value{font-size:12px}
+}
+
+@media screen {
+.j-shell[data-jupiter-brand] .j-content .jbd-dashboard>.ref-dashboard-command{min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+.j-shell[data-jupiter-brand] .j-content .jbd-dashboard .ref-dashboard-command>.jbd-command-bar{position:static!important;inset:auto!important;margin:0!important;width:100%!important;inline-size:100%!important;max-inline-size:100%!important;min-inline-size:0!important;padding:6px 10px!important;box-sizing:border-box!important;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.j-shell[data-jupiter-brand] .ref-dashboard-command .jbd-command-actions{flex:1 1 260px;max-width:100%;flex-wrap:wrap}
+.j-shell[data-jupiter-brand] .customers-page[data-ref-filters=false] #client-list-filters>.list-filters{display:none}
+}
+@media screen and (min-width:1000px){
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]{display:flex!important;align-items:center;flex-wrap:wrap;gap:5px!important;padding:5px!important}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>.list-search{flex:1 1 200px;min-width:160px}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>select{width:auto!important;max-width:110px;min-width:0!important}
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"])>td{padding-block:2px!important}
+}
+@media screen and (max-width:600px){
+.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"])>td[data-roster-group]{padding-block:0!important;margin-block:0!important}
+.j-shell[data-jupiter-brand] .client-roster-wrap #customer-list-table tbody>tr[data-ref-expanded=false]:has([data-roster-order="default"]){padding-block:5px!important;row-gap:1px!important}
+}

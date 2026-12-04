@@ -20,6 +20,7 @@ export type BillingStatusActionProps = {
   status: "paid" | "partial" | "unpaid" | "no-invoice";
   allowed: boolean;
   canViewPayments?: boolean;
+  compactActions?: boolean;
   canEditPayment?: boolean;
   receiptPaymentId?: number | null;
   style?: CSSProperties;
@@ -95,6 +96,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
       onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true"><span>{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
+    {props.compactActions&&<span className="ref-mobile-pay-actions">{props.allowed&&props.status!=="paid"&&<button type="button" onClick={()=>setOpenFor(identity)}>{t("Pay")}</button>}{hasReceipt&&<a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{t("Receipt")}</a>}</span>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}
       onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); publishCustomerUpdate(props.customerId, "payment"); props.onUpdated?.(); }} />}

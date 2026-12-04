@@ -1,3 +1,4 @@
+import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Link,useSearchParams} from "react-router";
@@ -187,13 +188,15 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   </form>:selected&&!selected.online?<p className="cw-note">{t("This host has no current heartbeat. Remote controls become available when it reconnects.")}</p>:null;
   const actions=(board.data?.actions??[]).filter(a=>!node||a.node_id===node);
   return <main className="collector-workspace" data-section-key="ubuntu-collector">
-    <header className="cw-header"><div><p className="cw-eyebrow">{t("Network settings")}</p><h1>{t("Collector & Auto-Backup")}</h1><p>{t("Polling, host management, backups and collection evidence in one workspace.")}</p></div>
+    <header className="cw-header"><div><p className="cw-eyebrow">{t("Network settings")}</p><h1>{t("Collector Management")}</h1><p>{t("Polling, host management, backups and collection evidence in one workspace.")}</p></div>
       <div className="cw-header-tools"><label className="cw-field" data-field-key="collector-isp-scope">{t("ISP scope")}<select aria-label={t("ISP scope")} value={scopeQuery} disabled={!scope} onChange={e=>{const p=new URLSearchParams(search);p.set("isp",e.target.value);setSearch(p)}}>
         <option value="all">{t("All authorized ISPs")}</option>{scope?.options.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
         <button type="button" className="cw-primary" data-menu-key="collector-refresh" onClick={()=>{board.refresh();profiles.refresh()}}>{t("Refresh status")}</button></div>
     </header>
     {scope&&!scope.multiTenant&&<p className="cw-scope" data-section-key="collector-scope-note">{t("Showing the authorized ISP in this installation.")} <strong>{scope.options.find(option=>option.id===scope.selected)?.label??scope.selected}</strong></p>}
-    <div className="cw-stats" data-section-key="collector-summary">
+    {view==="matrix"&&<><nav className="ref-collector-tabs" aria-label={t("Collector management")}><Link aria-current="page" to={href("matrix")}>{t("Collectors")}</Link><Link to={href("inspector")}>{t("Devices")}</Link><Link to={href("alerts")}>{t("Alerts")}</Link><Link to={href("nodes")}>{t("Settings")}</Link></nav><div className="ref-network-kpis" data-section-key="collector-summary"><MetricTile icon="server" label={t("Total collectors")} value={board.data?.nodes.length??"—"}/><MetricTile icon="online" tone="green" label={t("Online")} value={board.data?.nodes.filter(n=>n.enabled&&n.online).length??"—"}/><MetricTile icon="offline" tone="red" label={t("Offline")} value={board.data?.nodes.filter(n=>n.enabled&&n.last_seen_at&&!n.online).length??"—"}/><MetricTile icon="network" tone="purple" label={t("Devices")} value={board.data?.devices.length??"—"}/></div></>}
+    <details className="ref-collector-evidence" open={view!=="matrix"||undefined}><summary>{t("Polling summary")}</summary>
+    <div className="cw-stats" data-section-key="collector-polling-summary">
       {[
         ["isps","Authorized ISPs",scope?String(scope.options.length):"—","Verified installation scope"],
         ["polling","Collection ON",profiles.data?String(rows.filter(p=>p.collection_active).length):"—","Enabled profiles in this scope"],
@@ -201,6 +204,8 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         ["ingest","Last accepted ingest",latest?stamp(latest):profiles.data?t("No accepted sample"):"—","Collection setting is separate from received data"],
       ].map(([key,label,value,note])=><section className={"cw-stat cw-stat-"+key} data-section-key={"collector-summary-"+key} key={key}><span>{t(label)}</span><strong>{value}</strong><small>{t(note)}</small></section>)}
     </div>
+    </details>
+    {view==="matrix"&&!!board.data?.nodes.length&&<section className="ref-collector-inventory" aria-label={t("Collectors")}>{board.data.nodes.map(n=><article className="ref-collector-card" key={n.id}><header><span className="ref-device-symbol"><ReferenceIcon name="server"/></span><div><h3>{n.name}</h3><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Collector")}</small></div><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></header><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/><p>{t("Last heartbeat")} · <time>{stamp(n.last_seen_at)}</time></p><footer className="ref-compact-actions"><button type="button" onClick={()=>board.refresh()}>{t("Refresh")}</button><Link to={href("nodes")} onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{t("Details")}</Link></footer></article>)}</section>}
     <div className="cw-layout"><aside className="cw-rail" data-section-key="collector-navigation"><nav aria-label={t("Collector workspace")}>
       {sections.map(([key,label])=><Link key={key} to={href(key)} data-menu-key={"collector-view-"+key} aria-current={view===key?"page":undefined}><span className="cw-nav-mark" aria-hidden="true">{key==="matrix"?"▦":key==="nodes"?"◉":key==="onboarding"?"＋":key==="backups"?"↺":key==="alerts"?"◇":key==="retention"?"◷":"⌕"}</span>{t(label)}</Link>)}
     </nav>{canViewCatalog&&<Link className="cw-catalog" to="/network/collector" data-menu-key="collector-vendor-profiles">{t("Vendor MIB & device profiles")} <span aria-hidden="true">↗</span></Link>}</aside>

@@ -1,3 +1,4 @@
+import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {RouterLiveReadings,RouterPingSummary} from "./RouterLiveReadings";
 import {RouterActionFeedback,RouterActionSpinner} from "./RouterActionFeedback";
 import {RouterTunnelSetup} from "./RouterTunnelSetup";
@@ -184,7 +185,9 @@ export function MikrotikWorkspace(props:Props){
   },[requestedPolicyId,snapshot,props.canManage,props.routers]);
   const current=props.routers.find(r=>r.id===routerId&&r.is_active===1)?.id??props.routers.find(r=>r.is_active===1)?.id;
   const pageScope=current+":"+tab,active=activePage?.scope===pageScope&&activePage.page===page?activePage.data:null;
-  const visible=routerId==null?props.routers:props.routers.filter(r=>r.id===routerId);
+  const [routerSearch,setRouterSearch]=useState("");
+  const inventoryRouters=routerId==null?props.routers:props.routers.filter(r=>r.id===routerId);
+  const visible=inventoryRouters.filter(r=>!routerSearch.trim()||[r.name,r.branch_name,r.pop_name].some(v=>String(v??"").toLowerCase().includes(routerSearch.trim().toLowerCase())));
   const settings=current?snapshot[current]:null;
   const collectionRouter=props.canManage?props.routers.find(r=>r.id===collectionId&&r.can_edit&&r.is_active===1):undefined;
   const tunnelRouter=props.canManage?props.routers.find(r=>r.id===tunnelId&&r.can_edit&&r.is_active===1&&snapshot[r.id]?.rights.edit&&snapshot[r.id]?.policy.routes.some(mode=>mode.key==="tunnel_rest"&&mode.enabled)):undefined;
@@ -243,13 +246,14 @@ export function MikrotikWorkspace(props:Props){
   const operationUnavailable=active&&!active.directOperations?.available&&!active.agentOperations?.available?
     (active.policy.routes.some(route=>route.enabled&&route.key!=="outbound_agent"&&route.key!=="snmp")?
       active.directOperations?.reason||active.agentOperations?.reason:active.agentOperations?.reason):undefined;
-  return <section className="mk-workspace" data-section-key="mikrotik-workspace"><header className="mk-w-head"><div><h1>MikroTik Management</h1><span>ERP ↔ MikroTik Sync</span></div>{props.canAdd&&<button className="mk-w-primary" onClick={()=>setRecordForm("add")}>+ Add Router</button>}</header>
+  return <section className="mk-workspace" data-section-key="mikrotik-workspace"><header className="mk-w-head"><div><h1><span className="ref-heading-icon"><ReferenceIcon name="router"/></span>MikroTik Management</h1><span>ERP ↔ MikroTik Sync</span></div>{props.canAdd&&<button className="mk-w-primary" onClick={()=>setRecordForm("add")}>+ Add Router</button>}</header>
+    {tab==="routers"&&<div className="ref-network-kpis"><MetricTile icon="router" label="Routers" value={props.routers.length}/><MetricTile icon="paid" tone="green" label="Enabled" value={props.routers.filter(r=>r.is_active).length}/><MetricTile icon="offline" tone="red" label="Disabled" value={props.routers.filter(r=>!r.is_active).length}/><MetricTile icon="activity" tone="purple" label="Sync available" value={syncable.length}/></div>}
     <div className="mk-w-category-tabs"><button aria-current={tab==="routers"?"page":undefined} onClick={()=>navigate("routers")}>Routers &amp; Setup <span>{props.routers.length}</span></button><label className="mk-w-router-filter">Select Router <select name="mikrotik_router_filter" data-menu-key="mikrotik-router-filter" value={routerId??""} onChange={event=>{choose(event.target.value?Number(event.target.value):null);navigate("routers");}}><option value="">All Routers</option>{props.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>{props.filter}</div>
     <div className="mk-w-split mk-w-wide-workspace"><aside aria-label="Router operations"><h2>Operations</h2>
 <nav aria-label="MikroTik tabs">{(Object.keys(workspaceTabs) as WorkspaceTab[]).filter(k=>k!=="routers"&&settings&&shown(settings,k)).map(k=><button key={k} aria-current={tab===k?"page":undefined} onClick={()=>navigate(k)}>{workspaceTabs[k]}</button>)}</nav></aside>
     <main>
     {loadError&&<p role="alert">{loadError}</p>}{notice&&<p role="status">{notice}</p>}
-    {tab==="routers"?<><div className="mk-w-toolbar"><h2>{routerId===null?"Router inventory":visible[0]?.name}</h2>
+    {tab==="routers"?<><label className="ref-device-search"><ReferenceIcon name="search"/><input type="search" aria-label="Search routers" placeholder="Search router name, branch, POP…" value={routerSearch} onChange={e=>setRouterSearch(e.target.value)}/></label><div className="mk-w-toolbar"><h2>{routerId===null?"Router inventory":visible[0]?.name}</h2>
     <button disabled={busy} onClick={()=>void run(async()=>{await props.onRefresh();return "Router status refreshed."})}>Refresh</button>{!!syncable.length&&<button disabled={busy} onClick={bulkSync}>Sync All Now</button>}
     {props.canManage&&props.canManageSystemApi&&<button data-menu-key="mikrotik-system-api-keys" onClick={()=>setSystemApiOpen(true)}>System API keys</button>}
     {props.canManage&&current&&settings?.rights.accounting&&props.routers.some(r=>r.id===current&&r.telemetry_router_id)&&<button onClick={()=>props.onRadius(current)}>RADIUS Accounting</button>}</div>

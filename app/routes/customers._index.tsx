@@ -1,3 +1,4 @@
+import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
@@ -303,6 +304,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const rosterGroups = clientGroups.map(group=>group.id==="control"&&!sourceFieldVisible("c23")?{...group,columns:[19]}:group);
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkOpen,setBulkOpen]=useState(false);
+  const [filterDrawer,setFilterDrawer]=useState(false),[expandedCards,setExpandedCards]=useState<number[]>([]);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -474,13 +476,13 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   };
 
   return (
-    <div className="customers-page customer-workspace" data-erp-style="item:client-workspace">
+    <div className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
       <div className="customer-header">
         <div className="roster-page-title">
-          <h1>{t("Client List")}</h1>
+          <h1><span className="ref-heading-icon"><ReferenceIcon name="clients"/></span>{t("Client List")}</h1>
           <span className="roster-title-count">{t("Subscriber workspace")} · {t("Service, billing & network")}</span>
         </div>
 
@@ -508,8 +510,9 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         {canFilterAttention&&<Link className="roster-kpi" data-menu-key="client-summary-attention" data-tone="amber" aria-current={filters.attention==="expired_due"?"page":undefined} to="/customers?attention=expired_due" title={t("Expired service date or unpaid invoice balance")}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.expiredDue?.toLocaleString("en-BD")??"—"}</strong><small>{t("Expired / Due")}</small></span></Link>}
         <Link className="roster-kpi" data-menu-key="client-summary-disabled" data-tone="purple" aria-current={filters.attention==="disabled"?"page":undefined} to="/customers?attention=disabled" title={t("Blocked or deactivated client accounts")}><span className="roster-kpi-icon" aria-hidden="true">⊘</span><span><strong>{stats.disabled?.toLocaleString("en-BD")??"—"}</strong><small>{t("Disabled")}</small></span></Link>
       </section>
-      <nav className="roster-filterbar" aria-label={t("Client filters")} data-erp-style="item:client-filters">
+      <nav className="roster-filterbar" data-filters-open={filterDrawer} aria-label={t("Client filters")} data-erp-style="item:client-filters">
         <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" key={search} defaultValue={search} maxLength={100} placeholder={t(canSearchMac?"Name / PPPoE / mobile / IP / MAC":canNetworkDetails?"Name / PPPoE / mobile / IP":"Name / code / PPPoE / mobile")} /></div>
+        <button type="button" className="ref-client-filter" aria-expanded={filterDrawer} onClick={()=>setFilterDrawer(v=>!v)}>{t("Filter")}</button>
         {canFilterServer&&<select form="client-list-filters" name="router" aria-label={t("Router")} value={filters.routerId||""} onChange={e=>navigate(filterUrl({router:e.target.value}))}><option value="">{t("All Routers")}</option>{(filterOptions.routers||[]).filter((row:any)=>(!filters.branchId||String(row.branch_id)===filters.branchId)&&(!filters.popId||String(row.pop_id)===filters.popId)).map((row:any)=><option key={row.id} value={row.id}>{row.name} · #{row.id}</option>)}</select>}
         <select form="client-list-filters" name="zone" aria-label={t("Zone")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All Zones")}</option>{filterOptions.zones.map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
         <select form="client-list-filters" name="sub_zone" aria-label={t("Sub Zone")} value={filters.subZone} onChange={e=>navigate(filterUrl({sub_zone:e.target.value,box:""}))}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.filter((row:any)=>!filters.zone||String(row.parent_id)===filters.zone).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
@@ -633,7 +636,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <tbody>
               {data.length > 0 ? (
                 data.map((customer: any) => (
-                  <tr key={customer.id}>
+                  <tr key={customer.id} data-ref-expanded={expandedCards.includes(customer.id)}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
@@ -660,7 +663,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div><ConfiguredBillingStatus options={filterOptions.billingStatuses} value={customer.billing_status} customerId={Number(customer.id)} canEdit={canBulk&&listView.items.some(item=>item.id==="edit")}/>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:null}</div></td>
                     <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={canShowPresence?customer.connection_status:undefined} connectionHistory={canShowPresence?customer.connection_history:undefined} onlineSince={canShowPresence?customer.online_since:undefined} offlineSince={canShowPresence?customer.offline_since:undefined} statusVisible={canShowPresence} statusSourceColumns={["c19","c20"]} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
-                    <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
+                    <td><button type="button" className="ref-client-expand" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={()=>setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id])}>{expandedCards.includes(customer.id)?t("Less"):t("Details")}</button><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>
                 ))

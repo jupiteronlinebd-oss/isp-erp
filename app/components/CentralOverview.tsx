@@ -1,8 +1,9 @@
+import {ReferenceIcon,MetricTile,TrafficArea} from "./ReferenceDesign";
 import {useEffect,useState} from "react";
 import {Link} from "react-router";
 import type {Counts,readCentralOverview} from "../lib/central-overview.server";
 type Overview=NonNullable<Awaited<ReturnType<typeof readCentralOverview>>>;
-export function CentralOverview({initial,bn}:{initial:Overview;bn:boolean}){
+export function CentralOverview({initial,bn,presence,traffic,billed}:{initial:Overview;bn:boolean;presence?:{available:boolean;online:number;offline:number};traffic?:Parameters<typeof TrafficArea>[0]["samples"];billed?:number|null}){
  const [data,setData]=useState<Overview|null>(initial);
  useEffect(()=>{
   setData(initial);
@@ -44,11 +45,17 @@ export function CentralOverview({initial,bn}:{initial:Overview;bn:boolean}){
   <style>{`.central-overview .overview-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:1rem}.central-overview dl{margin:0}.central-overview dl div{padding:.35rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}.central-overview .overview-business dl div{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}.central-overview dd{margin:0;font-weight:600}.central-overview a{text-decoration:underline;color:inherit}.central-overview small{display:block}`}</style>
   <div className="jbd-panel-head"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><div><small>{t("Central overview","কেন্দ্রীয় সারাংশ")}</small><h2 id="overview-heading">{t("Central ERP Analyzer","সেন্ট্রাল ইআরপি অ্যানালাইজার")}</h2></div></div>
   <small>{t("Updated","সর্বশেষ হালনাগাদ")} {clock(data.asOf)} · {t("Dhaka time","ঢাকা সময়")}</small>
-  <div className="overview-groups">
-   {business.length>0&&<div className="overview-business"><h3>{t("Business summary","ব্যবসার সারাংশ")}</h3><dl>{business.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></div>}
+  {data.customers!==undefined&&<div className="ref-client-grid"><MetricTile icon="clients" tone="primary" label={t("Total Clients","মোট গ্রাহক")} value={n(data.customers?.total)}/><MetricTile icon="online" tone="accent" label={t("Active accounts","সক্রিয় অ্যাকাউন্ট")} value={n(data.customers?.active)}/>{presence&&<><MetricTile icon="online" tone="green" label={t("Online","অনলাইন")} value={presence.available?n(presence.online):"—"}/><MetricTile icon="offline" tone="red" label={t("Offline","অফলাইন")} value={presence.available?n(presence.offline):"—"}/></>}</div>}
+  {(data.cash!==undefined||data.debt!==undefined||billed!==undefined)&&<section className="ref-bills"><h3><ReferenceIcon name="stack"/>{t("Billing Summary","বিলিং সারাংশ")}</h3><dl>{([[t("Billed","বিল"),billed],[t("Collected","আদায়"),data.cash===undefined?undefined:data.cash?.month??null],[t("Due","বকেয়া"),data.debt===undefined?undefined:data.debt?.amount??null]] as const).filter(([,v])=>v!==undefined).map(([label,v])=><div key={label}><dt>{label}</dt><dd>{money(v)}</dd></div>)}</dl></section>}
+
+  <div className="overview-groups">{data.cash!==undefined&&<section className="ref-revenue"><h3><ReferenceIcon name="revenue"/>{t("Revenue this month","চলতি মাসের আয়")}</h3><strong>{money(data.cash?.month)}</strong></section>}
+   {hasAlerts&&<div aria-live="polite"><h3>{t("Actionable alerts","করণীয় সতর্কতা")}</h3>{alerts.length?<ul>{alerts.map(([s,to])=><li key={s}>{to?<Link to={to}>{s}</Link>:s}</li>)}</ul>:<p>{t("No alerts reported by the available sources.","যে উৎসগুলোর তথ্য পাওয়া গেছে, সেগুলোতে সতর্কতা নেই।")}</p>}{unavailable&&<small>{t("Some alert sources are unavailable.","কিছু সতর্কতার তথ্য পাওয়া যায়নি।")}</small>}{sources.some(([,v])=>v!==undefined)&&<details className="ref-alert-period"><summary>{t("Alert period","সতর্কতার সময়")}</summary><small>{t("Job and payment alerts cover recorded failures in the past 24 hours.","বিলিং কাজ ও পেমেন্টের সতর্কতায় গত ২৪ ঘণ্টার রেকর্ড করা ব্যর্থতা দেখায়।")}</small></details>}</div>}
+  </div>
+  {traffic&&<TrafficArea samples={traffic} title={t("Network Traffic","নেটওয়ার্ক ট্রাফিক")} empty={t("No traffic history for this period.","এই সময়ে ট্রাফিকের ইতিহাস নেই।")} rxLabel={t("Download","ডাউনলোড")} txLabel={t("Upload","আপলোড")}/>}
+  <div className="overview-groups ref-secondary">
+   {business.length>0&&<details className="overview-business"><summary>{t("Business details","ব্যবসার বিস্তারিত")}</summary><h3>{t("Business summary","ব্যবসার সারাংশ")}</h3><dl>{business.filter(([k])=>[t("Expired accounts","মেয়াদোত্তীর্ণ অ্যাকাউন্ট"),t("Collected today","আজকের কালেকশন")].includes(k)).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></details>}
    {!!data.billingStatuses?.length&&<div data-erp-style="item:overview-billing-status"><h3>{t("Customer billing status","গ্রাহকের বিলিং স্ট্যাটাস")}</h3><dl>{data.billingStatuses.map(s=><div key={s.value}><dt><Link to={"/customers?billing_status="+encodeURIComponent(s.value)}>{s.label}</Link></dt><dd>{n(s.count)}</dd></div>)}</dl></div>}
    {hasNetwork&&<div><h3>{t("Network health","নেটওয়ার্কের অবস্থা")}</h3><dl>{health.filter(([,v])=>v!==undefined).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v?[[t("Online","অনলাইন"),n(v.online)],[t("Offline","অফলাইন"),n(v.offline)],[t("Stale","পুরোনো তথ্য"),n(v.stale)],[t("Unknown","অজানা"),n(v.unknown)]].map(x=>x.join(" ")).join(" · "):n(null)}</dd></div>)}</dl></div>}
-   {hasAlerts&&<div aria-live="polite"><h3>{t("Actionable alerts","করণীয় সতর্কতা")}</h3>{alerts.length?<ul>{alerts.map(([s,to])=><li key={s}>{to?<Link to={to}>{s}</Link>:s}</li>)}</ul>:<p>{t("No alerts reported by the available sources.","যে উৎসগুলোর তথ্য পাওয়া গেছে, সেগুলোতে সতর্কতা নেই।")}</p>}{unavailable&&<small>{t("Some alert sources are unavailable.","কিছু সতর্কতার তথ্য পাওয়া যায়নি।")}</small>}{sources.some(([,v])=>v!==undefined)&&<small>{t("Job and payment alerts cover recorded failures in the past 24 hours.","বিলিং কাজ ও পেমেন্টের সতর্কতায় গত ২৪ ঘণ্টার রেকর্ড করা ব্যর্থতা দেখায়।")}</small>}</div>}
   </div>
  </section>;
 }
