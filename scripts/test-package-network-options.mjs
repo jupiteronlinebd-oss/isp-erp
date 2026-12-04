@@ -26,7 +26,8 @@ const now=Date.parse("2026-12-03T12:00:00Z"),connection=(observations,options={}
 assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}]).status,"Active");
 assert.equal(connection([{at:"2026-12-03T11:59:00.000Z",verified:true},{at:"2026-12-03 11:59:00",verified:false}]).status,"Offline","Equivalent SQLite/ISO timestamps cannot allow success to win a failure tie");
 assert.equal(connection([{at:"2026-12-03 11:58:00",verified:true}]).status,"Active");
-assert.equal(connection([{at:"2026-12-03 11:57:59",verified:true}]).status,"Standby");
+assert.equal(connection([{at:"2026-12-03 11:55:00",verified:true}]).status,"Active","Direct verification remains current for five minutes");
+assert.equal(connection([{at:"2026-12-03 11:54:59",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"2026-12-03T12:00:01Z",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"not-a-date",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}],{notBefore:"2026-12-03T11:59:30Z"}).status,"Standby");
@@ -156,7 +157,7 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
   await check("API snapshot, agent OFF","api","snapshot",true);
   await check("Agent recent","outbound_agent","agent",true,{age:10000});
   await check("Agent stale","outbound_agent","agent",false,{age:46000});
-  await check("Stale API","api","health",false,{age:121000});
+  await check("Stale API","api","health",false,{age:301000});
   await check("Future API","api","health",false,{age:-10000});
   await check("Failed API","api","health",false,{status:"failed"});
   await check("Mode OFF","api","health",false,{off:true});
@@ -171,13 +172,13 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
   await check("Agent status is not API-SSL verification","api_ssl","poll-status",false);
   await check("API-SSL test cannot qualify plain API","api","legacy-ssl",false);
   await check("Later failed connection test","api_ssl","legacy-ssl",false,{newerFailure:true});
-  await check("Expired API-SSL Test & Save","api_ssl","legacy-ssl",false,{age:121000});
+  await check("Expired API-SSL Test & Save","api_ssl","legacy-ssl",false,{age:301000});
   await check("Disabled API-SSL Test & Save","api_ssl","legacy-ssl",false,{off:true});
   await check("Foreign API-SSL owner","api_ssl","legacy-ssl",false,{foreignOwner:true});
   await check("SNMP-only monitoring is not a client connection","snmp","health",false);
   await check("Newer Agent poll preserves verified API","api","health",true,{clock:true});
   await check("Endpoint change followed by Agent poll still invalidates API","api","health",false,{clock:true,reconfigure:true});
-  await check("Stale API is still stale after an Agent poll","api","health",false,{clock:true,age:125000});
+  await check("Stale API is still stale after an Agent poll","api","health",false,{clock:true,age:305000});
   await check("Slow monitor started before endpoint changed","api","monitor",false,{age:2000,startedAt:70000,changed:true});
   await check("Independent verified REST survives a failed API-SSL test","direct_rest","health",true,{otherFailure:true});
   await check("Revoked Agent credential","outbound_agent","agent",false,{age:2000,revoked:true});

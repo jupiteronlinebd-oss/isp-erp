@@ -3,7 +3,7 @@ export type SubscriberCounts={total:number|null;online:number|null;offline:numbe
 export type RouterCardData={counts:SubscriberCounts|null;countsBasis?:"accounts"|"sessions";states:Record<string,LinkStatus>;metrics:Record<string,string|number|null>;online:boolean|null;seen:string|null};
 // Presence is independent of the dashboard refresh interval. Command/session
 // authorization keeps its own shorter fences; this is observed connectivity.
-export const ROUTER_CONNECTION_MAX_AGE_MS=120000;
+export const ROUTER_CONNECTION_MAX_AGE_MS=300000;
 export const routerTimestamp=(value?:string|null)=>value?Date.parse(value.includes("T")?value:value.replace(" ","T")+"Z"):NaN;
 export type ConnectionObservation={at?:string|null;startedAt?:string|null;verified:boolean};
 export function routerConnectionState(observations:ConnectionObservation[],options:{now?:number;maxAge?:number;notBefore?:string|null}={}){

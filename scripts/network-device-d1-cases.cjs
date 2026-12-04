@@ -52,9 +52,9 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
   const read=async(tenant=scope.tenant)=>readRouterCard(db,tenant,id,p,collection,false);
   const record=(age,status)=>db.prepare("INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,status,checked_at) VALUES(?,?,'api',?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at")
     .bind(scope.tenant,id,status,new Date(Date.now()-age).toISOString()).run();
-  for(const age of [20000,70000,119000]){await record(age,"verified");const card=await read();assert.equal(card.states.api,"Active");assert.equal(card.online,true);}
+  for(const age of [20000,70000,119000,240000,299000]){await record(age,"verified");const card=await read();assert.equal(card.states.api,"Active");assert.equal(card.online,true);}
   assert.notEqual((await read("another")).online,true);
-  await record(121000,"verified");assert.equal((await read()).online,false);
+  await record(301000,"verified");assert.equal((await read()).online,false);
   await record(1000,"failed");assert.equal((await read()).states.api,"Offline");
   await record(-60000,"verified");assert.notEqual((await read()).online,true);
   await db.prepare("UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=?").bind(id).run();
