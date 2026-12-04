@@ -240,6 +240,9 @@ export function MikrotikWorkspace(props:Props){
     const rows=active.rows.filter(r=>selected.includes(JSON.stringify([r.kind,r.name])));
     if(rows.some(r=>r.kind!==rows[0].kind)){report("Select accounts of one service at a time.");return}
     return act(current,"import",{names:rows.map(r=>r.name),kind:rows[0].kind,job_id:crypto.randomUUID()})};
+  const operationUnavailable=active&&!active.directOperations?.available&&!active.agentOperations?.available?
+    (active.policy.routes.some(route=>route.enabled&&route.key!=="outbound_agent"&&route.key!=="snmp")?
+      active.directOperations?.reason||active.agentOperations?.reason:active.agentOperations?.reason):undefined;
   return <section className="mk-workspace" data-section-key="mikrotik-workspace"><header className="mk-w-head"><div><h1>MikroTik Management</h1><span>ERP ↔ MikroTik Sync</span></div>{props.canAdd&&<button className="mk-w-primary" onClick={()=>setRecordForm("add")}>+ Add Router</button>}</header>
     <div className="mk-w-category-tabs"><button aria-current={tab==="routers"?"page":undefined} onClick={()=>navigate("routers")}>Routers &amp; Setup <span>{props.routers.length}</span></button><label className="mk-w-router-filter">Select Router <select name="mikrotik_router_filter" data-menu-key="mikrotik-router-filter" value={routerId??""} onChange={event=>{choose(event.target.value?Number(event.target.value):null);navigate("routers");}}><option value="">All Routers</option>{props.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>{props.filter}</div>
     <div className="mk-w-split mk-w-wide-workspace"><aside aria-label="Router operations"><h2>Operations</h2>
@@ -272,7 +275,7 @@ export function MikrotikWorkspace(props:Props){
       {tab==="clients"&&active.rights.edit&&active.rights.update&&active.policy.push&&(active.directOperations?.available||active.policy.routes.some(m=>m.enabled&&m.key==="outbound_agent"))&&<button name="mikrotik-export-selected" data-menu-key="mikrotik-export-selected" disabled={busy||!selected.length||!!active.directOperations?.available&&selected.length>25} title={active.directOperations?.available?"Sync up to 25 selected ERP clients through the configured API priority":"Queue selected ERP clients for Router Agent"} onClick={()=>actionGroup("export")}>Export selected</button>}
       {tab==="clients"&&active.rights.create&&shown(active,"unmapped")&&active.policy.pull&&<button onClick={()=>navigate("unmapped")}>Import from router</button>}
       {tab==="unmapped"&&active.rights.create&&active.rights.edit&&active.policy.pull&&<button disabled={busy||!selected.length} onClick={()=>actionGroup("import")}>Add selected to ERP</button>}</div>
-      {tab==="clients"&&!active.directOperations?.available&&active.agentOperations&&!active.agentOperations.available&&<p role="status">{active.agentOperations.reason}</p>}
+      {tab==="clients"&&operationUnavailable&&<p role="status" data-menu-key="mikrotik-operation-status">{operationUnavailable}</p>}
       {tab==="discovery"&&active.neighbors&&<NeighborTable data={active.neighbors}/>}
       {active.rows.length?<div className="mk-w-table"><table><thead><tr><th>{tab==="queue"?"Task":"Name"}</th><th>{tab==="discovery"?"Package":"Status / type"}</th><th>Actions</th></tr></thead><tbody>{active.rows.map((r,i)=>{const key=tab==="clients"?String(r.id):JSON.stringify([r.kind,r.name]);return <tr key={r.id??r.kind+":"+r.name}><td>
         {(tab==="clients"||tab==="unmapped")&&<input aria-label={"Select "+r.name} type="checkbox" checked={selected.includes(key)} onChange={e=>select(e.target.checked?[...selected,key]:selected.filter(x=>x!==key))}/>} {r.name}</td>

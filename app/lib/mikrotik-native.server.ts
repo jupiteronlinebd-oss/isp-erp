@@ -5,6 +5,7 @@ import {routerTransportTenant,type CascadeEnv,type Rest} from "./mikrotik-cascad
 import {validPolicy} from "./mikrotik-workspace";
 import {assertRouterIpBinding} from "./mikrotik-ip-binding";
 import {verifyTransportIdentity,type RouterTransportIdentity} from "./mikrotik-transport-identity.server";
+import {privateRouterTunnel} from "./router-tunnel-connection.server";
 
 // Only management resources used by the ERP can reach this native adapter.
 // Passwords, script source, private keys and RouterOS settings are never readable.
@@ -25,7 +26,7 @@ const readFields:Record<string,readonly string[]>={
 };
 export {readFields as routerApiReadFields};
 export type NativeApiOptions={mode?:"api"|"api_ssl";tenantId?:string;enrollActorId?:number;verifyIdentity?:boolean;
-  onIdentity?:(identity:RouterTransportIdentity|null)=>void};
+  onIdentity?:(identity:RouterTransportIdentity|null)=>void;signal?:AbortSignal};
 type NativeRouter={host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string;
   branch_id:number|null;pop_id:number|null;endpoints_json:string|null;created_operation:string|null;managed_revision:number|null;
   config_json:string|null;policy_revision:number|null};
@@ -61,6 +62,7 @@ function policyAllows(router:NativeRouter,mode:"api"|"api_ssl",write=false){
  * configuration, never identity or source-IP authorization. Authentication is
  * tenant/router scoped; API-SSL always retains certificate verification. */
 export async function withNativeApi<T>(env:CascadeEnv,id:number,work:(call:Rest)=>Promise<T>,options:NativeApiOptions={}) {
+  if(options.signal?.aborted)throw new Error("Router request cancelled.");
   const tenant=await routerTransportTenant(env,id,options.tenantId);
   const mode=options.mode??"api_ssl",label=mode==="api_ssl"?"API-SSL":"API";
   if(mode!=="api"&&mode!=="api_ssl")throw endpointError();
@@ -76,8 +78,11 @@ export async function withNativeApi<T>(env:CascadeEnv,id:number,work:(call:Rest)
   const target=endpoint(router,mode),snapshot=JSON.stringify(router);
   assertRouterIpBinding(router.config_json===null?undefined:JSON.parse(router.config_json).ipBinding,target.host);
   const secret=await decryptRouterPassword(target.cipher,env.NID_ENCRYPTION_KEY,routerEndpointCredentialScope(tenant,id,router.created_operation,mode));
-  const {connect}=await import("cloudflare:sockets");
-  const socket=connect({hostname:target.host,port:target.port},{secureTransport:mode==="api_ssl"?"on":"off",allowHalfOpen:false});
+  const tunnel=await privateRouterTunnel(env,tenant,id,target.host,router.created_operation);
+  if(options.signal?.aborted)throw new Error("Router request cancelled.");
+  const deadline=Date.now()+router.timeout_seconds*1000;
+  const socket=tunnel?await tunnel.connect(mode,target.port,router.timeout_seconds*1000,options.signal):
+    (await import("cloudflare:sockets")).connect({hostname:target.host,port:target.port},{secureTransport:mode==="api_ssl"?"on":"off",allowHalfOpen:false});
   // Cloudflare rejects `closed` as well as `opened` when TLS or TCP fails.
   // Consume the close rejection without retaining/logging endpoint credentials.
   void socket.closed.catch(()=>{});
@@ -86,6 +91,7 @@ export async function withNativeApi<T>(env:CascadeEnv,id:number,work:(call:Rest)
   const assertCurrent=async(write=false)=>{
     const current=await load();
     if(!current||JSON.stringify(current)!==snapshot||!policyAllows(current,mode,write))throw new Error("Router connection or permissions changed during the operation.");
+    await tunnel?.assertCurrent();
   };
   const send=async(words:string[])=>{
     if(finished)throw new Error("Router API session has finished.");
@@ -171,6 +177,11 @@ export async function withNativeApi<T>(env:CascadeEnv,id:number,work:(call:Rest)
     };
     return work(call);
   };
-  try{return await Promise.race([session(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+" timed out.")),router.timeout_seconds*1000)})])}
-  finally{finished=true;clearTimeout(timer);void socket.close().catch(()=>{})}
+  let abort:(()=>void)|undefined;
+  const cancellation=options.signal?new Promise<never>((_,reject)=>{
+    abort=()=>{finished=true;void socket.close().catch(()=>{});reject(new Error("Router request cancelled."));};
+    options.signal!.addEventListener("abort",abort,{once:true});if(options.signal!.aborted)abort();
+  }):null;
+  try{return await Promise.race([session(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+" timed out.")),Math.max(0,deadline-Date.now()))}),...(cancellation?[cancellation]:[])])}
+  finally{finished=true;clearTimeout(timer);if(abort)options.signal?.removeEventListener("abort",abort);void socket.close().catch(()=>{})}
 }

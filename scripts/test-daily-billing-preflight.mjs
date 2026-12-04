@@ -8,7 +8,7 @@ const read=(p)=>readFileSync(new URL(p,root),"utf8");
 const config=JSON.parse(read("wrangler.jsonc"));
 assert.equal(config.compatibility_date,"2026-10-23","Existing runtime date must remain untouched");
 assert.ok(config.compatibility_flags.includes("nodejs_compat"));
-assert.deepEqual(config.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],"Append new trigger without removing current jobs");
+assert.deepEqual(config.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *","* * * * *"],"Retain all existing billing/collector jobs and the dedicated minute router wakeup");
 const worker=read("workers/app.ts");
 assert.ok(worker.includes('if (event.cron === "5 18 * * *")'));
 assert.ok(worker.includes('if (event.cron === "0 2 * * *")'));

@@ -1,6 +1,6 @@
 import {customerPackageQuote} from "../lib/customer-package-price.server";
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
-import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
+import {networkFormInput,resolveExistingPackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
 import {ClientNetworkFields} from "../components/ClientNetworkFields";
 import {headquarters} from "../lib/package-network.server";
 import {customerPackages} from "../lib/customer-onboarding-options.server";
@@ -232,8 +232,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   let binding:AppliedNetwork|undefined;
   if(policy){
-    try{binding=resolvePackageNetwork(policy,await networkInventory(db,editorSession),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}
     Object.assign(current,await readNetworkProfile(db,id));
+    const unchanged=["username","client_code","status","billing_status","connection_date","expire_date","client_profile","client_type","connection_type"].every(key=>input[key]===String(current[key]??"").trim())&&!String(form.get("pppoe_secret")??"").trim();
+    try{binding=resolveExistingPackageNetwork(policy,await networkInventory(db,editorSession),Number(input.package_id),networkFormInput(form),{packageId:current.package_id,unchanged,network:current});}catch(e){return {error:(e as Error).message};}
     nextRouterId=binding.mikrotik_router_id;
     for(const key of ["protocol_type","mikrotik_profile","server_name"] as const)input[key]=binding[key]??"";
   }

@@ -1,3 +1,5 @@
+import {routerConfigStamp} from "../app/lib/router-connection-evidence.server";
+import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
@@ -39,10 +41,10 @@ import {frozenIngressEnabled,normalizeFrozenHeartbeat,handleFrozenPppoeIngress,t
 
 
 import {encryptRouterPassword,decryptRouterPassword,routerEndpointHostValid,savedRouterEndpointCredentialScope} from "../app/lib/mikrotik-credentials.server";
-import {legacyApiSslSnapshot,legacyApiSslFence,legacyApiSslMetadata,legacyNewApiSslMetadata,assertLegacyApiSslBinding} from "../app/lib/mikrotik-legacy-endpoint.server";
+import {legacyApiSslSnapshot,legacyApiSslFence,legacyApiSslMetadata,legacyNewApiSslMetadata,legacyApiSslReceipts,assertLegacyApiSslBinding} from "../app/lib/mikrotik-legacy-endpoint.server";
 import {fetchCanonicalPppProfiles,refreshRouterProfiles} from "../app/lib/mikrotik-api-profiles.server";
-import {tenantForWorkspace,storedPolicy,optionalDispatchPolicy,workspacePolicy,runDueDiscovery} from "../app/lib/mikrotik-workspace.server";
-import {readRouterApi,apiSessionObservations,type ApiSessionObservation} from "../app/lib/mikrotik-api-observations.server";
+import {tenantForWorkspace,storedPolicy,optionalDispatchPolicy,workspacePolicy,runDueDiscovery as runWorkspaceDiscovery} from "../app/lib/mikrotik-workspace.server";
+import {readRouterApi,apiSessionObservations,syncScheduledApiSessions,type ApiSessionObservation,type ObservationRow,type ScheduledFence} from "../app/lib/mikrotik-api-observations.server";
 import {handleRouterTunnel,handleRouterTunnelInstaller} from "../app/lib/mikrotik-tunnel.server";
 import {modesFor,routerFor,dispatchPppoe,queueCascade,withCustomerDispatch,routerTransportTenant,dispatchLeaseSeconds,routerOperationFailure,type PppoeDispatchFailure} from "../app/lib/mikrotik-cascade.server";
 function validateRouterHost(host:string):string {
@@ -1024,19 +1026,36 @@ async function networkBranchPopAllowed(db:D1Database,session:{staffId:number;rol
  return Boolean(row);
 }
 function networkIsAdmin(session:{role:string}):boolean{return session.role==="admin"||session.role==="super_admin";}
-/** A selected client's mapping is rechecked at the write, so a concurrent
- * customer/router reassignment cannot receive the earlier router's result. */
-function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,customerId:number,username:string,observation:ApiSessionObservation){
-  const status=observation.online?"online":"offline";
-  return db.prepare(`INSERT INTO customer_connection_state
+// One persistence path for selected-client and scheduled API reads. The
+// scheduled writer additionally fences policy, endpoint, lease and customer
+// revisions, and suppresses redundant unchanged observations for two minutes.
+function apiSessionStatement(db:D1Database,tenant:string,routerId:number,rows:ObservationRow[],fence?:ScheduledFence){
+ const payload=JSON.stringify(rows.map(({id,username,observation:o,revision})=>({id,username,revision:revision??null,
+   status:o.online?"online":"offline",at:o.observedAt,session:o.sessionId,since:o.onlineSince})));
+ if(new TextEncoder().encode(payload).byteLength>80_000)throw Error("API observation write batch exceeds the safe size.");
+ const guard=fence?`AND c.updated_at IS j.value->>'revision'
+    AND (${fence.fingerprintSql})=?
+    AND EXISTS(SELECT 1 FROM mikrotik_sync_schedule s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id
+      AND s.lease_token=? AND s.next_due>unixepoch())`:"";
+ const throttle=fence?`AND (julianday(customer_connection_state.last_checked_at) IS NULL
+    OR julianday(customer_connection_state.last_checked_at)<julianday(?))
+    AND (customer_connection_state.connection_status IS NOT excluded.connection_status
+      OR customer_connection_state.last_session_id IS NOT excluded.last_session_id
+      OR (customer_connection_state.online_since IS NULL)<>(excluded.online_since IS NULL)
+      OR abs(julianday(customer_connection_state.online_since)-julianday(excluded.online_since))*86400>5
+      OR julianday(customer_connection_state.last_checked_at) IS NULL
+      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at,'-120 seconds'))`:"";
+ return db.prepare(`INSERT INTO customer_connection_state
     (customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since)
-    SELECT c.id,?,'mikrotik',NULL,CASE WHEN ?='online' THEN ? ELSE NULL END,?,?,?,?
-    FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+    SELECT c.id,j.value->>'status','mikrotik',NULL,CASE WHEN j.value->>'status'='online' THEN j.value->>'at' END,
+      j.value->>'at',j.value->>'session',j.value->>'at',j.value->>'since'
+    FROM json_each(?) j JOIN customers c ON c.id=j.value->>'id' LEFT JOIN packages p ON p.id=c.package_id
     JOIN erp_mikrotik_routers r ON r.id=coalesce(c.mikrotik_router_id,p.mikrotik_router_id)
     JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
-    WHERE c.id=? AND c.archived_at IS NULL AND trim(c.username)=? AND lower(trim(c.protocol_type))='pppoe'
+    WHERE c.archived_at IS NULL AND trim(c.username)=j.value->>'username' AND lower(trim(c.protocol_type))='pppoe'
       AND r.id=? AND r.is_active=1
       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+      ${guard}
     ON CONFLICT(customer_id) DO UPDATE SET
       connection_status=excluded.connection_status,status_source='mikrotik',
       offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
@@ -1047,10 +1066,16 @@ function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,c
       last_online_at=CASE WHEN excluded.connection_status='online' THEN excluded.last_online_at ELSE customer_connection_state.last_online_at END,
       online_since=excluded.online_since,last_checked_at=excluded.last_checked_at,
       last_session_id=excluded.last_session_id,updated_at=excluded.updated_at
-    WHERE julianday(customer_connection_state.last_checked_at) IS NULL
-      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at)`)
-    .bind(status,status,observation.observedAt,observation.observedAt,observation.sessionId,observation.observedAt,
-      observation.onlineSince,tenant,customerId,username,routerId);
+    WHERE (julianday(customer_connection_state.last_checked_at) IS NULL
+      OR julianday(customer_connection_state.last_checked_at)<=julianday(excluded.last_checked_at)) ${throttle}`)
+    .bind(payload,tenant,routerId,...(fence?[fence.fingerprint,fence.lease,fence.startedAt]:[]));
+}
+function saveApiSessionObservation(db:D1Database,tenant:string,routerId:number,customerId:number,username:string,observation:ApiSessionObservation){
+ return apiSessionStatement(db,tenant,routerId,[{id:customerId,username,observation}]);
+}
+
+function runDueDiscovery(env:Env,onlyRouter:number|null=null){
+ return runWorkspaceDiscovery(env,(scope,tenant,id,lease)=>syncScheduledApiSessions(scope,tenant,id,lease,apiSessionStatement),onlyRouter);
 }
 
 async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:StaffSession):Promise<Response>{
@@ -1207,7 +1232,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
   if(!row)return Response.json({success:false,error:"Router not found."},{status:404});
   if(!await networkBranchPopAllowed(db,session,row.branch_id,row.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
   if(row.name===name&&row.timeout_seconds===timeout)return Response.json({success:true,unchanged:true,message:"Router information unchanged."},{headers:{"Cache-Control":"no-store"}});
-  await db.prepare("UPDATE erp_mikrotik_routers SET name=?,timeout_seconds=?,updated_at=datetime('now') WHERE id=?").bind(name,timeout,id).run();
+  await db.prepare("UPDATE erp_mikrotik_routers SET name=?,timeout_seconds=?,updated_at=datetime('now')"+(await routerConfigStamp(db)).update+" WHERE id=?").bind(name,timeout,id).run();
   await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'mikrotik.router.metadata_edited','network','mikrotik_router',?,?,?)")
    .bind(session.staffId,String(id),JSON.stringify({name:row.name,timeout_seconds:row.timeout_seconds}),JSON.stringify({name,timeout_seconds:timeout})).run();
   return Response.json({success:true,message:"Router name and timeout updated; connection, agent credentials and customer mappings unchanged."},{headers:{"Cache-Control":"no-store"}});
@@ -1254,14 +1279,15 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
     return reply({success:false,error:"Read-only API-SSL verification failed. For a changed endpoint both hardware identities must match. Existing connection unchanged."},400);
   }
   try{
-    const now=new Date().toISOString(),fence=legacyApiSslFence(savedEndpoint.snapshot);
+    const now=new Date().toISOString(),operation=crypto.randomUUID(),clock=await routerConfigStamp(db,now),fence=legacyApiSslFence(savedEndpoint.snapshot);
     // Compare-and-swap prevents a stale form/probe from replacing newer credentials.
     const writes=await db.batch([
-      db.prepare("UPDATE erp_mikrotik_routers SET host=?,port=?,username=?,password_ciphertext=?,routeros_version=?,board_name=?,last_test_at=?,last_test_status='connected',last_test_message=?,updated_at=? WHERE id=? AND is_active=1 AND host=? AND port=? AND username=? AND password_ciphertext IS ? AND timeout_seconds=? AND branch_id IS ? AND pop_id IS ? AND "+fence.sql)
-        .bind(host,port,username,ciphertext,verified.version,verified.boardName,now,verified.version,now,id,row.host,row.port,row.username,row.password_ciphertext,row.timeout_seconds,row.branch_id,row.pop_id,...fence.args),
-      legacyApiSslMetadata(db,savedEndpoint.snapshot,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true}),
+      db.prepare("UPDATE erp_mikrotik_routers SET host=?,port=?,username=?,password_ciphertext=?,routeros_version=?,board_name=?,last_test_at=?,last_test_status='connected',last_test_message=?,updated_at=?"+clock.update+" WHERE id=? AND is_active=1 AND host=? AND port=? AND username=? AND password_ciphertext IS ? AND timeout_seconds=? AND branch_id IS ? AND pop_id IS ? AND "+fence.sql)
+        .bind(host,port,username,ciphertext,verified.version,verified.boardName,now,verified.version,now,...clock.args,id,row.host,row.port,row.username,row.password_ciphertext,row.timeout_seconds,row.branch_id,row.pop_id,...fence.args),
+      legacyApiSslMetadata(db,savedEndpoint.snapshot,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true},operation),
       db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,'mikrotik.router.api_ssl_edited','network','mikrotik_router',?,?,? WHERE changes()=1")
-        .bind(session.staffId,String(id),JSON.stringify({host:row.host,port:row.port,username:row.username}),JSON.stringify({host,port,username,credential_updated:Boolean(newPassword),hardware_match:moved?true:null,read_only_test:true}))
+        .bind(session.staffId,String(id),JSON.stringify({host:row.host,port:row.port,username:row.username}),JSON.stringify({host,port,username,credential_updated:Boolean(newPassword),hardware_match:moved?true:null,read_only_test:true})),
+      ...await legacyApiSslReceipts(db,savedEndpoint.snapshot.tenant,operation,now,verified.version)
     ]);
     if(Number(writes[0]?.meta?.changes)!==1)return reply({success:false,error:"Router settings changed during verification; refresh and retry."},409);
     return reply({success:true,message:"API-SSL tested and saved on the same Router ID. Agent tokens, scripts, scheduler, billing and customer mappings unchanged."});
@@ -1283,7 +1309,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
    const telemetryLink=await db.prepare("SELECT 1 FROM network_ingest_routers WHERE mikrotik_router_id=? LIMIT 1").bind(id).first();
    if(packageLink||deviceLink||telemetryLink)return Response.json({success:false,error:"Connected Router is protected: customer packages, network devices or HTTPS telemetry still reference it. No mappings were changed."},{status:409,headers:{"Cache-Control":"no-store"}});
   }
-  const changed=await db.prepare("UPDATE erp_mikrotik_routers SET is_active=?,updated_at=datetime('now') WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
+  const changed=await db.prepare("UPDATE erp_mikrotik_routers SET is_active=?,updated_at=datetime('now')"+(await routerConfigStamp(db)).update+" WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
   if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh before retrying."},{status:409});
   await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','mikrotik_router',?,?)")
    .bind(session.staffId,restore?"mikrotik.router.restored":"mikrotik.router.archived",String(id),JSON.stringify({name:target.name,is_active:restore?1:0,permanent_delete:false})).run();
@@ -1303,12 +1329,12 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
  try{tenant=await tenantForWorkspace(env);savedEndpoint=existingRouter?await legacyApiSslSnapshot(env,Number(existingRouter.id)):null;}catch{return Response.json({success:false,error:"Router is outside this installation."},{status:403});}
  const fence=savedEndpoint?legacyApiSslFence(savedEndpoint.snapshot):{sql:"1",args:[]};
  try{if(savedEndpoint)await assertLegacyApiSslBinding(env,savedEndpoint.snapshot,host);
- const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret,savedEndpoint?.scope),now=new Date().toISOString();
- const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) SELECT ?,?,?,?,?,'v3',?,?,?,?,'connected',?,?,?,? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id WHERE ?=1 AND erp_mikrotik_routers.branch_id IS ? AND erp_mikrotik_routers.pop_id IS ? AND erp_mikrotik_routers.id IS ? AND erp_mikrotik_routers.username IS ? AND erp_mikrotik_routers.password_ciphertext IS ? AND "+fence.sql).bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId,tenant,existingRouter?1:0,existingRouter?.branch_id??null,existingRouter?.pop_id??null,existingRouter?.id??null,existingRouter?.username??null,existingRouter?.password_ciphertext??null,...fence.args);
- if(existingRouter&&savedEndpoint){const saved=await db.batch([saveInventory,legacyApiSslMetadata(db,savedEndpoint.snapshot,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true})]);if(!saved[0].meta.changes)return Response.json({error:"Router ownership or credentials changed. Refresh and retry."},{status:409});}
+ const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret,savedEndpoint?.scope),now=new Date().toISOString(),operation=crypto.randomUUID(),clock=await routerConfigStamp(db,now),receipts=await legacyApiSslReceipts(db,tenant,operation,now,result.version);
+ const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id"+clock.column+") SELECT ?,?,?,?,?,'v3',?,?,?,?,'connected',?,?,?,?"+clock.value+" WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id"+clock.fromInsert+" WHERE ?=1 AND erp_mikrotik_routers.branch_id IS ? AND erp_mikrotik_routers.pop_id IS ? AND erp_mikrotik_routers.id IS ? AND erp_mikrotik_routers.username IS ? AND erp_mikrotik_routers.password_ciphertext IS ? AND "+fence.sql).bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId,...clock.args,tenant,existingRouter?1:0,existingRouter?.branch_id??null,existingRouter?.pop_id??null,existingRouter?.id??null,existingRouter?.username??null,existingRouter?.password_ciphertext??null,...fence.args);
+ if(existingRouter&&savedEndpoint){const saved=await db.batch([saveInventory,legacyApiSslMetadata(db,savedEndpoint.snapshot,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true},operation),...receipts]);if(!saved[0].meta.changes)return Response.json({error:"Router ownership or credentials changed. Refresh and retry."},{status:409});}
  else {
-  const saved=await db.batch([saveInventory,legacyNewApiSslMetadata(db,tenant,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true}),db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=? AND changes()=1")
-   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionFromForm(form)),host,port)]);
+  const saved=await db.batch([saveInventory,legacyNewApiSslMetadata(db,tenant,{host,port:String(port),username,cipher:ciphertext,tlsVerify:true},operation),db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=? AND changes()=1")
+   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionFromForm(form)),host,port),...receipts]);
   if(!saved[0].meta.changes)return Response.json({error:"Another request registered this router. Refresh and retry."},{status:409});
  }
 
@@ -1621,6 +1647,9 @@ export default {
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
     if(path==="/api/collector/node" && request.method==="POST") publicPaths.add(path); // Enrolled node or single-use POP enrollment credential.
     if(path==="/downloads/collector-node.py" && request.method==="GET") publicPaths.add(path); // Fixed shipped source; contains no node or enrollment credential.
+    if(path==="/api/network/vpn-nodes/enroll" && request.method==="POST") publicPaths.add(path); // Tenant-scoped, expiring single-use enrollment grant.
+    if(path==="/api/network/vpn-nodes/host-report" && request.method==="POST") publicPaths.add(path); // Fresh, tenant-bound signature from the enrolled host response key.
+    if(["/downloads/vpn-node-bootstrap.py","/downloads/vpn-node-bundle.json"].includes(path) && ["GET","HEAD"].includes(request.method)) publicPaths.add(path); // Exact checksum-pinned public source only.
     if(path==="/api/network/devices/collector" && request.method==="POST") publicPaths.add(path); // Existing mapped per-agent bearer authentication and tenant checks run inside this route.
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
@@ -1855,6 +1884,7 @@ export default {
         const report = await readDailyBillingPreflight(env.DB, new Date(event.scheduledTime));
         console.info("JupiterBD daily billing preflight (no mutations)", report);
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"daily-preflight"));
         console.error("JupiterBD daily preflight failed; customer records unchanged",
           error instanceof Error ? error.message : String(error));
       }
@@ -1883,8 +1913,15 @@ export default {
       }
       return;
     }
+    if (event.cron === "* * * * *") {
+      // Dedicated router wakeup; never accelerate billing, support or retention.
+      ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
+      return;
+    }
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(collectorAutomation());
+      // Fallback during cron configuration propagation; the existing lease
+      // and due timestamp also protect against simultaneous minute wakeups.
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
       ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));
@@ -1901,6 +1938,7 @@ export default {
       try {
         await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"monthly-billing"));
         console.error("Scheduled monthly billing failed", error);
       }
       try {

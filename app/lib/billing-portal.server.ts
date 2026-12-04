@@ -46,10 +46,13 @@ export async function dueForPortal(env:BillingPortalEnv,customer:number){
   const active=await env.DB.prepare("SELECT 1 FROM expired_portal_requests r JOIN customer_connection_control c ON c.customer_id=r.customer_id AND c.version=r.connection_version AND c.desired_state='on' WHERE r.tenant_id=? AND r.customer_id=? AND r.kind='grace' AND r.state='active' AND r.expires_at>?").bind(prefs.tenant,customer,Date.now()).first();
   return !active;
 }
-function phoneDigits(raw:string){return /^[+\d\s().-]{7,25}$/.test(raw)?raw.replace(/\D/g,""):""}
+function phoneDigits(raw:string){
+  const value=raw.trim();
+  const digits=/^\+?[\d\s().-]{7,25}$/.test(value)&&raw.length<=25?value.replace(/\D/g,""):"";
+  return /^(?:00)?8801\d{9}$/.test(digits)?"0"+digits.slice(-10):digits;
+}
 export function maskedPhone(raw:string){
-  const input=phoneDigits(raw);
-  const digits=/^(?:00)?8801\d{9}$/.test(input) ? "0"+input.slice(-10) : input;
+  const digits=phoneDigits(raw);
   return digits.length>=8?digits.slice(0,3)+"*".repeat(Math.max(1,digits.length-7))+digits.slice(-4):"****";
 }
 export async function publicBillLookup(env:BillingPortalEnv,request:Request){
@@ -59,7 +62,7 @@ export async function publicBillLookup(env:BillingPortalEnv,request:Request){
   const type=request.headers.get("Content-Type")??"";if(!type.startsWith("application/x-www-form-urlencoded"))return reply({error:"Invalid form"},415);
   const ip=request.headers.get("CF-Connecting-IP")??"shared",windowId=Math.floor(Date.now()/900000);
   const digest=await digestHex(tenant+"|"+windowId+"|"+ip);
-  const [,limit]=await env.DB.batch([env.DB.prepare("DELETE FROM billing_lookup_limits WHERE window_id<?").bind(windowId-1),
+  const [,limit]=await env.DB.batch([env.DB.prepare("DELETE FROM billing_lookup_limits WHERE tenant_id=? AND window_id<?").bind(tenant,windowId-1),
     env.DB.prepare("INSERT INTO billing_lookup_limits(tenant_id,window_id,digest,hits) VALUES(?,?,?,1) ON CONFLICT(tenant_id,window_id,digest) DO UPDATE SET hits=hits+1 WHERE hits<10").bind(tenant,windowId,digest)]);
   if(!limit.meta.changes)return reply({error:"Try again later"},429);
   const form=await request.formData(),code=String(form.get("code")??"").trim(),phone=phoneDigits(String(form.get("mobile")??""));

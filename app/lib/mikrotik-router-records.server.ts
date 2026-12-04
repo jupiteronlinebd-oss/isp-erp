@@ -1,3 +1,4 @@
+import {routerConfigStamp} from "./router-connection-evidence.server";
 import {inventoryCollectionSql,validCollection,parseCollection,collectionKeyPrefix} from "./mikrotik-collection.server";
 import {deviceOverrides} from "./device-visibility.server";
 import {hardwareAccess} from "./hardware-permissions.server";
@@ -134,11 +135,11 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
   const ssl=routes.api_ssl,host=ssl?.host??previous?.host??crypto.randomUUID(),port=ssl?Number(ssl.port):previous?.port??0;
   const agent=input.policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled),connection=agent?"router_agent":previous?.connection_mode==="router_agent"?"api_ssl":previous?.connection_mode??"api_ssl";
   const ref="(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?)";
-  const b=[tenant,op],statements:D1PreparedStatement[]=[];
+  const b=[tenant,op],statements:D1PreparedStatement[]=[],clock=await routerConfigStamp(db);
   if(id===null){
     if(input.revision||input.policyRevision)return unavailable(409,"Invalid new router revision.");
-    statements.push(db.prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,timeout_seconds,branch_id,pop_id)
-      SELECT ?,?,?,?,?,?,?,?,? WHERE ${own} AND NOT EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE lower(trim(name))=lower(?))
+    statements.push(db.prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,timeout_seconds,branch_id,pop_id${clock.column})
+      SELECT ?,?,?,?,?,?,?,?,?${clock.value} WHERE ${own} AND NOT EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE lower(trim(name))=lower(?))
       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers WHERE tenant_id=? AND created_operation=?)`)
       .bind(name,host,port,ssl?.username??"",ssl?.cipher??"",connection,input.timeout,input.branch_id,input.pop_id,tenant,name,tenant,requestId),
       db.prepare("INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation,created_operation) SELECT ?,last_insert_rowid(),?,?,1,?,? WHERE changes()=1")
@@ -152,7 +153,7 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
      AND coalesce((SELECT revision FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?),0)=?
      ON CONFLICT(tenant_id,router_id) DO UPDATE SET role=excluded.role,endpoints_json=excluded.endpoints_json,last_operation=excluded.last_operation,revision=revision+1`)
       .bind(tenant,id,input.role,JSON.stringify(routes),op,tenant,id,previous!.branch_id,previous!.pop_id,id,name,Number(hasCollection),id,input.collectionVersion??null,tenant,id,input.policyRevision,tenant,id,input.revision),
-      db.prepare(`UPDATE erp_mikrotik_routers SET name=?,host=?,port=?,username=?,password_ciphertext=?,connection_mode=?,timeout_seconds=?,branch_id=?,pop_id=?,updated_at=datetime('now') WHERE id=${ref}`)
+      db.prepare(`UPDATE erp_mikrotik_routers SET name=?,host=?,port=?,username=?,password_ciphertext=?,connection_mode=?,timeout_seconds=?,branch_id=?,pop_id=?,updated_at=datetime('now')${clock.update} WHERE id=${ref}`)
       .bind(name,host,port,ssl?.username??previous!.username,ssl?.cipher??previous!.password_ciphertext,connection,input.timeout,input.branch_id,input.pop_id,...b));
   }
   statements.push(db.prepare(`INSERT INTO mikrotik_sync_policy(tenant_id,router_id,config_json,revision) SELECT tenant_id,router_id,?,1 FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?

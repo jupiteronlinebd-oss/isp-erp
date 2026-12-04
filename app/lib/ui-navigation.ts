@@ -35,7 +35,8 @@ export const networkSections:{key:string;label:string;bn:string;items:NetworkLin
     {key:"nav0.4.6",to:"/modules/switches",label:"Switch inventory",bn:"সুইচ তালিকা"},
     {key:"nav0.4.5",to:"/modules/olts",label:"OLT devices",bn:"OLT ডিভাইস"},
     {key:"nav0.4.5.7",to:"/network/olt-switch",label:"Ports & ONU inspector",bn:"পোর্ট ও ONU পরিদর্শন"},
-    {key:"nav0.4.5.3",to:"/network/olt-router-discovery",label:"Discovery",bn:"ডিসকভারি"}
+    {key:"nav0.4.5.3",to:"/network/olt-router-discovery",label:"Discovery",bn:"ডিসকভারি"},
+    {key:"network.vpn-nodes",to:"/network/vpn-nodes",label:"VPN Nodes",bn:"VPN নোড"}
   ]}
 ];
 // Network engines live in Settings; their operating views stay in the five workspaces.

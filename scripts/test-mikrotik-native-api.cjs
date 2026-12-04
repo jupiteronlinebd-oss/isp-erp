@@ -166,12 +166,12 @@ async function nativeTests(){
     assert.fail("Unexpected native fixture command: "+path);
   };
   const original=Module._load;
-  let socketOptions={delay:1};
+  let socketOptions={delay:1},onConnect;
   Module._load=function(request,...args){
     if(request==="cloudflare:sockets")return {connect(address,options){
       targetCalls++;assert.deepEqual(address,{hostname:expectedEndpoint.host.replace(/^\[|\]$/g,""),port:Number(expectedEndpoint.port)});
       assert.equal(options.secureTransport,expectedTransport);assert.equal(options.allowHalfOpen,false);
-      fixture=socketFixture(handler,socketOptions);return fixture.socket;
+      fixture=socketFixture(handler,socketOptions);onConnect?.();return fixture.socket;
     }};
     return original.call(this,request,...args);
   };
@@ -312,6 +312,17 @@ async function nativeTests(){
     console.log("PASS actual API-only dispatcher with Agent OFF: mode-scoped endpoint, legacy-mode independence, paused-route isolation, enable/disable readback, exact session removal, no replay, permission diagnostics and replacement-session protection");
     sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?,revision=revision+1 WHERE router_id=1").run(JSON.stringify(policy));
     expectedEndpoint=endpoint;expectedPassword="fixture-api-ssl-secret";expectedTransport="on";
+    const preCancelled=new AbortController();preCancelled.abort();const beforeCancelled=targetCalls;
+    await assert.rejects(withNativeApi(env,1,async()=>{}, {...options,signal:preCancelled.signal}),/request cancelled/);
+    assert.equal(targetCalls,beforeCancelled,"A cancelled preview never opens a socket");
+    const pendingAbort=new AbortController();socketOptions={pendingOpen:true};onConnect=()=>queueMicrotask(()=>pendingAbort.abort());
+    await assert.rejects(withNativeApi(env,1,async()=>{}, {...options,signal:pendingAbort.signal}),/request cancelled/);
+    assert.ok(fixture.state.closed);assert.equal(fixture.state.calls.length,0,"Cancellation closes a pending socket before sending credentials");
+    onConnect=undefined;socketOptions={delay:1};const sampleAbort=new AbortController();
+    beforeReply=words=>{if(words[0]==="/interface/monitor-traffic")sampleAbort.abort();};
+    await assert.rejects(withNativeApi(env,1,call=>call("/interface/monitor-traffic?interface=ether1&once=true"),{...options,signal:sampleAbort.signal}),/request cancelled/);
+    assert.ok(fixture.state.closed);assert.equal(fixture.state.calls.filter(words=>words[0]==="/interface/monitor-traffic").length,1);
+    beforeReply=undefined;
     sql.exec("UPDATE erp_mikrotik_routers SET timeout_seconds=1 WHERE id=1");socketOptions={pendingOpen:true};
     await assert.rejects(withNativeApi(env,1,async()=>{},options),/API-SSL timed out/);
     assert.ok(fixture.state.closed);assert.equal(fixture.state.calls.length,0,"Timeout closes a pending TLS session before credentials are written");

@@ -1,4 +1,5 @@
 import type { LoaderFunctionArgs } from "react-router";
+import {readCentralOverview} from "../lib/central-overview.server";
 import { getDashboardStats } from "../lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -19,6 +20,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const isAdmin = session.role === "admin" || session.role === "super_admin";
   const canRead = (...keys: string[]) => isAdmin || keys.some(key => hasPermission(session, key));
   try {
+    if(new URL(request.url).searchParams.get("view")==="central-overview"){
+      const overview=await readCentralOverview(env,session);
+      return Response.json(overview,{status:overview?200:404,headers:privateHeaders});
+    }
     const stats = await getDashboardStats(env.DB, session, {
       customers: canRead("customers.view"),
       invoices: canRead("billing.view"),

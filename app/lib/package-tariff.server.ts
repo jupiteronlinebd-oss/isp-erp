@@ -56,7 +56,20 @@ export async function savePackageAdministration(db:D1Database,actor:StaffSession
    if(scope==="global")writes.push(db.prepare("UPDATE packages SET price=? WHERE id=?").bind(monthly/100,id));
    details={...details,monthly,buy,sell};
   }else if(intent==="tariff-reset"&&scope!=="global"&&await db.prepare("SELECT 1 FROM package_tariff_rates WHERE package_id=? AND scope='global'").bind(id).first())writes=[db.prepare("INSERT INTO package_tariff_rates(package_id,scope,monthly_minor,buy_minor,sell_minor,use_global) SELECT package_id,?,monthly_minor,buy_minor,sell_minor,1 FROM package_tariff_rates WHERE package_id=? AND scope='global' ON CONFLICT(package_id,scope) DO UPDATE SET use_global=1").bind(scope,id)];
-  else if(intent==="tariff-default-all"&&await db.prepare("SELECT 1 FROM package_tariff_rates WHERE package_id=? AND scope='global'").bind(id).first())writes=[db.prepare("DELETE FROM package_tariff_rates WHERE package_id=? AND scope<>'global'").bind(id)];
+  else if(intent==="tariff-default-all"&&scope==="global"&&f.get("confirm_default_all")==="on"){
+   const count=Number(f.get("preview_count")),saved=String(f.get("saved_rates")??"");
+   if(!Number.isSafeInteger(count)||count<1||!/^\d+\/\d+\/\d+$/.test(saved))throw Error("Review the saved default and affected custom rates first.");
+   // Use the existing inheritance flag. Keep historical amounts and scope rows.
+   // Compare the displayed impact and the saved default in the same D1 write.
+   const outcome=await db.batch([
+    db.prepare(`UPDATE package_tariff_rates SET use_global=1 WHERE package_id=? AND scope<>'global' AND use_global=0
+     AND (SELECT count(*) FROM package_tariff_rates WHERE package_id=? AND scope<>'global' AND use_global=0)=?
+     AND EXISTS(SELECT 1 FROM package_tariff_rates WHERE package_id=? AND scope='global' AND monthly_minor||'/'||buy_minor||'/'||sell_minor=?)`).bind(id,id,count,id,saved),
+    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,'packages','configuration',?,? WHERE changes()>0").bind(actor.staffId,intent,String(id),JSON.stringify({id,scope,count,saved}))
+   ]);
+   if(Number(outcome[0].meta.changes)!==count)throw Error("The saved default or override count changed. Refresh and review again.");
+   return;
+  }
   else throw Error("Save a global tariff or select a custom scope first.");
  }
  await db.batch([...writes,db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'packages','configuration',?,?)").bind(actor.staffId,intent,String(details.id??intent),JSON.stringify(details))]);

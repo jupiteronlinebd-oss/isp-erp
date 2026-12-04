@@ -1,5 +1,6 @@
 import {transports,type Transport} from "./mikrotik-workspace";
 import type {CollectionPolicy} from "./mikrotik-collection";
+import {vpnNodeControlKeys} from "./vpn-node-controls";
 export const families={mikrotik:"MikroTik",switch:"Switches / routers",olt:"OLTs",collector:"Collectors"} as const;
 export type Family=keyof typeof families;
 export type InventoryView="active"|"hidden"|"archived";
@@ -30,7 +31,7 @@ export function commonDriver(v:Vendor,mode:Transport,disabled:string[]){
  return mode==="snmp"&&!deviceModeAllowed(disabled,"snmp2")?undefined:mode;
 }
 export const actions=["add","edit","probe","sync","map","retry","cancel","import","export","enable","disable","remove","installer","vendor_profiles"] as const;
-export const rightsKeys=[...Object.keys(families).map(x=>"family."+x),...Object.keys(tabs).map(x=>"tab."+x),...Object.keys(deviceModes).map(x=>"mode."+x),...actions.map(x=>"action."+x)];
+export const rightsKeys=[...Object.keys(families).map(x=>"family."+x),...Object.keys(tabs).map(x=>"tab."+x),...Object.keys(deviceModes).map(x=>"mode."+x),...actions.map(x=>"action."+x),...vpnNodeControlKeys.map(x=>"vpn."+x)];
 export const allowed=(off:string[],key:string)=>!off.includes(key);
 export function modeOrder(modes:Pick<Mode,"enabled"|"key">[],supported:string[],disabled:string[]=[]){
  return modes.filter(m=>m.enabled&&supported.includes(m.key)&&deviceModeAllowed(disabled,m.key)).map(m=>m.key);

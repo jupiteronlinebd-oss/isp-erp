@@ -96,24 +96,34 @@ class Guest:
             "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
         ], echo=False, encoding="utf-8", codec_errors="replace", timeout=90)
 
-    def login(self, password):
+    def _login_console(self, password):
+        """Synchronize the first-boot console before sending credential commands."""
         guest = self.process
-        guest.expect(r"(?i)login:")
-        guest.send("admin+ct\r")
-        guest.expect(r"(?i)password:")
-        guest.send("\r")
-        for _ in range(10):
-            step = guest.expect([self.prompt, r"(?i)\[y/n\]", r"(?i)(?:new|repeat)[^\r\n]*password\s*[:>]", r"(?i)press enter"])
-            if step == 0:
-                break
-            guest.send(("n" if step == 1 else password if step == 2 else "") + "\r")
-        else:
-            raise AssertionError("Disposable CHR did not finish initial setup")
-        guest.send(':put ("API-FIXTURE-" . "READY")\r')
-        guest.expect_exact("API-FIXTURE-READY")
-        guest.expect(self.prompt)
+        try:
+            guest.expect(r"(?i)login:")
+            guest.send("admin+ct\r")
+            guest.expect(r"(?i)password:")
+            guest.send("\r")
+            for _ in range(10):
+                step = guest.expect([self.prompt, r"(?i)\[y/n\]", r"(?i)(?:new|repeat)[^\r\n]*password\s*[:>]", r"(?i)press enter"])
+                if step == 0:
+                    break
+                guest.send(("n" if step == 1 else password if step == 2 else "") + "\r")
+            else:
+                raise AssertionError("Disposable CHR did not finish initial setup")
+            # First boot can leave banners or a repeated prompt in the buffer.
+            # Only an evaluated reply (not the echoed split literal) establishes
+            # the boundary for the next command's response.
+            guest.send(':put ("API-FIXTURE-" . "READY")\r')
+            guest.expect_exact("API-FIXTURE-READY")
+            guest.expect(self.prompt)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            raise AssertionError("Disposable CHR login did not reach a synchronized console") from None
         self.command(f'/user set [find where name="admin"] password="{password}"', sensitive=True)
-        version = self.command(":put [/system resource get version]")
+        return self.command(":put [/system resource get version]")
+
+    def login(self, password):
+        version = self._login_console(password)
         assert re.search(r"(?m)^7\.24\.5(?:\s|$)", version), "Native verification requires RouterOS 7.24.5"
 
     def command(self, line, sensitive=False):
@@ -121,8 +131,11 @@ class Guest:
         self.process.send(line + "\r")
         try:
             self.process.expect(self.prompt)
-        except pexpect.TIMEOUT as error:
-            raise AssertionError("Disposable CHR serial command timed out") from error
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            message = "Disposable CHR serial command timed out" if isinstance(error, pexpect.TIMEOUT) else "Disposable CHR serial console closed"
+            if sensitive:
+                raise AssertionError(message) from None
+            raise AssertionError(message) from error
         result = self.ansi.sub("", self.process.before).replace("\r", "")
         if self.errors.search(result):
             raise AssertionError("Disposable CHR rejected a fixture credential command" if sensitive else result[-800:])

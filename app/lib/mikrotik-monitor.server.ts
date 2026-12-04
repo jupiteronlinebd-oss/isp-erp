@@ -1,11 +1,12 @@
 import type {CascadeEnv,Rest} from "./mikrotik-cascade.server";
+import {directHealthStatement} from "./router-connection-evidence.server";
 import {agentOnline,modesFor,routerFor,withRest,routerTransportTenant} from "./mikrotik-cascade.server";
 import {decryptRouterPassword,encryptRouterPassword,routerEndpointHostValid} from "./mikrotik-credentials.server";
 import {withNativeApi} from "./mikrotik-native.server";
 import {orderedPaths,type SyncPolicy,type Transport} from "./mikrotik-workspace";
 
 type SnmpProfile={endpoint:string;target:string;port:number;module:string;auth:string;identity:string;revision:number};
-type Measurement={mode:Transport;identity?:string;version?:string;uptime?:string;cpu?:number;total?:number;free?:number;checkedAt:string};
+type Measurement={mode:Transport;identity?:string;version?:string;uptime?:string;cpu?:number;total?:number;free?:number;checkedAt:string;startedAt?:string};
 const now=()=>new Date().toISOString();
 function field(value:unknown,max:number){return typeof value==="string"&&value.trim()!==""&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value)}
 export async function snmpProfile(db:D1Database,tenant:string,id:number){
@@ -59,12 +60,13 @@ async function snmpMeasurement(env:CascadeEnv,tenant:string,id:number,timeout:nu
 }
 const number=(v:unknown)=>v!==null&&v!==""&&Number.isFinite(Number(v))&&Number(v)>=0?Number(v):undefined;
 export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy,key:Transport):Promise<Measurement>{
+  const startedAt=now();
   await routerTransportTenant(env,id,tenant);
   if(!policy.routes.some(m=>m.enabled&&m.key===key))throw Error("Mode disabled.");
   if(key==="snmp"){
     const timeout=await env.DB.prepare("SELECT timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(id).first<number>("timeout_seconds");
     if(!timeout||timeout<1||timeout>300)throw Error("Set a router timeout first.");
-    return snmpMeasurement(env,tenant,id,timeout);
+    return {...await snmpMeasurement(env,tenant,id,timeout),startedAt};
   }
   const router=await routerFor(env.DB,id,tenant);if(!router)throw Error("Router unavailable.");
   if(key==="outbound_agent"){
@@ -75,7 +77,7 @@ export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:
     const rows=await call("/system/resource?.proplist=version,uptime,cpu-load,free-memory,total-memory"),names=await call("/system/identity?.proplist=name");
     const resource=Array.isArray(rows)?rows[0]:rows,name=(Array.isArray(names)?names[0]:names)?.name;
     if(typeof resource?.version!=="string"||typeof name!=="string")throw Error("Router identity and version were not confirmed.");
-    return {mode:key,identity:name,version:resource.version,uptime:resource.uptime,cpu:number(resource["cpu-load"]),free:number(resource["free-memory"]),total:number(resource["total-memory"]),checkedAt:now()};
+    return {mode:key,identity:name,version:resource.version,uptime:resource.uptime,cpu:number(resource["cpu-load"]),free:number(resource["free-memory"]),total:number(resource["total-memory"]),checkedAt:now(),startedAt};
   };
   if(key==="api"||key==="api_ssl")return withNativeApi(env,id,get,{mode:key,tenantId:tenant,verifyIdentity:true});
   const mode=(await modesFor(env.DB,id,tenant)).find(m=>m.enabled&&m.mode_key===key);
@@ -84,10 +86,27 @@ export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:
 }
 export async function monitorInPriorityOrder(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy){
   for(const key of orderedPaths(policy,["api","api_ssl","direct_rest","outbound_agent","snmp","tunnel_rest"])){
+    const startedAt=now();
     let observation:Measurement;
-    try{observation=await monitorPath(env,tenant,id,policy,key)}catch{continue}
-    await env.DB.prepare("INSERT INTO mikrotik_sync_monitor(tenant_id,router_id,measurement) VALUES(?,?,?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET measurement=excluded.measurement")
-      .bind(tenant,id,JSON.stringify(observation)).run();
+    try{observation=await monitorPath(env,tenant,id,policy,key)}catch{
+      if(key!=="outbound_agent"&&key!=="snmp"){
+        // Invalidate this path only. Keep trying the remaining enabled paths.
+        // Recheck ownership in the write since the device read was asynchronous.
+        await directHealthStatement(env.DB,tenant,{routerId:id},key,{checkedAt:startedAt,status:"failed"}).run();
+      }
+      continue;
+    }
+    // Direct observations retain the beginning of the verified read so a
+    // request started before a configuration change cannot certify the new one.
+    // An Agent observation describes its already-authenticated earlier poll.
+    const evidence=key==="outbound_agent"?observation:{...observation,startedAt};
+    await env.DB.prepare(`INSERT INTO mikrotik_sync_monitor(tenant_id,router_id,measurement)
+      SELECT i.tenant_id,r.id,? FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+      WHERE r.id=? AND r.is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+      ON CONFLICT(tenant_id,router_id) DO UPDATE SET measurement=excluded.measurement
+      WHERE julianday(coalesce(json_extract(excluded.measurement,'$.startedAt'),json_extract(excluded.measurement,'$.checkedAt')))
+        >=julianday(coalesce(json_extract(mikrotik_sync_monitor.measurement,'$.startedAt'),json_extract(mikrotik_sync_monitor.measurement,'$.checkedAt')))`)
+      .bind(JSON.stringify(evidence),tenant,id).run();
     return observation;
   }
   return null;

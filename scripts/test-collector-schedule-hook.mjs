@@ -18,7 +18,7 @@ const javascript = ts.transpileModule(methodSource + "\nreturn scheduled;", {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
 let installationBlocked = false, monitoringAllowed = true;
-const automationCalls = [], imports = [], messages = [];
+const automationCalls = [], imports = [], messages = [], routerTicks = [];
 const noOp = async () => ({});
 const bindings = {
   installationGate: async () => installationBlocked,
@@ -33,7 +33,7 @@ const bindings = {
   syncTenantPackage: noOp, detectNmsDeviceOutages: noOp, rollupNmsMetrics: noOp,
   readDailyBillingPreflight: noOp, runIpamRetention: noOp,
   runHrmSecurityArchive: async () => ({ ok: true }), runStorageGovernanceReadOnly: noOp,
-  runAutoSuspend: noOp, runMonthlyBtrcDisSchedule: noOp, runDueDiscovery: noOp,
+  runAutoSuspend: noOp, runMonthlyBtrcDisSchedule: noOp, runDueDiscovery: async env => { routerTicks.push(env); },
   compactIpamReceipts: noOp, runMonthEndCustomerInactivity: noOp, runScheduledMonthlyBilling: noOp,
   dispatchInvoiceNotificationQueue: noOp, runCustomerSchedules: noOp, reconcileTurboBoosts: noOp,
   runScheduledAutoOff: noOp, prepareMikrotikAgentCommand: noOp, enqueueMikrotikAgentCommand: noOp,
@@ -42,7 +42,7 @@ const bindings = {
 const scheduled = new Function(...Object.keys(bindings), javascript)(...Object.values(bindings));
 const now = Date.UTC(2026, 11, 2, 0);
 async function tick(mode, cron = "*/5 * * * *") {
-  automationCalls.length = 0; imports.length = 0; messages.length = 0;
+  automationCalls.length = 0; imports.length = 0; messages.length = 0; routerTicks.length = 0;
   const pending = [], env = { ISP_PRODUCT_MODE: mode, DB: { prepare: () => ({ first: async () => null }) } };
   await scheduled({ cron, scheduledTime: now }, env, { waitUntil: promise => pending.push(promise) });
   await Promise.all(pending);
@@ -62,4 +62,11 @@ for (const mode of ["monitoring", "erp"]) {
   await tick(mode, "0 2 * * *"); assert.equal(automationCalls.length, 0);
   await tick(mode, "5 18 * * *"); assert.equal(automationCalls.length, 0);
 }
-console.log("PASS Collector scheduled hook: installation and monitoring gates, one waitUntil task per five-minute tick, no other cron invocation");
+const minuteEnv=await tick("erp","* * * * *");
+assert.deepEqual(routerTicks,[minuteEnv],"Dedicated minute tick runs only router synchronization");
+assert.equal(automationCalls.length,0,"Minute tick does not accelerate collector automation");
+assert.equal(imports.length,0,"Minute tick does not run billing/support/other imports");
+await tick("monitoring","* * * * *");assert.equal(routerTicks.length,0,"Monitoring-only installation retains its existing scheduler");
+installationBlocked=true;await tick("erp","* * * * *");assert.equal(routerTicks.length,0,"Unverified installation never runs router synchronization");
+assert.ok(JSON.parse(readFileSync("wrangler.jsonc","utf8")).triggers.crons.includes("* * * * *"));
+console.log("PASS Collector scheduled hook: five-minute automation preserved; separate one-minute router-only tick with installation gates");

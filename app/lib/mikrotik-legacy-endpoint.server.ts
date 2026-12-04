@@ -1,4 +1,5 @@
 import type {AuthEnv} from "./auth.server";
+import {directHealthStatement} from "./router-connection-evidence.server";
 import {validPolicy} from "./mikrotik-workspace";
 import {assertRouterIpBinding} from "./mikrotik-ip-binding";
 import {routerEndpointCredentialScope,savedRouterEndpointCredentialScope,routerCredentialEnvelopePresent} from "./mikrotik-credentials.server";
@@ -46,15 +47,23 @@ export async function assertLegacyApiSslBinding(env:AuthEnv,s:LegacySnapshot,hos
  if(!await env.DB.prepare("SELECT 1 WHERE "+fence.sql).bind(...fence.args).first())throw Error("Router settings changed before API verification.");
  if(s.policyRaw!==null){const policy:unknown=JSON.parse(s.policyRaw);if(!validPolicy(policy))throw Error("Invalid saved router policy.");assertRouterIpBinding(policy.ipBinding,host);}
 }
-export function legacyApiSslMetadata(db:D1Database,s:LegacySnapshot,endpoint:Endpoint){
+export function legacyApiSslMetadata(db:D1Database,s:LegacySnapshot,endpoint:Endpoint,operation:string){
  return db.prepare(`INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation)
   SELECT ?,?,?,?,1,? WHERE changes()=1 ON CONFLICT(tenant_id,router_id) DO UPDATE SET
    endpoints_json=excluded.endpoints_json,revision=revision+1,last_operation=excluded.last_operation`)
-  .bind(s.tenant,s.id,s.role,JSON.stringify({...s.endpoints,api_ssl:endpoint}),crypto.randomUUID());
+  .bind(s.tenant,s.id,s.role,JSON.stringify({...s.endpoints,api_ssl:endpoint}),operation);
 }
-export function legacyNewApiSslMetadata(db:D1Database,tenant:string,endpoint:Endpoint){
+export function legacyNewApiSslMetadata(db:D1Database,tenant:string,endpoint:Endpoint,operation:string){
  return db.prepare(`INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation)
   SELECT ?,r.id,'Core',?,1,? FROM erp_mikrotik_routers r WHERE changes()=1 AND r.host=? AND r.port=? AND r.is_active=1
    AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?)`)
-  .bind(tenant,JSON.stringify({api_ssl:endpoint}),crypto.randomUUID(),endpoint.host,Number(endpoint.port),tenant);
+  .bind(tenant,JSON.stringify({api_ssl:endpoint}),operation,endpoint.host,Number(endpoint.port),tenant);
+}
+// Append to the same batch after all changes()-dependent statements. A lost
+// compare-and-swap never owns this operation and cannot publish its receipt.
+export async function legacyApiSslReceipts(db:D1Database,tenant:string,operation:string,checkedAt:string,version:string){
+ // Keep older installations' existing verified save available. Their router
+ // row still carries the API-SSL receipt until the next test or Agent poll.
+ const health=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mikrotik_sync_health'").first();
+ return health?[directHealthStatement(db,tenant,{operation},"api_ssl",{checkedAt,status:"verified",version})]:[];
 }

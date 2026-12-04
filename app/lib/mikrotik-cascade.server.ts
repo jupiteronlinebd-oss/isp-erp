@@ -6,6 +6,8 @@ import {installationTenant} from "./installation-identity.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {assertRouterIpBinding} from "./mikrotik-ip-binding";
 import {RouterApiCommandError,routerCommandRejectionReason} from "./mikrotik-wire.server";
+import {privateGatewayMessages,isPrivateGatewayError} from "./router-tunnel-bridge.server";
+import {privateRouterTunnel} from "./router-tunnel-connection.server";
 
 export const modeKeys = ["direct_rest", "tunnel_rest", "outbound_agent"] as const;
 export type ModeKey = typeof modeKeys[number];
@@ -69,7 +71,7 @@ export function exposedModes(rows:RouteMode[], router:Router) {
     const agent=key==="outbound_agent";
     const enabled=row?.enabled ?? 1;
     const endpoint=row?.endpoint_url ?? (key==="direct_rest"?endpointUrl("https://"+router.host+"/rest"):null);
-    const stale=row?.last_checked_at && Date.now()-Date.parse(row.last_checked_at.replace(" ","T")+"Z")>90000;
+    const stale=row?.last_checked_at && Date.now()-Date.parse(row.last_checked_at.includes("T")?row.last_checked_at:row.last_checked_at.replace(" ","T")+"Z")>90000;
     const status=agent ? (agentOnline(router.agent_last_seen)?"connected":"disconnected") : stale?"stale":row?.health_status || "not_tested";
     return {mode_key:key,enabled,priority:row?.priority ?? index+1,endpoint_url:endpoint,health_status:status,
       last_seen_at:agent?router.agent_last_seen:null,last_checked_at:row?.last_checked_at ?? null,
@@ -106,7 +108,8 @@ function restMutation(path:string,method:string,body?:Record<string,string>){
     ["true","false"].includes(body.disabled)&&attrs.every(([key])=>["name","password","service","profile","comment","disabled"].includes(key)))return;
   throw Error("Unsupported router operation.");
 }
-export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,work:(call:Rest)=>Promise<T>,expectedTenant?:string,options:{verifyIdentity?:boolean}={}) {
+export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,work:(call:Rest)=>Promise<T>,expectedTenant?:string,options:{verifyIdentity?:boolean;signal?:AbortSignal}={}) {
+  if(options.signal?.aborted)throw Error("Router request cancelled.");
   const tenant=await routerTransportTenant(env,router.id,expectedTenant);
   const freshRouter=await routerFor(env.DB,router.id,tenant);
   if(!freshRouter||freshRouter.host!==router.host||freshRouter.username!==router.username||freshRouter.password_ciphertext!==router.password_ciphertext)
@@ -128,6 +131,7 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
   if (!useInventory && !mode.rest_ciphertext) throw Error("REST credentials required for this endpoint");
   const managed=await env.DB.prepare("SELECT created_operation FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?")
     .bind(tenant,router.id).first<{created_operation:string|null}>();
+  const endpointParts=new URL(endpoint),tunnel=await privateRouterTunnel(env,tenant,router.id,endpointParts.hostname,managed?.created_operation??null);
   const secret=await decryptRouterPassword(useInventory?router.password_ciphertext:mode.rest_ciphertext!,env.NID_ENCRYPTION_KEY,
     routerEndpointCredentialScope(tenant,router.id,managed?.created_operation??null,useInventory?"api_ssl":mode.mode_key));
   const username=useInventory?router.username:mode.rest_username;
@@ -138,8 +142,11 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
     .bind(router.id).first<{timeout_seconds:number}>();
   if(!setting||!Number.isFinite(setting.timeout_seconds)||setting.timeout_seconds<1||setting.timeout_seconds>300)throw Error("Configure a valid router timeout.");
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),setting.timeout_seconds*1000);
+  const abort=()=>controller.abort();options.signal?.addEventListener("abort",abort,{once:true});
+  if(options.signal?.aborted)abort();
   try {
     const raw:Rest=async(path,method="GET",body)=>{
+      if(options.signal?.aborted)throw Error("Router request cancelled.");
       if(typeof path!=="string"||path.length>2048||path.includes("#")||path.split("?").length>2)throw Error("Unsupported router resource.");
       let requestPath=path,requestMethod=method,requestBody=body;
       const [base,query]=path.split("?"),params=new URLSearchParams(query);
@@ -192,10 +199,13 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
       }
       let r:Response;
       try {
-        r=await fetch(endpoint+requestPath,{method:requestMethod,headers,body:requestBody?JSON.stringify(requestBody):undefined,
-          redirect:"error",signal:controller.signal});
-      } catch {throw Error(controller.signal.aborted?"REST timed out.":"REST endpoint unreachable");}
+        r=tunnel?await tunnel.rest(Number(endpointParts.port||443),"/rest"+requestPath,requestMethod,headers.Authorization,requestBody?JSON.stringify(requestBody):null,setting.timeout_seconds*1000,controller.signal):
+          await fetch(endpoint+requestPath,{method:requestMethod,headers,body:requestBody?JSON.stringify(requestBody):undefined,redirect:"error",signal:controller.signal});
+      } catch(error) {if(isPrivateGatewayError(error))throw error;throw Error(options.signal?.aborted?"Router request cancelled.":controller.signal.aborted?"REST timed out.":"REST endpoint unreachable");}
       if (!r.ok) throw await restRejection(r);
+      // A partial active-session list cannot establish an absent subscriber.
+      if(method==="GET"&&base==="/ppp/active"&&(r.status!==200||r.headers.has("Content-Range")))
+        throw Error("Incomplete PPPoE session response.");
       if (r.status===204 || method==="DELETE")return null;
       if(!r.body)throw Error("Invalid RouterOS response.");
       const reader=r.body.getReader(),decoder=new TextDecoder();let bytes=0,bodyText="";
@@ -239,7 +249,7 @@ export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,wo
       }
       return raw(path,method,body);
     });
-  } finally {clearTimeout(timer);}
+  } finally {clearTimeout(timer);options.signal?.removeEventListener("abort",abort);}
 }
 /** Safe operator diagnostics, never a raw RouterOS response or credential. */
 export function routerOperationFailure(error:unknown) {
@@ -252,19 +262,27 @@ export function routerOperationFailure(error:unknown) {
     return `Router API ${reason}: ${error.operation}${error.category===null?"":` (category ${error.category})`}.`;
   }
   const message=error instanceof Error?error.message:"";
+  if(Object.values(privateGatewayMessages).includes(message)||[
+    "The private router gateway is not configured.","The private router gateway could not be verified. Check the tunnel connection.",
+    "The private router tunnel configuration is invalid.","The private router tunnel is not ready for management.",
+    "The private router tunnel changed during the operation.",
+  ].includes(message))return message;
   return /^(Router REST HTTP \d{3}|REST timed out\.|REST endpoint unreachable|REST credentials required for this endpoint|Router tenant mismatch\.|Router outside this installation\.|REST route disabled\.|REST route changed\. Refresh before retrying\.|Router credentials changed\. Refresh before retrying\.|Configure a valid router timeout\.|No verified native API endpoint configured\.|API(?:-SSL)? (?:connection failed|timed out)\.|Router (?:connection or permissions changed during the operation|hardware identity does not match the confirmed router|hardware identity could not be verified|API rejected the request|API login was not confirmed|closed the API connection)\.|Ambiguous secret|Invalid secret|Missing provisioning data|Existing account does not match the provisioning request|The provisioning profile is not present on this router|Invalid active sessions|Invalid session|Readback mismatch|PPPoE session changed before disconnect\.|PPPoE sessions remain after disable\.)$/.test(message)
     ?message:"Router did not confirm the requested operation";
 }
-async function recordHealth(db:D1Database,tenant:string,id:number,mode:RouteMode,error:string|null,latency:number|null,applied=false) {
+async function recordHealth(db:D1Database,tenant:string,id:number,mode:RouteMode,started:number,error:string|null,latency:number|null,applied=false) {
   const status=error ? (/unreachable|timed out/.test(error)?"unreachable":"disconnected") : "connected";
   const same=`router_id=? AND mode_key=? AND endpoint_url IS ? AND updated_at=? AND enabled=1
     AND rest_username IS ? AND rest_ciphertext IS ? AND priority=?
+    AND (last_checked_at IS NULL OR julianday(last_checked_at)<julianday(?)
+      OR (julianday(last_checked_at)=julianday(?) AND ? IS NOT NULL))
     AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?)
     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=mikrotik_router_connection_modes.router_id AND m.tenant_id<>?)`;
-  const config=[id,mode.mode_key,mode.endpoint_url,mode.updated_at,mode.rest_username,mode.rest_ciphertext,mode.priority,tenant,tenant];
+  const checkedAt=new Date(started).toISOString().replace("T"," ").slice(0,-1);
+  const config=[id,mode.mode_key,mode.endpoint_url,mode.updated_at,mode.rest_username,mode.rest_ciphertext,mode.priority,checkedAt,checkedAt,error,tenant,tenant];
   const update=db.prepare(`UPDATE mikrotik_router_connection_modes SET health_status=?,last_error=?,latency_ms=?,
-    last_checked_at=datetime('now'),is_active_route=CASE WHEN ? THEN 1 WHEN ? IS NOT NULL THEN 0 ELSE is_active_route END WHERE ${same}`)
-    .bind(status,error,latency,applied?1:0,error,...config);
+    last_checked_at=?,is_active_route=CASE WHEN ? THEN 1 WHEN ? IS NOT NULL THEN 0 ELSE is_active_route END WHERE ${same}`)
+    .bind(status,error,latency,checkedAt,applied?1:0,error,...config);
   if(applied) await db.batch([db.prepare(`UPDATE mikrotik_router_connection_modes SET is_active_route=0 WHERE router_id=?
       AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes WHERE ${same})`).bind(id,...config),update]);
   else await update.run();
@@ -283,7 +301,7 @@ export async function probeModes(env:CascadeEnv,router:Router,rows:RouteMode[],e
         }
       });
     } catch(e){error=routerOperationFailure(e);}
-    await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start);
+    await recordHealth(env.DB,tenant,router.id,mode,start,error,error?null:Date.now()-start);
   }));
 }
 class AccountConflict extends Error {}
@@ -387,7 +405,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
         await withNativeApi(env,router.id,apply,{mode:path,tenantId:tenant,verifyIdentity:true});
       }else await withRest(env,router,mode!,apply,tenant,{verifyIdentity:true});
     }catch(e){if(authorizationFailed)throw e;error=routerOperationFailure(e);options.onFailure?.({transport:path,message:error,mutationStarted:wrote});if(e instanceof AccountConflict)return "failed";}
-    if(mode)await recordHealth(env.DB,tenant,router.id,mode,error,error?null:Date.now()-start,!error);
+    if(mode)await recordHealth(env.DB,tenant,router.id,mode,start,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
     // After a possible write, a different path cannot establish whether it is safe to replay.
     if(wrote)return "failed";

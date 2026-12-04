@@ -26,7 +26,8 @@ const now=Date.parse("2026-12-03T12:00:00Z"),connection=(observations,options={}
 assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}]).status,"Active");
 assert.equal(connection([{at:"2026-12-03T11:59:00.000Z",verified:true},{at:"2026-12-03 11:59:00",verified:false}]).status,"Offline","Equivalent SQLite/ISO timestamps cannot allow success to win a failure tie");
 assert.equal(connection([{at:"2026-12-03 11:58:00",verified:true}]).status,"Active");
-assert.equal(connection([{at:"2026-12-03 11:57:59",verified:true}]).status,"Standby");
+assert.equal(connection([{at:"2026-12-03 11:55:00",verified:true}]).status,"Active","Direct verification remains current for five minutes");
+assert.equal(connection([{at:"2026-12-03 11:54:59",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"2026-12-03T12:00:01Z",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"not-a-date",verified:true}]).status,"Standby");
 assert.equal(connection([{at:"2026-12-03 11:59:00",verified:true}],{notBefore:"2026-12-03T11:59:30Z"}).status,"Standby");
@@ -43,7 +44,7 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
 {
   const {DatabaseSync}=await import("node:sqlite");
   const {readFileSync}=await import("node:fs");
-  const {resolve,dirname}=await import("node:path");
+  const {resolve,dirname,basename}=await import("node:path");
   const vm=await import("node:vm");
   const {stripTypeScriptTypes}=await import("node:module");
   const context=vm.createContext({console,Date,Response});
@@ -52,8 +53,8 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
     const absolute=resolve(file);
     if(modules.has(absolute))return modules.get(absolute);
     let module;
-    if(absolute.endsWith("/customer-entry.server.ts")||absolute.endsWith("/customer-onboarding-options.server.ts")){
-      const entry=absolute.endsWith("/customer-entry.server.ts");
+    if(["customer-entry.server.ts","customer-onboarding-options.server.ts"].includes(basename(absolute))){
+      const entry=basename(absolute)==="customer-entry.server.ts";
       const key=entry?"readEntryLayout":"customerPackages";
       module=new vm.SyntheticModule([key],function(){
         this.setExport(key,async()=>entry?{fields:[]}:{results:inventory.packages.filter(pkg=>pkg.router_id===7)});
@@ -100,9 +101,28 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
         "INSERT INTO mikrotik_ppp_profiles VALUES(7,'residential'),(8,'business');"
       );
       const saved=workspace.legacyPolicy([],false);
-      saved.routes.forEach(route=>route.enabled=route.key===mode&&!options.off);
+      saved.routes.forEach(route=>route.enabled=(route.key===mode&&!options.off)||Boolean(options.otherFailure&&route.key==="api_ssl"));
       db.prepare("INSERT INTO mikrotik_sync_policy VALUES(7,'fixture-isp',?)").run(JSON.stringify(saved));
       const age=options.age??70000,tenant=options.foreign?"other-isp":"fixture-isp";
+      if(options.clock){
+        for(const col of ["host","port","username","password_ciphertext","connection_mode","timeout_seconds"])db.exec("ALTER TABLE erp_mikrotik_routers ADD COLUMN "+col+" TEXT");
+        db.prepare("UPDATE erp_mikrotik_routers SET updated_at=?").run(stamp(240000));
+        db.exec(readFileSync("migrations/2026-12-10-router-verification-clock.sql","utf8"));
+        if(options.reconfigure){
+          const {routerConfigStamp}=modules.get(resolve("app/lib/router-connection-evidence.server.ts")).namespace;
+          const clock=await routerConfigStamp({prepare:q=>({first:()=>db.prepare(q).get()})});
+          db.exec("UPDATE erp_mikrotik_routers SET host='changed.invalid',updated_at=datetime('now')"+clock.update+" WHERE id=7");
+        }
+        // The frozen poll writes the router row even when its separate Agent
+        // route cannot qualify. It must neither certify nor invalidate API.
+        db.exec("UPDATE erp_mikrotik_routers SET updated_at=datetime('now') WHERE id=7");
+      }
+      if(kind==="legacy-ssl"||kind==="poll-status"){
+        for(const col of ["last_test_at","last_test_status","last_test_message","routeros_version"])db.exec("ALTER TABLE erp_mikrotik_routers ADD COLUMN "+col+" TEXT");
+        const at=stamp(age);
+        db.prepare("UPDATE erp_mikrotik_routers SET routeros_version='7.fixture',last_test_message=?,last_test_status=?,last_test_at=?,updated_at=? WHERE id=7")
+          .run(kind==="legacy-ssl"?"7.fixture":"RouterOS outbound agent connected",options.status??"connected",at,at);
+      }
       if(kind==="health")db.prepare("INSERT INTO mikrotik_sync_health VALUES(7,?,?,?,?)").run(tenant,mode,options.status??"verified",stamp(age));
       if(kind==="monitor")db.prepare("INSERT INTO mikrotik_sync_monitor VALUES(7,?,?)").run(tenant,JSON.stringify({mode,checkedAt:stamp(age),...(options.startedAt?{startedAt:stamp(options.startedAt)}:{})}));
       if(kind==="snapshot")db.prepare("INSERT INTO mikrotik_sync_snapshots VALUES(7,?,?,?)").run(tenant,mode,stamp(age));
@@ -110,6 +130,9 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
       if(options.changed)db.prepare("UPDATE erp_mikrotik_routers SET updated_at=? WHERE id=7").run(stamp(10000));
       if(options.roleOff)db.prepare("INSERT INTO network_workspace_visibility VALUES('fixture-isp','manager',?)").run(JSON.stringify(["mode."+mode]));
       if(options.foreignOwner)db.exec("INSERT INTO mikrotik_managed_routers VALUES(7,'other-isp')");
+      if(options.noTenant)db.exec("DROP TABLE reseller_wallet_installation");
+      if(options.otherFailure)db.prepare("INSERT INTO mikrotik_sync_health VALUES(7,'fixture-isp','api_ssl','failed',?)").run(stamp(2000));
+      if(options.revoked)db.exec("UPDATE mikrotik_router_agent_tokens SET is_active=0 WHERE router_id=7");
       if(options.newerFailure)db.prepare("INSERT INTO mikrotik_sync_health VALUES(7,'fixture-isp',?,'failed',?)").run(mode,stamp(10000));
       if(options.monitorOff)db.prepare("INSERT INTO settings VALUES('network.mikrotik.collection.inventory.7',?)").run(JSON.stringify({discovery:true,ping:true,graph:true,monitoring:false}));
       const d1={prepare(sql){
@@ -123,9 +146,9 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
       assert.equal(result.packages.length,1,label+" scoped package fixture");
       assert.equal(result.packages[0].id,1,label+" permitted package");
       assert.ok(result.routers.every(r=>r.id===7),label+" branch scope");
-      assert.equal(Boolean(result.routers.find(r=>r.id===7)?.online),accepted,label+" observed state");
       if(accepted)assert.equal(resolvePackageNetwork(locked,result,1,{}).mikrotik_router_id,7,label+" connected package binding");
       else assert.throws(()=>resolvePackageNetwork(locked,result,1,{}),/recently verified connected router/,label+" fail closed");
+      assert.equal(Boolean(result.routers.find(r=>r.id===7)?.online),accepted,label+" observed state");
       count++;
     }finally{db.close()}
   }
@@ -134,7 +157,7 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
   await check("API snapshot, agent OFF","api","snapshot",true);
   await check("Agent recent","outbound_agent","agent",true,{age:10000});
   await check("Agent stale","outbound_agent","agent",false,{age:46000});
-  await check("Stale API","api","health",false,{age:121000});
+  await check("Stale API","api","health",false,{age:301000});
   await check("Future API","api","health",false,{age:-10000});
   await check("Failed API","api","health",false,{status:"failed"});
   await check("Mode OFF","api","health",false,{off:true});
@@ -145,5 +168,20 @@ console.log("PASS package binding, disabled protocols/fields, selected router in
   await check("Newer failure","api","monitor",false,{newerFailure:true});
   await check("Monitoring OFF","api","monitor",false,{monitorOff:true});
   await check("No verified evidence","api","none",false);
+  await check("API-SSL Test & Save, no Agent","api_ssl","legacy-ssl",true);
+  await check("Agent status is not API-SSL verification","api_ssl","poll-status",false);
+  await check("API-SSL test cannot qualify plain API","api","legacy-ssl",false);
+  await check("Later failed connection test","api_ssl","legacy-ssl",false,{newerFailure:true});
+  await check("Expired API-SSL Test & Save","api_ssl","legacy-ssl",false,{age:301000});
+  await check("Disabled API-SSL Test & Save","api_ssl","legacy-ssl",false,{off:true});
+  await check("Foreign API-SSL owner","api_ssl","legacy-ssl",false,{foreignOwner:true});
+  await check("SNMP-only monitoring is not a client connection","snmp","health",false);
+  await check("Newer Agent poll preserves verified API","api","health",true,{clock:true});
+  await check("Endpoint change followed by Agent poll still invalidates API","api","health",false,{clock:true,reconfigure:true});
+  await check("Stale API is still stale after an Agent poll","api","health",false,{clock:true,age:305000});
+  await check("Slow monitor started before endpoint changed","api","monitor",false,{age:2000,startedAt:70000,changed:true});
+  await check("Independent verified REST survives a failed API-SSL test","direct_rest","health",true,{otherFailure:true});
+  await check("Revoked Agent credential","outbound_agent","agent",false,{age:2000,revoked:true});
+  await check("Unidentified installation cannot borrow an Agent poll","outbound_agent","agent",false,{age:2000,noTenant:true});
   console.log("PASS scoped package inventory: "+count+" synthetic SQLite connectivity and binding cases; no production writes");
 }

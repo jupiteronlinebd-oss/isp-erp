@@ -54,6 +54,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    const path=destinations[key]?.path;
    if(!path||hiddenRoutes.has(path))return false;
    if(path==="/network/collector/ubuntu")return staff.role==="super_admin";
+   if(path==="/network/vpn-nodes")return staff.role==="admin"||staff.role==="super_admin";
    if(staff.role==="admin"||staff.role==="super_admin")return true;
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
@@ -66,7 +67,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  // Keep previously published group locks effective for destinations restored to the default sidebar.
  const rootGroups=["dashboard","clients","billing","hr","network","branch","support","network","inventory","billing","reports","reports","billing","network","fiber","sms"];
  const oldSections:Record<string,string>={
-  "network-collector":"network","network-collector-ubuntu":"network",
+  "network-collector":"network","network-collector-ubuntu":"network","network-vpn-nodes":"network",
   "modules-olts":"fiber","modules-switches":"fiber","modules-sms":"sms","settings-billing-grace":"clients",
   "settings-payments":"billing","settings-invoice-brand":"billing","security-geofence":"hr","finance-reseller-wallets":"branch",
   "customers-turbo-boost":"clients","customer-retention":"clients","finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"

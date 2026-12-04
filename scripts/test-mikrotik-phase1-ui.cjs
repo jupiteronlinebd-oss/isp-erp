@@ -76,6 +76,22 @@ const submit=h=>h.named("system-api-create-form").props.onSubmit({preventDefault
  }
  const unavailable=harness("workspace",workspaceProps,()=>response(snapshot({direct:true,proof:false})));
  await clients(unavailable);assert.equal(unavailable.named("mikrotik-kick-11").props.disabled,true);unavailable.unmount();
+ const directReason="API-SSL: Router API permission denied: /ppp/active/print (category 0).";
+ for(const mode of ["api","api-without-agent-state","agent","agent-ready"]){
+  const snap=snapshot({direct:false,agent:mode==="agent-ready"});snap.directOperations.reason=directReason;
+  snap.policy.routes.forEach(route=>{route.enabled=route.key===(mode.startsWith("api")?"api_ssl":"outbound_agent");});
+  if(mode==="api-without-agent-state")delete snap.agentOperations;
+  const diagnostic=harness("workspace",workspaceProps,()=>response(structuredClone(snap)));await clients(diagnostic);
+  const status=diagnostic.all(node=>node.props["data-menu-key"]==="mikrotik-operation-status")[0];
+  if(mode==="agent-ready")assert(!status,"An available Agent is not reported as a failed direct route");
+  else{assert(status);assert.equal(status.props.children,mode==="agent"?"Fixture Agent standby":directReason);}
+  diagnostic.unmount();
+ }
+ const kickReason="API-SSL: Router API permission denied: /ppp/active/remove (category 0). API outcome unknown. No fallback or replay was attempted; refresh the session.";
+ const deniedKick=harness("workspace",workspaceProps,request=>request.options.method==="POST"?response({error:kickReason},409):response(snapshot()));
+ await clients(deniedKick);deniedKick.named("mikrotik-kick-11").props.onClick();await deniedKick.settle();
+ assert(deniedKick.html().includes(kickReason),"The existing action status displays the sanitized Kick reason from a rejected response");
+ assert.equal(deniedKick.requests.filter(request=>request.options.method==="POST").length,1);deniedKick.unmount();
  const forbidden=harness("workspace",workspaceProps,()=>response(snapshot({update:false})));
  await clients(forbidden);assert(!forbidden.named("mikrotik-kick-11"));assert(!forbidden.named("mikrotik-export-selected"));forbidden.unmount();
  const bulk=snapshot({rows:26}),bulkWait=deferred(),w=harness("workspace",workspaceProps,request=>request.options.method==="POST"?bulkWait.promise:response(structuredClone(bulk)));

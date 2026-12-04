@@ -1,4 +1,5 @@
 import {readRouterCard} from "./router-card.server";
+import {routerEvidenceColumns} from "./router-connection-evidence.server";
 import {routerCollection} from "./mikrotik-collection.server";
 import {effectiveRouterPolicy} from "./device-visibility.server";
 import {vendors} from "./network-vendors.server";
@@ -96,6 +97,7 @@ export async function deviceInventory(env:Env,s:Scope,view?:InventoryView):Promi
     if(pon)d.metrics["Active PON ports"]=pon.active;
   }
   }
+  let evidenceColumns:Awaited<ReturnType<typeof routerEvidenceColumns>>|undefined;
   for(const r of routers.results){
     if(!s.grant("mikrotik","view",r))continue;
     if(archived){
@@ -106,7 +108,8 @@ export async function deviceInventory(env:Env,s:Scope,view?:InventoryView):Promi
     const source=await workspacePolicy(db,s.tenant,r.id);
     const policy=effectiveRouterPolicy(source.policy,s.disabled);
     const collected=await routerCollection(db,"inventory",r.id);
-    const card=await readRouterCard(db,s.tenant,r.id,{...source,policy},collected,hasPermission(s.actor,"customers.view"));
+    evidenceColumns??=await routerEvidenceColumns(db);
+    const card=await readRouterCard(db,s.tenant,r.id,{...source,policy},collected,hasPermission(s.actor,"customers.view"),evidenceColumns);
     devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
       collection:collected,modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:card.seen,online:card.online,card,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics:card.metrics});
   }

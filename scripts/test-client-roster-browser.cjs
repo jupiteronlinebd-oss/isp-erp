@@ -1103,6 +1103,23 @@ async function main() {
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
+          if (name === 'billing' && width <= 400) {
+            assert.ok(Math.max(...measured.rowHeights) <= 420,
+              `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
+            const row = page.locator('#billing-list-table tbody > tr').first();
+            const extra = row.locator('[data-roster-group="payment"] .roster-extra');
+            await extra.locator('summary').focus();
+            await page.keyboard.press('Enter');
+            assert.ok(await extra.locator(':scope > div').isVisible(), 'Payment details remain keyboard accessible');
+            const fits = await extra.locator(':scope > div').evaluate(panel => {
+              const box = panel.getBoundingClientRect(), card = panel.closest('tr').getBoundingClientRect();
+              return box.left >= card.left && box.right <= card.right + 1 && box.bottom <= card.bottom + 1
+                && panel.scrollWidth <= panel.clientWidth + 1;
+            });
+            assert.ok(fits, 'Expanded payment details fit the card without clipping');
+            await page.keyboard.press('Enter');
+            assert.equal(await extra.getAttribute('open'), null);
+          }
           const {height,action,toggle,search,button}=measured.mobileHeader;
           assert.ok(height<=122,'Phone header fits a compact account row and search row');
           assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=4,'Account controls stay together on the first row');

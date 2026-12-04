@@ -51,8 +51,82 @@ function fixture(order=['api','outbound_agent','api_ssl']){
    if(scenario==='api-fail-agent-fresh')assert.deepEqual(calls,['api'],'fresh Agent stops priority fallback before lower API-SSL');
    if(scenario==='api-fail-agent-stale')assert.deepEqual(calls,['api','api_ssl']);
   }
+  // Scheduled API-only profile refresh uses actual SQLite cache/lease SQL and
+  // actual canonical profile transport. Stub only the independent monitor and
+  // feature gate, so no device/production request can escape the fixture.
+  {
+   const f=fixture(['api']),workspace=require('../app/lib/mikrotik-workspace.server.ts'),
+    monitor=require('../app/lib/mikrotik-monitor.server.ts'),features=require('../app/lib/enterprise-controls.server.ts');
+   const savedMonitor=monitor.monitorInPriorityOrder,savedFeature=features.featureEnabled;
+   f.sql.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE network_ingest_routers(id INTEGER,mikrotik_router_id INTEGER,is_active INTEGER);
+    CREATE TABLE router_maintenance_policies(router_id INTEGER,tenant_id TEXT,paused INTEGER,revision INTEGER,outage_delay_minutes INTEGER);
+    CREATE TABLE mikrotik_sync_schedule(tenant_id TEXT,router_id INTEGER,next_due INTEGER,lease_token TEXT,PRIMARY KEY(tenant_id,router_id));
+    CREATE TABLE mikrotik_sync_snapshots(tenant_id TEXT,router_id INTEGER,collected_at TEXT);
+    INSERT INTO mikrotik_sync_snapshots VALUES('owner_standalone',7,datetime('now'));
+    UPDATE mikrotik_ppp_profiles SET last_synced_at=datetime('now','-1 hour');`);
+   f.policy.interval=10;f.savePolicy();
+   let reads=0,monitors=0,fail=false;
+   features.featureEnabled=async()=>true;
+   monitor.monitorInPriorityOrder=async()=>{monitors++;return {mode:'api',checkedAt:new Date().toISOString()}};
+   native.withNativeApi=async(env,id,work,options)=>{
+    assert.equal(id,7);assert.equal(options.mode,'api');assert.equal(options.verifyIdentity,true);
+    return work(async path=>{assert.match(path,/^\/ppp\/profile\?/);reads++;if(fail)throw Error('fixture offline');return [{name:'automatic-profile','rate-limit':'10M/10M'}];});
+   };
+   let sessionReads=0;
+   const wake=()=>workspace.runDueDiscovery(f.env,async(env,tenant,id,lease)=>{
+    assert.equal(env,f.env);assert.equal(tenant,"owner_standalone");assert.equal(id,7);assert.ok(lease);sessionReads++;
+   });
+   const due=()=>f.sql.exec("UPDATE mikrotik_sync_schedule SET next_due=0");
+   try{
+    await wake();assert.equal(monitors,1);assert.equal(sessionReads,1);assert.equal(reads,1);assert.equal(f.rows()[0].profile_name,'automatic-profile');
+    const lease=f.sql.prepare("SELECT next_due-unixepoch() remaining,lease_token FROM mikrotik_sync_schedule").get();
+    assert.equal(lease.lease_token,null);assert.ok(lease.remaining>=25&&lease.remaining<=30,'30-second minimum prevents rapid direct reads');
+    await wake();assert.equal(monitors,1);assert.equal(reads,1,'lease schedule suppresses repeat');
+    due();await wake();assert.equal(monitors,2);assert.equal(reads,1,'fresh profile cache avoids a duplicate network read');
+    f.sql.exec("UPDATE mikrotik_ppp_profiles SET last_synced_at=datetime('now','-6 minutes')");
+    fail=true;due();await wake();assert.equal(monitors,3);assert.equal(reads,2);assert.equal(f.rows()[0].profile_name,'automatic-profile','failed refresh preserves previous cache');
+    fail=false;due();await wake();assert.equal(reads,3,'stale failed refresh is retried at the next due tick');
+    f.sql.exec("UPDATE mikrotik_ppp_profiles SET last_synced_at=datetime('now','-6 minutes')");
+    f.sql.prepare("INSERT INTO settings VALUES(?,?)").run('network.mikrotik.collection.inventory.7',JSON.stringify({discovery:false,ping:false,graph:false,monitoring:true}));
+    due();await wake();assert.equal(reads,3,'collection OFF blocks automatic profile reads');
+    f.sql.prepare("INSERT INTO router_maintenance_policies VALUES(7,'owner_standalone',1,1,NULL)").run();
+    const before=monitors;due();await wake();assert.equal(monitors,before,'maintenance blocks monitoring');assert.equal(reads,3);
+    f.sql.exec('DELETE FROM router_maintenance_policies');f.policy.pull=false;f.savePolicy();due();await wake();assert.equal(monitors,before,'pull OFF blocks automatic work');
+   }finally{monitor.monitorInPriorityOrder=savedMonitor;features.featureEnabled=savedFeature;f.sql.close();}
+  }
   const f=fixture(['api']);let opened=false;native.withNativeApi=async()=>{opened=true;throw Error('not enabled')};
   await assert.rejects(readRouterApi(f.env,7,async()=>[],['api_ssl']));assert.equal(opened,false,'allowedTransports never enables a disabled route');
+  // A newer failed monitoring attempt defeats an earlier success, including
+  // one which finishes late. A different tenant cannot publish either result.
+  {
+   const f=fixture(['api']),tenant='owner_standalone';
+   const {monitorInPriorityOrder}=require('../app/lib/mikrotik-monitor.server.ts');
+   f.sql.exec(`CREATE TABLE mikrotik_sync_monitor(tenant_id TEXT,router_id INTEGER,measurement TEXT,PRIMARY KEY(tenant_id,router_id));
+    CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,checked_at TEXT,status TEXT,
+      identity TEXT,version TEXT,latency_ms INTEGER,detail TEXT,public_ip TEXT,tunnel_ip TEXT,PRIMARY KEY(tenant_id,router_id,mode));`);
+   const run=()=>monitorInPriorityOrder(f.env,tenant,7,f.policy);
+   const health=()=>f.sql.prepare('SELECT * FROM mikrotik_sync_health').get();
+   const measurement=()=>JSON.parse(f.sql.prepare('SELECT measurement FROM mikrotik_sync_monitor').get().measurement);
+   native.withNativeApi=async(_env,_id,work)=>work(async q=>q.includes('resource')?[{version:'7.fixture'}]:[{name:'Fixture'}]);
+   await run();const verified=measurement();assert.equal(verified.mode,'api');assert.ok(Date.parse(verified.startedAt)<=Date.parse(verified.checkedAt));
+   native.withNativeApi=async()=>{throw Error('fixture offline')};
+   await run();assert.equal(health().status,'failed');assert.equal(health().tenant_id,tenant);
+   const {directConnectionState,directHealthStatement}=require('../app/lib/router-connection-evidence.server.ts');
+   assert.equal(directConnectionState('api',undefined,[],[health()],verified,null,null).status,'Offline');
+   const second=Math.floor(Date.now()/1000)*1000-1000;
+   const stamp=ms=>new Date(second+ms).toISOString();
+   const check=(ms,status)=>directHealthStatement(f.env.DB,tenant,{routerId:7},'api_ssl',{checkedAt:stamp(ms),status}).run();
+   const ssl=()=>f.sql.prepare("SELECT * FROM mikrotik_sync_health WHERE mode='api_ssl'").get();
+   await check(600,'verified');
+   assert.equal(directConnectionState('api_ssl',stamp(500),[],[ssl()],null,null,null).status,'Active','Same-second post-save read retains milliseconds');
+   await check(800,'failed');await check(700,'verified');await check(800,'verified');
+   assert.equal(ssl().status,'failed','Older and tied replies cannot overwrite a failure');
+   await check(900,'verified');assert.equal(ssl().status,'verified','A later recheck recovers');
+   f.sql.exec("UPDATE mikrotik_managed_routers SET tenant_id='different'; DELETE FROM mikrotik_sync_health;");
+   await run();assert.equal(health(),undefined);assert.deepEqual(measurement(),verified);
+   f.sql.close();
+  }
  }finally{native.withNativeApi=original;}
  console.log('PASS actual profile API refresh: saved API/Agent priority, standby and stale fallback, read-only push-off operation, tenant/location/revision fences, invalid/empty response preservation, atomic rollback and allowed-mode intersection.');
 })().catch(error=>{console.error(error);process.exitCode=1});

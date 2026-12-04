@@ -1,4 +1,4 @@
-import {subscriberCounts} from "./router-card";
+import {subscriberCounts,routerTimestamp} from "./router-card";
 import {neighborFields,parseNeighbors} from "./mikrotik-neighbors";
 import {withNativeApi} from "./mikrotik-native.server";
 import {installationTenant} from "./installation-identity.server";
@@ -129,6 +129,9 @@ export async function recordMikrotikAgentInventory(db:D1Database,tenant:string,i
   return {accepted:Number(claim.meta.changes)===1,count:Number(claim.meta.changes)===1?objects.length:0};
 }
 export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:number,policy:SyncPolicy) {
+  // Preserve the SQL timestamp shape consumed by the frozen Agent inventory
+  // deduplication reader, while retaining subsecond configuration ordering.
+  const startedAt=new Date().toISOString().replace("T"," ").slice(0,-1);
   if(!policy.pull||!policy.tabs.includes("discovery")||!(await routerCollection(env.DB,"inventory",id)).discovery)return unavailable(403,"Router discovery is off.");
   if((await routerMaintenance(env.DB,id)).paused)return unavailable(409,"Router maintenance is enabled.");
   const router=await routerFor(env.DB,id,tenant);if(!router)return unavailable(409,"Router unavailable.");
@@ -140,6 +143,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     let objects:ApiInventoryObject[];
     let sessions:unknown=null;
     let neighbors:ReturnType<typeof parseNeighbors>|null=null;
+    const startedAt=new Date().toISOString().replace("T"," ").slice(0,-1);
     try{
       const collect=async(call:Rest)=>{
         const out:ApiInventoryObject[]=[],seen=new Set<string>();
@@ -171,11 +175,11 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     }catch{continue}
     const generation=crypto.randomUUID();
     const statements=[env.DB.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
-      SELECT ?,?,?,datetime('now'),? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r
+      SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r
         ON r.id=? AND r.is_active=1 WHERE i.singleton=1 AND i.tenant_id=?
         AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id))
       ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
-      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,key,id,tenant,previous?.generation??null)];
+      collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,startedAt,key,id,tenant,previous?.generation??null)];
     const counts=subscriberCounts(objects.filter(o=>o.kind==="pppoe"),sessions);
     statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
       SELECT tenant_id,router_id,generation,?,?,?,? FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=? AND generation=?
@@ -282,20 +286,31 @@ export async function workspacePage(db:D1Database,tenant:string,id:number,tab:Wo
 }
 
 
-// Discovery only runs for routers explicitly opted into a stored interval.
-// A lease prevents concurrent cron/agent wakeups from duplicating a collection.
-export async function runDueDiscovery(env:AuthEnv & CascadeEnv,onlyRouter:number|null=null) {
+// Monitoring has a one-minute Worker wakeup. Keep expensive inventory/profile
+// reads bounded independently, and retain the existing per-router lease.
+const SCHEDULED_INVENTORY_MIN_AGE_MS=300000;
+const SCHEDULED_REMOTE_MIN_SECONDS=30;
+function scheduledCacheDue(value:string|null|undefined,now=Date.now()){
+  const time=routerTimestamp(value);
+  return !Number.isFinite(time)||time>now||now-time>=SCHEDULED_INVENTORY_MIN_AGE_MS;
+}
+type ObserveDueSessions=(env:AuthEnv & CascadeEnv,tenant:string,id:number,lease:string)=>Promise<unknown>;
+export async function runDueDiscovery(env:AuthEnv & CascadeEnv,observeSessions:ObserveDueSessions,onlyRouter:number|null=null) {
   if(!await import("./enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace")))return;
   const tenant=await tenantForWorkspace(env);
-  const due=await env.DB.prepare(`SELECT p.router_id,p.config_json FROM mikrotik_sync_policy p
+  const due=await env.DB.prepare(`SELECT p.router_id,p.config_json,r.branch_id,r.pop_id FROM mikrotik_sync_policy p
     JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1
     LEFT JOIN mikrotik_sync_schedule d ON d.tenant_id=p.tenant_id AND d.router_id=p.router_id
     WHERE p.tenant_id=? AND (? IS NULL OR p.router_id=?) AND json_extract(p.config_json,'$.pull')=1
     AND json_extract(p.config_json,'$.interval')>0 AND coalesce(d.next_due,0)<=unixepoch()
-    ORDER BY coalesce(d.next_due,0),p.router_id LIMIT 5`).bind(tenant,onlyRouter,onlyRouter).all<{router_id:number;config_json:string}>();
+    ORDER BY coalesce(d.next_due,0),p.router_id LIMIT 5`).bind(tenant,onlyRouter,onlyRouter).all<{router_id:number;config_json:string;branch_id:number|null;pop_id:number|null}>();
   for(const row of due.results){
     const policy:unknown=JSON.parse(row.config_json);if(!validPolicy(policy)||!policy.interval)continue;
     const lease=crypto.randomUUID(),id=row.router_id;
+    const direct=orderedPaths(policy,["api","api_ssl","direct_rest","tunnel_rest"]).length>0;
+    const remote=policy.routes.some(route=>route.enabled&&route.key!=="outbound_agent");
+    const interval=remote?Math.max(policy.interval,SCHEDULED_REMOTE_MIN_SECONDS):policy.interval;
+    const started=Math.floor(Date.now()/1000);
     const take=await env.DB.prepare(`INSERT INTO mikrotik_sync_schedule VALUES(?,?,unixepoch()+?,?)
       ON CONFLICT(tenant_id,router_id) DO UPDATE SET next_due=excluded.next_due,lease_token=excluded.lease_token
       WHERE next_due<=unixepoch()`).bind(tenant,id,Math.max(policy.interval,120),lease).run();
@@ -303,10 +318,35 @@ export async function runDueDiscovery(env:AuthEnv & CascadeEnv,onlyRouter:number
     try{
       const collection=await routerCollection(env.DB,"inventory",id);
       if((await routerMaintenance(env.DB,id)).paused)continue;
-      if(collection.monitoring)await import("./mikrotik-monitor.server").then(m=>m.monitorInPriorityOrder(env,tenant,id,policy));
-      if(collection.discovery&&policy.tabs.includes("discovery"))await discoverRouter(env,tenant,id,policy);
+      if(collection.monitoring){
+        try{await import("./mikrotik-monitor.server").then(m=>m.monitorInPriorityOrder(env,tenant,id,policy));}
+        catch{console.warn("Scheduled router monitoring unavailable",{router:id});}
+        if(direct){
+          try{await observeSessions(env,tenant,id,lease);}
+          catch{console.warn("Scheduled PPPoE session observation unavailable",{router:id});}
+        }
+      }
+      // Agent inventory remains on its existing authenticated publication path.
+      // Auto-refresh direct profiles through the same fenced, read-only API used
+      // by manual Sync Profiles; never promote an empty or failed response.
+      if(direct&&collection.discovery){
+        try{
+          const cached=await env.DB.prepare("SELECT min(last_synced_at) AS stamp FROM mikrotik_ppp_profiles WHERE router_id=?").bind(id).first<{stamp:string|null}>();
+          if(scheduledCacheDue(cached?.stamp)&&!(await routerMaintenance(env.DB,id)).paused&&(await routerCollection(env.DB,"inventory",id)).discovery){
+            await import("./mikrotik-api-profiles.server").then(m=>m.refreshRouterProfiles(env,id,{branch_id:row.branch_id,pop_id:row.pop_id}));
+          }
+        }catch{console.warn("Scheduled router profile refresh unavailable",{router:id});}
+        if(policy.tabs.includes("discovery")){
+          try{
+            const cached=await env.DB.prepare("SELECT collected_at FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<{collected_at:string|null}>();
+            if(scheduledCacheDue(cached?.collected_at))await discoverRouter(env,tenant,id,policy);
+          }catch{console.warn("Scheduled router inventory unavailable",{router:id});}
+        }
+      }
     }
     catch(e){if(!(e instanceof Response))console.warn("Router discovery did not finish",{router:id})}
-    finally{await env.DB.prepare("UPDATE mikrotik_sync_schedule SET next_due=unixepoch()+?,lease_token=NULL WHERE tenant_id=? AND router_id=? AND lease_token=?").bind(policy.interval,tenant,id,lease).run()}
+    // Schedule from the start, not the end of the read: a short successful
+    // poll must not miss the next minute just because it took a few seconds.
+    finally{await env.DB.prepare("UPDATE mikrotik_sync_schedule SET next_due=MAX(unixepoch(),?),lease_token=NULL WHERE tenant_id=? AND router_id=? AND lease_token=?").bind(started+interval,tenant,id,lease).run()}
   }
 }

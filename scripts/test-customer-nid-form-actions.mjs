@@ -60,7 +60,7 @@ async function load(filename,{real=false}={}) {
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
-    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
+    const imports = source.split(/\r?\n/).filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});
@@ -224,6 +224,102 @@ principal=actor();
   state.sqlite.close();
 }
 // END owner-freeze: customer-zone-roundtrip-test
+
+// A real Client Edit -> Save must accept observed API connectivity when the
+// control Agent is OFF. Exercise the route, scoped inventory and lock together.
+{
+  const workspace=await load('app/lib/mikrotik-workspace.ts');
+  if(workspace.status!=='evaluated')await workspace.evaluate();
+  const now=Date.now(),stamp=age=>new Date(now-age).toISOString();
+  const connectedFixture=(mode='api')=>{
+    const state=fixture();
+    state.sqlite.exec(`ALTER TABLE erp_mikrotik_routers ADD COLUMN updated_at TEXT;
+      CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture-isp');
+      CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+      CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER,priority INTEGER,health_status TEXT,last_checked_at TEXT,updated_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      CREATE TABLE mikrotik_sync_policy(tenant_id TEXT,router_id INTEGER,config_json TEXT);
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_sync_monitor(tenant_id TEXT,router_id INTEGER,measurement TEXT);
+      CREATE TABLE mikrotik_sync_snapshots(tenant_id TEXT,router_id INTEGER,transport TEXT,collected_at TEXT);
+      CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT);
+      UPDATE erp_mikrotik_routers SET connection_mode='api_ssl' WHERE id=10;`);
+    const policy=workspace.namespace.legacyPolicy([],false);
+    policy.routes.forEach(route=>route.enabled=route.key===mode);policy.interval=1;
+    state.sqlite.prepare('INSERT INTO mikrotik_sync_policy VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify(policy));
+    state.sqlite.prepare('INSERT INTO settings VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['pppoe'],fields:[]}));
+    state.policy=policy;
+    return state;
+  };
+  const health=(state,mode='api',age=70000,status='verified',tenant='fixture-isp')=>state.sqlite.prepare('INSERT INTO mikrotik_sync_health VALUES(?,?,?,?,?)').run(tenant,10,mode,status,stamp(age));
+  const monitor=(state,mode='api',age=70000)=>state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode,checkedAt:stamp(age),cpu:5}));
+  const save=state=>call(edit.action,args(state,form({name:'API verified customer',net_client_form_mode:'package'})));
+  principal=actor();
+  for(const mode of ['api','api_ssl','direct_rest','tunnel_rest']){
+    const state=connectedFixture(mode);health(state,mode);
+    if(mode==='api_ssl')state.sqlite.exec("UPDATE mikrotik_sync_health SET checked_at=replace(substr(checked_at,1,19),'T',' ')");
+    assertSaved(await save(state),mode+' successful Test Connection permits Edit Save with Agent OFF');
+    assert.equal(row(state).name,'API verified customer');assert.equal(row(state).mikrotik_router_id,10);
+  }
+  for(const kind of ['monitor','sync']){
+    const state=connectedFixture();health(state,'api',110000,'failed');
+    if(kind==='monitor')monitor(state);
+    else state.sqlite.prepare('INSERT INTO mikrotik_sync_snapshots VALUES(?,?,?,?)').run('fixture-isp',10,'api',stamp(70000));
+    assertSaved(await save(state),'Newer successful API '+kind+' supersedes older failure and legacy API-SSL preference');
+  }
+  {
+    const state=connectedFixture('direct_rest');
+    state.sqlite.prepare('INSERT INTO mikrotik_router_connection_modes VALUES(?,?,?,?,?,?,?)').run(10,'direct_rest',1,1,'connected',stamp(95000),stamp(600000));
+    assertSaved(await save(state),'Raw verified REST receipt at 95 seconds stays eligible through the direct verification window');
+  }
+  for(const scenario of ['stale','future','failed','unverified','saved-off','role-off','global-off','family-off','hidden-monitor','foreign-health','foreign-owner','endpoint-changed','policy-changed','inflight-monitor','newer-failure-after-monitor-start','missing']){
+    const state=connectedFixture();
+    if(scenario==='stale')health(state,'api',301000);
+    else if(scenario==='future')health(state,'api',-60000);
+    else if(scenario==='foreign-health')health(state,'api',70000,'verified','other-isp');
+    else if(scenario!=='missing'&&scenario!=='hidden-monitor')health(state);
+    if(['failed','unverified'].includes(scenario)){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');monitor(state);
+      health(state,'api',10000,scenario);
+    }
+    if(scenario==='saved-off'){
+      state.policy.routes.forEach(route=>route.enabled=false);
+      state.sqlite.prepare('UPDATE mikrotik_sync_policy SET config_json=?').run(JSON.stringify(state.policy));
+    }
+    if(['role-off','global-off'].includes(scenario))state.sqlite.prepare('INSERT INTO network_workspace_visibility VALUES(?,?,?)').run('fixture-isp',scenario==='role-off'?'manager':'*','["mode.api"]');
+    if(scenario==='family-off')state.sqlite.exec("INSERT INTO network_workspace_visibility VALUES('fixture-isp','manager','[\"family.mikrotik\"]')");
+    if(scenario==='hidden-monitor'){
+      monitor(state);state.sqlite.prepare('INSERT INTO settings VALUES(?,?)').run('network.mikrotik.collection.inventory.10','{"discovery":true,"monitoring":false,"ping":true,"graph":true}');
+    }
+    if(scenario==='foreign-owner')state.sqlite.exec("INSERT INTO mikrotik_managed_routers VALUES(10,'other-isp')");
+    if(scenario==='endpoint-changed')state.sqlite.prepare('UPDATE erp_mikrotik_routers SET updated_at=? WHERE id=10').run(stamp(10000));
+    if(scenario==='policy-changed')state.sqlite.prepare('INSERT INTO mikrotik_router_connection_modes VALUES(?,?,?,?,?,?,?)').run(10,'outbound_agent',0,1,'not_tested',null,stamp(10000));
+    if(scenario==='inflight-monitor'){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');
+      state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode:'api',startedAt:stamp(70000),checkedAt:stamp(5000)}));
+      state.sqlite.prepare('UPDATE erp_mikrotik_routers SET updated_at=? WHERE id=10').run(stamp(10000));
+    }
+    if(scenario==='newer-failure-after-monitor-start'){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');
+      state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode:'api',startedAt:stamp(70000),checkedAt:stamp(5000)}));
+      health(state,'api',10000,'failed');
+    }
+    const before=row(state),writes=state.writes,result=await save(state);
+    assertFailure(result,scenario+' cannot bypass the connected-router lock');
+    if(scenario==='foreign-owner')assert.equal(result.error,'Router outside your assignment.');
+    else assert.equal(result.error,'A recently verified connected router is required.',scenario);
+    assert.deepEqual(row(state),before);assert.equal(state.writes,writes,scenario+' must stop before customer/audit writes');
+  }
+  for(const [age,accepted] of [[30000,true],[46000,false]]){
+    const state=connectedFixture('outbound_agent');
+    state.sqlite.prepare('INSERT INTO mikrotik_router_agent_tokens VALUES(?,?,?)').run(10,1,stamp(age));
+    const result=await save(state);
+    if(accepted)assertSaved(result,'The existing recent Agent heartbeat remains valid');
+    else assertFailure(result,'The Agent-only Edit Save fence remains 45 seconds');
+  }
+  console.log('PASS actual Client Edit Save: API/API-SSL/REST/Tunnel verification and API monitor/Sync accepted with Agent OFF; stale/future/error/OFF/foreign/changed-config refused before writes; Agent 45-second fence unchanged');
+}
 
 {
   const state=fixture();
@@ -706,4 +802,61 @@ principal=actor();
 }
 
 // END owner-freeze: customer-zone-component-test
+// Run both existing Save actions with the connected-router lock enabled.
+for(const mode of ['api','api_ssl','direct_rest','outbound_agent','tunnel_rest']){
+  const state=fixture(),db=state.sqlite;
+  try{
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      UPDATE packages SET network_protocol='ipoe' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const error='A recently verified connected router is required.',before=state.writes;
+    const add=()=>call(create.action,args(state,newForm({net_client_form_mode:'package'})));
+    const update=()=>call(edit.action,args(state,form({net_client_form_mode:'package',name:'Verified edit'})));
+    assert.equal((await add()).error,error);assert.equal((await update()).error,error);
+    assert.equal(state.writes,before,'Rejected forms made no writes');
+    const at=new Date().toISOString();
+    if(mode==='outbound_agent')db.prepare('INSERT INTO mikrotik_router_agent_tokens VALUES(10,1,?)').run(at);
+    else if(mode==='api_ssl'){
+      for(const col of ['last_test_at','last_test_status','last_test_message','routeros_version','updated_at'])db.exec('ALTER TABLE erp_mikrotik_routers ADD COLUMN '+col+' TEXT');
+      db.prepare("UPDATE erp_mikrotik_routers SET last_test_status='connected',last_test_at=?,routeros_version='7.fixture',last_test_message='7.fixture',updated_at=? WHERE id=10").run(at,at);
+    }else db.prepare("INSERT INTO mikrotik_sync_health VALUES('fixture',10,?,'verified',?)").run(mode,at);
+    assertSaved(await add(),mode+' Client Add');assertSaved(await update(),mode+' Client Edit');
+    assert.equal(db.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,1);
+    assert.equal(row(state).name,'Verified edit');assert.equal(row(state).mikrotik_router_id,10);
+  }finally{db.close();}
+}
+console.log('PASS Client Add and Edit Save actions: both reject absent verification without writes, then save for each of five verified transports');
 console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');
+
+// Actual edit action: a stale/unavailable router cannot prevent ordinary
+// profile corrections when the saved binding and service identity are unchanged.
+{
+  const state=fixture(),db=state.sqlite;
+  try{
+    principal=actor();
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(3,'Second assigned package',1000,1,10,20);
+      UPDATE packages SET network_protocol='ipoe';
+      UPDATE customers SET protocol_type='ipoe',server_name='Fixture router' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const update=fields=>call(edit.action,args(state,form({net_client_form_mode:'package',...fields})));
+    const error='A recently verified connected router is required.',before=state.writes;
+    assert.equal((await call(create.action,args(state,newForm({net_client_form_mode:'package'})))).error,error);
+    for(const fields of [{username:'changed-user'},{pppoe_secret:'changed-password'},{status:'inactive'},{package_id:'3'}]){
+      assert.equal((await update(fields)).error,error,'Network/service change still requires verification');
+    }
+    assert.equal((await update({package_id:'2'})).error,'Select a package within your assignment.','A different branch remains out of scope');
+    assert.equal(state.writes,before,'Rejected changes did not write');
+    assertSaved(await update({name:'Contact corrected',phone:'01800000000',present_address:'Updated address'}),'Existing profile with unavailable router');
+    const saved=row(state);
+    assert.equal(saved.name,'Contact corrected');assert.equal(saved.phone,'01800000000');assert.equal(saved.present_address,'Updated address');
+    assert.equal(saved.package_id,1);assert.equal(saved.mikrotik_router_id,10);assert.equal(saved.protocol_type,'ipoe');assert.equal(saved.username,'fixture-1');
+  }finally{db.close();}
+}
+console.log('PASS existing profile edit without router evidence; new clients and changed service/network bindings still require verified connectivity');
