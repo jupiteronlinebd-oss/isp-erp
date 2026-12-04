@@ -452,3 +452,9 @@
  #billing-list-table td[data-roster-order=default][data-roster-group=identity]>.roster-group-content{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
  #billing-list-table td[data-roster-order=default][data-roster-group=identity]>.roster-group-content>:is([data-list-col=c2],.roster-extra){grid-column:1/-1}
 }
+
+/* Align the diagnostic popup to the visible Details trigger. The expanded
+   network cell may extend past the scrollport even while its trigger is visible. */
+@media screen and (min-width:1201px){
+ .ocm-page .client-roster-table [data-roster-group=network] .ocm-details{width:fit-content;max-width:100%}
+}

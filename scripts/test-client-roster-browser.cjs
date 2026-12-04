@@ -172,6 +172,7 @@ async function checkMonitoringDetails(page) {
   assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="unknown"]').count(),1);
   assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge').count(),0,'Payment status does not repeat the connection observation');
   const row=table.locator('tbody>tr').first();
+  await openRowDetails(row);
   assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
   const details=row.locator('.ocm-details');
   await details.locator('summary').click();
@@ -252,6 +253,10 @@ async function checkVisibility(page, name) {
   const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
   assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  const desktopLedger=page.locator('table.client-roster-table[data-flat-ledger="true"]');
+  const ledgerHeader=(page.viewportSize().width>1200 && await desktopLedger.count())
+    ? desktopLedger.locator('thead th[data-ledger-key="server"]') : null;
+  if(ledgerHeader)assert.equal(await ledgerHeader.isVisible(),false,'The desktop Server header follows the hidden source field');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
@@ -265,12 +270,14 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
   assert.equal(await page.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0,'Client List also restores its separate verified Network IP field');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
-  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  if(ledgerHeader)assert.equal(await ledgerHeader.isVisible(),true,'Restoring Server restores its desktop ledger header');
+  else if(page.viewportSize().width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1,'Grouped tables restore their Network header');
 }
 async function checkRemoteIpLinks(page, name) {
   await openRosterDetails(page);
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,ip,href] of [[0,'rafiq1081','100.64.1.11','http://100.64.1.11/'],[2,'fatema3001','2001:db8::13','http://[2001:db8::13]/']]){
+    if(name==='monitoring')await openRowDetails(rows.nth(index));
     const link=rows.nth(index).locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible');
     assert.equal(await link.count(),1,'The username has exactly one verified remote-IP link');
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
@@ -288,9 +295,16 @@ async function checkRemoteIpLinks(page, name) {
     }
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count(),3);
-  assert.equal(await rows.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?3:0);
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),name==='customers'?6:3);
+  // Monitoring opens one customer's Details at a time. Count each row in its
+  // own expanded state so the desktop ledger and the mobile cards use the same check.
+  let identities=0,networkLinks=0,totalLinks=0;
+  for(const row of await rows.all()){
+    if(name==='monitoring')await openRowDetails(row);
+    identities+=await row.locator('[data-roster-group="identity"] a[data-menu-key="client-remote-ip"]:visible').count();
+    networkLinks+=await row.locator('[data-roster-group="network"] a[data-menu-key="client-remote-ip"]:visible').count();
+    totalLinks+=await row.locator('a[data-menu-key="client-remote-ip"]:visible').count();
+  }
+  assert.equal(identities,3);assert.equal(networkLinks,name==='customers'?3:0);assert.equal(totalLinks,name==='customers'?6:3);
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function assertConnectionFill(page,indicator,expected,message){
@@ -1362,6 +1376,7 @@ async function main() {
           assert.equal(await refresh.isVisible(),false,'Client Refresh stays in the closed toolbar menu');
           const toolsMenu=page.locator('.roster-page-more');
           await toolsMenu.locator(':scope>summary').click();
+          await assertMenuBounds(page,toolsMenu.locator(':scope>.roster-menu-panel'),'Client Tools');
           assert.equal(await toolsMenu.locator('[data-menu-key="clients-refresh"]').isVisible(),true,'Client Refresh is reachable from Tools');
           await page.keyboard.press('Escape');
         }
@@ -1389,6 +1404,7 @@ async function main() {
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
+            await assertMenuBounds(page,first.locator(':scope>.roster-menu-panel'),'Restored customer actions');
             for(const title of ['View Profile','Extend Expire Date','Money Receipt','Edit Client'])assert.equal(await first.getByText(title,{exact:true}).isVisible(),true);
             await page.keyboard.press('Escape');
             if(width===390){await checkSavedCollection(page,name,label);await checkVisibility(page,name);}
