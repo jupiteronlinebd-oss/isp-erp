@@ -87,7 +87,7 @@ async function load(filename) {
 }
 async function route(name) {const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 const sqlite = new DatabaseSync(':memory:');
-const textColumns = 'name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
+const textColumns = 'customer_photo_key name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY, package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,is_vip INTEGER DEFAULT 0, ${textColumns.split(' ').map(c=>c+' TEXT').join(',')});
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL DEFAULT 1000,speed_mbps INTEGER DEFAULT 20,duration_days INTEGER DEFAULT 30,mikrotik_router_id INTEGER,is_active INTEGER DEFAULT 1);

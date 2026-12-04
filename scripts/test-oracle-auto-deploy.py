@@ -34,6 +34,8 @@ class DeployTests(unittest.TestCase):
             ("/usr/local/share/jupiter-owner-design/approved.sha256","approved.sha256"),("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
             ("/opt/jupiterbd/isp-erp","repo"),("/run/lock/jupiter-oracle-release.lock","release.lock")):
             script=script.replace(original,'"$FIXTURE/'+target+'"')
+        gate=(SCRIPTS/"oracle-deploy/design-gate.sh").read_text().replace("/usr/local/lib/jupiter-oracle-deploy",'"$FIXTURE/lib"').replace("/usr/local/share/jupiter-owner-design/approved.sha256",'"$FIXTURE/approved.sha256"').replace("/var/lib/jupiter-oracle-qa/source",'"$FIXTURE/qa/source"')
+        (self.root/"lib/design-gate.sh").write_bytes(gate.encode())
         (self.root/"run.sh").write_bytes(script.encode())
         mocks={
             "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *"cat-file -e"*) exit 0;; *"ls-tree -r"*) printf "%s\\0" "$DESIGN_ENTRY";; *) exit 20;; esac',
@@ -44,7 +46,7 @@ class DeployTests(unittest.TestCase):
             esac''',
             "npx": 'echo publish >> "$FIXTURE/calls"; test -z "$AMBIGUOUS" || exit 1; echo "$REV" > "$FIXTURE/live"',
             "curl": 'echo "HTTP/2 200"; old=0000000000000000000000000000000000000000; if test -f "$FIXTURE/live"; then old=$(cat "$FIXTURE/live"); fi; echo "X-Jupiter-Release-SHA: $old"',
-            "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$*" == *preflight.py* && -n "$NO_SCHEMA" ]]; then exit 1; fi',
+            "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$2" == *preflight.py ]]; then [[ -z "$NO_SCHEMA" ]] && bash "$FIXTURE/lib/design-gate.sh" publish "$5"; fi',
             "sleep":"true", "sync":"true",
         }
         if os.name=="nt":

@@ -9,7 +9,7 @@ const denied=()=>{throw Error("Inert Client List fixture cannot submit, fetch or
 const router={
  Link:({to,children,...props})=>React.createElement("a",{...props,href:typeof to==="string"?to:to.pathname},children),
  Form:({children,navigate,reloadDocument,...props})=>React.createElement("form",props,children),
- useLoaderData:()=>routeData,useRouteLoaderData:()=>({ui:null,language}),useNavigate:()=>denied,
+ useSearchParams:()=>[new URLSearchParams(),denied],useLoaderData:()=>routeData,useRouteLoaderData:()=>({ui:null,language}),useNavigate:()=>denied,
  useRevalidator:()=>({state:"idle",revalidate:denied}),
  useFetcher:()=>({state:"idle",data:undefined,load:denied,submit:denied,reset(){}}),
 };

@@ -43,7 +43,6 @@ if [[ ${1:-} == qa ]]; then
   [[ "$(git rev-parse FETCH_HEAD)" == "$sha" ]]
   git merge-base --is-ancestor "$(cat "$lib/baseline")" "$sha"
   # This dedicated service account owns only its disposable build checkout.
-  verify_owner_design /usr/local/share/jupiter-owner-design/approved.sha256 "$PWD" "$sha"
   git checkout --detach --force "$sha"
   git clean -ffdx
   rm -f -- "$qa/qualified"
@@ -98,7 +97,6 @@ if [[ ${1:-timer} == manual || ! -f "$qa/qualified" || "$(cat "$qa/qualified")" 
   systemctl --no-ask-password start jupiter-oracle-qa.service
 fi
 [[ "$(cat "$qa/qualified")" == "$sha" && "$(remote_head)" == "$sha" ]]
-verify_owner_design /usr/local/share/jupiter-owner-design/approved.sha256 "$qa/source" "$sha"
 stage=preflight; event started
 save "$pub/recheck" "$(($(date +%s) + 3600))"
 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID

@@ -251,13 +251,16 @@ const revalidate=()=>{
  window.__revalidations++;
  revalidationSnapshot={...revalidationSnapshot,state:'loading'};window.__fixtureRevalidationState='loading';
  for(const listener of revalidationListeners)listener();
- setTimeout(()=>{revalidationSnapshot={state:'idle',revision:revalidationSnapshot.revision+1};window.__fixtureRevalidationState='idle';for(const listener of revalidationListeners)listener();},0);
+ const next=window.__fixturePendingObservation;delete window.__fixturePendingObservation;
+ return new Promise(resolve=>{const finish=()=>{
+  if(next){const rows=routeData[page==='customers'?'data':page==='billing'?'rows':'clients'];const r=rows?.find(r=>r.id===next.id);if(r)Object.assign(r,{connection_status:next.status,live_status:next.status,last_checked_at:next.at});}
+  revalidationSnapshot={state:'idle',revision:revalidationSnapshot.revision+1};window.__fixtureRevalidationState='idle';for(const listener of revalidationListeners)listener();resolve()};if(next)window.__finishObservation=finish;else setTimeout(finish,0)});
 };
-const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({state:snapshot.state,revalidate}),[snapshot]);};
+const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({...snapshot,revalidate}),[snapshot]);};
 const Router={
  Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:event=>event.preventDefault()},children),
  useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useOutletContext:()=>({dashboardTitle:"Dashboard",roleLabel:"Administrator"}),useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(useTableQuery()),setTableQuery],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
- Outlet:()=>{const q=useTableQuery();const data=React.useMemo(()=>fixtureRouteData(routeData,q),[q]);return React.createElement(DataContext.Provider,{value:data},React.createElement(Route))},
+ Outlet:()=>{const q=useTableQuery(),{revision}=useFixtureRevalidator();const data=React.useMemo(()=>fixtureRouteData(routeData,q),[q,revision]);return React.createElement(DataContext.Provider,{value:data},React.createElement(Route))},
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
  useFetcher:()=>{
   const [data,setData]=React.useState(),[state,setState]=React.useState('idle');
@@ -324,7 +327,7 @@ const monitoringClients=rows.map(row=>({
   rate_sampled_at:row.live_traffic?.rate_sampled_at??null,rate_history:row.live_traffic?.rate_history||[],allocated_ip:readOnlyMonitoring||hiddenBillingMonitoring?null:'100.64.1.'+(10+row.id)},
  ...(canViewMonitoringBilling?{payment_status:row.list_payment_status,due:row.due,received:row.received,expire_date:row.expire_date,last_payment:row.last_payment,payment_method:row.period_payment_method||(row.received>0?'cash':null)}:{})
 }));
-const monitoring={clients:monitoringClients,stats:{total:5,online:3,offline:1,unknown:1},
+const monitoring={ledgerFields:{presence:!readOnlyMonitoring},clients:monitoringClients,stats:{total:5,online:3,offline:1,unknown:1},
  actionView:videoScenario?savedState.view:__savedRosterStates.monitoringActions[readOnlyMonitoring?'read-only':hiddenBillingMonitoring?'billing-hidden':'full'],
  options:{olts:readOnlyMonitoring?[]:[{id:1,name:'Fixture OLT'}],zones:[{id:1,name:'Sadhona'}],subZones:[{id:2,parent_id:1,name:'South'}],boxes:[{id:3,parent_id:2,name:'Box-04'}],servers:['JOS-R5'],protocols:['pppoe'],types:['PPPoE']},
  f:{q:'',server:'',protocol:'',status:'',zone:'',sub_zone:'',box:'',connection_type:'',olt:''},preferenceOwner,pageSize:previewPageSize,matching:5,currentPage:1,totalPages:1,

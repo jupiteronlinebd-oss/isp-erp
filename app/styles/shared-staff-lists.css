@@ -160,10 +160,20 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table[data-flat-ledger=true] tbody tr[data-ref-expanded=false]:first-child>td.staff-ledger-cell{font-size:13px!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#billing-list-table,#monitoring-list-table,#customer-list-table)[data-flat-ledger=true] thead>tr>th.staff-ledger-cell,
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table[data-flat-ledger=true] thead>tr>th[data-roster-group]::before{font:700 14px/1.2 var(--ledger-font)!important}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table[data-flat-ledger=true] tbody .staff-ledger-cell .staff-ledger-name{display:grid;grid-template-columns:24px minmax(0,1fr);align-items:center;gap:5px;color:inherit;text-decoration:none}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table[data-flat-ledger=true] tbody .staff-ledger-cell .staff-ledger-person{display:grid;grid-template-columns:34px minmax(0,1fr);align-items:center;gap:5px;color:inherit;text-decoration:none}
  .j-shell.appearance-shell[data-jupiter-brand] [data-staff-list-root] .staff-ledger-cell .ledger-name-text{font-weight:700!important;min-width:0}
- .j-shell [data-staff-list-root] .ledger-portrait{display:grid;place-items:center;position:relative;overflow:hidden;width:24px;height:24px;box-sizing:border-box;border-radius:50%;background:#daebf7;color:#153d64;border:1px solid #b6c9da;font-size:10px;line-height:1}
+ .j-shell [data-staff-list-root] .ledger-portrait{display:grid;place-items:center;position:relative;overflow:hidden;width:34px;height:34px;box-sizing:border-box;border-radius:50%;background:#daebf7;color:#153d64;border:1px solid #b6c9da;font-size:10px;line-height:1}
  .j-shell [data-staff-list-root] .ledger-portrait img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}
+ .ledger-portrait .ledger-presence-dot{position:absolute;right:3px;bottom:3px;width:9px;height:9px;border:1.5px solid white;box-sizing:border-box;border-radius:50%;background:#64748b;box-shadow:0 0 0 1px #26364b6b;pointer-events:none}
+ .ledger-portrait .ledger-presence-dot[data-presence=online]{background:#05864a}
+ .ledger-portrait .ledger-presence-dot[data-presence=offline]{background:#d62848}
+ .j-shell [data-staff-list-root] .ledger-portrait .ledger-photo-sync{position:absolute;left:2px;bottom:2px;display:grid;place-items:center;box-sizing:border-box;width:15px;height:15px;min-width:0;min-height:0;margin:0;padding:1px;border:1px solid #63849a;border-radius:50%;background:white;color:#095b85;box-shadow:none;line-height:1;cursor:pointer}
+ .ledger-photo-sync svg{width:100%;height:100%;pointer-events:none}
+ .ledger-photo-sync:focus-visible{outline:2px solid #13294b;outline-offset:-2px}
+ .ledger-photo-sync[aria-busy=true] svg{animation:ledger-status-spin .8s linear infinite}
+ @keyframes ledger-status-spin{to{transform:rotate(360deg)}}
+ @media(prefers-reduced-motion:reduce){.ledger-photo-sync[aria-busy=true] svg{animation:none}.ledger-photo-sync[aria-busy=true]{outline:2px dashed currentColor;outline-offset:-2px}}
+
 }
 
 @media screen and (min-width:1000px){

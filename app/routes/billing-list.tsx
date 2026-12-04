@@ -538,7 +538,7 @@ export default function BillingListPage(){
     <div className="ref-mobile-list-title"><h2>{t("Billing List")} <small>({Number(d.total||0).toLocaleString("en-BD")})</small></h2><label><span className="sr-only">{t("Invoice Month")}</span><input type="month" aria-label={t("Invoice Month")} value={d.billingPeriod} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))window.location.assign(filterUrl({period:e.target.value}))}}/></label></div>
 
 
-    <StaffLedgerProvider list="billing" owner={d.preferenceOwner} view={d.listView}><StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
+    <StaffLedgerProvider list="billing" showPresence={canShowPresence} revalidate={revalidator.revalidate} owner={d.preferenceOwner} view={d.listView}><StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
       <thead><tr>
         <th className="roster-select"><input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
         <StaffLedgerCells list="billing" view={d.listView}/><GroupedListCells list="billing" view={d.listView} groups={invoiceGroups}>

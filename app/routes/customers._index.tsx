@@ -607,7 +607,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div data-staff-results className="customer-card">
-        <StaffLedgerProvider list="clients" owner={preferenceOwner} view={listView}><StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
+        <StaffLedgerProvider list="clients" showPresence={canShowPresence&&listView.items.some(i=>i.id==="c20"&&i.place==="column"&&i.enabled!==false)} revalidate={revalidator.revalidate} owner={preferenceOwner} view={listView}><StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
         <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" data-flat-ledger={referenceClient} className="customer-table client-roster-table">
             <thead>

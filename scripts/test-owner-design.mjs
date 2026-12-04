@@ -23,6 +23,6 @@ try{
  rmSync(path.join(tmp,'app','styles','staff.css'));assert.notEqual(check(commit()).status,0);
  writeFileSync(anchor,'invalid\n');assert.notEqual(check(a).status,0);
  const sup=readFileSync(path.join(root,'scripts/oracle-auto-deploy.sh'),'utf8'),install=readFileSync(path.join(root,'scripts/oracle-deploy/install.sh'),'utf8');
- assert.ok(sup.indexOf('verify_owner_design')<sup.indexOf('git checkout --detach'));assert.ok(sup.lastIndexOf('verify_owner_design')<sup.indexOf('stage=migrations'));assert.match(install,/ln -- "\$temp" "\$design_anchor"/);assert.match(install,/0:0:444/);
+ const qa=readFileSync(path.join(root,"scripts/oracle-deploy/jupiter-oracle-qa.service"),"utf8"),pre=readFileSync(path.join(root,"scripts/oracle-deploy/preflight.py"),"utf8");assert.match(qa,/^ExecStartPre=.*design-gate\.sh qa$/m);assert.match(pre,/design-gate\.sh", "publish", sys\.argv\[3\]/);assert.ok(sup.indexOf("--before-migrations")<sup.indexOf("stage=migrations"));assert.match(install,/ln -- "\$temp" "\$design_anchor"/);assert.match(install,/0:0:444/);
  console.log('PASS owner design fingerprint permits unrelated changes and rejects altered or missing design files, absent approval and malformed approval');
 }finally{rmSync(tmp,{recursive:true,force:true})}

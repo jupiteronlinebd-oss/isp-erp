@@ -109,6 +109,7 @@ if ! /usr/bin/python3 -I -c 'import venv, ensurepip' 2>/dev/null; then
   stage="installing release tools"
 fi
 install -m 0644 "$src/scripts/oracle-auto-deploy.sh" "$lib/"
+install -m 0644 "$src/scripts/oracle-deploy/design-gate.sh" "$lib/"
 install -m 0644 "$src/scripts/oracle-deploy/repository.sh" "$lib/"
 for file in preflight.py events.py regressions.py; do install -m 0644 "$src/scripts/oracle-deploy/$file" "$lib/"; done
 install -m 0755 "$src/scripts/oracle-deploy/git-askpass.sh" "$lib/"
