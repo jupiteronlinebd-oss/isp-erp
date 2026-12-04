@@ -121,7 +121,8 @@ class DeployTests(unittest.TestCase):
 class ReviewedMigrationTests(unittest.TestCase):
     ORIGINAL=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql",
               "2026-12-09-collector-host-control.sql")
-    ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql")
+    ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
+               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql")
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
     DATABASE="11111111-1111-1111-1111-111111111111"
@@ -160,7 +161,7 @@ class ReviewedMigrationTests(unittest.TestCase):
             CREATE TABLE staff(id INTEGER PRIMARY KEY);
             CREATE TABLE pops(id INTEGER PRIMARY KEY);
             CREATE TABLE customers(id INTEGER PRIMARY KEY);
-            CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);
+            CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,updated_at TEXT);
             CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY);
             CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY);
             CREATE TABLE nms_alert_events(id INTEGER PRIMARY KEY,rule_id INTEGER,entity_kind TEXT,entity_key TEXT,resolved_at TEXT);
@@ -209,6 +210,7 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.apply(self.ADDITIONS)
         self.invoke()
         self.assertTrue(any("mikrotik_agent_command_metadata" in sql for sql in self.reads))
+        self.assertTrue(any("vpn_node_host_reports" in sql for sql in self.reads))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
 
     def test_unreviewed_pending_sql_is_not_admitted(self):

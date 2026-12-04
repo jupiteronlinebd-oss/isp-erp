@@ -10,7 +10,7 @@ const {legacyPolicy}=require("../app/lib/mikrotik-workspace.ts");
 const {encryptRouterPassword,routerEndpointCredentialScope}=require("../app/lib/mikrotik-credentials.server.ts");
 const {routerFor,modesFor,withRest,dispatchPppoe,dispatchLeaseSeconds,withCustomerDispatch,endpointUrl}=require("../app/lib/mikrotik-cascade.server.ts");
 const {verifyTransportIdentity}=require("../app/lib/mikrotik-transport-identity.server.ts");
-const {directClientSessions,kickDirectSession,directSessionUptime,synchronizeDirectSecrets,provisionCreatedPppoeCustomer}=require("../app/lib/mikrotik-direct-operations.server.ts");
+const {directClientSessions,kickDirectSession,directSessionUptime,synchronizeDirectSecrets,provisionCreatedPppoeCustomer,withDirectTransport}=require("../app/lib/mikrotik-direct-operations.server.ts");
 const {encryptPppoeSecret}=require("../app/lib/pppoe-secret.server.ts");
 
 const sql=new DatabaseSync(":memory:");
@@ -101,6 +101,17 @@ async function main(){
  let result=await capabilities();assert.equal(result.directOperations.available,true,"A scoped authenticated API needs no manual serial enrollment");assert.equal(deletes,0);
  assert.equal(sql.prepare("SELECT count(*) n FROM settings").get().n,0,"Read-only capability checks never enroll the router");
  const router=await routerFor(db,1,tenant),route=(await modesFor(db,1,tenant)).find(r=>r.mode_key==="direct_rest");
+ const cancelled=new AbortController();cancelled.abort();const beforeCancelled=calls.length;
+ await assert.rejects(withDirectTransport(env,tenant,1,"direct_rest",call=>call("/interface/monitor-traffic?interface=ether1&once=true"),{signal:cancelled.signal}),/request cancelled/);
+ assert.equal(calls.length,beforeCancelled,"Cancelled REST preview sends no request");
+ const originalFetch=global.fetch,inFlight=new AbortController();let transportSignal;
+ try{
+  global.fetch=async(_url,options)=>new Promise((_resolve,reject)=>{
+   transportSignal=options.signal;options.signal.addEventListener("abort",()=>reject(Error("fixture abort")),{once:true});inFlight.abort();
+  });
+  await assert.rejects(withDirectTransport(env,tenant,1,"direct_rest",call=>call("/interface/monitor-traffic?interface=ether1&once=true"),{signal:inFlight.signal}),/request cancelled/);
+  assert.equal(transportSignal.aborted,true,"Preview cancellation reaches the actual REST fetch controller");
+ }finally{global.fetch=originalFetch;}
  assert.equal(endpointUrl("https://10.20.30.40:8443/rest"),"https://10.20.30.40:8443/rest","Configured private HTTPS endpoints are allowed by default");
  assert.equal(endpointUrl("https://198.51.100.17/rest"),"https://198.51.100.17/rest","Host class does not authenticate an endpoint");
  const normalFetch=global.fetch;
@@ -181,6 +192,63 @@ async function main(){
  assert.equal((await invoke(request(delayed))).status,200,"RouterOS asynchronous PPP teardown is confirmed by bounded read-only follow-up");
  assert.equal(deletes,deleteBefore+1);assert.equal(calls.filter(c=>c.method==="DELETE").length,1,"Confirmation polling never repeats the Kick");
  deferredRemovalReads=0;
+ // A denied API read or Kick must retain its sanitized transport diagnosis.
+ // The actual orchestration still owns proofs, intent fences and replay guards;
+ // only native sockets / REST responses are supplied by this isolated fixture.
+ const diagnosticNative=require("../app/lib/mikrotik-native.server.ts"),originalDiagnosticNative=diagnosticNative.withNativeApi,sessionFetch=global.fetch;
+ const {RouterApiCommandError}=require("../app/lib/mikrotik-wire.server.ts");
+ try{
+  for(const mode of ["api","api_ssl","direct_rest"]){
+   const selectedPolicy={...policy,routes:policy.routes.map(row=>({...row,enabled:row.key===mode}))};
+   sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?").run(JSON.stringify(selectedPolicy));
+   let failure=null,attempts=0,contacts=0;
+   const failureMessage=()=>failure.reason==="permission"?"not enough permissions":failure.reason==="authentication"?"authentication failed":"private fixture-credential raw diagnostic";
+   diagnosticNative.withNativeApi=async(_env,_id,work,options)=>{
+    contacts++;assert.equal(options.mode,mode);assert.equal(options.tenantId,tenant);
+    return work(async(path,method="GET")=>{
+     const stage=method==="DELETE"?"delete":"read";if(stage==="delete")attempts++;
+     if(failure?.stage===stage)throw failure.reason==="raw"?Error(failureMessage()):new RouterApiCommandError(stage==="delete"?"/ppp/active/remove":"/ppp/active/print",failure.reason,"0");
+     assert(path.startsWith("/ppp/active"));
+     return [{".id":record,name:client.name,service:"pppoe","session-id":session,uptime:Math.floor((Date.now()-started)/1000)+"s"}];
+    });
+   };
+   global.fetch=async(url,options)=>{
+    contacts++;const pathname=new URL(url).pathname,stage=options.method==="DELETE"?"delete":"read";
+    if(stage==="delete")attempts++;
+    if(pathname.startsWith("/rest/ppp/active")&&failure?.stage===stage)
+     return Response.json({message:failureMessage(),password:"fixture-credential"},{status:failure.reason==="permission"?403:failure.reason==="authentication"?401:500});
+    return sessionFetch(url,options);
+   };
+   const selectedCapabilities=()=>directClientSessions(env,tenant,1,selectedPolicy,actor.staffId,[client]);
+   failure={stage:"read",reason:"permission"};
+   const unavailable=(await selectedCapabilities()).directOperations;
+   assert.equal(unavailable.available,false);assert.match(unavailable.reason,/permission denied/,"Capability read denial keeps its specific sanitized reason");
+   assert(!JSON.stringify(unavailable).includes("fixture-credential"));assert.equal(attempts,0);
+   for(const scenario of [{stage:"delete",reason:"permission"},{stage:"read",reason:"authentication"},{stage:"delete",reason:"raw"}]){
+    active=true;started=Date.now()-700000;record="*F";session="DENIED-"+mode+"-"+scenario.reason;failure=null;attempts=0;
+    const proof=(await selectedCapabilities()).rows[0].api_session.proof;
+    assert(proof);failure=scenario;
+    const deniedRequest=request(proof),response=await kickDirectSession(env,tenant,1,selectedPolicy,actor,false,deniedRequest),body=await response.json();
+    assert.equal(response.status,409);assert.equal(body.success,false);assert.equal(body.transport,mode);
+    assert.equal(body.phase,scenario.stage==="delete"?"delete":"session-read");
+    const expectedDiagnostic=scenario.reason==="permission"?/permission denied/:scenario.reason==="authentication"?/authentication failed/:mode==="direct_rest"?/Router REST HTTP 500: command rejected/:/Router did not confirm the requested operation/;
+    assert.match(body.error,expectedDiagnostic);
+    if(mode==="direct_rest"&&scenario.reason!=="raw")assert.match(body.error,new RegExp("HTTP "+(scenario.reason==="permission"?403:401)));
+    assert(!JSON.stringify(body).includes("fixture-credential"));assert.equal(attempts,scenario.stage==="delete"?1:0);
+    if(scenario.stage==="delete")assert.match(body.error,/outcome unknown.*No fallback or replay/);
+    const receipt=JSON.parse(sql.prepare("SELECT after_json FROM erp_audit_logs WHERE action='router.api.kick.unconfirmed' ORDER BY rowid DESC LIMIT 1").get().after_json);
+    assert.equal(receipt.mutation_started,scenario.stage==="delete");assert.match(receipt.error,expectedDiagnostic);
+    assert(!JSON.stringify(receipt).includes("fixture-credential"));
+    const contacted=contacts;
+    assert.equal((await kickDirectSession(env,tenant,1,selectedPolicy,actor,false,deniedRequest)).status,409);
+    assert.equal(contacts,contacted,"A diagnostic response cannot permit replay of an unconfirmed Kick");
+    assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_commands").get().n,0,"An API-only failure cannot queue Agent delivery");
+   }
+  }
+ }finally{
+  diagnosticNative.withNativeApi=originalDiagnosticNative;global.fetch=sessionFetch;
+  sql.prepare("UPDATE mikrotik_sync_policy SET config_json=?").run(JSON.stringify(policy));
+ }
  sql.prepare("UPDATE mikrotik_managed_routers SET tenant_id='foreign'").run();calls=[];
  const foreign=await capabilities();assert.equal(foreign.directOperations.available,false);assert.equal(calls.length,0);
  assert.deepEqual(await modesFor(db,1,tenant),[]);

@@ -129,6 +129,9 @@ export async function recordMikrotikAgentInventory(db:D1Database,tenant:string,i
   return {accepted:Number(claim.meta.changes)===1,count:Number(claim.meta.changes)===1?objects.length:0};
 }
 export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:number,policy:SyncPolicy) {
+  // Preserve the SQL timestamp shape consumed by the frozen Agent inventory
+  // deduplication reader, while retaining subsecond configuration ordering.
+  const startedAt=new Date().toISOString().replace("T"," ").slice(0,-1);
   if(!policy.pull||!policy.tabs.includes("discovery")||!(await routerCollection(env.DB,"inventory",id)).discovery)return unavailable(403,"Router discovery is off.");
   if((await routerMaintenance(env.DB,id)).paused)return unavailable(409,"Router maintenance is enabled.");
   const router=await routerFor(env.DB,id,tenant);if(!router)return unavailable(409,"Router unavailable.");

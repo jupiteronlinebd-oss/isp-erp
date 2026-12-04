@@ -6,7 +6,7 @@ import {withNativeApi} from "./mikrotik-native.server";
 import {orderedPaths,type SyncPolicy,type Transport} from "./mikrotik-workspace";
 
 type SnmpProfile={endpoint:string;target:string;port:number;module:string;auth:string;identity:string;revision:number};
-type Measurement={mode:Transport;identity?:string;version?:string;uptime?:string;cpu?:number;total?:number;free?:number;checkedAt:string};
+type Measurement={mode:Transport;identity?:string;version?:string;uptime?:string;cpu?:number;total?:number;free?:number;checkedAt:string;startedAt?:string};
 const now=()=>new Date().toISOString();
 function field(value:unknown,max:number){return typeof value==="string"&&value.trim()!==""&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value)}
 export async function snmpProfile(db:D1Database,tenant:string,id:number){
@@ -60,12 +60,13 @@ async function snmpMeasurement(env:CascadeEnv,tenant:string,id:number,timeout:nu
 }
 const number=(v:unknown)=>v!==null&&v!==""&&Number.isFinite(Number(v))&&Number(v)>=0?Number(v):undefined;
 export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:SyncPolicy,key:Transport):Promise<Measurement>{
+  const startedAt=now();
   await routerTransportTenant(env,id,tenant);
   if(!policy.routes.some(m=>m.enabled&&m.key===key))throw Error("Mode disabled.");
   if(key==="snmp"){
     const timeout=await env.DB.prepare("SELECT timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(id).first<number>("timeout_seconds");
     if(!timeout||timeout<1||timeout>300)throw Error("Set a router timeout first.");
-    return snmpMeasurement(env,tenant,id,timeout);
+    return {...await snmpMeasurement(env,tenant,id,timeout),startedAt};
   }
   const router=await routerFor(env.DB,id,tenant);if(!router)throw Error("Router unavailable.");
   if(key==="outbound_agent"){
@@ -76,7 +77,7 @@ export async function monitorPath(env:CascadeEnv,tenant:string,id:number,policy:
     const rows=await call("/system/resource?.proplist=version,uptime,cpu-load,free-memory,total-memory"),names=await call("/system/identity?.proplist=name");
     const resource=Array.isArray(rows)?rows[0]:rows,name=(Array.isArray(names)?names[0]:names)?.name;
     if(typeof resource?.version!=="string"||typeof name!=="string")throw Error("Router identity and version were not confirmed.");
-    return {mode:key,identity:name,version:resource.version,uptime:resource.uptime,cpu:number(resource["cpu-load"]),free:number(resource["free-memory"]),total:number(resource["total-memory"]),checkedAt:now()};
+    return {mode:key,identity:name,version:resource.version,uptime:resource.uptime,cpu:number(resource["cpu-load"]),free:number(resource["free-memory"]),total:number(resource["total-memory"]),checkedAt:now(),startedAt};
   };
   if(key==="api"||key==="api_ssl")return withNativeApi(env,id,get,{mode:key,tenantId:tenant,verifyIdentity:true});
   const mode=(await modesFor(env.DB,id,tenant)).find(m=>m.enabled&&m.mode_key===key);

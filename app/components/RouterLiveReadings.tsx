@@ -1,6 +1,7 @@
 import {useEffect,useId,useRef,useState} from "react";
-import {observationTime,rateLabel,sparklinePath,trafficSeries,validRouterLiveData,type RouterLiveData,type RouterPingReading} from "../lib/router-workspace-display";
+import {observationTime,rateLabel,sparklinePath,trafficSeries,validRouterLiveData,type RouterLiveData,type RouterPingReading,type RouterTrafficReading} from "../lib/router-workspace-display";
 import {RouterObservationAge,useRouterDisplayTime} from "./RouterObservationAge";
+import {LivePreviewError,previewJson,startRouterLivePreview,validPreviewInterfaces,type PreviewInterface} from "../lib/router-live-preview";
 
 type Props={id:number;interval:number|null;ping?:boolean;graph?:boolean;scope?:unknown;onReadings?:(id:number,data:RouterLiveData|null)=>void};
 export function RouterLiveReadings({id,interval,ping=true,graph=true,scope,onReadings}:Props){
@@ -32,19 +33,90 @@ export function RouterLiveReadings({id,interval,ping=true,graph=true,scope,onRea
   },[id,interval,refreshSeconds,ping,graph,scope]);
   if(!ping&&!graph)return null;
   const current=state?.id===id&&state.scope===scope?state:null;
-  return <RouterTelemetryPanel data={current?.data??null} failed={current?.failed??false} ping={ping} graph={graph}/>;
+  return <RouterTrafficPreview id={id} scope={scope} data={current?.data??null} failed={current?.failed??false} ping={ping} graph={graph}/>;
+}
+
+type PreviewState={id:number;scope:unknown;phase:"loading"|"ready"|"sampling"|"complete"|"error";interfaces:PreviewInterface[];selected:string;
+  samples:RouterTrafficReading[];transport:string|null;truncated:boolean;message:string;error:string};
+/** Shared by All Devices and the MikroTik workspace. Opening the control reads
+ * interface names once; only an explicit Start creates the bounded live run. */
+export function RouterTrafficPreview({id,scope,data,failed=false,ping=true,graph=true}:{id:number;scope?:unknown;data:RouterLiveData|null;failed?:boolean;ping?:boolean;graph?:boolean}){
+  const allowed=graph&&(!data||Object.hasOwn(data,"traffic")||Object.hasOwn(data,"history"));
+  const [view,setView]=useState<PreviewState|null>(null),[denied,setDenied]=useState<{id:number;scope:unknown}|null>(null);
+  const access=useRef({id,scope,allowed,epoch:0,active:true}),request=useRef<AbortController|null>(null),stop=useRef<((message?:string)=>void)|null>(null);
+  if(access.current.id!==id||access.current.scope!==scope||access.current.allowed!==allowed)access.current={id,scope,allowed,epoch:access.current.epoch+1,active:access.current.active};
+  const current=view?.id===id&&view.scope===scope?view:null,blocked=denied?.id===id&&denied.scope===scope;
+  const live=(epoch:number)=>access.current.active&&access.current.allowed&&access.current.epoch===epoch;
+  function cancel(){access.current.epoch++;request.current?.abort();request.current=null;stop.current?.();stop.current=null;}
+  useEffect(()=>{
+    access.current.active=true;setView(null);setDenied(null);
+    const pause=()=>{if(document.visibilityState!=="visible"){cancel();if(access.current.active)setView(previous=>previous?{...previous,phase:"complete",message:"Paused while this page is hidden.",error:""}:previous);}};
+    document.addEventListener("visibilitychange",pause);
+    return()=>{access.current.active=false;cancel();document.removeEventListener("visibilitychange",pause);};
+  },[id,scope,allowed]);
+  async function open(){
+    if(!access.current.allowed||blocked||request.current||current?.phase==="loading"||document.visibilityState!=="visible")return;
+    cancel();const epoch=access.current.epoch,controller=new AbortController();request.current=controller;
+    const empty:PreviewState={id,scope,phase:"loading",interfaces:[],selected:"",samples:[],transport:null,truncated:false,message:"",error:""};setView(empty);
+    try{
+      const value=await previewJson(await fetch("/api/mikrotik/workspace?tab=routers&router_id="+id+"&live_traffic=interfaces",{signal:controller.signal,credentials:"same-origin",cache:"no-store"}));
+      if(!live(epoch)||controller.signal.aborted)return;
+      if(!validPreviewInterfaces(value,id))throw new LivePreviewError("The router returned an invalid interface list.");
+      setView({...empty,phase:"ready",interfaces:value.interfaces,transport:value.transport,truncated:value.truncated});
+    }catch(error){
+      if(!live(epoch)||controller.signal.aborted)return;
+      if(error instanceof LivePreviewError&&error.accessChanged){setDenied({id,scope});setView(null);}
+      else setView({...empty,phase:"error",error:error instanceof LivePreviewError?error.message:"Interfaces could not be read. Check the selected connection."});
+    }finally{if(request.current===controller)request.current=null;}
+  }
+  function start(){
+    if(!current||!access.current.allowed||blocked||stop.current||document.visibilityState!=="visible"||!current.interfaces.some(row=>row.name===current.selected&&row.running))return;
+    cancel();const epoch=access.current.epoch;setView({...current,phase:"sampling",samples:[],message:"",error:""});
+    stop.current=startRouterLivePreview({routerId:id,interfaceName:current.selected,onSample:value=>{
+      if(live(epoch))setView(previous=>previous?.id===id&&previous.scope===scope?{...previous,transport:value.transport,samples:[...previous.samples,value.traffic].slice(-30)}:previous);
+    },onEnd:(message,error)=>{
+      if(!live(epoch))return;stop.current=null;
+      if(error?.accessChanged){setDenied({id,scope});setView(null);return;}
+      setView(previous=>previous?.id===id&&previous.scope===scope?{...previous,phase:error?"error":"complete",message,error:error?.message??""}:previous);
+    }},{now:Date.now,request:fetch,visible:()=>document.visibilityState==="visible",schedule:setTimeout,cancel:clearTimeout});
+  }
+  const showGraph=allowed&&!blocked,preview=!!current&&(current.phase==="sampling"||current.samples.length>0);
+  const readings=preview?{...data,traffic:current.samples.at(-1)??null,history:current.samples}:data;
+  const showPing=ping&&(!data||Object.hasOwn(data,"pings"));
+  if(!showGraph&&!showPing)return null;
+  return <div className="router-preview-container">
+    {showGraph&&<div className="router-preview-control" data-menu-key="network.router.live-preview">
+      {!current?<button type="button" name={"router_live_open_"+id} onClick={()=>void open()}>Live 1s preview</button>:<>
+        <div className="router-preview-title"><strong>Live interface preview</strong><button type="button" name={"router_live_close_"+id} onClick={()=>{cancel();setView(null);}}>Close</button></div>
+        <p className="router-preview-help">One selected interface for 30 seconds. Target interval: 1s; slower connections take longer.</p>
+        {current.phase==="loading"?<p role="status">Loading router interfaces…</p>:<>
+          <label className="router-preview-interface">Interface<select name={"router_live_interface_"+id} value={current.selected} disabled={current.phase==="sampling"} onChange={event=>{cancel();setView({...current,phase:"ready",selected:event.target.value,samples:[],message:"",error:""});}}>
+            <option value="">Select interface</option>{current.interfaces.map(row=><option key={row.name} value={row.name} disabled={!row.running}>{row.name}{row.running?"":" · down"}</option>)}
+          </select></label>
+          {current.truncated&&<p className="router-preview-help">Showing the first 256 configured interfaces.</p>}
+          {!current.interfaces.length&&!current.error&&<p role="status">No configured interfaces were returned.</p>}
+          <div className="router-preview-actions">{current.phase==="sampling"?<button type="button" name={"router_live_stop_"+id} onClick={()=>stop.current?.()}>Stop live preview</button>:<button type="button" name={"router_live_start_"+id} disabled={!current.interfaces.some(row=>row.name===current.selected&&row.running)} onClick={start}>Start live preview</button>}
+            {current.phase!=="sampling"&&<button type="button" name={"router_live_reload_"+id} onClick={()=>void open()}>Reload interfaces</button>}</div>
+        </>}
+        {current.phase==="sampling"&&<p className="router-preview-help">Sampling Router #{id} · {current.samples.length} measured samples</p>}
+        {current.message&&<p role="status" className="router-preview-help">{current.message}</p>}
+        {current.error&&<p role="alert" className="router-preview-error">{current.error}</p>}
+      </>}
+    </div>}
+    <RouterTelemetryPanel data={readings} failed={failed} ping={showPing} graph={showGraph} trafficLabel={preview?"Traffic · "+current.selected:undefined}/>
+  </div>;
 }
 
 function PingReading({reading}:{reading:RouterPingReading}){
   const available=reading.latency_ms!==null,loss=reading.packet_loss;
   const status=loss!==null&&loss>=100?"error":loss!==null&&loss>0?"warning":available?"success":"unknown";
-  return <li data-health={status} title={reading.status+(loss===null?"":" · "+loss+"% packet loss")}>
+  return <li data-health={status} title={(reading.target_label||reading.target_key)+" · "+reading.status+(loss===null?"":" · "+loss+"% packet loss")}>
     <span>{reading.target_label||reading.target_key}</span><strong>{available?reading.latency_ms!.toLocaleString(undefined,{maximumFractionDigits:2})+" ms":"—"}</strong>
     {loss!==null&&loss>0&&<small>{loss}% loss</small>}
   </li>;
 }
 
-export function RouterTelemetryPanel({data,failed=false,ping=true,graph=true}:{data:RouterLiveData|null;failed?:boolean;ping?:boolean;graph?:boolean}){
+export function RouterTelemetryPanel({data,failed=false,ping=true,graph=true,trafficLabel}:{data:RouterLiveData|null;failed?:boolean;ping?:boolean;graph?:boolean;trafficLabel?:string}){
   const [kpi,setKpi]=useState<"both"|"rx"|"tx">("both"),gradient=useId().replaceAll(":",""),now=useRouterDisplayTime();
   ping=ping&&(!data||Object.hasOwn(data,"pings"));graph=graph&&(!data||Object.hasOwn(data,"traffic")||Object.hasOwn(data,"history"));
   const traffic=graph?data?.traffic:null,stamp=observationTime(traffic?.observed_at),stale=stamp!==null&&now!==null&&now-stamp>180_000;
@@ -52,7 +124,7 @@ export function RouterTelemetryPanel({data,failed=false,ping=true,graph=true}:{d
   const paths=(["rx","tx"] as const).filter(key=>kpi==="both"||kpi===key).map(key=>({key,path:sparklinePath(history,key==="rx"?"rx_bps":"tx_bps",max)}));
   if(!ping&&!graph)return null;
   return <section className="router-live-panel" aria-label="Live router readings" data-menu-key="network.router.live-readings">
-    {graph&&<><div className="router-live-heading"><h4>Traffic</h4><label className="router-kpi-select"><span className="router-sr-only">Traffic KPI</span><select name="router_traffic_kpi" aria-label="Traffic KPI" value={kpi} onChange={event=>setKpi(event.target.value as typeof kpi)}><option value="both">Rx + Tx</option><option value="rx">Rx only</option><option value="tx">Tx only</option></select></label></div>
+    {graph&&<><div className="router-live-heading"><h4>{trafficLabel??"Traffic"}</h4><label className="router-kpi-select"><span className="router-sr-only">Traffic KPI</span><select name="router_traffic_kpi" aria-label="Traffic KPI" value={kpi} onChange={event=>setKpi(event.target.value as typeof kpi)}><option value="both">Rx + Tx</option><option value="rx">Rx only</option><option value="tx">Tx only</option></select></label></div>
       <div className="router-rate-grid" data-stale={stale}>
         {(kpi==="both"||kpi==="rx")&&<div data-direction="rx"><span>↓ Receive</span><strong>{rateLabel(traffic?.rx_bps)}</strong></div>}
         {(kpi==="both"||kpi==="tx")&&<div data-direction="tx"><span>↑ Transmit</span><strong>{rateLabel(traffic?.tx_bps)}</strong></div>}

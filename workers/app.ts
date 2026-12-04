@@ -1,4 +1,5 @@
 import {routerConfigStamp} from "../app/lib/router-connection-evidence.server";
+import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
@@ -1594,6 +1595,9 @@ export default {
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
     if(path==="/api/collector/node" && request.method==="POST") publicPaths.add(path); // Enrolled node or single-use POP enrollment credential.
     if(path==="/downloads/collector-node.py" && request.method==="GET") publicPaths.add(path); // Fixed shipped source; contains no node or enrollment credential.
+    if(path==="/api/network/vpn-nodes/enroll" && request.method==="POST") publicPaths.add(path); // Tenant-scoped, expiring single-use enrollment grant.
+    if(path==="/api/network/vpn-nodes/host-report" && request.method==="POST") publicPaths.add(path); // Fresh, tenant-bound signature from the enrolled host response key.
+    if(["/downloads/vpn-node-bootstrap.py","/downloads/vpn-node-bundle.json"].includes(path) && ["GET","HEAD"].includes(request.method)) publicPaths.add(path); // Exact checksum-pinned public source only.
     if(path==="/api/network/devices/collector" && request.method==="POST") publicPaths.add(path); // Existing mapped per-agent bearer authentication and tenant checks run inside this route.
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
@@ -1828,6 +1832,7 @@ export default {
         const report = await readDailyBillingPreflight(env.DB, new Date(event.scheduledTime));
         console.info("JupiterBD daily billing preflight (no mutations)", report);
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"daily-preflight"));
         console.error("JupiterBD daily preflight failed; customer records unchanged",
           error instanceof Error ? error.message : String(error));
       }
@@ -1881,6 +1886,7 @@ export default {
       try {
         await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
       } catch (error) {
+        ctx.waitUntil(noteOverviewFailure(env,"monthly-billing"));
         console.error("Scheduled monthly billing failed", error);
       }
       try {

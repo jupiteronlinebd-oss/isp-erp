@@ -14,6 +14,12 @@ assert.equal(display.trafficSeries({traffic:{rx_bps:3,tx_bps:0}}).length,0,"A mi
 const zero=render(h(RouterTelemetryPanel,{data:{traffic:{rx_bps:0,tx_bps:0,observed_at:readings.traffic.observed_at},history:[],pings:[]}}));
 assert.equal((zero.match(/0 bps/g)||[]).length,2,"Real zero is displayed, distinct from missing data");
 const telemetry=render(h(RouterTelemetryPanel,{data:readings}));assert.match(telemetry,/Measured receive and transmit traffic from 12 observations/);assert.match(telemetry,/248\.64 Mbps/);assert.match(telemetry,/Fixture Upstream/);
+const longTarget="speedtest.cache.fixture.example.invalid";
+const longPing=render(h(RouterTelemetryPanel,{graph:false,data:{pings:[{...readings.pings[0],target_label:longTarget}]}}));
+assert(longPing.includes("<span>"+longTarget+"</span>"),"The full configured Ping target remains visible text");
+assert(longPing.includes('title="'+longTarget+' · '),"The full target also remains available in the tooltip");
+const pingStyle=fs.readFileSync("app/components/mikrotik-workspace.css","utf8").match(/\.router-ping-readings li>span\{([^}]+)\}/)?.[1];
+assert(pingStyle);assert.match(pingStyle,/overflow-wrap:anywhere/);assert.match(pingStyle,/white-space:normal/);assert.doesNotMatch(pingStyle,/text-overflow:ellipsis|overflow:hidden|max-width:8rem/);
 assert.doesNotMatch(render(h(RouterTelemetryPanel,{data:readings,ping:false,graph:false})),/Traffic|Ping|Mbps|svg|select/);
 assert.equal(render(h(RouterTelemetryPanel,{data:{}})),"","An authoritative OFF response hides the whole reading section, including its heading");
 const summary=render(h(RouterPingSummary,{routers:[{id:7,name:"One",readings},{id:9,name:"Two",readings:{pings:readings.pings.map(p=>({...p,latency_ms:p.latency_ms===null?null:p.latency_ms+2}))}}]}));

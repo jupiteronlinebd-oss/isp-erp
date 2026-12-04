@@ -24,12 +24,12 @@ const card={counts:{total:1583,online:1436,offline:147,disabled:38},countsBasis:
 const traffic={rx_bps:248_640_000,tx_bps:87_420_000,observed_at:at};
 const readings={traffic,history:[82,125,104,170,136,192,162,214,176,232,208,248].map((mbps,index)=>({rx_bps:mbps*1_000_000,tx_bps:(mbps/3+index)*1_000_000,observed_at:new Date(Date.parse(at)-(11-index)*30000).toISOString()})),pings:[
  {target_key:"custom_fixture_upstream",target_label:"Fixture Upstream",latency_ms:8.4,packet_loss:0,status:"online",observed_at:at},
- {target_key:"custom_fixture_cache",target_label:"Fixture Cache",latency_ms:2.1,packet_loss:0,status:"online",observed_at:at},
+ {target_key:"custom_fixture_cache",target_label:"speedtest.cache.fixture.example.invalid",latency_ms:2.1,packet_loss:0,status:"online",observed_at:at},
  {target_key:"custom_fixture_exchange",target_label:"Fixture Exchange",latency_ms:13.8,packet_loss:0,status:"online",observed_at:at},
  {target_key:"custom_fixture_resolver",target_label:"Fixture Resolver",latency_ms:null,packet_loss:null,status:"unknown",observed_at:null}
 ]};
 function previewContent(){
- const {RouterCardReadings}=load("app/components/RouterCardReadings.tsx"),{RouterTelemetryPanel,RouterPingSummary}=load("app/components/RouterLiveReadings.tsx"),{RouterActionFeedback}=load("app/components/RouterActionFeedback.tsx");
+ const {RouterCardReadings}=load("app/components/RouterCardReadings.tsx"),{RouterTrafficPreview,RouterPingSummary}=load("app/components/RouterLiveReadings.tsx"),{RouterActionFeedback}=load("app/components/RouterActionFeedback.tsx");
  const cards=[{id:7,name:"Fixture Core Router",role:"Main ISP",card,readings,result:{tone:"success",title:"Connected via API-SSL • 18 ms",detail:"Synthetic authenticated fixture receipt."}},
  {id:9,name:"Fixture POP Router",role:"POP",card:{...card,states:{...card.states,outbound_agent:"Offline",api_ssl:"Offline"},online:false,counts:{total:640,online:0,offline:640,disabled:12}},readings:{traffic:null,history:[],pings:readings.pings.map(p=>({...p,latency_ms:null,packet_loss:null,status:"unknown"}))},result:{tone:"error",title:"Connection test failed",detail:"API-SSL timed out."}}];
  return h("section",{className:"mk-workspace","data-erp-style":"network.all-devices"},
@@ -37,7 +37,7 @@ function previewContent(){
   h("nav",{className:"mk-w-category-tabs","aria-label":"Device categories"},["All Devices","MikroTik","Switches / routers","OLTs"].map((label,index)=>h("button",{key:label,disabled:true,"aria-current":index===0?"page":undefined},label))),
   h(RouterPingSummary,{routers:cards.map(row=>({id:row.id,name:row.name,readings:row.readings}))}),
   h("div",{className:"mk-w-grid mk-w-wide-grid"},cards.map(row=>h("article",{key:row.id,className:"router-wide-card","data-section-key":"network.device.card"},
-   h(RouterCardReadings,{data:row.card,modes,interval:30,layout:"wide",renderHeader:current=>h("header",null,h("div",null,h("span",{className:"router-role-badge"},row.role),h("h3",null,row.name),h("small",null,"Router ID: #"+row.id+" · Location: Fixture Branch / POP")),h("strong",{className:"device-pill","data-status":current.online?"Active":"Offline"},current.online?"Online":"Offline")),telemetry:h(RouterTelemetryPanel,{data:row.readings})}),
+   h(RouterCardReadings,{data:row.card,modes,interval:30,layout:"wide",renderHeader:current=>h("header",null,h("div",null,h("span",{className:"router-role-badge"},row.role),h("h3",null,row.name),h("small",null,"Router ID: #"+row.id+" · Location: Fixture Branch / POP")),h("strong",{className:"device-pill","data-status":current.online?"Active":"Offline"},current.online?"Online":"Offline")),telemetry:h(RouterTrafficPreview,{id:row.id,data:row.readings})}),
    h(RouterActionFeedback,{feedback:row.result}),h("footer",null,["Test Connection","1-Line Installer","Discovery & Monitoring","Modes & Priorities","VPN / Tunnel Setup","Auto-Discovery","Edit","Sync Now"].map(label=>h("button",{disabled:true,key:label,className:label==="Sync Now"?"mk-w-primary":undefined},label)))
   )))
  );

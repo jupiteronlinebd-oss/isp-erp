@@ -111,6 +111,20 @@
 }
 @media(max-width:600px){.roster-page-title h1{font-size:20px!important}.roster-title-count{font-size:10px}.roster-kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 0}.roster-kpi{padding:10px 8px;gap:5px;align-items:flex-start;flex-direction:column;border-radius:10px}.roster-kpi-icon{display:none}.roster-kpi strong{font-size:18px}.roster-kpi small{font-size:9px;line-height:1.3}.roster-filterbar{gap:6px}.roster-filterbar .list-search{flex-basis:100%;order:-1}.roster-filterbar select{flex:1 1 90px;max-width:none;width:0}.roster-tabs{width:100%;display:flex}.roster-tabs a{flex:1;justify-content:center;padding:7px 6px;font-size:10px}.roster-footer{gap:9px;font-size:10px}.roster-customize .list-menu-items{right:0;left:auto}}
 @media(max-width:600px){.j-shell .bl-page>.bl-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.j-shell .bl-page>.bl-stats .bl-stat{display:flex;align-items:flex-start;flex-direction:column;gap:2px;padding:9px 7px;min-height:64px}.j-shell .bl-page>.bl-stats .bl-stat-icon{display:none}.j-shell .bl-page>.bl-stats .bl-stat strong{font-size:17px;margin:0 0 4px}.j-shell .bl-page>.bl-stats .bl-stat small{display:block;font-size:10px;line-height:1.25}}
+/* In the standard phone billing card, let Payment share two rows with the
+   shorter groups beside it. Long values and expanded details can still grow. */
+@media screen and (max-width:400px){
+ #billing-list-table tbody>tr:has(>[data-roster-order="default"]){gap:6px 8px;padding:10px;align-items:start}
+ #billing-list-table td[data-roster-order="default"]::before{margin-bottom:2px}
+ #billing-list-table td[data-roster-order="default"][data-roster-group="payment"]{grid-row:span 2}
+ #billing-list-table td[data-roster-order="default"][data-roster-group="payment"]>.roster-group-content{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 6px}
+ #billing-list-table td[data-roster-order="default"] .bl-payment-meta{flex-wrap:wrap}
+ #billing-list-table td[data-roster-order="default"] .bl-payment-meta>span{white-space:normal;overflow-wrap:normal}
+ #billing-list-table td[data-roster-order="default"] .roster-extra[open]{flex-basis:100%}
+ #billing-list-table td[data-roster-order="default"][data-roster-group="control"],
+ #billing-list-table tr:has(>[data-roster-order="default"])>td[data-roster-group="actions"]{grid-column:auto;min-height:0;padding-top:0!important;border-top:0!important}
+ #billing-list-table td[data-roster-order="default"][data-roster-group="identity"] [data-list-col="c2"]>.roster-field-value{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}
+}
 @media print{.client-roster-wrap table.client-roster-table{display:table!important;table-layout:fixed!important}.client-roster-table thead{display:table-header-group!important}.client-roster-table tbody{display:table-row-group!important}.client-roster-table tbody tr{display:table-row!important}.client-roster-table tbody td{display:table-cell!important}.client-roster-table td:before{display:none!important}.roster-select,.roster-sort nav,.roster-extra{display:none!important}}
 
 /* The eight reference actions share the same menu on every roster. */

@@ -839,8 +839,15 @@ async function verifyNetworkInventoryLoaderFailures() {
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
   assert.deepEqual(Array.from(networkSections,section=>section.label),['Graphs','Ping','Monitoring','FTTH GIS Map','All Devices']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,6]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,16);
+  // VPN node onboarding adds one destination to All Devices; these are menu
+  // item counts, independent of the read-only inventory queries above.
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,7]);
+  assert.equal(network.children.length,17);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,17);
+  const vpnNodeLinks=networkSections[4].items.filter(item=>item.key==='network.vpn-nodes'||item.to==='/network/vpn-nodes');
+  assert.equal(vpnNodeLinks.length,1,'All Devices must expose exactly one VPN Nodes destination');
+  assert.equal(vpnNodeLinks[0].key,'network.vpn-nodes');
+  assert.equal(vpnNodeLinks[0].to,'/network/vpn-nodes');
   assert.deepEqual(Array.from(networkEngineSettings,item=>item.label),['Collector','Vendor MIB']);
   assert.ok(networkEngineSettings.every(engine=>navGroups[0].items.find(item=>item.label==='Settings').children.some(item=>item.to===engine.to)));
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');

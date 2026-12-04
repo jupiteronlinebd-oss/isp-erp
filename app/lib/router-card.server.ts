@@ -7,7 +7,7 @@ import {directConnectionState,legacyModeEvidenceSql,routerConfigBoundary,routerE
 type Source=Awaited<ReturnType<typeof workspacePolicy>>;
 type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
 type Telemetry={version:string|null;cpu:number|null;total:number|null;free:number|null;uptime:string|null;seen:string};
-type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string};
+type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string;startedAt?:string};
 type AgentSummary={total_pppoe:number;active_pppoe:number;disabled_pppoe:number;observed_at:string};
 // The agent poll writer deduplicates unchanged counts for five minutes. Allow
 // one 45-second agent liveness window for its next poll, independently of the
@@ -41,7 +41,7 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
     .first<{config_time:string|null;ssl_test:string|null;modes:string;telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
   const modes:LegacyModeEvidence[]=JSON.parse(row?.modes??"[]"),boundary=routerConfigBoundary(row?.config_time??null,modes);
   const monitoring=collection.monitoring;
-  const telemetry:Telemetry|null=monitoring&&row?.telemetry?JSON.parse(row.telemetry):null;
+  const telemetry:Telemetry|null=monitoring&&present("outbound_agent")&&row?.telemetry?JSON.parse(row.telemetry):null;
   const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
   const monitor=receipt&&present(receipt.mode)?receipt:null;
   const health:Health[]=JSON.parse(row?.health??"[]").filter((h:Health)=>present(h.mode)).sort((a:Health,b:Health)=>ms(b.checked_at)-ms(a.checked_at));
