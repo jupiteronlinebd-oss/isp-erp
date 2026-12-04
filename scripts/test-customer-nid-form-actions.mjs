@@ -745,15 +745,17 @@ console.log('PASS: exact authorized saved Zone preselection, active hierarchy va
       INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
       CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
       CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(3,'Second assigned package',1000,1,10,20);
       UPDATE packages SET network_protocol='ipoe';
       UPDATE customers SET protocol_type='ipoe',server_name='Fixture router' WHERE id=1;`);
     db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
     const update=fields=>call(edit.action,args(state,form({net_client_form_mode:'package',...fields})));
     const error='A recently verified connected router is required.',before=state.writes;
     assert.equal((await call(create.action,args(state,newForm({net_client_form_mode:'package'})))).error,error);
-    for(const fields of [{username:'changed-user'},{pppoe_secret:'changed-password'},{status:'inactive'},{package_id:'2'}]){
+    for(const fields of [{username:'changed-user'},{pppoe_secret:'changed-password'},{status:'inactive'},{package_id:'3'}]){
       assert.equal((await update(fields)).error,error,'Network/service change still requires verification');
     }
+    assert.equal((await update({package_id:'2'})).error,'Select a package within your assignment.','A different branch remains out of scope');
     assert.equal(state.writes,before,'Rejected changes did not write');
     assertSaved(await update({name:'Contact corrected',phone:'01800000000',present_address:'Updated address'}),'Existing profile with unavailable router');
     const saved=row(state);
