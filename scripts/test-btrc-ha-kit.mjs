@@ -83,8 +83,17 @@ assert.ok(service.includes("ConditionPathExists=/etc/jupiterbd-btrc/r2-backup.en
 assert.ok(service.includes("backup-to-r2.sh --apply"));
 assert.ok(!/rm -rf|delete-object/i.test(timer+"\n"+service));
 assert.ok(docs.includes("Automatic hourly R2 retry"));
-assert.deepEqual(wrangler.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],
-  "Existing production Worker cron configuration must remain unchanged");
+assert.deepEqual(wrangler.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *","* * * * *"],
+  "Preserve existing BTRC, billing and collector schedules and the dedicated minute router wakeup");
+// The additional minute wakeup must not run the existing five-minute collector,
+// billing or retention workflows. Pin its narrow dispatch and early return.
+const worker=read("workers/app.ts").replace(/\r\n/g,"\n");
+const minuteWakeup=worker.match(/if \(event\.cron === "\* \* \* \* \*"\) \{([\s\S]*?)\n    \}/);
+assert.ok(minuteWakeup,"Dedicated minute router wakeup is required");
+assert.equal(minuteWakeup[1].split("\n").map(line=>line.trim())
+  .filter(line=>line&&!line.startsWith("//")).join("\n"),
+  'ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));\nreturn;',
+  "Minute cron must only wake router discovery and return without invoking BTRC, billing or retention");
 // The repository CI runs on a Windows self-hosted runner, while receivers run
 // on Ubuntu. Always run static contracts in CI. Execute bash/python syntax
 // and safe default dry-runs ONLY on a Linux test host (never modify hosts).
