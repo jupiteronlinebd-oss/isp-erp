@@ -475,7 +475,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
-    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
     if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
     if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
@@ -497,7 +497,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
-    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
     if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
     if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};

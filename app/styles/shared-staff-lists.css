@@ -82,3 +82,15 @@
 
 @media(max-width:999px){.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#billing-list-table,#customer-list-table,#monitoring-list-table) tr>.staff-ledger-cell{display:none!important}}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table:not([data-flat-ledger=true]) tr>.staff-ledger-cell{display:none!important}
+
+.staff-combine{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;border:1px solid var(--ref-line,#e2e8f0);border-radius:8px;margin:6px 0 9px;padding:8px}
+.staff-combine legend{font-weight:700;padding:0 4px}.staff-combine label{display:grid;align-items:start;gap:2px;min-width:0}.staff-combine select{width:100%;max-width:100%}.staff-combined-fields{display:flex;flex-wrap:wrap;gap:4px}.staff-col-settings .staff-col-panel{max-height:min(72vh,620px);overflow:auto;overscroll-behavior:contain}.staff-col-settings .staff-col-panel ol{max-height:28vh}
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#billing-list-table,#customer-list-table,#monitoring-list-table)[data-flat-ledger=true] thead tr>th[data-staff-col]{background:var(--staff-rail-color,var(--erp-sidebar,#13294b))!important;color:var(--staff-head-ink,var(--erp-sidebarText,#fff))!important;border-bottom:2px solid var(--color-primary,#0088cc)!important;font-weight:750;line-height:1.2;vertical-align:middle}
+ .j-shell.appearance-shell[data-jupiter-brand=default] .j-content [data-staff-list-root] [data-flat-ledger=true] thead tr>th[data-staff-col],.j-shell.appearance-shell[data-jupiter-brand=default] .j-content [data-staff-list-root] [data-flat-ledger=true] thead tr>th[data-staff-col] .staff-sort{color:#fff!important}
+ .j-shell [data-staff-list-root] table[data-flat-ledger=true] tbody>tr:first-child>td:first-child{box-shadow:inset 3px 0 var(--color-primary,#0088cc)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] table[data-flat-ledger=true] td.staff-ledger-cell,.j-shell [data-staff-list-root] .staff-ledger-cell :is(.ledger-extra-line,a,small,span){white-space:normal!important;text-overflow:clip;overflow-wrap:anywhere;word-break:normal;max-width:100%;min-width:0}
+ .ledger-extra-line{display:block;margin-top:3px;font-size:10px;line-height:1.15}.ledger-extra-line small{font:inherit;font-weight:650;opacity:.8;margin-inline-end:4px}.ledger-extra-line>span{display:inline}
+}
+
+.j-shell[data-jupiter-brand=default]{--staff-head-ink:#fff}

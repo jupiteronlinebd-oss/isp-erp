@@ -1,4 +1,4 @@
-import {StaffLedgerCells} from "../components/StaffLedgerCells";
+import {StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
 import {ReferenceIcon} from "../components/ReferenceDesign";
@@ -534,7 +534,7 @@ export default function BillingListPage(){
     <div className="ref-mobile-list-title"><h2>{t("Billing List")} <small>({Number(d.total||0).toLocaleString("en-BD")})</small></h2><label><span className="sr-only">{t("Invoice Month")}</span><input type="month" aria-label={t("Invoice Month")} value={d.billingPeriod} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))window.location.assign(filterUrl({period:e.target.value}))}}/></label></div>
 
 
-    <StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
+    <StaffLedgerProvider list="billing" owner={d.preferenceOwner} view={d.listView}><StaffListTools list="billing" tableId="billing-list-table" title="Billing Collection List" owner={d.preferenceOwner} allowedSort={d.allowedSort} limit={d.showAll?"all":d.limit}/><div className="bl-wrap client-roster-wrap"><table id="billing-list-table" data-flat-ledger={referenceInvoice} className="bl-table client-roster-table">
       <thead><tr>
         <th className="roster-select"><input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
         <StaffLedgerCells list="billing" view={d.listView}/><GroupedListCells list="billing" view={d.listView} groups={invoiceGroups}>
@@ -567,7 +567,7 @@ export default function BillingListPage(){
 
         </tr>)}
         {!d.rows.length&&<tr><td colSpan={22} style={{textAlign:"center",padding:25,color:"#94a3b8"}}>{t("No billing records found.")}</td></tr>}
-      </tbody></table></div>
+      </tbody></table></div></StaffLedgerProvider>
     <div className="bl-pages"><Form className="bl-page-size" method="get" action="/billing/list"><input type="hidden" name="period" value={d.billingPeriod}/>{Array.from(params.entries()).filter(([key])=>!["limit","page","period"].includes(key)).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}<label>{t("Show")} <select name="limit" defaultValue={d.showAll?"all":String(d.limit)} onChange={event=>event.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size}</option>)}<option value="all">{t("All")}</option></select> {t("per page")}</label></Form><span>{t("Showing {start}–{end} of {total} customers · Page {page} of {pages}").replace("{start}",String(d.total?(d.page-1)*d.limit+1:0)).replace("{end}",String(Math.min(d.page*d.limit,d.total))).replace("{total}",String(d.total)).replace("{page}",String(d.page)).replace("{pages}",String(d.pages))}</span><span><Link aria-disabled={d.page<=1} to={urlFor(Math.max(1,d.page-1))}>{t("Previous")}</Link>{pageItems.map((page,index)=>page===0?<span className="bl-page-ellipsis" key={`ellipsis-${index}`}>…</span>:<Link key={page} aria-current={page===d.page?"page":undefined} to={urlFor(page)}>{page}</Link>)}<Link aria-disabled={d.page>=d.pages} to={urlFor(Math.min(d.pages,d.page+1))}>{t("Next")}</Link></span></div>
     <details className="bl-card" style={{marginTop:14}}>
       <summary style={{cursor:"pointer",fontSize:12,fontWeight:700}}>{t("Recent Bulk Operation Audit")}</summary>

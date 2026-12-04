@@ -82,6 +82,7 @@ function createVideoRosterRows(){
 }
 // End shared fixture row seed.
 const rows=savedState?.rows||createRosterRows();
+if(search.get("long_label")==="1"&&rows[0])rows[0].address="Synthetic address · "+"Building-Avenue-South-".repeat(16);
 // Deterministic connection evidence cases for the actual-route compact display.
 if(connectionStatusScenario){
  const now=Date.now(),connected=new Date(now-200*86_400_000).toISOString();
@@ -305,6 +306,7 @@ if(billingParityScenario){
 // Permission variants model the loader's flags AND omit redacted financial data.
 const canViewMonitoringBilling=!readOnlyMonitoring&&!hiddenBillingMonitoring;
 const monitoringClients=rows.map(row=>({
+ address:row.address,client_type:row.client_type,monthly_bill:row.monthly_bill,speed_mbps:row.speed_mbps,advance:row.advance,
  id:row.id,name:row.name,phone:row.phone,client_code:row.client_code,username:row.username,
  server_name:row.server_name,protocol_type:'pppoe',connection_type:row.connection_type,
  mikrotik_profile:row.mikrotik_profile,zone_name:row.zone_name,sub_zone_name:row.sub_zone_name,

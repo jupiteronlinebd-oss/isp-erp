@@ -1,4 +1,4 @@
-import {StaffLedgerCells} from "../components/StaffLedgerCells";
+import {StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
 import {ReferenceIcon} from "../components/ReferenceDesign";
@@ -607,7 +607,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div data-staff-results className="customer-card">
-        <StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
+        <StaffLedgerProvider list="clients" owner={preferenceOwner} view={listView}><StaffListTools list="clients" tableId="customer-list-table" owner={preferenceOwner} allowedSort={allowedSort} limit={limit} title="Client List"/>
         <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" data-flat-ledger={referenceClient} className="customer-table client-roster-table">
             <thead>
@@ -687,7 +687,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
               )}
             </tbody>
           </table>
-        </div>
+        </div></StaffLedgerProvider>
 
         <div className="customer-pagination roster-footer">
           <label>{t("Show entries")}<select form="client-list-filters" name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>

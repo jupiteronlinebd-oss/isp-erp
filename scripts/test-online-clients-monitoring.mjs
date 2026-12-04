@@ -92,7 +92,7 @@ sqlite.exec(`
   INSERT INTO config_options VALUES(1,'North zone',NULL,'zone','active'),(2,'North subzone',1,'sub-zone','active'),(3,'North box',2,'box','active'),
     (11,'Foreign zone',NULL,'zone','active'),(12,'Foreign subzone',11,'sub-zone','active'),(13,'Foreign box',12,'box','active');
 `);
-sqlite.exec('ALTER TABLE customers ADD COLUMN client_type TEXT; ALTER TABLE customers ADD COLUMN monthly_bill REAL; ALTER TABLE packages ADD COLUMN speed_mbps REAL;');
+sqlite.exec('ALTER TABLE customers ADD COLUMN client_type TEXT; ALTER TABLE customers ADD COLUMN monthly_bill REAL; ALTER TABLE customers ADD COLUMN address TEXT; ALTER TABLE packages ADD COLUMN speed_mbps REAL;');
 sqlite.exec(fs.readFileSync('migrations/0048_client_usage_btrc_accounting.sql','utf8'));
 sqlite.exec(fs.readFileSync('schema.sql','utf8').match(/CREATE TABLE IF NOT EXISTS bandwidth_sessions\b[^;]+;/)[0]);
 const now=Date.now(),time=seconds=>new Date(now+seconds*1000).toISOString();

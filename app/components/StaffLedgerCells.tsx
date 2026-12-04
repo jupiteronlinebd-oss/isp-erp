@@ -1,3 +1,4 @@
+import {createContext,useContext,useEffect,useState,type ReactNode} from "react";
 import {Link} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {columnNames} from "../lib/list-layout";
@@ -10,12 +11,29 @@ export const ledgerColumns=[
  ["paymentDate","PaymentDate",17,16],["server","Server",18,17],
 ] as const;
 export const ledgerOrder=["select",...ledgerColumns.map(([key])=>"ledger-"+key),"control","status","actions"];
+type LedgerList="clients"|"billing"|"monitoring";
+type Combined=Record<string,string[]>;
+type Field={key:string;label:string;field:string};
+const extras=[["address","Address",7,7],["presence","M.Status",19,18],["billState","B.Status",22,19]] as const;
+const combinations=createContext({sources:[] as Field[],groups:{} as Combined,update:(_v:Combined)=>{}});
+export const useLedgerGroups=()=>useContext(combinations);
+export function StaffLedgerProvider({list,owner,view,fields,children}:{list:LedgerList;owner?:string;view?:ListView;fields?:Record<string,boolean>;children:ReactNode}){
+ const {t}=useUiLanguage(),[groups,setGroups]=useState<Combined>({}),[storage,setStorage]=useState("");
+ const sources:Field[]=[...ledgerColumns,...extras].flatMap(([key,label,c,b])=>{const field="c"+(list==="billing"?b:c),item=view?.items.find(x=>x.place==="column"&&x.id===field);
+  if(view&&(!item||item.enabled===false)||fields?.[key]===false)return [];
+  return [{key,label:item&&item.label!==columnNames[list==="billing"?"billing":"clients"][list==="billing"?b:c]?t(item.label):t(label),field}];
+ });
+ const valid=(v:unknown):Combined=>{if(!v||typeof v!=="object")return {};const pairs:Combined={};for(const [dst,src] of Object.entries(v)){if(!ledgerColumns.some(c=>c[0]===dst)||!Array.isArray(src))continue;pairs[dst]=[...new Set(src.filter((k):k is string=>typeof k==="string"&&k!==dst&&[...ledgerColumns,...extras].some(c=>c[0]===k)))];}return pairs};
+ useEffect(()=>{const k=owner?"jupiter.ledger-groups.v1."+location.host+"."+encodeURIComponent(owner)+"."+list:"";let saved:Combined={};try{if(k)saved=valid(JSON.parse(localStorage.getItem(k)||"{}"))}catch{}setStorage(k);setGroups(saved)},[list,owner]);
+ const update=(value:Combined)=>{const next=valid(value);setGroups(next);try{if(storage)localStorage.setItem(storage,JSON.stringify(next))}catch{}};
+ return <combinations.Provider value={{sources,groups,update}}>{children}</combinations.Provider>;
+}
 const money=(v:unknown)=>v==null||v===""||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const text=(v:unknown)=>v==null||v===""?"—":String(v);
 const ledgerDate=(v:unknown,day=false)=>{const s=text(v),m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s);if(!m)return s;const month=Number(m[2]);if(month<1||month>12)return s;return day?String(Number(m[3])):["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][month-1]+"-"+m[3]+"-"+m[1]};
 export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing"|"monitoring",view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>}){
- const {t}=useUiLanguage(),bill=list==="billing",r=row||{},value:Record<string,unknown>={code:r.client_code,username:r.username||r.network?.live_pppoe_ip,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name};
+ const {t}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={code:r.client_code,username:r.username||r.network?.live_pppoe_ip,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:bill?r.period_payment_status:r.payment_status||r.list_payment_status||r.billing_status};
  return <>{ledgerColumns.map(([key,label,clientId,billId])=>{const field="c"+(bill?billId:clientId),item=view?.items.find(x=>x.place==="column"&&x.id===field);if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
  const attr={"data-list-col":field,"data-ledger-key":key,className:"staff-ledger-cell","data-list-ink":item?.text||undefined,"data-list-paper":item?.background||undefined};
- return row?<td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>{key==="name"&&row.id?<Link className="staff-ledger-name" to={"/customers/"+row.id}>{text(value[key])}</Link>:text(value[key])}</td>:<th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][bill?billId:clientId]?t(item.label):t(label)}</th>})}</>
+ return row?<td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>{key==="name"&&row.id?<Link className="staff-ledger-name" to={"/customers/"+row.id}>{text(value[key])}</Link>:text(value[key])}{(groups[key]||[]).map(id=>{const src=sources.find(f=>f.key===id);if(!src)return null;return <span key={id} className="ledger-extra-line" data-ledger-extra={id} data-list-col={src.field}><small>{src.label}</small><span>{text(value[id])}</span></span>})}</td>:<th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][bill?billId:clientId]?t(item.label):t(label)}</th>})}</>
 }
