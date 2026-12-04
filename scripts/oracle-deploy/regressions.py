@@ -10,6 +10,9 @@ phase = sys.argv[1]
 after_build = {"test-worker-navigation.mjs", "test-portable-runtime.mjs",
                "test-client-registration.mjs", "test-client-import-browser.mjs"}
 schema_test = "test-white-label-schema.py"
+if phase == "pre":
+    subprocess.run(["bash", "scripts/test-oracle-source-failover.sh"], check=True, timeout=1200)
+    subprocess.run(["bash", "scripts/test-oracle-source-mirror.sh"], check=True, timeout=1200)
 files = sorted([*root.glob("scripts/test-*"), *root.glob("tests/*.test.ts"),
                 *root.glob("apps/control-plane/test*"), root/"tools/oracle-receiver/test_receiver.py"],
                key=lambda path: (path.name != schema_test, path))

@@ -1,0 +1,29 @@
+[Unit]
+Description=JupiterBD exact-SHA private source mirror (no deployment)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/jupiter-oracle-deploy/source-mirror.conf
+ConditionPathExists=/etc/jupiter-oracle-deploy/release-r2-write
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=jupiter-oracle-source-mirror
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/jupiter-oracle-source-mirror
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=GIT_ASKPASS=/usr/local/lib/jupiter-oracle-deploy/git-askpass.sh
+EnvironmentFile=/etc/jupiter-oracle-deploy/source-mirror.conf
+LoadCredential=github-read:/etc/jupiter-oracle-deploy/github-read
+LoadCredential=release-r2-write:/etc/jupiter-oracle-deploy/release-r2-write
+TimeoutStartSec=20min
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/etc/jupiterbd -/etc/jupiter-oracle-deploy -/etc/jupiter-collector-node -/etc/jupiter-collector-vault -/etc/jupiter-collector-bridge
+ExecStart=/usr/bin/bash /usr/local/lib/jupiter-oracle-deploy/source-mirror.sh

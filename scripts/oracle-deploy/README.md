@@ -69,3 +69,34 @@ Review the exact commit before this privileged step. The installer preserves exi
 Confirm activation and release from the local journal and receipts: `journalctl -u jupiter-oracle-qa.service -u jupiter-oracle-schema.service -u jupiter-oracle-deploy.service`, the installed `/usr/local/lib/jupiter-oracle-deploy/baseline`, and `/var/lib/jupiter-oracle-{qa,publish}/events.db`. A running timer or successful installer is not a publish receipt. Completion requires a matching `X-Jupiter-Release-Sha` response from `https://erp.jupiterbd.net/api/dashboard` and successful schema verification. The existing manual service, `jupiter-oracle-deploy-now.service`, can request another qualified main release but cannot activate this bundle.
 
 The host installer installs the existing offline vault timer and notification bridge when their private configuration is already provisioned. Diagnostics use the node's approved network ranges, and TCP checks use only the selected registered device's management port. Container actions use pinned local images and internal bridges declared in the node's local policy. Vault credentials, decryption identity, approved diagnostic networks, container images, and a paired SMS/WhatsApp device are installation-specific. Follow the linked Collector guide for provisioning and acceptance.
+
+### Exact-SHA source recovery (optional private R2)
+
+The existing supervisor qualifies a pinned SHA even if GitHub's fetch fails: first the disposable Oracle QA Git object cache, then the owner checkout, and then an optional private R2 Git bundle. A successful upstream response for a different SHA is a hard conflict. An outage during discovery allows at most one automatic offline QA attempt for the previously pinned request (manual retry remains available); it never discovers a new release from a cache or starts schema/publish operations. Normal GitHub main rechecks, all QA, migration, health and production activation gates remain mandatory.
+
+R2 is optional and disabled until the reviewed host installer and an authorized host operator provision the QA service's root-owned systemd drop-in:
+
+- `Environment=JUPITER_RELEASE_R2_ENDPOINT=https://<private-account-S3-endpoint>` (actual configured HTTPS endpoint, no path).
+- `Environment=JUPITER_RELEASE_R2_BUCKET=<dedicated-private-source-bucket>`.
+- `Environment=JUPITER_RELEASE_R2_MAX_BYTES=<approved-size-limit-in-bytes>` (positive, no greater than 1 GiB).
+- `LoadCredential=release-r2-read:/etc/jupiter-oracle-deploy/release-r2-read` (two lines, bucket-scoped read-only S3 key and secret, stored privately; do not grant QA the production deployment token).
+- A trusted source-only mirror producer, separate from the QA and deployment identities, must upload the exact Git bundle with the candidate at `HEAD`, including all prerequisite history, at `releases/<40-hex-commit>.bundle`. The producer must verify the approved upstream SHA first, enforce storage/retention limits, avoid duplicate uploads, and use separate bucket-scoped write credentials. For a verified local checkout at the exact requested HEAD, use `git bundle create <temporary-private-file> HEAD` and verify the bundle head before transferring it. Never upload working-tree files, database snapshots, credential directories or customer documents into the source bucket. Do not enable public access. The optional source-only mirror service and timer below implement the producer. Host credential provisioning and actual service acceptance are still required.
+
+An R2 bundle is accepted only if its advertised HEAD matches the pinned SHA, bundle verification and Git fetch fsck pass, the installed baseline is its ancestor, and the imported Git objects pass fsck. If R2 is not provisioned, missing, oversized, inconsistent or unavailable, recovery fails closed. Cloudflare-managed Builds still require their provider-managed checkout before invoking the build command; this is an Oracle recovery path, not a change to that service.
+
+Run `bash scripts/test-oracle-source-failover.sh` to exercise real synthetic Git repositories and a mocked R2 transport, with no production access. Verify the actual host service and private R2 download separately before acceptance. An offline qualification is not permission to deploy.
+
+### Optional source mirror service
+
+The reviewed installer copies the isolated `jupiter-oracle-source-mirror.service` and timer and the root-installed mirror script. It does not automatically enable the timer or create credentials. This prevents an unreviewed paid-storage or credential change. A trusted operator must verify account-wide R2 capacity, ensure there is exactly one mirror writer, review committed source/history for secrets, and privately provision the root-owned mode-0600 `/etc/jupiter-oracle-deploy/source-mirror.conf` with these settings:
+
+```
+JUPITER_RELEASE_ORIGIN=https://github.com/<owner>/<repo>.git
+JUPITER_RELEASE_R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+JUPITER_RELEASE_R2_BUCKET=<dedicated-private-source-bucket>
+JUPITER_RELEASE_R2_MAX_BYTES=<positive approved byte limit at most 268435456>
+```
+
+Place the two-line bucket-scoped R2 read/write S3 credentials (access key then secret key) at `/etc/jupiter-oracle-deploy/release-r2-write` (root:root 0600). The existing QA read-only credential and drop-in remain separate. Never use the production deployment credential or share credentials in chat. Review the dedicated bucket rotation policy: retain the current verified object and two newest older bundles, with at most four objects during recovery; each object is at most 256 MiB, so this dedicated writer uses at most 1 GiB of bundle storage. Only exact-SHA source bundle keys in the dedicated bucket are rotated after successful readback verification; a failed readback cannot delete older backups. Other prefixes and all application/customer backups are untouched. Unknown, oversized or incomplete listings hold the mirror. A previous ambiguous PUT is reconciled by exact-SHA readback; creation is conditional and never overwrites an existing key. If full, hold rather than exceeding the cap.
+
+After installing the reviewed tools and provisioning the private configuration, run `systemctl daemon-reload`, `systemctl start jupiter-oracle-source-mirror.service`, inspect its journal and verify the exact R2 bundle using the independent QA identity. Only then enable `jupiter-oracle-source-mirror.timer` for 30-minute source checks. This service cannot deploy or modify production data and does not run candidate source. A source mirror is not a qualified application release. Normal release discovery and activation still require fresh GitHub main verification; no DNS outage bypass of the production gates. Run `bash scripts/test-oracle-source-mirror.sh` for local synthetic Git and mocked S3 tests, and separately verify real S3 read/write/rotation on the authorized host.

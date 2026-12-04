@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically mirror verified ERP main source without a build
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=30min
+AccuracySec=1min
+Unit=jupiter-oracle-source-mirror.service
+
+[Install]
+WantedBy=timers.target
