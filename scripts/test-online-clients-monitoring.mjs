@@ -398,6 +398,37 @@ for(const list of ['clients','billing'])for(const published of [false,true])for(
  }
  sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
 }
+// Package and RouterOS profile are distinct permission-governed fields.
+for(const [list,label,column,flag] of [
+ ['clients','Package / Speed','package_name','canViewPackage'],
+ ['billing','Package','package_name','canViewPackage'],
+ ['clients','MikroTik Profile','mikrotik_profile','canViewProfile'],
+])for(const published of [false,true]){
+ const field='c'+columnNames[list].indexOf(label),resource=list+'.'+field;
+ const grant=published?'ui.resource.column.'+resource+'.view':'fixture.package.read';
+ if(published){
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:label,bn:label},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }else{
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }
+ principal=actor(100,'staff',['customers.view']);
+ for(const view of ['','?view=network']){
+  const denied=await call(view);assert.equal(denied[flag],false);
+  assert.deepEqual(plain(denied.clients.map(row=>row.id)),[3,1]);
+  assert.ok(denied.clients.every(row=>row[column]===null),'Denied package/profile is not serialized');
+  assert.equal(denied.clients.find(row=>row.id===3)[column==='package_name'?'mikrotik_profile':'package_name'],column==='package_name'?'Fixture profile':'Fixture package','Independent permitted field stays visible');
+ }
+ principal.permissions.push(grant);
+ for(const view of ['','?view=network']){
+  const allowed=await call(view);assert.equal(allowed[flag],true);
+  assert.equal(allowed.clients.find(row=>row.id===3)[column],column==='package_name'?'Fixture package':'Fixture profile');
+ }
+ if(published)sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ else sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
 // Common built-in row actions must be allowed by both source layouts.
 const sharedActionIds=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
 const actionActor=()=>actor(100,'staff',['customers.view','customers.update','customers.expiry.extend','network.mikrotik.manage','network.nms.view','billing.view','payments.view','payments.create']);
