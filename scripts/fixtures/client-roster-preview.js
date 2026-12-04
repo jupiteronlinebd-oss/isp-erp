@@ -15,13 +15,14 @@ let tableQuery=location.search;const tableListeners=new Set();
 const listenTable=cb=>{tableListeners.add(cb);return()=>tableListeners.delete(cb)};
 function useTableQuery(){return React.useSyncExternalStore(listenTable,()=>tableQuery)}
 function setTableQuery(params){const next=new URLSearchParams(params);if(!window.__previewPage&&requestedPage)next.set('page',requestedPage);tableQuery='?'+next.toString();try{history.replaceState(history.state,'',tableQuery)}catch{}for(const cb of tableListeners)cb()}
+function fixturePresence(row){const age=Date.now()-Date.parse(row.last_checked_at);return age>=0&&age<=300000&&["online","offline"].includes(row.connection_status)?row.connection_status:"unknown"}
 function fixtureRouteData(data,query){
  if(!['billing','monitoring','customers'].includes(page))return data;
  const params=new URLSearchParams(query),key=params.get('sort'),asc=params.get('dir')==='asc',size=params.get('limit'),rowsKey=page==='customers'?'data':page==='billing'?'rows':'clients';
  const fields={monthly:'monthly_bill',speed:'speed_mbps',phone:'phone',clientType:'client_type',connectionType:'connection_type',advance:'advance',paymentDate:page==='billing'?'period_last_payment':'last_payment',name:'name',code:'client_code',username:'username',zone:'zone_name',server:'server_name',package:'package_name',expire:'expire_date',presence:page==='monitoring'?'live_status':'connection_status',state:page==='billing'?'period_payment_status':'payment_status',amount:page==='billing'?'period_amount':'monthly_bill',received:page==='billing'?'period_received':'received',due:page==='billing'?'period_due':'due',month:'period_invoice_count',date:'bill_due_date'};
  const field=fields[key],rows=field?[...data[rowsKey]].sort((a,b)=>{const x=a[field],y=b[field],n=['monthly','speed','advance','amount','received','due','month'].includes(key)?Number(x??0)-Number(y??0):String(x??'').localeCompare(String(y??''),undefined,{numeric:true});return n*(asc?1:-1)||b.id-a.id}):data[rowsKey];
- const payment=page==='billing'?(params.get('payment_status')||''):'',visible=page==='billing'&&['paid','unpaid','partial','no-invoice'].includes(payment)?rows.filter(r=>r.period_payment_status===payment):rows;
- return {...data,[rowsKey]:visible,...(page==='billing'?{f:{...data.f,payment},...(payment?{total:visible.length}:{})}:{}),...(size?{pageSize:Number(size)||100,limit:page==='customers'?size:Number(size)||100,showAll:size==='all'}:{})};
+ const payment=page==='billing'?(params.get('payment_status')||''):'',live=params.get('connection_status')||'',byPayment=page==='billing'&&['paid','unpaid','partial','no-invoice'].includes(payment)?rows.filter(r=>r.period_payment_status===payment):rows,visible=page==='billing'&&live?byPayment.filter(r=>fixturePresence(r)===live):byPayment;
+ return {...data,[rowsKey]:visible,...(page==='billing'?{f:{...data.f,payment,live},...(payment||live?{total:visible.length}:{})}:{}),...(size?{pageSize:Number(size)||100,limit:page==='customers'?size:Number(size)||100,showAll:size==='all'}:{})};
 }
 
 const routeLocation={pathname:routePath,search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
@@ -236,7 +237,7 @@ window.fetch=async(url,options={})=>{
  if(u.pathname==='/api/payments'&&method==='POST')return Response.json({success:true,receipt_id:'fixture-pending-entry',applied:600,advance:0,due:0},{status:201});
  return Response.json({success:true,data:[],required:false});
 };
-const link=({to,children,end,className,preventScrollReset,...props})=>React.createElement('a',{...props,onClick:event=>{props.onClick?.(event);if(event.currentTarget.closest('.bl-quickbar')&&event.currentTarget.getAttribute('aria-disabled')!=='true'&&!event.metaKey&&!event.ctrlKey&&typeof to==='string'){event.preventDefault();const target=new URL(to,'https://fixture.invalid');setTableQuery(target.searchParams)}},href:typeof to==='string'?to:to.pathname,className:typeof className==='function'?className({isActive:false,isPending:false}):className},children);
+const link=({to,children,end,className,preventScrollReset,...props})=>React.createElement('a',{...props,onClick:event=>{props.onClick?.(event);if(event.currentTarget.closest('.bl-quickbar,[data-connection-card]')&&event.currentTarget.getAttribute('aria-disabled')!=='true'&&!event.metaKey&&!event.ctrlKey&&typeof to==='string'){event.preventDefault();const target=new URL(to,'https://fixture.invalid');setTableQuery(target.searchParams)}},href:typeof to==='string'?to:to.pathname,className:typeof className==='function'?className({isActive:false,isPending:false}):className},children);
 const navLink=({to,children,end,className,...props})=>{
  const href=typeof to==='string'?to:to.pathname,target=new URL(href,'https://fixture.invalid').pathname;
  const active=routePath===target||(!end&&target!=='/'&&routePath.startsWith(target+'/'));
@@ -306,7 +307,9 @@ if(billingParityScenario){
 // measured/absent/stale telemetry used by the other actual-route fixtures.
 // Permission variants model the loader's flags AND omit redacted financial data.
 const canViewMonitoringBilling=!readOnlyMonitoring&&!hiddenBillingMonitoring;
+for(const row of rows)row.has_profile_photo=row.has_profile_photo??(row.id%3!==0?1:0);
 const monitoringClients=rows.map(row=>({
+ has_profile_photo:row.has_profile_photo,
  address:row.address,client_type:row.client_type,monthly_bill:row.monthly_bill,speed_mbps:row.speed_mbps,advance:row.advance,
  id:row.id,name:row.name,phone:row.phone,client_code:row.client_code,username:row.username,
  server_name:row.server_name,protocol_type:'pppoe',connection_type:row.connection_type,
@@ -374,6 +377,7 @@ const trafficPreview=[1.1,1.2,1.3,1.35,1.25,1.22,1.36,1.44,1.4,1.52,1.45,1.48].m
 const collectorPreview=[["Dhaka collector",31,45,1],["Branch collector",19,36,1],["Backup collector",0,0,0]].map(([name,cpu,ram,on],i)=>({id:"fixture-collector-"+i,name,pop_id:1,enabled:1,enrolled:1,online:on,last_seen_at:new Date(Date.now()-(on?30:3600)*1000).toISOString(),version:"1.4.0",capabilities:"[]",targets:"[]",metrics:JSON.stringify({cpu_percent:cpu,ram_percent:ram})}));
 const devicePreview={devices:["Core router","Branch router","South POP switch"].map((name,i)=>({id:i+1,family:i===2?"switch":"mikrotik",name,vendor:i===2?"Switch":"MikroTik",vendorKey:i===2?"fixture_switch":"mikrotik",role:i===2?"Access":"Gateway",branch_id:1,pop_id:10,location:i===0?"Head office":"Branch POP",modes:[{key:i===2?"snmp2":"outbound_agent",enabled:true}],interval:30,retries:1,direction:"both",revision:1,seen:new Date().toISOString(),online:i!==1,canEdit:true,metrics:{"OS version":i===2?"—":"7.14"}})),vendors:[{key:"mikrotik",label:"MikroTik",family:"mikrotik",modes:["outbound_agent"]},{key:"fixture_switch",label:"Switch",family:"switch",modes:["snmp2"]}],disabled:[],canAdmin:true,canClients:true,canUpdateClients:true,canAdd:["mikrotik"],roles:[],branches:[],pops:[],canManageProfiles:true,canBackup:true,canRouterBackup:true};
 if(window.__ledgerExample){const r=billing.rows,states=k=>r.filter(v=>v.period_payment_status===k).length;Object.assign(billing.periodSummary,{total_clients:r.length,billed_clients:r.filter(v=>Number(v.period_invoice_count)>0).length,paid_clients:states('paid'),unpaid_clients:states('unpaid'),partial_clients:states('partial'),due_clients:states('unpaid')+states('partial'),collected:r.reduce((n,v)=>n+Number(v.period_received||0),0),due:r.reduce((n,v)=>n+Number(v.period_due||0),0),billed_amount:r.reduce((n,v)=>n+Number(v.period_amount||0),0)})}
+if(billing.canFilterConnection)for(const state of ['online','offline'])billing.periodSummary[state+'_clients']=billing.rows.filter(row=>fixturePresence(row)===state).length;
 const demoLabels=['Active','Inactive','Pending','Left','Free','Personal'];
 const configPreview={type:configType,category:{title:configType==='package'?'Package':'Billing Status'},items:(configType==='package'?['Home 20 Mbps','Fiber 50 Mbps','Business 100 Mbps']:demoLabels).map((name,i)=>({id:i+1,operational_id:i+1,name,status:'active',code:name.toLowerCase(),description:configType==='package'?'Monthly fibre service':[['সক্রিয়','Active account'],['নিষ্ক্রিয়','Inactive account'],['অপেক্ষমাণ','Awaiting activation'],['চলে গেছেন','Left service'],['বিনামূল্যে','Complimentary service'],['ব্যক্তিগত','Personal account']][i].join(' · '),price:[500,850,1400][i]||0,speed_mbps:[20,50,100][i]||0,bandwidth_allocation_mb:[20,50,100][i]||0,vat_percent:5,vas_services:[],display_on_profile:1})),parents:[],routers:[],profiles:[],clientTypes:[],vasServices:[],administration:null,packagePolicy:null,extensionSections:[],extensionValues:{}};
 const demoHealth={online:3,offline:1,stale:0,unknown:0};

@@ -121,7 +121,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const sessionSearch=canNetworkDetails?parseSessionSearch(search,canSearchMac):null;
   const verifiedSearch=sessionSearch?await findVerifiedSessionCustomers(db,sessionSearch,{staffId:session.staffId,allBranches:adminScope}):null;
   const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status,
-    {...filters,verifiedSessionIds:verifiedSearch?.ids}, sort, direction, session);
+    {...filters,verifiedSessionIds:verifiedSearch?.ids}, sort, direction, session, mayReadColumn("Customer Name")&&layout.items.some(item=>item.id==="c2"&&item.enabled));
   const { data: customerRows, pagination } = result;
   // Reuse the verified current-session reader for measured rates and sparklines.
   // It rechecks Branch/POP, router identity, duplicate usernames and sample age.

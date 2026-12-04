@@ -357,7 +357,8 @@ for(const [status,lastChecked,expected] of [
   ['invalid',new Date(Date.now()-60_000).toISOString(),'unknown'],
 ]){
   sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(status,lastChecked);
-  assert.equal((await call()).rows.find(row=>row.id===1).connection_status,expected);
+  const snapshot=await call();assert.equal(snapshot.rows.find(row=>row.id===1).connection_status,expected);
+  for(const state of ['online','offline'])assert.equal(snapshot.periodSummary[state+'_clients'],(await call('?connection_status='+state)).total,'Scoped observation count matches filtered directory');
   for(const filter of ['online','offline','unknown'])assert.equal((await call('?connection_status='+filter)).rows.some(row=>row.id===1),filter===expected,'Rendered state and '+filter+' filter agree for '+String(lastChecked));
 }
 sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(originalConnection.connection_status,originalConnection.last_checked_at);
@@ -395,7 +396,7 @@ sqlite.exec("INSERT INTO nms_onu_pppoe_mappings VALUES(104,1,'client1','manual',
 sqlite.exec("UPDATE network_device_router_links SET removed_at='2026-01-01'");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Automatic MAC mapping needs an active router/OLT link');assert.deepEqual(sortedIds((await call('?q=ONT-SEARCH-ONE')).rows),[1],'Explicit manual mapping retains its approved behavior');sqlite.exec('UPDATE network_device_router_links SET removed_at=NULL');
 sqlite.exec("INSERT INTO nms_olt_onus VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
 context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c17').permission='network.secret';return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Source column permission also gates blind searches');
-context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
+context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};const hiddenPresence=await call();assert.equal(hiddenPresence.canFilterConnection,false);assert.ok(!('online_clients' in hiddenPresence.periodSummary)&&!('offline_clients' in hiddenPresence.periodSummary));await assert.rejects(call('?connection_status=online'),e=>e.status===403);assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
 context.readListLayout=async()=>networkLayout();sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN serial_number TO unavailable_serial');assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Older optional schema falls back to ordinary search');sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN unavailable_serial TO serial_number');
 context.readListLayout=normalLayout;principal=actor(100);
 console.log('PASS Billing NMS search: scoped verified customer/router/OLT/MAC identities, mapping ambiguity, permission/field gates, and absent or older schema fallback.');

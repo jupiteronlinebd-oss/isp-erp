@@ -127,6 +127,9 @@ async function savedRosterStates(fixtureSource) {
   return results;
 }
 
+function previewCss(file) {
+ return fs.readFileSync(file,'utf8').replace(/url\(\/fonts\/appearance\/([a-z0-9-]+\.woff2)\)/g,(_,name)=>'url(data:font/woff2;base64,'+fs.readFileSync(path.join(repo,'public/fonts/appearance',name)).toString('base64')+')');
+}
 async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-roster'), {brandPages=false}={}) {
   fs.mkdirSync(outputDirectory, { recursive: true });
   const fixtureSource=fs.readFileSync(path.join(__dirname,'fixtures/client-roster-preview.js'),'utf8');
@@ -144,7 +147,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
     const id = path.relative(repo, file).split(path.sep).join('/');
     if (modules.has(id)) return id;
     if (serverOnly.test(file.split(path.sep).join('/'))) { modules.set(id, 'module.exports=serverBoundary;'); return id; }
-    if (file.endsWith('.css')) { styles.push({ id, css: fs.readFileSync(file, 'utf8') }); modules.set(id, 'module.exports={};'); return id; }
+    if (file.endsWith('.css')) { styles.push({ id, css: previewCss(file) }); modules.set(id, 'module.exports={};'); return id; }
     if (file.endsWith('.json')) { modules.set(id, 'module.exports=' + fs.readFileSync(file, 'utf8') + ';'); return id; }
     modules.set(id, '');
     const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file,
@@ -166,7 +169,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
       if(specifier.startsWith('.')&&specifier.endsWith('?inline')){
         const css=resolveFile(specifier.slice(0,-7),file);
         const target=path.relative(repo,css).split(path.sep).join('/')+'?inline';
-        modules.set(target,'module.exports='+JSON.stringify(fs.readFileSync(css,'utf8'))+';');
+        modules.set(target,'module.exports='+JSON.stringify(previewCss(css))+';');
         return `__r(${JSON.stringify(target)})`;
       }
       const target = specifier.startsWith('.') ? gather(resolveFile(specifier, file)) : specifier;
