@@ -222,7 +222,7 @@ async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scop
  const db={prepare(sql){const call={sql,args:[]};calls.push(call);return {bind(...args){call.args=args;return this;},async first(){
   if(sql.includes("SELECT c.id FROM customers c"))return scoped?{id:7}:null;
   if(sql.includes("LEFT JOIN config_options"))throw Error("no such table: config_options");
-  if(sql.includes("SELECT c.*,p.name AS package_name"))return {id:7,name:"Fixture",package_name:"Saved 20 Mbps",speed_mbps:20,package_mikrotik_router_id:3,custom_form_data:"{}"};
+  if(sql.includes("SELECT c.*,CASE WHEN p.display_on_profile=1 THEN p.name END AS package_name"))return {id:7,name:"Fixture",package_name:"Saved 20 Mbps",speed_mbps:20,package_mikrotik_router_id:3,custom_form_data:"{}"};
   if(sql.includes("SELECT * FROM customers WHERE id"))throw Error("A missing optional location table must not discard the existing package");
   return null;
  },async all(){return {results:[]};},async run(){return {success:true};}};}};

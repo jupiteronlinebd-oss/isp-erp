@@ -34,7 +34,7 @@ for (const section of ["Personal Information", "Contact Information", "Network &
 }
 for (const name of ["name","phone","username","client_code","package_id","billing_status","pppoe_secret","customer_photo","registration_form_photo"]) {
   assert.ok(add.includes('name="' + name + '"'), "Existing new-client field missing: " + name);
-  assert.ok(edit.includes('name="' + name + '"') || edit.includes('fieldNode("' + name + '"') || edit.includes('select("' + name + '"'), "Existing edit-client field missing: " + name);
+  assert.ok(edit.includes('name="' + name + '"') || edit.includes('fieldNode("' + name + '"') || edit.includes('select("' + name + '"') || edit.includes('configuredSelect("' + name + '"'), "Existing edit-client field missing: " + name);
 }
 assert.ok(add.includes("<CustomerNidDocuments") && edit.includes("<CustomerNidDocuments"), "Both multipart forms must render the shared NID fields");
 for (const name of ["nid_photo", "nid_back_photo"]) {

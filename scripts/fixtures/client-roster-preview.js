@@ -1,5 +1,5 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
-const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),compactNetwork=requestedPage==='network-control',page=compactNetwork?'monitoring':['billing','monitoring','scheduler','daily','print','router-settings'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
+const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),compactNetwork=requestedPage==='network-control',page=compactNetwork?'monitoring':['billing','monitoring','scheduler','daily','print','router-settings',...(brandPagesFixture?['configuration','analyzer','vpn']:[])].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
 const connectionStatusScenario=search.get('scenario')==='connection-status'||window.__previewScenario==='connection-status';
 const videoScenario=search.get('scenario')==='video',language=videoScenario||search.get('language')==='bn'?'bn':'en';
 const billingParityScenario=page==='billing'&&search.get('layout')==='billing-stamped',expandedRosterScenario=videoScenario||billingParityScenario;
@@ -7,7 +7,8 @@ const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='billing'?'billing':'clients']?.[videoScenario?'video':search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
 try{localStorage.setItem('jupiter-dashboard-theme',mode);localStorage.setItem('jupiter-ui-language',language);document.cookie=`jupiter-language=${language}; Path=/`;}catch{}
-const routePath=page==='router-settings'?'/modules/mikrotik':page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
+const configType=search.get('category')==='package'?'package':'billing-status';
+const routePath=page==='configuration'?'/configuration/'+configType:page==='vpn'?'/network/vpn-nodes':page==='analyzer'?'/':page==='router-settings'?'/modules/mikrotik':page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
 const DataContext=React.createContext(null);
 const routeLocation={pathname:routePath,search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
 const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin'};
@@ -252,7 +253,7 @@ const Router={
    try{await new Promise(resolve=>setTimeout(resolve,20));setData(body?.intent==='reveal-secret'?{revealedSecret:'fixture-only-pppoe-secret'}:billingSettingsRequest(url,body));}finally{setState('idle');}
   },[]);
   const reset=React.useCallback(()=>{setData(undefined);setState('idle');},[]);
-  return{data,state,load,submit,reset};
+  return{data,state,load,submit,reset,Form:Router.Form};
  }
 };
 const initialItems=__r('app/lib/list-layout.ts').initialItems;
@@ -346,7 +347,11 @@ const scheduleKind=search.get('kind')==='status'?'status':'package',scheduleFrom
 const scheduler={kind:scheduleKind,customerId:1,back:scheduleFrom==='billing'?'/billing/list':scheduleFrom==='monitoring'?'/network/online-clients':'/customers',from:scheduleFrom,ready:true,
  customer:{id:1,name:rows[0].name,username:rows[0].username,desired_state:'on',...(scheduleKind==='package'?{package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500}:{})},
  eligibility:null,packages:scheduleKind==='package'?[{id:2,name:'Premium 50 Mbps',price:900,mikrotik_router_id:10,mikrotik_profile_name:'premium'}]:[],schedules:[],snapshotKey:'fixture-snapshot',number:'JBD-SCH-00000000-0000-4000-8000-000000000001',customers:[],staff:[],canWrite:true};
-const routeData=page==='router-settings'?routerSettings:page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;
+const demoLabels=['Active','Inactive','Pending','Left','Free','Personal'];
+const configPreview={type:configType,category:{title:configType==='package'?'Package':'Billing Status'},items:(configType==='package'?['Home 20 Mbps','Fiber 50 Mbps','Business 100 Mbps']:demoLabels).map((name,i)=>({id:i+1,operational_id:i+1,name,status:'active',code:name.toLowerCase(),description:configType==='package'?'Monthly fibre service':[['সক্রিয়','Active account'],['নিষ্ক্রিয়','Inactive account'],['অপেক্ষমাণ','Awaiting activation'],['চলে গেছেন','Left service'],['বিনামূল্যে','Complimentary service'],['ব্যক্তিগত','Personal account']][i].join(' · '),price:[500,850,1400][i]||0,speed_mbps:[20,50,100][i]||0,bandwidth_allocation_mb:[20,50,100][i]||0,vat_percent:5,vas_services:[],display_on_profile:1})),parents:[],routers:[],profiles:[],clientTypes:[],vasServices:[],administration:null,packagePolicy:null,extensionSections:[],extensionValues:{}};
+const demoHealth={online:3,offline:1,stale:0,unknown:0};
+const analyzerPreview={asOf:Date.now(),customers:{total:6,active:5,expired:1},billingStatuses:demoLabels.map((label,i)=>({label,value:label.toLowerCase(),count:i===0?4:i===2?2:0})),cash:{today:500,month:2900},debt:{amount:1000},routers:demoHealth,collector:demoHealth,tunnels:demoHealth,olt:demoHealth,spikes:{total:0},paybill:{stamp:null},monthly:{stamp:null},preflight:{stamp:null},canOpenCollector:true};
+const routeData=page==='configuration'?configPreview:page==='router-settings'?routerSettings:page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;
 window.__fixtureUpdates=[];
 window.__fixtureCustomerUpdates=__r('app/lib/customer-updates.ts');
 window.__fixtureCustomerUpdates.subscribeCustomerUpdates(update=>window.__fixtureUpdates.push(update));

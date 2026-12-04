@@ -193,10 +193,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price FROM packages p WHERE p.is_active=1" + packageScope + " ORDER BY p.name").bind(...scopeArgs).all<any>(),
     canFilterServer ? db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.server_name,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>() : Promise.resolve({results:[]}),
-    db.prepare("SELECT lower(coalesce(nullif(code,''),replace(name,' ','-'))) AS value,name AS label FROM config_options WHERE category='protocol-type' AND status='active' ORDER BY name").all<any>(),
+    db.prepare("SELECT lower(coalesce(nullif(o.code,''),replace(o.name,' ','-'))) AS value,o.name AS label FROM config_options o WHERE o.category='protocol-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.protocol_type=lower(coalesce(nullif(o.code,''),replace(o.name,' ','-')))"+scopeSql+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT DISTINCT c.mikrotik_profile AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.mikrotik_profile,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
-    db.prepare("SELECT name AS value,name AS label FROM config_options WHERE category='client-type' AND status='active' ORDER BY name").all<any>(),
-    db.prepare("SELECT name AS value,name AS label FROM config_options WHERE category='connection-type' AND status='active' ORDER BY name").all<any>(),
+    db.prepare("SELECT o.name AS value,o.name AS label FROM config_options o WHERE o.category='client-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.client_type=o.name"+scopeSql+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT o.name AS value,o.name AS label FROM config_options o WHERE o.category='connection-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.connection_type=o.name"+scopeSql+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
     db.prepare(billingChoicesSql).all<any>(),
     canFilterServer?db.prepare(`SELECT DISTINCT ${directoryNetworkFields} ${directoryNetworkFrom}
       WHERE c.archived_at IS NULL${scopeSql} ORDER BY directory_router.name,directory_router.id`).bind(...scopeArgs).all<any>():Promise.resolve({results:[]}),

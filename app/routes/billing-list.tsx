@@ -211,14 +211,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const packageScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.package_id=p.id ${customerScope})`;
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
     readable("Server")?db.prepare(scopeCte + "SELECT DISTINCT c.server_name value FROM customers c WHERE c.server_name IS NOT NULL AND trim(c.server_name)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all():Promise.resolve({results:[]}),
-    db.prepare("SELECT lower(coalesce(nullif(code,''),replace(name,' ','-'))) AS value,name AS label FROM config_options WHERE category='protocol-type' AND status='active' ORDER BY name").all<any>(),
+    db.prepare(scopeCte + "SELECT lower(coalesce(nullif(o.code,''),replace(o.name,' ','-'))) AS value,o.name AS label FROM config_options o WHERE o.category='protocol-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.protocol_type=lower(coalesce(nullif(o.code,''),replace(o.name,' ','-')))"+customerScope+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
     db.prepare(scopeCte + "SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'" + zoneScope + " ORDER BY z.name").bind(...scopeArgs).all(),
     db.prepare(scopeCte + "SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all(),
     db.prepare(scopeCte + "SELECT b.id,b.name,b.parent_id FROM config_options b WHERE b.category='box' AND b.status='active'" + boxScope + " ORDER BY b.name").bind(...scopeArgs).all(),
     db.prepare(scopeCte + "SELECT p.id,p.name FROM packages p WHERE p.is_active=1" + packageScope + " ORDER BY p.name").bind(...scopeArgs).all(),
     db.prepare(billingChoicesSql).all(),
-    db.prepare("SELECT name AS value,name AS label FROM config_options WHERE category='connection-type' AND status='active' ORDER BY name").all<any>(),
-    db.prepare("SELECT name AS value,name AS label FROM config_options WHERE category='client-type' AND status='active' ORDER BY name").all<any>(),
+    db.prepare(scopeCte + "SELECT o.name AS value,o.name AS label FROM config_options o WHERE o.category='connection-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.connection_type=o.name"+customerScope+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
+    db.prepare(scopeCte + "SELECT o.name AS value,o.name AS label FROM config_options o WHERE o.category='client-type' AND o.status='active'" + (adminScope ? "" : " AND EXISTS(SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND c.client_type=o.name"+customerScope+")") + " ORDER BY o.name").bind(...scopeArgs).all<any>(),
     db.prepare(adminScope ? "SELECT id,name FROM staff WHERE is_active=1 ORDER BY name" : `SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
       SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
         ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)

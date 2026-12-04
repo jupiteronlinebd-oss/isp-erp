@@ -8,7 +8,8 @@ const workflow=readFileSync(".github/workflows/fast-erp-checks.yml","utf8");
 assert.match(source, /name="protocol_type" value=\{protocol\}/, "New Client exposes protocol selection without silently switching existing customers to PPPoE");
 assert.match(source,/\[protocol,setProtocol\]\s*=\s*useState\(""\)/,"Protocol starts unselected");
 for(const value of ["pppoe","ipoe","static-ip","hotspot","dhcp"]){
-  assert.ok(source.includes('<option value="'+value+'">'), "Missing protocol "+value);
+  const seed=readFileSync('migrations/2026-12-06-unified-configuration.sql','utf8');
+  assert.ok(seed.includes("'"+value+"'") && source.includes('choices("protocol-type").map('), "Missing configurable default protocol "+value);
 }
 assert.ok(!source.includes('<Field label="Server Name (optional)"'), "Server Name is no longer a visible field");
 assert.ok(!source.includes('<Field label={t("Client Profile")}'), "Client Profile is no longer a visible selector");

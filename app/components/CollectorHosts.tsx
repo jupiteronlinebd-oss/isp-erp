@@ -42,6 +42,17 @@ export function collectorView(search:URLSearchParams):CollectorView{
   if(search.get("controls")==="devices"||search.get("controls")==="inspector")return "inspector";
   const view=search.get("view");return sections.some(s=>s[0]===view)?view as CollectorView:"matrix";
 }
+// Record only reported samples in the open, scoped view. A duplicate heartbeat adds no point.
+function CollectorHeartbeatCard({host}:{host:Host}){
+ const {t}=useUiLanguage(),health=parsed<Record<string,number>|null>(host.metrics,null);
+ const cpu=health?.cpu_percent,ram=health?.ram_percent,stamp=host.last_seen_at;
+ const [samples,setSamples]=useState<{at:string;v:number}[]>([]);
+ useEffect(()=>{if(!host.online||!stamp||typeof cpu!=="number"||!Number.isFinite(cpu)||cpu<0||cpu>100)return;
+  setSamples(old=>old.some(p=>p.at===stamp)?old:[...old,{at:stamp,v:cpu}].sort((a,b)=>a.at.localeCompare(b.at)).slice(-16));
+ },[cpu,stamp,host.online]);
+ return <div className="cw-host-readings">{([["CPU",cpu],["RAM",ram]] as const).map(([label,v])=><span key={label}>{t(label)} <b>{typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=100?v+"%":"—"}</b></span>)}
+ {host.online&&samples.length>=2&&<svg viewBox="0 0 70 20" width="70" height="20" role="img" aria-label={t("CPU history")}><polyline points={samples.map((v,i)=>(1+i*68/(samples.length-1))+","+(19-v.v*.18)).join(" ")} fill="none" stroke="currentColor" strokeWidth="2"/></svg>}</div>;
+}
 function parsed<T>(value:string|null|undefined,fallback:T):T{try{return value?JSON.parse(value) as T:fallback}catch{return fallback}}
 function array(value:string|undefined){const v=parsed<unknown>(value,[]);return Array.isArray(v)?v.filter((s):s is string=>typeof s==="string"):[]}
 function localHref(value:string|undefined){return value?.startsWith("/")&&!value.startsWith("//")&&!/[\r\n]/.test(value)?value:undefined}
@@ -216,7 +227,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       {view==="nodes"&&<>
         {contextualLinks?.upstream&&!hiddenMenuPaths.includes("/settings/upstream-failover")&&<div className="cw-actions"><Link to="/settings/upstream-failover" data-menu-key="collector-upstream-failover">{t("Upstream failover settings")}</Link></div>}
         <section className="cw-panel" data-section-key="collector-host-management"><div className="cw-panel-heading"><h3>{t("VPS nodes")}</h3><Link to={href("onboarding")}>{t("Enroll node")} ＋</Link></div>
-          {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td>{stamp(n.last_seen_at)}</td><td><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
+          {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version","Host health"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id} data-collector-node={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td data-label={t("Last heartbeat")}>{stamp(n.last_seen_at)}</td><td data-label={t("Collector version")}><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td><td className="cw-node-metrics"><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
         </section>
         {control&&<section className="cw-panel" data-section-key="collector-failover"><h3>{t("Node preferences & failover")}</h3><p className="cw-note">{t("Choose enrolled, read-capable primary and backup nodes in the same POP. A saved preference is separate from a current heartbeat.")}</p>
           <p className="cw-note" data-section-key="collector-selected-read-node">{t("Selected polling node")}: <strong>{board.data?.nodes.find(n=>n.id===control.selected_node_id)?.name??t("No eligible online node")}</strong></p>

@@ -27,6 +27,7 @@ const listLayoutModule=await import('../app/lib/list-layout.ts');
 context.columnNames=listLayoutModule.columnNames;
 context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
+context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
@@ -50,7 +51,7 @@ const sqlite = new DatabaseSync(':memory:');
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code TEXT,username TEXT,name TEXT,phone TEXT,mobile_number TEXT,address TEXT,email TEXT,fiber_code TEXT,device_serial TEXT,status TEXT,billing_status TEXT,server_name TEXT,protocol_type TEXT,connection_type TEXT,client_type TEXT,client_profile TEXT,is_vip INTEGER,assigned_to INTEGER,expire_date TEXT,monthly_bill REAL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,created_at TEXT);
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,speed_mbps INTEGER,is_active INTEGER,mikrotik_router_id INTEGER);
-  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT,description TEXT);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
@@ -66,13 +67,15 @@ sqlite.exec(`
 `);
 const timestamp = new Date().toISOString();
 const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit' }).format(new Date());
+for (const label of ['Active','Inactive','Pending','Left','Free','Personal']) sqlite.prepare("INSERT INTO config_options(name,category,status,code) VALUES(?,'billing-status','active',?)").run(label,label.toLowerCase());
 const ledger = new Map();
 for (let id = 1; id <= 14; id++) {
+  for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']]) sqlite.prepare("INSERT INTO config_options(id,name,category,status) VALUES(?,?,?,'active')").run(5000+id*10+['protocol','connection','type'].indexOf(prefix),prefix+'-'+id,category);
   const router = ({ 1: 10, 2: 20, 4: 11, 6: 10, 7: 10, 8: 30, 12: 10, 13: 0, 14: 10 })[id] ?? null;
   const packageRouter = [3, 10].includes(id) ? 10 : id === 13 ? 0 : null;
   sqlite.prepare('INSERT INTO packages VALUES(?,?,100,1,?)').run(id, `Package ${id}`, packageRouter);
   for (const [offset, category, parent] of [[1000, 'zone', null], [2000, 'sub-zone', 1000 + id], [3000, 'box', 2000 + id]]) {
-    sqlite.prepare("INSERT INTO config_options VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
+    sqlite.prepare("INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
   }
   sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
@@ -90,7 +93,7 @@ for (let id = 1; id <= 14; id++) {
 sqlite.exec(`
   INSERT INTO customer_network_devices VALUES(7,20,'active'),(9,10,'active'),(10,20,'active'),(11,10,'active'),(11,20,'active'),(12,20,'retired'),(13,10,'active');
   INSERT INTO packages VALUES(99,'Unused package',100,1,NULL);
-  INSERT INTO config_options VALUES(999,'Unused zone',NULL,'zone','active',NULL);
+  INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(999,'Unused zone',NULL,'zone','active',NULL);
 `);
 // Older debt must still count; pending payments and archived invoices must not.
 sqlite.prepare("INSERT INTO invoices VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
@@ -156,7 +159,7 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   for (const [key, prefix] of [['servers', 'server'], ['protocols', 'protocol'], ['connections', 'connection'], ['clients', 'type']]) {
     assert.deepEqual(Array.from(data[key], row => row.value).sort(), ids.map(id => `${prefix}-${id}`).sort(), `${key} values must originate from authorized customers`);
   }
-  assert.equal(data.billings.length, 5, 'Shared configured status vocabulary remains available');
+  assert.deepEqual(Array.from(data.billings,r=>r.value).sort(), ['active','free','inactive','left','pending','personal'], 'All six enabled tenant billing statuses including Pending are available');
   assert.equal(data.smsConfigured, false);
   assert.equal(data.canPay, false);
   assert.equal(data.canBulk, false);
@@ -458,6 +461,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
@@ -475,6 +479,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};

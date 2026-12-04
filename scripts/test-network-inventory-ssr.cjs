@@ -860,7 +860,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Network destinations live in the vertical sidebar');
   assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
   assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label="Open tickets"')&&shell.includes('aria-label="Unpaid invoices"'));
-  assert.ok(fs.readFileSync('app/routes/_index.tsx','utf8').includes('<Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>'),'The existing dashboard shortcut remains Network');
+  assert.ok(shell.includes('["/network","Network"') && shell.includes('hardwareVisible(path)') && shell.includes('to={path}'),'The existing dashboard shortcut remains Network');
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});

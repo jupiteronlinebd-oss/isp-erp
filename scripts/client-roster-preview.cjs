@@ -127,7 +127,7 @@ async function savedRosterStates(fixtureSource) {
   return results;
 }
 
-async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-roster')) {
+async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-roster'), {brandPages=false}={}) {
   fs.mkdirSync(outputDirectory, { recursive: true });
   const fixtureSource=fs.readFileSync(path.join(__dirname,'fixtures/client-roster-preview.js'),'utf8');
   const savedStates=await savedRosterStates(fixtureSource);
@@ -174,6 +174,11 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
     });
     modules.set(id, code); return id;
   }
+  const extra=brandPages?{
+    config:gather(path.join(repo,'app/routes/configuration.$type.tsx')),analyzer:gather(path.join(repo,'app/components/CentralOverview.tsx')),
+    vpn:gather(path.join(repo,'app/components/VpnNodeWorkspace.tsx')),vpnData:require('./fixtures/vpn-node-ui.cjs').board(),
+    dashboardStyles:fs.readFileSync(path.join(repo,'app/routes/_index.tsx'),'utf8').match(/<style>\{\x60(.*?)\x60\}<\/style>/s)[1]
+  }:null;
   const rootId = gather(path.join(repo, 'app/root.tsx'));
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
@@ -194,10 +199,11 @@ const serverBoundary=new Proxy({},{get:(_target,key)=>key==='__esModule'?false:(
 const modules={${[...modules].map(([id, code]) => JSON.stringify(id) + ':(module,exports)=>{' + code + '}').join(',\n')}};
 const cache={};
 function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDOM;if(id==='react-dom/client')return ReactDOMClient;if(id==='react/jsx-runtime')return jsxRuntime;if(id==='react-router')return Router;if(cache[id])return cache[id].exports;const module=cache[id]={exports:{}};if(!modules[id])throw Error('Unmapped fixture module '+id);modules[id](module,module.exports);return module.exports;}
+const brandPagesFixture=${JSON.stringify(extra)};
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
+const Route=brandPagesFixture&&page==="configuration"?__r(brandPagesFixture.config).default:brandPagesFixture&&page==="analyzer"?()=>React.createElement("main",{className:"jbd-dashboard"},React.createElement("style",null,brandPagesFixture.dashboardStyles),React.createElement(__r(brandPagesFixture.analyzer).CentralOverview,{initial:analyzerPreview,bn:false})):brandPagesFixture&&page==="vpn"?()=>React.createElement(__r(brandPagesFixture.vpn).VpnNodeWorkspace,{initial:brandPagesFixture.vpnData}):__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');

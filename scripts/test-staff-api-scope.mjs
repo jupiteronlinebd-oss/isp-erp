@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,10,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -95,7 +95,7 @@ sqlite.exec(`
   CREATE TABLE staff_branch_scopes(id INTEGER PRIMARY KEY,staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
   CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT);
-  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT,description TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER,connection_status TEXT,last_checked_at TEXT,last_online_at TEXT,offline_since TEXT,online_since TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,role TEXT,is_active INTEGER DEFAULT 1);
   CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,paid_date TEXT,payment_method TEXT,billing_period TEXT,archived_at TEXT,notes TEXT,created_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
@@ -138,6 +138,7 @@ sqlite.exec(`
     server_name='router-'||id,protocol_type='protocol-'||id,mikrotik_profile='profile-'||id,
     client_type='type-'||id,connection_type='connection-'||id;
 `);
+for(const {id} of sqlite.prepare("SELECT id FROM customers").all())for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']])sqlite.prepare("INSERT INTO config_options(name,category,status) VALUES(?,?,'active')").run(prefix+'-'+id,category);
 let writes=0;
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},

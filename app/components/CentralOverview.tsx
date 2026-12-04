@@ -42,7 +42,7 @@ export function CentralOverview({initial,bn}:{initial:Overview;bn:boolean}){
  const unavailable=data.spikes===null||data.routers===null||data.collector===null||sources.some(([,v])=>v===null);
  return <section className="jbd-panel central-overview" data-erp-style="dashboard-central-overview" aria-labelledby="overview-heading">
   <style>{`.central-overview .overview-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:1rem}.central-overview dl{margin:0}.central-overview dl div{padding:.35rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}.central-overview .overview-business dl div{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}.central-overview dd{margin:0;font-weight:600}.central-overview a{text-decoration:underline;color:inherit}.central-overview small{display:block}`}</style>
-  <div className="jbd-panel-head"><h2 id="overview-heading">{t("Central overview","ব্যবসার সারাংশ ও সতর্কতা")}</h2></div>
+  <div className="jbd-panel-head"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><div><small>{t("Central overview","কেন্দ্রীয় সারাংশ")}</small><h2 id="overview-heading">{t("Central ERP Analyzer","সেন্ট্রাল ইআরপি অ্যানালাইজার")}</h2></div></div>
   <small>{t("Updated","সর্বশেষ হালনাগাদ")} {clock(data.asOf)} · {t("Dhaka time","ঢাকা সময়")}</small>
   <div className="overview-groups">
    {business.length>0&&<div className="overview-business"><h3>{t("Business summary","ব্যবসার সারাংশ")}</h3><dl>{business.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></div>}
