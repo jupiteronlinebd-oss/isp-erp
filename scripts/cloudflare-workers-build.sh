@@ -83,6 +83,7 @@ node scripts/test-expired-portal.cjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
+node --experimental-vm-modules --experimental-strip-types scripts/test-package-network-options.mjs
 node scripts/test-pop-authorization.mjs
 python3 scripts/test-pop-security.py
 python3 scripts/test-pop-financial-scope.py
