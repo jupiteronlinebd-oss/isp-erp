@@ -1,6 +1,7 @@
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
 import {ledgerNetworkLabels,type NetworkField} from "../lib/ledger-network";
 import {Link,useSearchParams} from "react-router";
+import {createPortal} from "react-dom";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {columnNames} from "../lib/list-layout";
 import type {ListView} from "./ListColumns";
@@ -45,6 +46,20 @@ export function StaffLedgerProvider({list,owner,view,fields,children,showPresenc
 const money=(v:unknown)=>v==null||v===""||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const text=(v:unknown)=>v==null||v===""?"—":String(v);
 const ledgerDate=(v:unknown,day=false)=>{const s=text(v),m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s);if(!m)return s;const month=Number(m[2]);if(month<1||month>12)return s;return day?String(Number(m[3])):["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][month-1]+"-"+m[3]+"-"+m[1]};
+/** Authorized photo only. The existing scoped document route remains the
+ * source of truth; no NID/document keys or external storage URLs are exposed. */
+export function RosterPhoto({id,name,photo,className,children}:{id:number;name:string;photo:boolean;className:string;children?:ReactNode}){
+ const {t}=useUiLanguage(),trigger=useRef<HTMLButtonElement>(null),dialog=useRef<HTMLDialogElement>(null);
+ const [failed,setFailed]=useState(""),[container,setContainer]=useState<HTMLElement|null>(null);
+ const src="/api/customer-documents/"+Number(id)+"/photo";
+ const initials=name.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]).join("");
+ const available=photo&&Number.isSafeInteger(id)&&id>0&&failed!==src;
+ useEffect(()=>{if(container&&available&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[container,available,src]);
+ useEffect(()=>{if(!available)setContainer(null)},[available]);
+ const close=()=>{setContainer(null);trigger.current?.focus({preventScroll:true});};
+ return <span className={className}><span aria-hidden="true">{initials||"•"}</span>{available&&<button ref={trigger} className="roster-photo-trigger" type="button" aria-label={t("View customer photo")+" · "+name} aria-haspopup="dialog" onClick={event=>{event.stopPropagation();const shell=event.currentTarget.closest<HTMLElement>(".j-shell");if(shell)setContainer(shell);}}><img src={src} alt="" loading="lazy" decoding="async" onError={()=>setFailed(src)}/></button>}{children}
+ {container&&available&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={t("Customer photo")+" · "+name} onClose={close} onClick={event=>{if(event.target===event.currentTarget)event.currentTarget.close()}}><header><strong>{name}</strong><button type="button" autoFocus onClick={()=>dialog.current?.close()}>{t("Close")}</button></header><img src={src} alt={name} onError={()=>setFailed(src)}/></dialog>,container)}</span>;
+}
 function LedgerName({id,name,photo,status,checkedAt}:{id:number;name:string;photo:boolean;status:unknown;checkedAt:unknown}){
  const {t}=useUiLanguage(),refresh=useContext(portraitRefresh);
  const raw=String(checkedAt??"").trim().replace(" ","T"),ts=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");
@@ -54,11 +69,8 @@ function LedgerName({id,name,photo,status,checkedAt}:{id:number;name:string;phot
  useEffect(()=>{if(!refresh.visible||presence==="unknown")return;const timer=window.setTimeout(()=>tick(n=>n+1),Math.max(0,ts+300_001-Date.now()));return ()=>window.clearTimeout(timer)},[refresh.visible,presence,ts]);
  const label=t(presence==="online"?"Online":presence==="offline"?"Offline":"Unknown");
 
- const src="/api/customer-documents/"+Number(id)+"/photo";
- const [failed,setFailed]=useState("");
- const initials=name.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]).join("");
- return <span className="staff-ledger-person"><span className="ledger-portrait"><span aria-hidden="true">{initials||"•"}</span>{photo&&failed!==src&&<img src={src} alt="" loading="lazy" decoding="async" onError={()=>setFailed(src)}/>}
- {refresh.visible&&<><span className="ledger-presence-dot" data-presence={presence} role="img" aria-label={label} title={label}/><button type="button" className="ledger-photo-sync" aria-label={t("Refresh connection status")+" · "+name} title={t("Refresh connection status")+" · "+label} aria-busy={busy} aria-disabled={refresh.pending!==null} onClick={event=>{event.stopPropagation();refresh.read(id)}}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 13-2L20 9M4 15l1.5 3a7.5 7.5 0 0 0 13-2"/></svg></button></>}</span><Link className="staff-ledger-name ledger-name-text" to={"/customers/"+id}>{name}</Link></span>;
+ return <span className="staff-ledger-person"><RosterPhoto id={id} name={name} photo={photo} className="ledger-portrait">
+ {refresh.visible&&<><span className="ledger-presence-dot" data-presence={presence} role="img" aria-label={label} title={label}/><button type="button" className="ledger-photo-sync" aria-label={t("Refresh connection status")+" · "+name} title={t("Refresh connection status")+" · "+label} aria-busy={busy} aria-disabled={refresh.pending!==null} onClick={event=>{event.stopPropagation();refresh.read(id)}}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 13-2L20 9M4 15l1.5 3a7.5 7.5 0 0 0 13-2"/></svg></button></>}</RosterPhoto><Link className="staff-ledger-name ledger-name-text" to={"/customers/"+id}>{name}</Link></span>;
 }
 export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing"|"monitoring",view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>}){
  const {t}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={...r.ledgerNetworkValues,code:r.client_code,username:r.username||r.network?.live_pppoe_ip,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:bill?r.period_payment_status:r.payment_status||r.list_payment_status||r.billing_status};

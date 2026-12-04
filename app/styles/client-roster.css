@@ -189,3 +189,20 @@
 /* Native disclosures must never paint at the viewport origin before anchoring. */
 .roster-menu-panel[data-anchor-panel]:not([data-anchor-ready=true]){visibility:hidden!important;pointer-events:none!important}
 .roster-menu-panel[data-anchor-panel]{overflow-anchor:none;transition-property:none}
+
+
+/* Only the row Action menu is compacted. The existing menu positioning and
+   permission-filtered actions are shared with desktop. */
+@media screen and (max-width:760px){
+ .j-shell.appearance-shell .j-content .list-row-actions>.roster-menu-panel{width:min(208px,calc(100vw - 24px))!important;max-height:min(280px,var(--roster-menu-height,280px),60dvh);padding:4px;gap:1px}
+ .j-shell.appearance-shell .j-content .list-row-actions>.roster-menu-panel>:is(a,button),.j-shell.appearance-shell .j-content .list-row-actions>.roster-menu-panel>span>button{min-height:32px!important;padding:4px 7px!important;font-size:12px!important;line-height:1.2}
+}
+.roster-photo-trigger{position:absolute;inset:0;display:block;box-sizing:border-box;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;padding:0!important;border:0!important;border-radius:inherit;background:transparent!important;cursor:zoom-in}
+.roster-photo-trigger>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.roster-photo-trigger:focus-visible{outline:2px solid var(--color-primary);outline-offset:-2px}
+.roster-photo-dialog{box-sizing:border-box;width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:10px;border:1px solid var(--jos-line);border-radius:12px;background:var(--jos-paper);color:var(--jos-ink);overflow:auto}
+.roster-photo-dialog::backdrop{background:#081326b3}
+.roster-photo-dialog>header{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:8px}
+.roster-photo-dialog>header>strong{min-width:0;overflow-wrap:anywhere}
+.roster-photo-dialog>header>button{flex:none;min-height:36px;padding:4px 10px;border:1px solid var(--jos-line);border-radius:7px;background:var(--jos-paper);color:inherit;cursor:pointer}
+.roster-photo-dialog img{display:block;width:100%;height:auto;max-height:calc(100dvh - 100px);object-fit:contain;margin:auto}

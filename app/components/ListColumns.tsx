@@ -132,7 +132,8 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
     if(!root.current?.open||!anchor||!menu)return;
     const bounds=anchor.getBoundingClientRect(),gutter=12,gap=6;
     const width=Math.min(menu.getBoundingClientRect().width,window.innerWidth-gutter*2);
-    const wanted=Math.min(menu.scrollHeight+2,440,window.innerHeight-gutter*2);
+    const mobileRow=root.current.classList.contains('list-row-actions')&&window.matchMedia('(max-width:760px)').matches;
+    const wanted=Math.min(menu.scrollHeight+2,mobileRow?Math.min(280,window.innerHeight*.6):440,window.innerHeight-gutter*2);
     const dock=document.querySelector(".j-staff-dock"),dockBox=dock?.getBoundingClientRect();
     const bottom=dockBox&&dockBox.height>0&&dockBox.top>window.innerHeight/2?Math.min(window.innerHeight,dockBox.top):window.innerHeight;
     const below=bottom-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;

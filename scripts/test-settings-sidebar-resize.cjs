@@ -52,6 +52,8 @@ module.exports = async function checkSettingsSidebar(browser, origin) {
     await sidebar.waitFor({state:'hidden'});
     await toggle.click();
     await general.scrollIntoViewIfNeeded();
+    const hit=await sidebar.evaluate(el=>{const box=el.getBoundingClientRect();const x=box.left+Math.min(20,box.width/2),y=box.top+Math.min(30,box.height/2);return box.width>0&&box.right>0&&el.contains(document.elementFromPoint(x,y));});
+    assert.ok(hit,'An opened mobile drawer must be visible above its backdrop and receive pointer input');
     // Compare the actual label text positions, not the outer link boxes.
     // A landing link has no DOM icon; its sibling has a real icon.
     const offsets=await sidebar.locator('.j-subnav').evaluateAll(groups=>groups.flatMap(group=>{

@@ -1149,6 +1149,7 @@ async function main() {
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
+          if(name==='customers')assert.ok(Math.max(...measured.rowHeights)<=300,'Mobile Client cards must not create narrow implicit tracks or full-screen rows');
           if (name === 'billing' && width <= 400) {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);

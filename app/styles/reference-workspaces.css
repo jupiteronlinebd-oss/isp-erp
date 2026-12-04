@@ -469,3 +469,27 @@
  .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>[data-roster-group=actions]{grid-column:13}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content #billing-list-table tr:not([data-ref-expanded=true])>:is(th,td){overflow-wrap:break-word;word-break:normal}
 }
+
+
+/* Mobile Clients: the default and saved custom layouts must not share implicit
+   desktop tracks. No display override for permission-filtered source fields. */
+@media screen and (max-width:600px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table{display:block!important;width:100%!important;min-width:0!important;max-width:100%}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>thead{display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody{display:grid!important;grid-template-columns:minmax(0,1fr);width:100%;gap:6px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-client-id]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-areas:none!important;grid-auto-columns:minmax(0,1fr);grid-auto-rows:auto;align-content:start;align-items:start;gap:4px 6px!important;box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:8px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-client-id]>td{grid-area:auto!important;min-width:0!important;width:auto!important;max-width:100%;min-height:0!important;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;align-self:start}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-client-id]>:is(.staff-ledger-cell,.ref-client-presence){display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-client-id]>td.roster-select{position:absolute;inset:8px 8px auto auto}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-client-id]>td:is([data-roster-group=identity],[data-roster-group=custom],[data-roster-group=actions]){grid-column:1/-1!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){grid-template-columns:minmax(0,1fr) minmax(106px,34%)!important;grid-template-areas:"id control" "pkg control" "payment control" "status actions"!important;grid-auto-rows:min-content;padding:7px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=identity]{grid-area:id!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=package]{grid-area:pkg!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=payment]{grid-area:payment!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=status]{grid-area:status!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=control]{grid-area:control!important;align-self:center}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td[data-roster-group=actions]{grid-area:actions!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default])>td:is([data-roster-group=contact],[data-roster-group=network]){display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table :is(.roster-group-content,.roster-field,.roster-field-value,.roster-identity,.roster-name){min-width:0;max-width:100%;overflow-wrap:break-word;word-break:normal}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #customer-list-table .roster-avatar{width:34px;height:34px;flex-basis:34px;flex-shrink:0}
+}
