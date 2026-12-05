@@ -170,7 +170,7 @@ async function testOracleIntegration(){
  // The enrolled host protocol takes over only its POP's approved read grants.
  // Execute real route auth, selection and final SQL fences against SQLite.
  const {hostMachine}=require("../app/lib/collector-operations.server.ts");
- const {collectorNodeSelection}=require("../app/lib/collector-policy.server.ts");
+ const {collectorNodeSelection,collectorPolicyRevisionKey}=require("../app/lib/collector-policy.server.ts");
  raw.exec("CREATE TABLE collector_hosts(tenant_id TEXT,id TEXT,pop_id INTEGER,enabled INTEGER,token_hash TEXT,last_seen_at TEXT,capabilities TEXT,PRIMARY KEY(tenant_id,id))");
  const primary=crypto.randomUUID(),backup=crypto.randomUUID(),foreign=crypto.randomUUID();
  const primaryKey="5".repeat(64),backupKey="6".repeat(64),foreignKey="7".repeat(64),caps=JSON.stringify(["inspector-snmp-read"]);
@@ -234,6 +234,35 @@ async function testOracleIntegration(){
  raw.prepare("UPDATE settings SET value='1' WHERE key=?").run(collectorDevicePrefix+"inspector."+id);
  saveManaged({...managed,enabled:false});assert.equal((await primaryPoll()).task,null);
  await assert.rejects(from(primary,primaryKey,readAck(pausedTask)),status(409));saveManaged(managed);
+ // A return to the same master/device values must not resurrect an old read or receipt.
+ // Simulate the canonical admin transaction's revision rotation using isolated fixture rows.
+ const rotatePolicy=(key)=>raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(collectorPolicyRevisionKey(key),crypto.randomUUID());
+ due();const masterAba=(await primaryPoll()).task;
+ saveManaged({...managed,enabled:false});rotatePolicy(collectorControlKey);saveManaged(managed);rotatePolicy(collectorControlKey);
+ await assert.rejects(from(primary,primaryKey,readAck(masterAba)),status(409));
+ due();const deviceAba=(await primaryPoll()).task;const inspectorKey=collectorDevicePrefix+"inspector."+id;
+ raw.prepare("UPDATE settings SET value='0' WHERE key=?").run(inspectorKey);rotatePolicy(inspectorKey);
+ raw.prepare("UPDATE settings SET value='1' WHERE key=?").run(inspectorKey);rotatePolicy(inspectorKey);
+ await assert.rejects(from(primary,primaryKey,readAck(deviceAba)),status(409));
+ due();const afterAba=(await primaryPoll()).task;
+ assert.deepEqual(await from(primary,primaryKey,readAck(afterAba)),{accepted:true});
+ rotatePolicy(inspectorKey);await assert.rejects(from(primary,primaryKey,readAck(afterAba)),status(409));
+ // The final SQL fence also rejects revision rotation after the snapshot.
+ const rotatingDb={...db,prepare(query){
+   const statement=db.prepare(query);
+   if(query.startsWith("SELECT (SELECT value FROM settings WHERE key=?) AS master,")){
+     const first=statement.first.bind(statement);
+     statement.first=(key)=>{const row=first(key);rotatePolicy(inspectorKey);return row};
+   }
+   return statement;
+ }};
+ due();const beforeRevisionRace=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+ assert.equal((await (await nodeCall(primary,primaryKey,{op:"inspector-poll"},{...env,DB:rotatingDb})).json()).task,null);
+ assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeRevisionRace);
+ const revisionRaceTask=(await primaryPoll()).task;
+ const beforeRevisionAck=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+ await assert.rejects(nodeCall(primary,primaryKey,readAck(revisionRaceTask),{...env,DB:rotatingDb}),status(409));
+ assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeRevisionAck);
  // Neither a different POP nor a different installation can become the backup.
  raw.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primary);
  raw.prepare("UPDATE collector_hosts SET pop_id=2 WHERE id=?").run(backup);

@@ -13,7 +13,7 @@ import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, valid
 import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import {
-  collectorControlKey, collectorDevicePrefix, collectionKinds, collectorScope,
+  collectorControlKey, collectorDevicePrefix, collectorPolicyRevisionKey, collectionKinds, collectorScope,
   readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
 } from "./collector-policy.server";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
@@ -346,6 +346,8 @@ async function saveCollectionSettings(env: Env, tenant: string, staff: StaffSess
     db.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE (SELECT value FROM settings WHERE key=?) IS ? AND " + guard +
       " ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP")
       .bind(key, value, key, expected, ...args),
+    db.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP")
+      .bind(collectorPolicyRevisionKey(key), crypto.randomUUID()),
     db.prepare("INSERT INTO collector_host_audit(tenant_id,node_id,actor_id,event) SELECT ?,'collection',?,? WHERE changes()=1")
       .bind(tenant, staff.staffId, JSON.stringify({ operation: input.op, target: identity, before: expected, after: value })),
   ]);

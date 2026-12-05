@@ -2,6 +2,10 @@
 // Pausing collection never revokes credentials or changes a device's saved feature policy.
 export const collectorControlKey = "network.collector.control.v1";
 export const collectorDevicePrefix = "network.collector.device.";
+// Keep existing policy value formats for compatibility. Rotate an opaque revision
+// in the same batch as each authorized save, so returning to the same value
+// cannot revive a read lease issued before a pause or assignment change.
+export const collectorPolicyRevisionKey = (key: string) => "network.collector.policy-revision." + key;
 export const collectionKinds = ["inventory", "telemetry", "collector", "device", "inspector"] as const;
 export type CollectionKind = (typeof collectionKinds)[number];
 export type CollectorControl = {

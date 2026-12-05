@@ -271,11 +271,16 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   const disabled = await settings({ settings: off, expected: null });
   assert.equal(disabled.status, 200, await disabled.clone().text());
   const offVersion = (await disabled.json()).version;
+  const revisionFor = key => sql.prepare("SELECT value FROM settings WHERE key=?").get(policy.collectorPolicyRevisionKey(key))?.value;
+  const offRevision = revisionFor(controlKey);
+  assert.match(offRevision, /^[a-f0-9-]{36}$/);
   assert.equal(await policy.collectionPermitted(db), false);
   assert.equal((await evidence())[0].collection_active, false);
   assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), mocks["./mikrotik-collection"].collectionPreset(false));
   assert.equal((await settings({ settings: defaults, expected: null })).status, 409);
+  assert.equal(revisionFor(controlKey), offRevision, "failed CAS must not rotate the revision");
   assert.equal((await settings({ settings: defaults, expected: offVersion })).status, 200);
+  assert.notEqual(revisionFor(controlKey), offRevision);
   const custom = { discovery: false, ping: true, graph: false, monitoring: true };
   sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run("network.mikrotik.collection.telemetry.1", JSON.stringify(custom));
   const deviceSwitch = (body) => admin({ op: "collection-device", kind: "telemetry", id: 1, isp: tenant, ...body });
@@ -292,12 +297,17 @@ async function call(fn, body, bearer, otherHeaders = {}) {
     assert.equal((await evidence()).find(r => r.control_kind === kind && r.control_id === id).configured_enabled, true);
   }
   assert.equal((await deviceSwitch({ enabled: false, expected: null })).status, 200);
+  const devicePolicyKey=policy.collectorDevicePrefix+"telemetry.1";
+  const deviceOffRevision=revisionFor(devicePolicyKey);
+  assert.match(deviceOffRevision, /^[a-f0-9-]{36}$/);
   assert.equal((await evidence())[0].configured_enabled, false);
   assert.equal((await evidence())[0].last_ingest_at, "2026-11-27");
   assert.equal(await policy.collectionPermitted(db, [["telemetry", 1]]), false);
   assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), mocks["./mikrotik-collection"].collectionPreset(false));
   assert.equal((await deviceSwitch({ enabled: true, expected: null })).status, 409);
+  assert.equal(revisionFor(devicePolicyKey), deviceOffRevision);
   assert.equal((await deviceSwitch({ enabled: true, expected: "0" })).status, 200);
+  assert.notEqual(revisionFor(devicePolicyKey), deviceOffRevision);
   assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), custom);
   assert.equal((await deviceSwitch({ id: 2, enabled: true, expected: null })).status, 409);
   assert.equal(sql.prepare("SELECT value FROM settings WHERE key=?").get("network.mikrotik.collection.telemetry.1").value, JSON.stringify(custom));
