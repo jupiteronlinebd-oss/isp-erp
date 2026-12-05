@@ -16,7 +16,7 @@ import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } fr
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
-import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
+import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, hydrateConnectionAppearance, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
@@ -53,7 +53,7 @@ const publicShellPath = (path: string) => ["/login", "/forgot-password", "/inter
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
     if (!row) return null;
-    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? value : null; } catch { return null; }
+    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? hydrateConnectionAppearance(value) : null; } catch { return null; }
   }).catch(() => null);
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;

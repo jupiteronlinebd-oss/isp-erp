@@ -1,7 +1,7 @@
 export type Mode = "light" | "dark";
 export type Colors = { background?: string; text?: string; border?: string };
 export type Palette = Record<string, Colors>;
-export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[]; studio?: AppearanceStudioConfig };
+export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[]; studio?: AppearanceStudioConfig; connectionButton?: ConnectionButtonDesign };
 export const SHORTCUT_PLACEMENTS = ["pin_top_header", "pin_left_sidebar", "pin_dashboard_top_bar", "pin_dashboard_widget", "pin_floating_drawer"] as const;
 export type ShortcutPlacement = (typeof SHORTCUT_PLACEMENTS)[number];
 export type ConnectionButtonDesign = {
@@ -126,6 +126,21 @@ export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Re
   };
 }
 
+// Persist the switch preference beside, not inside, the legacy strict Studio
+// shape. Older releases can ignore this extension without losing other themes.
+export function hydrateConnectionAppearance(value: Appearance): Appearance {
+  const design = value.studio?.connectionButton ?? value.connectionButton;
+  if (!design) return value;
+  return { ...value, connectionButton: design, studio: { ...(value.studio ?? DEFAULT_APPEARANCE_CONFIG), connectionButton: design } };
+}
+export function storeConnectionAppearance(value: Appearance): Appearance {
+  const { studio, connectionButton: stored, ...rest } = value;
+  const design = studio?.connectionButton ?? stored;
+  const legacyStudio = studio ? { ...studio } : undefined;
+  if (legacyStudio) delete legacyStudio.connectionButton;
+  return { ...rest, ...(legacyStudio ? { studio: legacyStudio } : {}), ...(design ? { connectionButton: design } : {}) };
+}
+
 export const emptyAppearance: Appearance = {
   revision: "",
   light: {},
@@ -146,6 +161,7 @@ export function validAppearance(input: unknown): input is Appearance {
   if (typeof value.revision !== "string" || value.revision.length > 80)
     return false;
   if (value.studio !== undefined && !validAppearanceStudio(value.studio)) return false;
+  if (value.connectionButton !== undefined && !validConnectionButtonDesign(value.connectionButton)) return false;
   if(value.hiddenHelp!==undefined && (!Array.isArray(value.hiddenHelp) || value.hiddenHelp.length>500 ||
     value.hiddenHelp.some(k=>typeof k!=="string" || !/^[\w%./:#-]{1,360}$/.test(k)))) return false;
   return (["light", "dark"] as const).every((mode) => {
