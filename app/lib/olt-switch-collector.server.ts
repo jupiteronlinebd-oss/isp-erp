@@ -3,7 +3,7 @@ import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
 import {objectIndex,probeDefaults,snmpTestWaitSeconds,snmpAccessKey,standaloneSnmpPathSql,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
-import {collectionAllowedSql,collectionDeviceSql,collectionPermitted,type CollectionKind} from "./collector-policy.server";
+import {collectionAllowedSql,collectionDeviceSql,collectionPermitted,inspectorRevisionFence,inspectorPolicyRevisions,type CollectionKind} from "./collector-policy.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -47,20 +47,25 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const pollScope=[...validScope,id,...(inventoryId===null?[]:[inventoryId])];
  if((b.op==="poll"||b.op==="telemetry")&&!await collectionPermitted(db,identities))return unavailable(409,"Collection is paused for this ISP or device.");
  if(b.op==="poll"){
+ const revisions=await inspectorPolicyRevisions(db,id);
+ const leaseValid=pollValid+inspectorRevisionFence;
+ const leaseScope=[...pollScope,...revisions.args];
  // Resolve and seal the scoped read credential before acquiring a job lease.
  // A credential failure must not leave a running operation behind.
  const credentials={ro:await readSecret(env,t,d,"ro"),rw:null};
  const envelope=await transportEnvelope(token,id,credentials);
- const lease=crypto.randomUUID();
+ // The standalone worker treats lease as an opaque string. Bind its probe
+ // receipt to all three policy revisions without storing credentials or adding a queue.
+ const lease=JSON.stringify([crypto.randomUUID(),revisions.master,revisions.device,revisions.inventory]);
  const results=await db.batch<Record<string,unknown>>([
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+pollValid).bind(t,id,d.revision,...pollScope),
- db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+pollValid).bind(t,id,now,...pollScope),
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=? AND "+pollValid).bind(t,id,d.revision,now-snmpTestWaitSeconds,...pollScope),
- db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+pollValid+`
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+leaseValid).bind(t,id,d.revision,...leaseScope),
+ db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+leaseValid).bind(t,id,now,...leaseScope),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=? AND "+leaseValid).bind(t,id,d.revision,now-snmpTestWaitSeconds,...leaseScope),
+ db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+leaseValid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND operation='probe' AND ?=1
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running')
- RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...pollScope,t,id,d.revision,d.snmp_ro_enabled,t,id),
- db.prepare("SELECT "+pollValid+" AS authorized").bind(...pollScope)]);
+ RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...leaseScope,t,id,d.revision,d.snmp_ro_enabled,t,id),
+ db.prepare("SELECT "+leaseValid+" AS authorized").bind(...leaseScope)]);
  // Reject stale/revoked assignments even when no job was leased. Every
  // queue mutation above uses the same current authorization predicate.
  if(results.length!==5||results.some(r=>r.success!==true)||(results[4].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
@@ -81,13 +86,20 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const reasons=["SNMP timeout","SNMP authentication failed","SNMP decryption failed","Unknown SNMPv3 user","SNMP transport failed","Device denied SNMP access","Probe verification failed","Device endpoint differs from approved local assignment"];
  const report=b.status==="failed"?(typeof b.result==="string"&&reasons.includes(b.result)?b.result:"Collector could not verify operation"):str(b.result,240);
  if(b.status==="verified"&&!report)return fail();
- // Keep the original lease on terminal read-only probes as a receipt binding.
- // An identical normalized ACK can recover a lost reply, including after
- // lease expiry. A running expired probe, a different result, a historical
- // write, or a superseded/revoked device assignment cannot be acknowledged.
+ // Recover only an exact receipt from the same collection-policy revision.
+ // Old unbound UUID-only leases fail closed and may expire without replay.
+ const revisions=await inspectorPolicyRevisions(db,id);
+ let binding:unknown;
+ try{binding=JSON.parse(b.lease)}catch{ /* legacy/unbound lease */ }
+ if(!Array.isArray(binding)||binding.length!==4||typeof binding[0]!=="string"
+    ||binding[1]!==revisions.master||binding[2]!==revisions.device||binding[3]!==revisions.inventory)
+   return unavailable(409,"Collection policy changed.");
+ const ackValid=pollValid+inspectorRevisionFence,ackScope=[...pollScope,...revisions.args];
+ // An identical normalized terminal ACK can recover a lost reply after lease
+ // expiry only while its device, path and collection policy remain unchanged.
  const results=await db.batch([
- db.prepare("UPDATE network_olt_operations SET status=?,result_text=? WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...validScope),
- db.prepare("SELECT 1 AS accepted FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status=? AND result_text=? AND "+valid).bind(t,id,d.revision,b.id,b.lease,b.status,report,...validScope)
+ db.prepare("UPDATE network_olt_operations SET status=?,result_text=? WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+ackValid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...ackScope),
+ db.prepare("SELECT 1 AS accepted FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status=? AND result_text=? AND "+ackValid).bind(t,id,d.revision,b.id,b.lease,b.status,report,...ackScope)
  ]);
  if(results.length!==2||results.some(r=>r.success!==true)||(results[1].results[0] as {accepted?:unknown}|undefined)?.accepted!==1)return unavailable(409,"Operation changed.");
  return {accepted:true};

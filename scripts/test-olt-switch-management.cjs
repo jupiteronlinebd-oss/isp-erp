@@ -11,7 +11,7 @@ require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
 const {snmpTestWaitSeconds,probeDefaults,snmpAccessKey}=require('../app/lib/olt-switch.ts');
-const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectionDeviceSql,readCollectorControl,collectionKinds}=require('../app/lib/collector-policy.server.ts');
+const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectorPolicyRevisionKey,collectionDeviceSql,readCollectorControl,collectionKinds}=require('../app/lib/collector-policy.server.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 function fixture(){
 const raw=new DatabaseSync(':memory:');
@@ -619,6 +619,43 @@ async function testOracleIntegration(){
   assert.deepEqual(await agent('ack',receipt),{accepted:true});
   await assert.rejects(agent('ack',{...receipt,result:'Device denied SNMP access'}),status(409));
   assert.deepEqual(row(),stored);
+ }
+ // Standalone read probes bind the same policy revisions as the Oracle inspector.
+ // Pause/resume, a stale terminal receipt and a revision race must not revive a lease.
+ for(const [suffix,policyKey,offValue] of [
+  ['master',collectorControlKey,JSON.stringify({...collectorControlDefaults(),enabled:false})],
+  ['device',collectorDevicePrefix+"inspector."+id,"0"],
+ ]){
+  const revisionKey=collectorPolicyRevisionKey(policyKey);
+  const rotate=()=>pausePut.run(revisionKey,crypto.randomUUID());
+  const request_id='probe-policy-'+suffix;
+  await mutate(env,s,id,'test-snmp',{revision:2,request_id});
+  const job=(await agent('poll')).job;
+  assert.equal(job.id,request_id);
+  const ack={id:job.id,lease:job.lease,status:'verified',result:'Fixture policy'};
+  const readJob=()=>raw.prepare('SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').get(s.tenant,id,job.id);
+  const before=readJob();
+  try{
+   pausePut.run(policyKey,offValue);rotate();
+   await assert.rejects(agent('ack',ack),status(409));assert.deepEqual(readJob(),before);
+   pauseRemove.run(policyKey);rotate();
+   await assert.rejects(agent('ack',ack),status(409));assert.deepEqual(readJob(),before);
+  }finally{pauseRemove.run(policyKey)}
+  raw.prepare('UPDATE network_olt_operations SET lease_until=? WHERE tenant_id=? AND device_id=? AND id=?').run(at-1,s.tenant,id,job.id);
+  const nextId=request_id+'-fresh';
+  await mutate(env,s,id,'test-snmp',{revision:2,request_id:nextId});
+  const fresh=(await agent('poll')).job;
+  assert.equal(fresh.id,nextId);
+  const freshAck={...ack,id:fresh.id,lease:fresh.lease};
+  assert.deepEqual(await agent('ack',freshAck),{accepted:true});
+  assert.deepEqual(await agent('ack',freshAck),{accepted:true});
+  const terminal=raw.prepare('SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').get(s.tenant,id,fresh.id);
+  try{
+   db.batch=async items=>{rotate();return originalBatch.call(db,items)};
+   await assert.rejects(agent('ack',freshAck),status(409));
+  }finally{db.batch=originalBatch}
+  assert.deepEqual(raw.prepare('SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').get(s.tenant,id,fresh.id),terminal);
+  await assert.rejects(agent('ack',freshAck),status(409));
  }
  const fullBatch={sampled_at:at+2,onus:Array.from({length:100},(_,i)=>({key:'9.'+i,rx_power_dbm:-20}))};
  assert.deepEqual(await agent('telemetry',fullBatch),{accepted:true});

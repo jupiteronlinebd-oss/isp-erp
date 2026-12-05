@@ -6,6 +6,18 @@ export const collectorDevicePrefix = "network.collector.device.";
 // in the same batch as each authorized save, so returning to the same value
 // cannot revive a read lease issued before a pause or assignment change.
 export const collectorPolicyRevisionKey = (key: string) => "network.collector.policy-revision." + key;
+// Shared OLT/Switch read revision snapshot and SQL fence. Router protocol unchanged.
+export const inspectorRevisionFence=" AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?";
+export async function inspectorPolicyRevisions(db:D1Database,device:string){
+ const masterKey=collectorPolicyRevisionKey(collectorControlKey),deviceKey=collectorPolicyRevisionKey(collectorDevicePrefix+"inspector."+device);
+ // Inventory overlays also honor the underlying workspace device switch.
+ // Its revision must be bound, even if that switch returns to the same value.
+ const inventoryKey=device.startsWith("inventory:")?collectorPolicyRevisionKey(collectorDevicePrefix+"device."+device.slice(10)):null;
+ const row=await db.prepare("SELECT (SELECT value FROM settings WHERE key=?) AS master,(SELECT value FROM settings WHERE key=?) AS device,(SELECT value FROM settings WHERE key=?) AS inventory")
+   .bind(masterKey,deviceKey,inventoryKey).first<{master:string|null;device:string|null;inventory:string|null}>();
+ if(!row)throw Error("Collection policy revision unavailable");
+ return {master:row.master,device:row.device,inventory:row.inventory,args:[masterKey,row.master,deviceKey,row.device,inventoryKey,row.inventory]};
+}
 export const collectionKinds = ["inventory", "telemetry", "collector", "device", "inspector"] as const;
 export type CollectionKind = (typeof collectionKinds)[number];
 export type CollectorControl = {

@@ -5,26 +5,13 @@ import {hasPermission,type StaffSession} from "./auth.server";
 import {canOperateCollector} from "./collector-profiles.server";
 import {routerSnmpCollectorProfile} from "./mikrotik-snmp-installer.server";
 import type {Device} from "./olt-switch";
-import {collectionAllowedSql,collectionDeviceSql,readCollectorControl,collectorNodeSelection,collectorControlKey,collectorDevicePrefix,collectorPolicyRevisionKey} from "./collector-policy.server";
+import {collectionAllowedSql,collectionDeviceSql,readCollectorControl,collectorNodeSelection,collectorControlKey,collectorDevicePrefix,inspectorRevisionFence,inspectorPolicyRevisions} from "./collector-policy.server";
 
 const prefix="nms.oracle.inspector.";
 type Grant={access?:"private"|"dst_nat";device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;collectorNode?:string;collectorPolicy?:string|null;collectorPolicyRevision?:string|null;collectorDevicePolicyRevision?:string|null;collectorInventoryPolicyRevision?:string|null;lastReceipt?:{lease:string;result:string;ticks?:number};lastResult?:string;lastRead?:number;lastAttempt?:number;probeId?:string;requestedAt?:number;completedAt?:number;probeResult?:string;probeTicks?:number;profileRevision?:string;lastTicks?:number};
 export type InspectorNode={id:string;tenant:string;pop_id:number;token_hash:string};
 const keyFor=(tenant:string,id:string)=>prefix+tenant+"."+id;
 const read=(db:D1Database,key:string)=>db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first<string>("value");
-// Only the OLT/Switch inspector path uses these new revision bindings; leave the
-// existing router protocol and its protected implementation unchanged.
-const inspectorRevisionFence=" AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?";
-async function inspectorPolicyRevisions(db:D1Database,device:string){
- const masterKey=collectorPolicyRevisionKey(collectorControlKey),deviceKey=collectorPolicyRevisionKey(collectorDevicePrefix+"inspector."+device);
- // Inventory overlays also honor the underlying workspace device switch.
- // Its revision must be bound, even if that switch returns to the same value.
- const inventoryKey=device.startsWith("inventory:")?collectorPolicyRevisionKey(collectorDevicePrefix+"device."+device.slice(10)):null;
- const row=await db.prepare("SELECT (SELECT value FROM settings WHERE key=?) AS master,(SELECT value FROM settings WHERE key=?) AS device,(SELECT value FROM settings WHERE key=?) AS inventory")
-   .bind(masterKey,deviceKey,inventoryKey).first<{master:string|null;device:string|null;inventory:string|null}>();
- if(!row)throw Error("Collection policy revision unavailable");
- return {master:row.master,device:row.device,inventory:row.inventory,args:[masterKey,row.master,deviceKey,row.device,inventoryKey,row.inventory]};
-}
 const failures=["timeout","identity_mismatch","invalid_reply","host_policy","unreachable","v3_unavailable","authentication","privacy","unknown_user","unsupported_protocol","access_denied","unknown_oid","agent_error"] as const;
 const registrationKey="nms.oracle.sync.registration.v1";
 type RouterProfile=NonNullable<Awaited<ReturnType<typeof routerSnmpCollectorProfile>>>;
