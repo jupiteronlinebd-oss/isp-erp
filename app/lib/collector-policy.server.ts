@@ -2,6 +2,22 @@
 // Pausing collection never revokes credentials or changes a device's saved feature policy.
 export const collectorControlKey = "network.collector.control.v1";
 export const collectorDevicePrefix = "network.collector.device.";
+// Keep existing policy value formats for compatibility. Rotate an opaque revision
+// in the same batch as each authorized save, so returning to the same value
+// cannot revive a read lease issued before a pause or assignment change.
+export const collectorPolicyRevisionKey = (key: string) => "network.collector.policy-revision." + key;
+// Shared OLT/Switch read revision snapshot and SQL fence. Router protocol unchanged.
+export const inspectorRevisionFence=" AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ? AND (SELECT value FROM settings WHERE key=?) IS ?";
+export async function inspectorPolicyRevisions(db:D1Database,device:string){
+ const masterKey=collectorPolicyRevisionKey(collectorControlKey),deviceKey=collectorPolicyRevisionKey(collectorDevicePrefix+"inspector."+device);
+ // Inventory overlays also honor the underlying workspace device switch.
+ // Its revision must be bound, even if that switch returns to the same value.
+ const inventoryKey=device.startsWith("inventory:")?collectorPolicyRevisionKey(collectorDevicePrefix+"device."+device.slice(10)):null;
+ const row=await db.prepare("SELECT (SELECT value FROM settings WHERE key=?) AS master,(SELECT value FROM settings WHERE key=?) AS device,(SELECT value FROM settings WHERE key=?) AS inventory")
+   .bind(masterKey,deviceKey,inventoryKey).first<{master:string|null;device:string|null;inventory:string|null}>();
+ if(!row)throw Error("Collection policy revision unavailable");
+ return {master:row.master,device:row.device,inventory:row.inventory,args:[masterKey,row.master,deviceKey,row.device,inventoryKey,row.inventory]};
+}
 export const collectionKinds = ["inventory", "telemetry", "collector", "device", "inspector"] as const;
 export type CollectionKind = (typeof collectionKinds)[number];
 export type CollectorControl = {
@@ -30,9 +46,11 @@ export function validCollectorControl(value: unknown): value is CollectorControl
     Number.isSafeInteger(v.offline_after_seconds) && Number(v.offline_after_seconds) >= 60 && Number(v.offline_after_seconds) <= 3600;
 }
 export async function readCollectorControl(db: D1Database) {
-  const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(collectorControlKey).first<{ value: string }>();
+  const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(collectorControlKey).first<{ value: string | null }>();
   const version = row?.value ?? null;
-  if (version === null) return { ...collectorControlDefaults(), version, valid: true };
+  // A missing setting uses the legacy default; a present NULL row is invalid.
+  if (!row) return { ...collectorControlDefaults(), version, valid: true };
+  if (version === null) return { ...collectorControlDefaults(), enabled: false, version, valid: false };
   let value: unknown;
   try { value = JSON.parse(version); } catch { /* invalid stored policy fails closed */ }
   return validCollectorControl(value)
@@ -80,7 +98,7 @@ export const collectorMasterSql = `coalesce((SELECT CASE WHEN json_valid(policy.
   THEN 1 ELSE 0 END ELSE 0 END FROM settings policy WHERE policy.key='${collectorControlKey}'),1)=1`;
 export function collectionDeviceSql(kind: CollectionKind, idExpression: string) {
   const id = kind === "inspector" ? "(" + idExpression + ")" : "cast((" + idExpression + ") AS INTEGER)";
-  return `coalesce((SELECT value='1' FROM settings WHERE key='${collectorDevicePrefix}${kind}.'||${id}),1)=1`;
+  return `coalesce((SELECT CASE WHEN value='1' THEN 1 ELSE 0 END FROM settings WHERE key='${collectorDevicePrefix}${kind}.'||${id}),1)=1`;
 }
 export function collectionAllowedSql(kind: CollectionKind, idExpression: string) {
   return `(${collectorMasterSql}) AND (${collectionDeviceSql(kind, idExpression)})`;

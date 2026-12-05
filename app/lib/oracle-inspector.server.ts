@@ -5,10 +5,10 @@ import {hasPermission,type StaffSession} from "./auth.server";
 import {canOperateCollector} from "./collector-profiles.server";
 import {routerSnmpCollectorProfile} from "./mikrotik-snmp-installer.server";
 import type {Device} from "./olt-switch";
-import {collectionAllowedSql,collectionDeviceSql,readCollectorControl,collectorNodeSelection,collectorControlKey} from "./collector-policy.server";
+import {collectionAllowedSql,collectionDeviceSql,readCollectorControl,collectorNodeSelection,collectorControlKey,collectorDevicePrefix,inspectorRevisionFence,inspectorPolicyRevisions} from "./collector-policy.server";
 
 const prefix="nms.oracle.inspector.";
-type Grant={access?:"private"|"dst_nat";device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;collectorNode?:string;collectorPolicy?:string|null;lastResult?:string;lastRead?:number;lastAttempt?:number;probeId?:string;requestedAt?:number;completedAt?:number;probeResult?:string;probeTicks?:number;profileRevision?:string;lastTicks?:number};
+type Grant={access?:"private"|"dst_nat";device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;collectorNode?:string;collectorPolicy?:string|null;collectorPolicyRevision?:string|null;collectorDevicePolicyRevision?:string|null;collectorInventoryPolicyRevision?:string|null;lastReceipt?:{lease:string;result:string;ticks?:number};lastResult?:string;lastRead?:number;lastAttempt?:number;probeId?:string;requestedAt?:number;completedAt?:number;probeResult?:string;probeTicks?:number;profileRevision?:string;lastTicks?:number};
 export type InspectorNode={id:string;tenant:string;pop_id:number;token_hash:string};
 const keyFor=(tenant:string,id:string)=>prefix+tenant+"."+id;
 const read=(db:D1Database,key:string)=>db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first<string>("value");
@@ -149,7 +149,7 @@ export async function configureInspector(env:OracleSyncEnv,tenant:string,staffId
     if(typeof b.request_id!=="string"||! /^[a-f0-9-]{36}$/i.test(b.request_id))return unavailable(400,"A test request ID is required.");
     const now=Math.floor(Date.now()/1000);
     if(g.probeId===b.request_id||g.probeId&&now-(g.requestedAt??0)<30)return {id:g.probeId,status:"queued"};
-    next={...g,probeId:b.request_id,requestedAt:now,completedAt:undefined,lease:undefined,due:0};
+    next={...g,probeId:b.request_id,requestedAt:now,completedAt:undefined,lease:undefined,lastReceipt:undefined,due:0};
     if(!await saveControl(env.DB,key,previous,next,staffId,"inspector_snmp_test",d.id))return unavailable(409,"Collector settings changed. Retry the test.");
     return {id:b.request_id,status:"queued"};
   }
@@ -186,7 +186,7 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
   const ownerArgs=node?[node.pop_id]:control.primary_node_id?[control.primary_node_id]:[];
   const policyFence=" AND (SELECT value FROM settings WHERE key=?) IS ?";
   const policyArgs=[collectorControlKey,control.version];
-  const capable="CASE WHEN json_valid(capabilities) THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END";
+  const capable="CASE WHEN json_valid(capabilities) THEN CASE WHEN json_type(capabilities)='array' THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END ELSE 0 END";
   const freshness="-"+control.offline_after_seconds+" seconds";
   const nodeFence=node?` AND EXISTS(SELECT 1 FROM collector_hosts WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1 AND pop_id=?
     AND last_seen_at>=datetime('now',?) AND ${capable})`+(node.id===control.backup_node_id?` AND EXISTS(SELECT 1 FROM collector_hosts
@@ -208,24 +208,47 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
     const g:Grant=JSON.parse(row.value),secret=await decryptNmsSnmpCredential(row.cipher,env.NID_ENCRYPTION_KEY);
     if(g.tenant!==tenant||secret.tenant!==tenant||secret.device!==g.device||secret.mode!=="ro"||(row.version==="3"?(!secret.value||typeof secret.value!=="object"):typeof secret.value!=="string"))return unavailable(409,"Invalid read profile.");
     if(g.access==="dst_nat"&&(row.version!=="3"||g.host!==row.saved_host||g.port!==row.saved_port||ipv4Mode(g.host)!=="dst_nat"))return unavailable(409,"The saved NAT endpoint changed.");
-    const lease=crypto.randomUUID(),next={...g,lease,collectorNode:node?.id,collectorPolicy:node?control.version:undefined,due:now+Math.max(30,row.interval_sec||60)};
-    const updated=await db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}
+    const revisions=await inspectorPolicyRevisions(db,g.device);
+    const lease=crypto.randomUUID(),next={...g,lease,lastReceipt:undefined,collectorNode:node?.id,collectorPolicy:control.version,
+      collectorPolicyRevision:revisions.master,collectorDevicePolicyRevision:revisions.device,collectorInventoryPolicyRevision:revisions.inventory,due:now+Math.max(30,row.interval_sec||60)};
+    const updated=await db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}${inspectorRevisionFence}
       AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active} AND ${collectionEnabled}${ownership})`)
-      .bind(JSON.stringify(next),row.key,row.value,registrationKey,regRaw,...policyArgs,...nodeArgs,tenant,g.device,g.revision,...ownerArgs).run();
+      .bind(JSON.stringify(next),row.key,row.value,registrationKey,regRaw,...policyArgs,...nodeArgs,...revisions.args,tenant,g.device,g.revision,...ownerArgs).run();
     return Response.json({task:updated.meta.changes?{device:g.device,lease,expires_ms:next.due*1000,...(g.access==="dst_nat"?{access:"dst_nat"}:{}),host:g.host,port:g.port,sysName:g.sysName,sysObject:g.sysObject,...(row.version==="3"?{version:"3",usm:secret.value}:{community:secret.value})}:null},{headers});
   }
   if(b.op!=="ack"||typeof b.device!=="string"||b.device.length>100||typeof b.lease!=="string"||!b.lease)return unavailable(400,"Invalid observation.");
   if(b.device.startsWith("router:"))return acknowledgeRouterInspector(env,routerContext,b);
   const key=keyFor(tenant,b.device),raw=await read(db,key),g:Grant|null=raw?JSON.parse(raw):null;
-  if(!g||g.tenant!==tenant||g.generation!==generation||g.lease!==b.lease||g.due<=now)return unavailable(409,"Observation expired.");
-  if((g.collectorNode??null)!==(node?.id??null)||node&&(g.collectorPolicy!==control.version||selected?.selected_node_id!==node.id))
+  if(!g||g.device!==b.device||g.tenant!==tenant||g.generation!==generation||g.due<=now)return unavailable(409,"Observation expired.");
+  const duplicate=!g.lease&&g.lastReceipt?.lease===b.lease;
+  if(!duplicate&&g.lease!==b.lease)return unavailable(409,"Observation expired.");
+  // Bind both managed and unassigned OLT/Switch read leases to the exact policy
+  // seen at claim time. Pre-upgrade unbound legacy leases expire safely.
+  if((g.collectorNode??null)!==(node?.id??null)||g.collectorPolicy!==control.version||node&&selected?.selected_node_id!==node.id)
     return unavailable(409,"Collector assignment changed.");
+  const revisions=await inspectorPolicyRevisions(db,g.device);
+  if(g.collectorPolicyRevision!==revisions.master||g.collectorDevicePolicyRevision!==revisions.device||g.collectorInventoryPolicyRevision!==revisions.inventory)
+    return unavailable(409,"Collection policy revision changed.");
   const ok=b.result==="read";
   if(ok?(b.sysName!==g.sysName||b.sysObject!==g.sysObject||!Number.isInteger(b.ticks)||Number(b.ticks)<0||Number(b.ticks)>4294967295):!failures.some(f=>f===b.result))return unavailable(400,"Invalid SNMP observation.");
-  const next={...g,lease:undefined,lastResult:String(b.result),lastAttempt:now,...(g.probeId&&!g.completedAt?{completedAt:now,probeResult:String(b.result),probeTicks:ok?Number(b.ticks):undefined}:{}),...(ok?{lastRead:now}:{})};
-  const statements=[db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${node?policyFence+nodeFence:""}
-    AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active}${node?" AND "+collectionEnabled:""}${ownership})`)
-    .bind(JSON.stringify(next),key,raw,registrationKey,regRaw,...(node?[...policyArgs,...nodeArgs]:[]),tenant,g.device,g.revision,...ownerArgs)];
+  const receipt={lease:b.lease,result:String(b.result),...(ok?{ticks:Number(b.ticks)}:{})};
+  // A lost HTTP response can be recovered within the original lease window.
+  // Return only the exact prior result under the same current fences; do not
+  // refresh readings, re-execute the probe, or write another receipt.
+  if(duplicate){
+    if(g.lastReceipt?.result!==receipt.result||g.lastReceipt?.ticks!==receipt.ticks)return unavailable(409,"Observation receipt differs.");
+    const matched=await db.prepare(`SELECT 1 AS accepted FROM settings WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}${inspectorRevisionFence}
+      AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active} AND ${collectionEnabled}${ownership})`)
+      .bind(key,raw,registrationKey,regRaw,...policyArgs,...nodeArgs,...revisions.args,tenant,g.device,g.revision,...ownerArgs).first<number>("accepted");
+    if(matched!==1)return unavailable(409,"Collection configuration changed.");
+    return Response.json({accepted:true},{headers});
+  }
+  const next={...g,lease:undefined,lastReceipt:receipt,lastResult:String(b.result),lastAttempt:now,...(g.probeId&&!g.completedAt?{completedAt:now,probeResult:String(b.result),probeTicks:ok?Number(b.ticks):undefined}:{}),...(ok?{lastRead:now}:{})};
+  // Legacy and managed read leases share the same final collection-policy fence.
+  // A paused device must not accept an in-flight observation on either path.
+  const statements=[db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}${inspectorRevisionFence}
+    AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active} AND ${collectionEnabled}${ownership})`)
+    .bind(JSON.stringify(next),key,raw,registrationKey,regRaw,...policyArgs,...nodeArgs,...revisions.args,tenant,g.device,g.revision,...ownerArgs)];
   if(ok)statements.push(db.prepare(`UPDATE network_olt_switches AS d SET last_sample=?,uptime_text=?,oper_status='online'
     WHERE tenant_id=? AND id=? AND revision=? AND ${active} AND changes()=1 AND (last_sample IS NULL OR last_sample<=?)`)
     .bind(now,Math.floor(Number(b.ticks)/100)+" s",tenant,g.device,g.revision,now));

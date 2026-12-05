@@ -45,6 +45,9 @@ jobs:
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
+      - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
+        run: |
+          BROWSER_BIN="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')" node scripts/test-olt-switch-browser.cjs
       - name: Save synthetic-data visual review evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -185,6 +188,10 @@ jobs:
         run: python scripts/test-network-discovery-switch-fifo.py
       - name: OLT and Switch shared delivery, counters and ACK contract
         run: python scripts/test-olt-collector-contract.py
+      - name: Verify OLT and Switch SNMP read-only API and collector enforcement
+        run: |
+          node scripts/test-olt-switch-management.cjs
+          python3 scripts/test-olt-switch-collector.py
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
