@@ -471,6 +471,8 @@
 }
 @media screen and (min-width:1000px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
+ /* Include the two table border pixels so Actions stays inside the Staff Grid row. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>:is(thead,tbody)>tr:has(>[data-staff-col]):not([data-ref-expanded=true]){width:calc(100% + 2px)!important;min-width:calc(100% + 2px)!important}
  /* Keep the established sort glyph space after resetting inherited card padding. */
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true] thead th:has(.staff-sort){padding-inline:5px 22px!important}
  /* Preserve the Staff Grid final Actions track; do not apply the phone-card named area. */
