@@ -81,9 +81,10 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
   })}</>;
 }
 
-export function ListColumns({list,view}:{list:ListName;view:ListView}) {
+export function ListColumns({list,view,scope}:{list:ListName;view:ListView;scope?:"monitoring"}) {
   const {t}=useUiLanguage();
-  const key="jupiter-list-columns:v4:"+list+":"+view.revision;
+  const displayScope=scope||list;
+  const key="jupiter-list-columns:v4:"+displayScope+":"+view.revision;
   // The published defaults for customized layouts and saved personal choices remain authoritative.
   const defaultLedger=view.revision===0&&(!view.rosterOrder||view.rosterOrder==="reference");
   const ledgerIds=new Set((list==="billing"?[0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19]:[0,1,2,3,4,5,6,8,11,12,13,14,15,16,17,18,19,22,23]).map(n=>"c"+n));
@@ -95,14 +96,14 @@ export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   const hiddenFields=fields.filter(i=>hidden.includes(i.id));
   const hiddenSelector=hiddenFields.map(i=>`[data-list-col="${i.id}"]`).join(",");
   const visibleGroups=fields.filter(i=>!hidden.includes(i.id)).map(i=>`[data-roster-fields~="${i.id}"]`).join(",");
-  const groupScope=`.client-roster-table [data-roster-list="${list}"][data-roster-fields]`;
+  const groupScope=`.client-roster-table [data-roster-list="${displayScope}"][data-roster-fields]`;
   const visibilityCss=[
     hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n"),
     hiddenFields.map(i=>`.client-remote-username[data-remote-columns~="${i.id}"]>.client-remote-fallback{display:inline!important}`).join("\n"),
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
-  return <details className="list-menu list-columns"><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
+  return <details className="list-menu list-columns"><summary data-menu-key={displayScope+"-columns"}>{t("Column Visibility")}</summary>
     <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
     <style>{visibilityCss}</style>
   </details>;
