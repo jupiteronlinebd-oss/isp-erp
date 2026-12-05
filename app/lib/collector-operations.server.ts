@@ -313,7 +313,7 @@ async function saveCollectionSettings(env: Env, tenant: string, staff: StaffSess
     const retained = validCollectorControl(previous) ? [previous.primary_node_id, previous.backup_node_id].filter(Boolean) : [];
     // A saved preference cannot authorize an unenrolled or another tenant's host.
     if (ids.length) {
-      guard = "(SELECT count(*) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)) AND (id IN (SELECT value FROM json_each(?)) OR (enabled=1 AND token_hash IS NOT NULL AND CASE WHEN json_valid(capabilities) THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END)))=? AND (SELECT count(DISTINCT pop_id) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)))=1";
+      guard = "(SELECT count(*) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)) AND (id IN (SELECT value FROM json_each(?)) OR (enabled=1 AND token_hash IS NOT NULL AND CASE WHEN json_valid(capabilities) THEN CASE WHEN json_type(capabilities)='array' THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END ELSE 0 END)))=? AND (SELECT count(DISTINCT pop_id) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)))=1";
       args = [tenant, JSON.stringify(ids), JSON.stringify(retained), ids.length, tenant, JSON.stringify(ids)];
     }
     key = collectorControlKey;

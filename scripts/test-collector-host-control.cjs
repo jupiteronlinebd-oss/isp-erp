@@ -313,6 +313,14 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   for (const [id,name,key] of [[primaryId,"Primary","e".repeat(64)],[backupId,"Backup","f".repeat(64)]])
     sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,key);
   const assigned = { ...defaults, primary_node_id: primaryId, backup_node_id: backupId, failover_enabled: true };
+  // The assignment guard must match runtime capability selection: scalar and
+  // object JSON are not capabilities arrays, even if they contain the name.
+  for (const invalidCaps of ['"inspector-snmp-read"', '{"cap":"inspector-snmp-read"}', 'invalid', '[]']) {
+    sql.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(invalidCaps, backupId);
+    assert.equal((await settings({settings:assigned,expected:JSON.stringify(defaults)})).status,409);
+    assert.equal(sql.prepare("SELECT value FROM settings WHERE key=?").get(controlKey).value,JSON.stringify(defaults));
+  }
+  sql.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(JSON.stringify(["inspector-snmp-read"]), backupId);
   const assignment = await settings({settings:assigned,expected:JSON.stringify(defaults)});
   assert.equal(assignment.status,200);
   const assignedVersion = (await assignment.json()).version;
