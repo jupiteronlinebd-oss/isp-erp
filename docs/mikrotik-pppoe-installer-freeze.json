@@ -167,6 +167,15 @@
   ],
   "owner_unfreeze_records": [
     {
+      "owner_approval": "2026-12-06 (Asia/Dhaka). Owner replied 'ok kor' to the explicit warning that the scoped ON/OFF pending-spinner CSS edit in app/components/customer-connection-control.css is frozen and requires new Scoped Unfreeze Approval before QA/release. This authorizes only this spinner geometry correction and its reviewed candidate hash, not unrelated control behavior or a post-live lifetime lock.",
+      "reason": "Keep the rotating pending spinner inside the physical white knob, particularly the 14px thumb used by the compact 44x20 switch. Limit the spinner's CSS width and height to min(10px, calc(var(--connection-pill-knob) - 6px)). Preserve ON/OFF words, state, permission, queue/ACK, observed-status timer, billing, and RouterOS/Agent scripts.",
+      "previous_baseline": "shared-connection-control-style sha256 097cbe7be3c2ac8140aa355f92f10b25fd71969be3d6c58068429ddb1b4caabc retained in the historical owner_confirmed_baseline; prior PR #990 candidate 8c93ff3a5a80485b1b6188f1c2c6630f5666b59c",
+      "affected_boundaries": [
+        "shared-connection-control-style"
+      ],
+      "acceptance_evidence": "Failed exact Cloudflare build f32674ac-b08b-4683-bb4d-4ee894f109e9 stopped at the freeze guard only after prior source/connection/browser checks; guard observed current source sha256 863166f259e4f6131e60e760ad7b4d44f4dd8d2f723cc370413b983eaebb7e3d versus old 097cbe7be3c2ac8140aa355f92f10b25fd71969be3d6c58068429ddb1b4caabc. Scoped owner approval granted after disclosure. New exact-head full build/browser QA, Oracle release qualification, deployed CSS visual acceptance and post-live lifetime freeze confirmation remain mandatory. This is a reviewed pending-release descriptor, not post-live acceptance."
+    },
+    {
       "owner_approval": "2026-12-05, following the hard warning for customer-connection-control.css and its associated frozen design scope, the project owner explicitly approved: Standard default and owner-editable ON/OFF button size, color and design, only this button and nothing else. The owner then requested completing and releasing this scoped work. This is pre-release authorization, not post-live freeze confirmation.",
       "reason": "Separate the shared ON/OFF appearance from its immutable execution contract; retain old validated Appearance Studio records and reuse the existing authorized settings API. Only visual declarations, visual geometry tests and their candidate hashes change; the switch component/commands/ACK, timer, billing, router scripts, permissions and other UI remain unchanged.",
       "previous_baseline": "7bde32056ffb01dae0e7b4d05efcf5bc968bcb36 manifest SHA256 8e5f4f1eb26cf058010bc786be25af84214e94be916ceccd1ce341974af27a8b",
@@ -312,7 +321,7 @@
     {"id":"owner-freeze-policy","path":"AI_RULES.md","kind":"text-region","start":"<!-- BEGIN owner-approved PPPoE installer lifetime freeze -->","end":"<!-- END owner-approved PPPoE installer lifetime freeze -->","sha256":"3b2d37e88953eda36e48aa9755805006f3fb2cd298a499b2e7ce4d488d0a279b"},
     {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b"},
     {"id":"shared-connection-control","path":"app/components/customer-connection-control.tsx","kind":"typescript-declarations","names":["State","Control","AgentStatus","Read","connectionStatusBadge","CustomerConnectionControl"],"sha256":"e1df9c915daee243d3df5b19af61b84c9a27ba109d436e3208204d5e7eecee15"},
-    {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"097cbe7be3c2ac8140aa355f92f10b25fd71969be3d6c58068429ddb1b4caabc"},
+    {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"863166f259e4f6131e60e760ad7b4d44f4dd8d2f723cc370413b983eaebb7e3d"},
     {"id":"customer-zone-selection","path":"app/routes/customers.$customerId.edit.tsx","kind":"typescript-declarations","names":["CustomerLocationSelection","locationOptionId","readCustomerLocation"],"sha256":"cf76963c534be7ce0979c66483ca9420c49ebf119687f6b5f2f396c8a98b009c"},
     {"id":"connection-control-style-import","path":"app/components/customer-connection-control.tsx","kind":"text-region","start":"// BEGIN owner-freeze: connection-control-style-import","end":"// END owner-freeze: connection-control-style-import","sha256":"21fed438a8d8cdf1065b6759e33b60bc13e6d07bf6f69f9c71aeb4f528b413cd"},
     {"id":"client-list-control-import","path":"app/routes/customers._index.tsx","kind":"text-region","start":"// BEGIN owner-freeze: client-list-control-import","end":"// END owner-freeze: client-list-control-import","sha256":"fe97fdfc1f16415b392d9bcbb4283e25c9caf29416295b701e01b98272476fd0"},
