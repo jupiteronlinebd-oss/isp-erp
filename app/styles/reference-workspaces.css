@@ -474,7 +474,7 @@
  /* Keep the established sort glyph space after resetting inherited card padding. */
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true] thead th:has(.staff-sort){padding-inline:5px 22px!important}
  /* Preserve the Staff Grid final Actions track; do not apply the phone-card named area. */
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>tbody>tr[data-ref-expanded=false]>td[data-roster-group=actions]{grid-area:auto!important;grid-column:auto!important;grid-row:auto!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>tbody>tr[data-ref-expanded=false]>td[data-roster-group=actions][data-staff-col]{grid-area:auto!important;grid-column:var(--staff-slot)!important;grid-row:1!important}
 }
 
 /* Mobile Clients: the default and saved custom layouts must not share implicit
