@@ -1625,10 +1625,13 @@ async function main() {
         assert.equal(view.revision,8);assert.equal(view.rosterOrder,'custom');assert.equal(view.rosterActionsVersion,1);if(name==='billing')assert.equal(view.billingRosterVersion,1,'Only a post-repair Billing customization opts out of legacy repair');
         assert.deepEqual(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c0','c1','c2'],'An explicit V4 custom order is preserved');
         const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');await menu.locator('summary').click();
+        // Native details opens before the toggle handler anchors and reveals the panel.
+        await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');
+        await menu.locator('[data-roster-action="profile"]').waitFor({state:'visible'});
         assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions.filter(id=>id!=='laser'),'An explicit V4 hidden action is not restored as a legacy default');
         assert.equal(await menu.locator('[data-roster-action="profile"]').innerText(),'Open subscriber');
         assert.equal(await menu.locator('[data-roster-action="profile"]').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(23, 75, 133)');
-        await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
         assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=1911);console.log('PASS '+label);
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
