@@ -325,6 +325,56 @@ async function testOracleIntegration(){
  await configureInspector(env,s.tenant,1,await ownDevice(db,s,nat.id),{enabled:false,revision:1});
  saveManaged(collectorControlDefaults());
  raw.prepare("UPDATE network_olt_switches SET pop_id=NULL WHERE id=?").run(id);
+ // Inventory overlays depend on both the inspector policy and the underlying
+ // workspace device policy. Pause/resume must invalidate leases and receipts.
+ const linked=await mutate(env,s,undefined,"save",{...input,name:"Linked inventory fixture",host:"linked.invalid"});
+ const linkedId="inventory:901",workspaceKey=collectorDevicePrefix+"device.901";
+ const {encryptNmsSnmpCredential}=require("../app/lib/nms-snmp-secret.server.ts");
+ const linkedCipher=await encryptNmsSnmpCredential({tenant:s.tenant,device:linkedId,mode:"ro",value:"fixture-read"},env.NID_ENCRYPTION_KEY);
+ raw.prepare("UPDATE network_olt_switches SET id=?,snmp_ro_community_enc=?,pop_id=1 WHERE id=?").run(linkedId,linkedCipher,linked.id);
+ raw.prepare("INSERT INTO network_devices(id,status,branch_id,pop_id) VALUES(901,'active',NULL,1)").run();
+ const linkedDevice=await ownDevice(db,s,linkedId);
+ await configureInspector(env,s.tenant,1,linkedDevice,enable);
+ saveManaged(managed);
+ const linkedGrantKey="nms.oracle.inspector."+s.tenant+"."+linkedId;
+ const linkedDue=()=>raw.prepare("UPDATE settings SET value=json_set(value,'$.due',0) WHERE key=?").run(linkedGrantKey);
+ const linkedSnapshot=()=>raw.prepare("SELECT value FROM settings WHERE key=?").get(linkedGrantKey).value;
+ const workspacePolicy=value=>{
+   raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(workspaceKey,value);
+   rotatePolicy(workspaceKey);
+ };
+ const linkedTask=(await primaryPoll()).task;assert.equal(linkedTask.device,linkedId);
+ workspacePolicy("0");workspacePolicy("1");
+ const beforeLinkedAck=linkedSnapshot();
+ await assert.rejects(from(primary,primaryKey,readAck(linkedTask)),status(409));
+ assert.equal(linkedSnapshot(),beforeLinkedAck);
+ linkedDue();const nextLinked=(await primaryPoll()).task;
+ assert.equal(nextLinked.device,linkedId);
+ assert.deepEqual(await from(primary,primaryKey,readAck(nextLinked)),{accepted:true});
+ workspacePolicy("0");workspacePolicy("1");
+ await assert.rejects(from(primary,primaryKey,readAck(nextLinked)),status(409));
+ // The workspace revision can also change after the snapshot but before SQL.
+ const linkedRaceDb={...db,prepare(query){
+   const statement=db.prepare(query);
+   if(query.startsWith("SELECT (SELECT value FROM settings WHERE key=?) AS master,")){
+     const first=statement.first.bind(statement);
+     statement.first=key=>{const row=first(key);rotatePolicy(workspaceKey);return row};
+   }
+   return statement;
+ }};
+ linkedDue();const beforeLinkedRace=linkedSnapshot();
+ assert.equal((await (await nodeCall(primary,primaryKey,{op:"inspector-poll"},{...env,DB:linkedRaceDb})).json()).task,null);
+ assert.equal(linkedSnapshot(),beforeLinkedRace);
+ const linkedRaceTask=(await primaryPoll()).task;
+ const beforeLinkedRaceAck=linkedSnapshot();
+ await assert.rejects(nodeCall(primary,primaryKey,readAck(linkedRaceTask),{...env,DB:linkedRaceDb}),status(409));
+ assert.equal(linkedSnapshot(),beforeLinkedRaceAck);
+ // The legacy, unassigned host uses the same fence, not a second permission path.
+ saveManaged(collectorControlDefaults());linkedDue();
+ const legacyLinked=(await host({op:"poll"})).task;assert.equal(legacyLinked.device,linkedId);
+ workspacePolicy("0");workspacePolicy("1");
+ await assert.rejects(host({...readAck(legacyLinked),op:"ack"}),status(409));
+ await configureInspector(env,s.tenant,1,linkedDevice,{enabled:false,revision:1});
  }finally{raw.close()}
 }
 (async()=>{
