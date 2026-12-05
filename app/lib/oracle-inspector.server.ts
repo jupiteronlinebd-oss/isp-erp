@@ -223,9 +223,11 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
   const ok=b.result==="read";
   if(ok?(b.sysName!==g.sysName||b.sysObject!==g.sysObject||!Number.isInteger(b.ticks)||Number(b.ticks)<0||Number(b.ticks)>4294967295):!failures.some(f=>f===b.result))return unavailable(400,"Invalid SNMP observation.");
   const next={...g,lease:undefined,lastResult:String(b.result),lastAttempt:now,...(g.probeId&&!g.completedAt?{completedAt:now,probeResult:String(b.result),probeTicks:ok?Number(b.ticks):undefined}:{}),...(ok?{lastRead:now}:{})};
-  const statements=[db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${node?policyFence+nodeFence:""}
-    AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active}${node?" AND "+collectionEnabled:""}${ownership})`)
-    .bind(JSON.stringify(next),key,raw,registrationKey,regRaw,...(node?[...policyArgs,...nodeArgs]:[]),tenant,g.device,g.revision,...ownerArgs)];
+  // Legacy and managed read leases share the same final collection-policy fence.
+  // A paused device must not accept an in-flight observation on either path.
+  const statements=[db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}
+    AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active} AND ${collectionEnabled}${ownership})`)
+    .bind(JSON.stringify(next),key,raw,registrationKey,regRaw,...policyArgs,...nodeArgs,tenant,g.device,g.revision,...ownerArgs)];
   if(ok)statements.push(db.prepare(`UPDATE network_olt_switches AS d SET last_sample=?,uptime_text=?,oper_status='online'
     WHERE tenant_id=? AND id=? AND revision=? AND ${active} AND changes()=1 AND (last_sample IS NULL OR last_sample<=?)`)
     .bind(now,Math.floor(Number(b.ticks)/100)+" s",tenant,g.device,g.revision,now));

@@ -76,7 +76,31 @@ async function testOracleIntegration(){
  const claim=(await host({op:"poll"})).task;assert.equal(claim.community,"fixture-read");assert.equal(claim.sysName,enable.sysName);
  assert.equal((await host({op:"poll"})).task,null);
  const ack={op:"ack",device:id,lease:claim.lease,result:"read",sysName:"fixture",sysObject:enable.sysObject,ticks:32100};
- await assert.rejects(host({...ack,sysName:"another device"}),status(400));await host(ack);
+ await assert.rejects(host({...ack,sysName:"another device"}),status(400));
+ // The unassigned legacy Oracle path must honor the same pause at ACK time.
+ const legacyGrantKey="nms.oracle.inspector."+s.tenant+"."+id;
+ const legacySnapshot=()=>JSON.stringify([
+   raw.prepare("SELECT value FROM settings WHERE key=?").get(legacyGrantKey),
+   raw.prepare("SELECT last_sample,uptime_text,oper_status FROM network_olt_switches WHERE id=?").get(id)
+ ]);
+ const beforeLegacyAck=legacySnapshot(),legacyDeviceKey=collectorDevicePrefix+"inspector."+id;
+ const setLegacyMaster=value=>raw.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify(value),collectorControlKey);
+ const setLegacyDevice=value=>raw.prepare("UPDATE settings SET value=? WHERE key=?").run(value,legacyDeviceKey);
+ try{
+   setLegacyMaster({...collectorControlDefaults(),enabled:false});
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),beforeLegacyAck);
+ }finally{setLegacyMaster(collectorControlDefaults())}
+ try{
+   setLegacyDevice("0");
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),beforeLegacyAck);
+ }finally{setLegacyDevice("1")}
+ // A policy revision after the request reads control must also fence the batch.
+ const legacyBatch=db.batch;
+ try{
+   db.batch=async items=>{setLegacyMaster({...collectorControlDefaults(),offline_after_seconds:240});return legacyBatch.call(db,items)};
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),beforeLegacyAck);
+ }finally{db.batch=legacyBatch;setLegacyMaster(collectorControlDefaults())}
+ await host(ack);
  assert.equal(raw.prepare("SELECT uptime_text FROM network_olt_switches WHERE id=?").get(id).uptime_text,"321 s");
  const completed=(await inspectorStatus(env,s.tenant,device)).probe;
  assert.equal(completed.id,requestId);assert.equal(completed.result,"read");assert.equal(completed.ticks,32100);
