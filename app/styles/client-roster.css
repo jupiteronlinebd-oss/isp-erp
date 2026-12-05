@@ -212,3 +212,8 @@
 @media screen and (max-width:400px){
  .j-shell .j-content #customer-list-table.client-roster-table tbody>tr{padding-block:10px}
 }
+
+/* Keep the phone Client List compact without changing the Billing card grid. */
+@media screen and (max-width:400px){
+ .j-shell .j-content #customer-list-table.client-roster-table tbody>tr{row-gap:6px!important}
+}
