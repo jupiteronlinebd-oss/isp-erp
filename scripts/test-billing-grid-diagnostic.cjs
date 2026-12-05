@@ -24,6 +24,7 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
       return {grid:el.dataset.personalGrid,thead:metrics(head),theadRow:metrics(el.querySelector("thead tr:first-child")),bodyRows:rows.map(row=>({row:metrics(row),actions:metrics(row.querySelector("td[data-roster-group=actions]"))})),gridColumns:rows[0]?getComputedStyle(rows[0]).gridTemplateColumns:null,template:el.style.getPropertyValue("--staff-grid-template"),viewportOverflow:document.documentElement.scrollWidth-window.innerWidth};
     });
     console.log("BILLING_GEOMETRY "+JSON.stringify({width,theme,actual,errors}));
+    for(const item of actual.bodyRows){const a=item.actions,r=item.row,h=actual.thead;if(!a||!r||!h||Math.abs(a.x-h.x)>1||Math.abs(a.w-h.w)>1||a.x+a.w>r.x+r.w+1){throw Error("Billing Actions containment failed "+JSON.stringify({width,theme,head:h,cell:a,row:r}));}}
     await page.close();
   }
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}
