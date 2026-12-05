@@ -37,9 +37,10 @@ jobs:
       - name: Run AI Auto-Fix
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
           TASK_PROMPT: ${{ github.event.inputs.task || format('{0}\n{1}', github.event.issue.title, github.event.issue.body) }}
         run: |
-          gemini -p "Follow AI_RULES.md strictly (no hardcoding, preserve existing UI theme/colors, and do not modify unrelated logic or data). Task: $TASK_PROMPT. Edit the necessary files directly, run tests/build to verify, and leave clean changes." --yolo
+          gemini -p "Follow AI_RULES.md strictly (no hardcoding, preserve existing UI theme/colors, and do not modify unrelated logic or data). Task: $TASK_PROMPT. Edit the necessary files directly, run tests/build to verify, and leave clean changes." --yolo --skip-trust
 
       - name: Verify Tests & Build
         run: |
