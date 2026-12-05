@@ -94,6 +94,19 @@ async function testOracleIntegration(){
    setLegacyDevice("0");
    await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),beforeLegacyAck);
  }finally{setLegacyDevice("1")}
+ // A policy change between claim and ACK must be rejected even when collection
+ // remains enabled and the legacy host is still the selected path.
+ try{
+   setLegacyMaster({...collectorControlDefaults(),offline_after_seconds:240});
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),beforeLegacyAck);
+ }finally{setLegacyMaster(collectorControlDefaults())}
+ // A missing policy binding from a pre-upgrade lease cannot authorize a new ACK.
+ const originalLegacyGrant=raw.prepare("SELECT value FROM settings WHERE key=?").get(legacyGrantKey).value;
+ try{
+   raw.prepare("UPDATE settings SET value=json_remove(value,\'$.collectorPolicy\') WHERE key=?").run(legacyGrantKey);
+   const unbound=legacySnapshot();
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),unbound);
+ }finally{raw.prepare("UPDATE settings SET value=? WHERE key=?").run(originalLegacyGrant,legacyGrantKey)}
  // A policy revision after the request reads control must also fence the batch.
  const legacyBatch=db.batch;
  try{

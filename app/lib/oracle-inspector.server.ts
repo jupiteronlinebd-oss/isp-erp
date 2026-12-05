@@ -208,7 +208,7 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
     const g:Grant=JSON.parse(row.value),secret=await decryptNmsSnmpCredential(row.cipher,env.NID_ENCRYPTION_KEY);
     if(g.tenant!==tenant||secret.tenant!==tenant||secret.device!==g.device||secret.mode!=="ro"||(row.version==="3"?(!secret.value||typeof secret.value!=="object"):typeof secret.value!=="string"))return unavailable(409,"Invalid read profile.");
     if(g.access==="dst_nat"&&(row.version!=="3"||g.host!==row.saved_host||g.port!==row.saved_port||ipv4Mode(g.host)!=="dst_nat"))return unavailable(409,"The saved NAT endpoint changed.");
-    const lease=crypto.randomUUID(),next={...g,lease,collectorNode:node?.id,collectorPolicy:node?control.version:undefined,due:now+Math.max(30,row.interval_sec||60)};
+    const lease=crypto.randomUUID(),next={...g,lease,collectorNode:node?.id,collectorPolicy:control.version,due:now+Math.max(30,row.interval_sec||60)};
     const updated=await db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}${policyFence}${nodeFence}
       AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active} AND ${collectionEnabled}${ownership})`)
       .bind(JSON.stringify(next),row.key,row.value,registrationKey,regRaw,...policyArgs,...nodeArgs,tenant,g.device,g.revision,...ownerArgs).run();
@@ -217,8 +217,10 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
   if(b.op!=="ack"||typeof b.device!=="string"||b.device.length>100||typeof b.lease!=="string"||!b.lease)return unavailable(400,"Invalid observation.");
   if(b.device.startsWith("router:"))return acknowledgeRouterInspector(env,routerContext,b);
   const key=keyFor(tenant,b.device),raw=await read(db,key),g:Grant|null=raw?JSON.parse(raw):null;
-  if(!g||g.tenant!==tenant||g.generation!==generation||g.lease!==b.lease||g.due<=now)return unavailable(409,"Observation expired.");
-  if((g.collectorNode??null)!==(node?.id??null)||node&&(g.collectorPolicy!==control.version||selected?.selected_node_id!==node.id))
+  if(!g||g.device!==b.device||g.tenant!==tenant||g.generation!==generation||g.lease!==b.lease||g.due<=now)return unavailable(409,"Observation expired.");
+  // Bind both managed and unassigned OLT/Switch read leases to the exact policy
+  // seen at claim time. Pre-upgrade unbound legacy leases expire safely.
+  if((g.collectorNode??null)!==(node?.id??null)||g.collectorPolicy!==control.version||node&&selected?.selected_node_id!==node.id)
     return unavailable(409,"Collector assignment changed.");
   const ok=b.result==="read";
   if(ok?(b.sysName!==g.sysName||b.sysObject!==g.sysObject||!Number.isInteger(b.ticks)||Number(b.ticks)<0||Number(b.ticks)>4294967295):!failures.some(f=>f===b.result))return unavailable(400,"Invalid SNMP observation.");
