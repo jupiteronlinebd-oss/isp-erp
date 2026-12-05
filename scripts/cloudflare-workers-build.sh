@@ -126,6 +126,9 @@ node scripts/test-mikrotik-pppoe-freeze.mjs
 node scripts/test-collector-schedule-hook.mjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
+# Existing host assembly, persistent read receipts and control-plane regression gates.
+python3 scripts/test-collector-node.py
+node scripts/test-collector-host-control.cjs
 python3 scripts/test-olt-collector-contract.py
 node scripts/test-olt-onu-distance.mjs
 python3 scripts/test-upstream-failover.py
