@@ -4,7 +4,52 @@ export type Palette = Record<string, Colors>;
 export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[]; studio?: AppearanceStudioConfig };
 export const SHORTCUT_PLACEMENTS = ["pin_top_header", "pin_left_sidebar", "pin_dashboard_top_bar", "pin_dashboard_widget", "pin_floating_drawer"] as const;
 export type ShortcutPlacement = (typeof SHORTCUT_PLACEMENTS)[number];
+export type ConnectionButtonDesign = {
+  size: "compact" | "standard" | "large";
+  style: "rounded" | "square" | "tactile";
+  onColor: string;
+  offColor: string;
+};
+export const DEFAULT_CONNECTION_BUTTON_DESIGN: ConnectionButtonDesign = {
+  size: "standard", style: "rounded", onColor: "#047857", offColor: "#B53D4C",
+};
+export function validConnectionButtonDesign(input: unknown): input is ConnectionButtonDesign {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const d = input as ConnectionButtonDesign;
+  return Object.keys(d).length === 4 &&
+    ["size", "style", "onColor", "offColor"].every(key => Object.hasOwn(d, key)) &&
+    ["compact", "standard", "large"].includes(d.size) &&
+    ["rounded", "square", "tactile"].includes(d.style) &&
+    [d.onColor, d.offColor].every(color => typeof color === "string" && /^#[\da-f]{6}$/i.test(color));
+}
+function connectionLabelInk(color: string): string {
+  const channels = (color.slice(1).match(/../g) ?? []).map(channel => {
+    const n = Number.parseInt(channel, 16) / 255;
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  });
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 > 0.179 ? "#000000" : "#FFFFFF";
+}
+/** Only presentation tokens; pending/observed states and commands are not configurable. */
+export function connectionButtonTokens(input?: ConnectionButtonDesign): Record<string, string> {
+  const design = validConnectionButtonDesign(input) ? input : DEFAULT_CONNECTION_BUTTON_DESIGN;
+  const [width, height, knob, font] = {
+    compact: [44, 20, 14, 9], standard: [56, 26, 20, 11], large: [70, 32, 26, 12],
+  }[design.size];
+  return {
+    "--connection-switch-width": width + "px",
+    "--connection-switch-height": height + "px",
+    "--connection-switch-knob": knob + "px",
+    "--connection-switch-font": font + "px",
+    "--connection-switch-radius": design.style === "square" ? "4px" : "999px",
+    "--connection-switch-shadow": design.style === "tactile" ? "inset 0 1px 2px #0003, 0 2px 3px #0004" : "none",
+    "--connection-switch-on": design.onColor,
+    "--connection-switch-off": design.offColor,
+    "--connection-switch-on-ink": connectionLabelInk(design.onColor),
+    "--connection-switch-off-ink": connectionLabelInk(design.offColor),
+  };
+}
 export type AppearanceStudioConfig = {
+  connectionButton?: ConnectionButtonDesign;
   fontScale: number;
   fontWeight: 400 | 500 | 600 | 700;
   fontStyle: "modern" | "corporate" | "system";
@@ -17,6 +62,7 @@ export type AppearanceStudioConfig = {
   button_placements_json: Record<ShortcutPlacement, boolean>;
 };
 export const DEFAULT_APPEARANCE_CONFIG: AppearanceStudioConfig = {
+  connectionButton: DEFAULT_CONNECTION_BUTTON_DESIGN,
   fontScale: 100, fontWeight: 400, fontStyle: "modern",
   primary: "#0088CC", accent: "#7A2382", text: "#1E293B",
   sidebarTheme: "dark", buttonStyle: "flat", tableDensity: "comfortable",
@@ -38,8 +84,9 @@ export function validAppearanceStudio(input: unknown): input is AppearanceStudio
     !!placements && typeof placements === "object" && !Array.isArray(placements) &&
     Object.keys(placements).length === SHORTCUT_PLACEMENTS.length &&
     SHORTCUT_PLACEMENTS.every(key => Object.hasOwn(placements, key) && typeof placements[key] === "boolean") &&
-    Object.keys(value).length === Object.keys(DEFAULT_APPEARANCE_CONFIG).length &&
-    Object.keys(DEFAULT_APPEARANCE_CONFIG).every(key => Object.hasOwn(value, key));
+    Object.keys(value).every(key => Object.hasOwn(DEFAULT_APPEARANCE_CONFIG, key)) &&
+    Object.keys(DEFAULT_APPEARANCE_CONFIG).every(key => key === "connectionButton" || Object.hasOwn(value, key)) &&
+    (!Object.hasOwn(value, "connectionButton") || validConnectionButtonDesign(value.connectionButton));
 }
 const fontStacks: Record<AppearanceStudioConfig["fontStyle"], string> = {
   modern: '"Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif',
@@ -57,6 +104,7 @@ export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Re
   const primaryLuminance = primaryChannels[0] * 0.2126 + primaryChannels[1] * 0.7152 + primaryChannels[2] * 0.0722;
   const darkSidebar = dark || c.sidebarTheme === "dark";
   return {
+    ...connectionButtonTokens(c.connectionButton),
     "--font-family-base": fontStacks[c.fontStyle],
     "--font-size-scale": String(c.fontScale / 100),
     "--font-weight-body": String(c.fontWeight),

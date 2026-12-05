@@ -391,13 +391,14 @@ for(const blocked of ["permission","mapping","username"]){
 // Physical geometry must be invariant under theme/global writing direction.
 const customerCss=fs.readFileSync("app/components/customer-connection-control.css","utf8");
 assert.match(customerCss,/\.connection-pill\{[^}]*direction:ltr;writing-mode:horizontal-tb/);
-assert.match(customerCss,/\.connection-pill-knob\{[^}]*left:4px;[^}]*background:#fff/);
-assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connection-pill-knob\) \+ 8px\);right:9px/);
-assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{left:9px;right:calc\(var\(--connection-pill-knob\) \+ 8px\)\}/);
-assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
+assert.match(customerCss,/\.connection-pill-knob\{[^}]*left:2px;[^}]*background:#fff/);
+assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connection-pill-knob\) \+ 4px\);right:2px/);
+assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{left:2px;right:calc\(var\(--connection-pill-knob\) \+ 4px\)\}/);
+assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 2px\)\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connection-pill-progress\{animation:none\}/,"Reduced motion keeps the pending ring while stopping its animation");
-assert.match(customerCss,/@media\(max-width:760px\)\{[^\n]*\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.match(customerCss,/\.connection-pill\{[^}]*--connection-pill-height:var\(--connection-switch-height,26px\);--connection-pill-knob:var\(--connection-switch-knob,20px\)/);
+assert.match(customerCss,/width:var\(--connection-switch-width,56px\)!important/);
 assert.doesNotMatch(customerCss,/\.customers-page/,"The shared pill and badge must work without a Customer List-only ancestor");
 assert.match(customerCss,/\.j-shell\[data-theme="dark"\] \.connection-status-badge/);
 // Compact Monitoring's secondary-text rule must leave the shared badge to its
