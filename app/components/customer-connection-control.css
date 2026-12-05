@@ -7,7 +7,7 @@
 .connection-list-control .connection-pill[data-desired-state="on"] .connection-pill-label{left:2px;right:calc(var(--connection-pill-knob) + 4px)}
 .connection-list-control .connection-pill[data-desired-state="on"] .connection-pill-knob{left:calc(100% - var(--connection-pill-knob) - 2px)}
 .connection-list-control .connection-pill:focus-visible{outline:2px solid var(--jos-action,#1266ed);outline-offset:3px}.connection-list-control .connection-pill:disabled{opacity:.68;cursor:not-allowed}.connection-list-control .connection-pill:not(:disabled):active{transform:translateY(1px)}
-.connection-list-control .connection-pill-progress{box-sizing:border-box;width:10px;height:10px;border:2px solid #cbd5e1;border-top-color:#475569;border-radius:50%;animation:connection-pill-spin .8s linear infinite}
+.connection-list-control .connection-pill-progress{box-sizing:border-box;width:min(10px,calc(var(--connection-pill-knob) - 6px));height:min(10px,calc(var(--connection-pill-knob) - 6px));border:2px solid #cbd5e1;border-top-color:#475569;border-radius:50%;animation:connection-pill-spin .8s linear infinite}
 @keyframes connection-pill-spin{to{transform:rotate(360deg)}}
 .connection-status-badge{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid currentColor;border-radius:999px;background:var(--jos-paper,#fff);font-size:10px;font-weight:650;line-height:1.35;white-space:nowrap;color:var(--connection-neutral,#64748b)}
 .connection-status-badge[data-connection-status="online"]{color:var(--connection-positive,#166534)}.connection-status-badge[data-connection-status="offline"]{color:var(--connection-negative,#b4232c)}
