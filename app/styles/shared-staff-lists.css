@@ -217,9 +217,10 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead tr>th[data-staff-col]{background:color-mix(in srgb,var(--color-primary) 8%,var(--ref-white))!important;color:var(--ref-ink)!important;border-bottom:1px solid var(--ref-line)!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead tr>th[data-staff-col] .staff-sort{color:var(--ref-ink)!important}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th.staff-ledger-cell{font-size:12px!important}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th[data-roster-group]::before{font-size:12px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th.staff-ledger-cell{font-size:14px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] thead>tr>th[data-roster-group]::before{font-size:14px!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-ref-expanded=false]>td.staff-ledger-cell{font-size:12px!important;line-height:1.25!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-ref-expanded=false]:first-child>td.staff-ledger-cell{font-size:13px!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]{--staff-paper:var(--ref-white)}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]:nth-child(even){--staff-paper:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
 }
