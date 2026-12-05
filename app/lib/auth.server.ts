@@ -255,7 +255,13 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
    if(tenant!==null){
     const now=Date.now(),ttl=(parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)*1000;
     const updated=await env.DB.prepare("UPDATE staff_auth_session_records SET last_activity_at_ms=?,expires_at_ms=? WHERE tenant_id=? AND session_digest=? AND staff_id=? AND revoked_at_ms IS NULL AND expires_at_ms>? AND last_activity_at_ms<=?").bind(now,now+ttl,tenant,await digestHex(token),staffId,now,now).run();
-    if(Number(updated.meta?.changes||0)!==1)return null;
+    if(Number(updated.meta?.changes||0)!==1){
+     // A concurrent heartbeat may have refreshed a newer activity timestamp.
+     // A zero-row write is not proof of revocation; reverify the same identity
+     // without touching activity or trusting the pre-write authorization.
+     const current=await verifyStaffSession(env,request,false,{throwOnError:true});
+     return current?.staffId===staffId?current:null;
+    }
    }else await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
   }
   stage="permissions";
