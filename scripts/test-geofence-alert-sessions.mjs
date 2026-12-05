@@ -412,18 +412,18 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
   '../lib/auth.server':auth,'../lib/session-continuity.server':continuity,
   '../lib/client-auth.server':new Proxy({},{get(){return()=>{throw Error('Unexpected client authentication')}}})
  });
- for(const outcome of ['normal','newer','revoked','expired','disabled','permission-change','block','read-failure']){
+ for(const outcome of ['normal','newer','revoked','expired','disabled','permission-change','block','read-failure','transient-recovered','transient-exhausted']){
   const f=await fixture();try{
    f.env.STAFF_SESSION_D1_MODE='authoritative';
    f.env.PAYMENT_POLICY_MODE='owner_standalone';
    f.sqlite.exec('CREATE TABLE staff_auth_session_records(tenant_id TEXT,session_digest TEXT,staff_id INTEGER,created_at_ms INTEGER,last_activity_at_ms INTEGER,expires_at_ms INTEGER,geo_enforced INTEGER,remember_me INTEGER,revoked_at_ms INTEGER,PRIMARY KEY(tenant_id,session_digest))');
    f.sqlite.prepare('INSERT INTO staff_auth_session_records VALUES(?,?,?,?,?,?,?,?,NULL)').run('owner_standalone',digest,11,now-86400000,now-181000,now+86400000,1,1);
-   const original=f.env.DB.prepare;let touches=0,reads=0,unavailable=false;
+   const original=f.env.DB.prepare;let touches=0,reads=0,unavailable=false,remainingReadFailures=0;
    f.env.DB.batch=async statements=>{f.sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());f.sqlite.exec('COMMIT');return results;}catch(error){f.sqlite.exec('ROLLBACK');throw error;}};
    f.env.DB.prepare=sql=>{
     const stmt=original(sql);
     return {...stmt,bind(...args){const bound=stmt.bind(...args);return {...bound,
-     async first(){if(sql.includes('FROM staff_auth_session_records')){reads++;if(unavailable)throw Error('Fixture private session read failure');}return bound.first()},
+     async first(){if(sql.includes('FROM staff_auth_session_records')){reads++;if(unavailable)throw Error('Fixture private session read failure');if(remainingReadFailures>0){remainingReadFailures--;throw Error('D1_ERROR: temporarily unavailable');}}return bound.first()},
      async run(){
       if(sql.startsWith('UPDATE staff_auth_session_records SET last_activity_at_ms=')){
        touches++;
@@ -436,6 +436,8 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
         if(outcome==='permission-change')f.sqlite.exec('UPDATE hrm_staff_permission_overrides SET allowed=0 WHERE permission_id=3');
         if(outcome==='block')f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='block'");
         if(outcome==='read-failure')unavailable=true;
+        if(outcome==='transient-recovered')remainingReadFailures=1;
+        if(outcome==='transient-exhausted')remainingReadFailures=3;
        }
       }
       return bound.run();
@@ -445,11 +447,12 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
    const request=new Request(origin+'/api/session-heartbeat',{method:'POST',headers:{Origin:origin,Cookie:'jupiter_session='+token,'Content-Type':'application/json'},body:'{}'});
    const response=await heartbeat.action({request,context:{cloudflare:{env:f.env}}});
    const result=await response.json();
-   const valid=['normal','newer','permission-change'].includes(outcome);
-   assert.equal(response.status,valid?200:outcome==='read-failure'?503:401,outcome);
-   assert.equal(Boolean(result.should_logout),!valid&&outcome!=='read-failure',outcome);
+   const valid=['normal','newer','permission-change','transient-recovered'].includes(outcome);
+   const retryable=['read-failure','transient-exhausted'].includes(outcome);
+   assert.equal(response.status,valid?200:retryable?503:401,outcome);
+   assert.equal(Boolean(result.should_logout),!valid&&!retryable,outcome);
    assert.equal(touches,1,'Never retry the activity mutation');
-   assert.equal(reads,outcome==='normal'?1:2,'Only ambiguous zero-row activity needs re-verification');
+   assert.equal(reads,outcome==='normal'?1:outcome==='transient-recovered'?3:outcome==='transient-exhausted'?4:2,'Only ambiguous zero-row activity needs re-verification; retry transient reads only');
    const row=f.sqlite.prepare('SELECT * FROM staff_auth_session_records').get();
    assert.equal(row.last_activity_at_ms,outcome==='normal'?now:now+50,'An older heartbeat must not overwrite newer activity');
    if(outcome==='permission-change'){
@@ -457,7 +460,7 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
     assert.ok(session);assert.deepEqual([...session.permissions].sort(),['customers.view']);
    }
    if(outcome==='revoked'||outcome==='disabled'||outcome==='block')assert.notEqual(row.revoked_at_ms,null);
-   if(outcome==='read-failure')assert.equal(result.retryable,true);
+   if(retryable)assert.equal(result.retryable,true);
    assert.equal(f.puts.length,0,'D1 sessions never fall back to KV');
   }finally{f.close()}
  }
