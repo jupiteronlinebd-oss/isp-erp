@@ -279,6 +279,18 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   const custom = { discovery: false, ping: true, graph: false, monitoring: true };
   sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run("network.mikrotik.collection.telemetry.1", JSON.stringify(custom));
   const deviceSwitch = (body) => admin({ op: "collection-device", kind: "telemetry", id: 1, isp: tenant, ...body });
+  // A saved NULL is not the default ON, and evidence must agree with the ingest gate.
+  for (const [kind, id] of [["telemetry", 1], ["collector", 1]]) {
+    const key = policy.collectorDevicePrefix + kind + "." + id;
+    sql.prepare("INSERT INTO settings(key,value) VALUES(?,NULL)").run(key);
+    const row = (await evidence()).find(r => r.control_kind === kind && r.control_id === id);
+    assert.equal(row.control_version, null);
+    assert.equal(row.configured_enabled, false);
+    assert.equal(row.collection_active, false);
+    assert.equal(await policy.collectionPermitted(db, [[kind,id]]), false);
+    sql.prepare("DELETE FROM settings WHERE key=?").run(key);
+    assert.equal((await evidence()).find(r => r.control_kind === kind && r.control_id === id).configured_enabled, true);
+  }
   assert.equal((await deviceSwitch({ enabled: false, expected: null })).status, 200);
   assert.equal((await evidence())[0].configured_enabled, false);
   assert.equal((await evidence())[0].last_ingest_at, "2026-11-27");

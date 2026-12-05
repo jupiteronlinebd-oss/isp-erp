@@ -491,6 +491,9 @@ export async function collectionEvidence(request: Request, env: Env) {
         `coalesce((SELECT received_at FROM ${table} WHERE router_id=t.id ORDER BY received_at DESC LIMIT 1),'')`,
     )
     .join(",");
+  // A saved SQL NULL is invalid, whereas an absent row defaults to ON.
+  // Preserve the raw revision for repair/CAS and match collectionDeviceSql.
+  const configuredSql = "CASE WHEN cs.key IS NULL OR cs.value='1' THEN 1 ELSE 0 END";
   const [routers, agents] = await env.DB.batch<{
     id: number;
     name: string;
@@ -500,6 +503,7 @@ export async function collectionEvidence(request: Request, env: Env) {
     control_id: number;
     control_kind: "inventory" | "telemetry";
     control_version: string | null;
+    control_enabled: number;
     collection_active: number;
     last_ingest_at: string | null;
     agent_name?: string;
@@ -508,12 +512,12 @@ export async function collectionEvidence(request: Request, env: Env) {
   }>([
     env.DB.prepare(
       `SELECT t.id,t.name,'router' AS kind,t.is_active AND coalesce(m.is_active,1) AS enabled,COALESCE(si.value,st.value) AS policy,
-      coalesce(m.id,t.id) AS control_id,CASE WHEN m.id IS NULL THEN 'telemetry' ELSE 'inventory' END AS control_kind,cs.value AS control_version,
+      coalesce(m.id,t.id) AS control_id,CASE WHEN m.id IS NULL THEN 'telemetry' ELSE 'inventory' END AS control_kind,cs.value AS control_version,${configuredSql} AS control_enabled,
       NULLIF(max(coalesce(rt.received_at,''),${latest}),'') AS last_ingest_at
       FROM network_ingest_routers t LEFT JOIN erp_mikrotik_routers m ON m.id=t.mikrotik_router_id
       LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}'||CASE WHEN m.id IS NULL THEN 'telemetry.'||t.id ELSE 'inventory.'||m.id END
-      UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,m.id,'inventory',cs.value,NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
+      UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,m.id,'inventory',cs.value,${configuredSql},NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}inventory.'||m.id
       WHERE NOT EXISTS(SELECT 1 FROM network_ingest_routers t WHERE t.mikrotik_router_id=m.id) ORDER BY 2,1`,
     ).bind(
@@ -522,7 +526,7 @@ export async function collectionEvidence(request: Request, env: Env) {
       collectionKeyPrefix + "inventory.",
     ),
     env.DB.prepare(`SELECT a.id,coalesce(nullif(d.name,''),a.agent_name) AS name,a.agent_name,d.name AS router_name,a.router_device_id,
-      a.is_active AS collection_active,cs.value AS control_version,
+      a.is_active AS collection_active,cs.value AS control_version,${configuredSql} AS control_enabled,
       (SELECT e.received_at FROM nms_ingest_events e WHERE e.agent_id=a.id AND e.rejected_reason IS NULL ORDER BY e.received_at DESC LIMIT 1) AS last_ingest_at
       FROM nms_agent_registrations a LEFT JOIN network_devices d ON d.id=a.router_device_id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}collector.'||a.id ORDER BY name,a.id`),
@@ -532,14 +536,14 @@ export async function collectionEvidence(request: Request, env: Env) {
   const tables = new Set((await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('network_devices','network_workspace_devices','nms_metric_samples','network_olt_switches')")
     .all<{ name: string }>()).results.map(row => row.name));
   type ExtraProfile = { id: string | number; name: string; kind: "device" | "inspector"; hardware_kind: string; enabled: number;
-    policy: string | null; control_version: string | null; last_ingest_at: string | null; last_sample_at: string | null };
+    policy: string | null; control_version: string | null; control_enabled: number; last_ingest_at: string | null; last_sample_at: string | null };
   const inventoryQueries: D1PreparedStatement[] = [];
   if (tables.has("network_devices") && tables.has("network_workspace_devices")) {
     const lastIngest = tables.has("nms_metric_samples") ? "(SELECT max(received_at) FROM nms_metric_samples WHERE device_id=d.id)" : "NULL";
     inventoryQueries.push(env.DB.prepare(`SELECT d.id,d.name,'device' AS kind,lower(coalesce(d.device_type,d.type)) AS hardware_kind,
       lower(coalesce(d.status,'')) NOT IN ('inactive','disabled','archived','retired','decommissioned') AS enabled,
       CASE WHEN w.config_json IS NULL THEN NULL WHEN json_valid(w.config_json) THEN json_extract(w.config_json,'$.collection') ELSE '{}' END AS policy,
-      cs.value AS control_version,${lastIngest} AS last_ingest_at,NULL AS last_sample_at
+      cs.value AS control_version,${configuredSql} AS control_enabled,${lastIngest} AS last_ingest_at,NULL AS last_sample_at
       FROM network_devices d LEFT JOIN network_workspace_devices w ON w.device_id=d.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}device.'||d.id
       WHERE (w.tenant_id IS NULL OR w.tenant_id=?) AND lower(coalesce(d.device_type,d.type)) IN ('olt','switch')
@@ -547,7 +551,7 @@ export async function collectionEvidence(request: Request, env: Env) {
   }
   if (tables.has("network_olt_switches")) {
     inventoryQueries.push(env.DB.prepare(`SELECT d.id,d.name,'inspector' AS kind,lower(d.device_category) AS hardware_kind,
-      d.snmp_ro_enabled AS enabled,NULL AS policy,cs.value AS control_version,
+      d.snmp_ro_enabled AS enabled,NULL AS policy,cs.value AS control_version,${configuredSql} AS control_enabled,
       CASE WHEN json_valid(gs.value) THEN CASE WHEN json_extract(gs.value,'$.revision')=d.revision
         AND json_extract(gs.value,'$.generation')=(SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.generation') END FROM settings WHERE key='nms.oracle.sync.registration.v1')
         THEN datetime(json_extract(gs.value,'$.lastRead'),'unixepoch') END END AS last_ingest_at,
@@ -568,23 +572,23 @@ export async function collectionEvidence(request: Request, env: Env) {
         control_kind: r.control_kind,
         control_id: r.control_id,
         control_version: r.control_version,
-        configured_enabled: r.control_version === null || r.control_version === "1",
+        configured_enabled: r.control_enabled === 1,
         can_toggle: !!r.enabled,
         identity_key: (r.control_kind === "inventory" ? "mikrotik:" : "telemetry:") + r.control_id,
         policy: parseCollection(r.policy), version: r.policy,
         edit_href: r.control_kind === "inventory" ? "/modules/mikrotik?router_id=" + r.control_id : "/network/collector/ubuntu?controls=devices",
-        collection_active: control.enabled && (r.control_version === null || r.control_version === "1") && !!r.enabled && Object.values(parseCollection(r.policy)).some(Boolean),
+        collection_active: control.enabled && (r.control_enabled === 1) && !!r.enabled && Object.values(parseCollection(r.policy)).some(Boolean),
         last_ingest_at: r.last_ingest_at,
       })),
       ...agents.results.map((r) => ({ ...r, kind: "collector", control_kind: "collector", control_id: r.id,
         identity_key: "collector:" + r.id, enabled: !!r.collection_active, can_toggle: !!r.collection_active,
-        configured_enabled: r.control_version === null || r.control_version === "1",
-        edit_href: "/network/nms?tab=agents", collection_active: control.enabled && (r.control_version === null || r.control_version === "1") && !!r.collection_active })),
+        configured_enabled: r.control_enabled === 1,
+        edit_href: "/network/nms?tab=agents", collection_active: control.enabled && (r.control_enabled === 1) && !!r.collection_active })),
       ...extraProfiles.map(row => ({ ...row, control_kind: row.kind, control_id: row.id,
         identity_key: row.kind + ":" + row.id, enabled: !!row.enabled, can_toggle: !!row.enabled,
-        configured_enabled: row.control_version === null || row.control_version === "1",
+        configured_enabled: row.control_enabled === 1,
         policy: parseCollection(row.policy),
-        collection_active: control.enabled && !!row.enabled && (row.control_version === null || row.control_version === "1") && Object.values(parseCollection(row.policy)).some(Boolean),
+        collection_active: control.enabled && !!row.enabled && (row.control_enabled === 1) && Object.values(parseCollection(row.policy)).some(Boolean),
         edit_href: row.kind === "inspector" ? "/network/olt-switch?device=" + encodeURIComponent(row.id) : "/network/devices?device=" + row.id,
       })),
     ],
