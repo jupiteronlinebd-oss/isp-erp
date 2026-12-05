@@ -483,6 +483,45 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
   }finally{f.close()}
  }
 });
+
+test('client heartbeat rejects corrupt stored sessions without confusing them with storage outages',async()=>{
+ const clientAuth=loadTs('app/lib/client-auth.server.ts',{'./auth.server':auth});
+ const heartbeat=loadTs('app/routes/api.session-heartbeat.tsx',{
+  '../lib/auth.server':auth,'../lib/session-continuity.server':continuity,'../lib/client-auth.server':clientAuth
+ });
+ const scenarios=[
+  ...['{bad JSON','null','true','1','"fixture"','[]','{}','{"customerId":true}','{"customerId":[1]}','{"customerId":{}}','{"customerId":null}','{"customerId":0}','{"customerId":-1}','{"customerId":1.5}','{"customerId":""}','{"customerId":"invalid"}'].map(raw=>({raw,status:401,reads:0,writes:0})),
+  {raw:null,status:401,reads:0,writes:0},
+  {raw:'{"customerId":1}',status:401,reads:0,writes:0,revoked:true},
+  {raw:'{"customerId":1}',status:401,reads:1,writes:0,disabled:true},
+  {raw:'{"customerId":1}',status:503,reads:1,writes:0,fail:'db'},
+  {raw:'{"customerId":1}',status:503,reads:0,writes:0,fail:'kv'},
+  {raw:'{"customerId":1}',status:200,reads:1,writes:1},
+  {raw:'{"customerId":"1"}',status:200,reads:1,writes:1}
+ ];
+ for(const scenario of scenarios){
+  const f=await fixture();try{
+   f.sqlite.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,client_code TEXT,status TEXT); CREATE TABLE customer_portal_auth(customer_id INTEGER PRIMARY KEY,is_enabled INTEGER); INSERT INTO customers VALUES(1,'Synthetic customer','FIXTURE','active'); INSERT INTO customer_portal_auth VALUES(1,1)");
+   const key='client-auth:session:'+token,revokedKey='client-auth:revoked:'+token;
+   if(scenario.raw!==null)f.cache.set(key,scenario.raw);
+   if(scenario.revoked)f.cache.set(revokedKey,'1');
+   if(scenario.disabled)f.sqlite.exec('UPDATE customer_portal_auth SET is_enabled=0 WHERE customer_id=1');
+   if(scenario.fail==='db')f.failures.sql=sql=>sql.includes('FROM customers c');
+   if(scenario.fail==='kv')f.failures.kv=true;
+   const req=new Request(origin+'/api/client/session-heartbeat',{method:'POST',headers:{Origin:origin,Cookie:'jupiter_client_session='+token,'Content-Type':'application/json'},body:'{}'});
+   const response=await heartbeat.action({request:req,context:{cloudflare:{env:f.env}}});
+   const result=await response.json();
+   assert.equal(response.status,scenario.status,JSON.stringify(scenario));
+   assert.equal(Boolean(result.should_logout),scenario.status===401);
+   assert.equal(Boolean(result.retryable),scenario.status===503);
+   assert.equal(f.queries.filter(sql=>sql.includes('FROM customers c')).length,scenario.reads);
+   assert.equal(f.puts.filter(p=>p.key===key).length,scenario.writes);
+   assert.equal((response.headers.get('Set-Cookie')||'').includes('jupiter_client_session='),scenario.status===200);
+   assert.equal(response.headers.get('Cache-Control'),'no-store');
+   f.unchangedSession();
+  }finally{f.close()}
+ }
+});
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);

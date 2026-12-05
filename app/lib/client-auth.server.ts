@@ -43,8 +43,13 @@ export async function getClientSession(env: AuthEnv, request: Request, options:{
   try {
     const raw=await readSessionPair(env.CACHE,"client-auth:session:"+token,"client-auth:revoked:"+token);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { customerId?: number };
-    const customerId = Number(parsed.customerId);
+    // A corrupt stored receipt is an invalid session, not a transient store outage.
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { return null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const storedId = (parsed as {customerId?: unknown}).customerId;
+    if (typeof storedId !== "number" && typeof storedId !== "string") return null;
+    const customerId = Number(storedId);
     if (!Number.isSafeInteger(customerId) || customerId <= 0) return null;
     const row = await retrySessionRead(()=>env.DB.prepare(
       "SELECT c.id, c.name, c.client_code FROM customers c " +
