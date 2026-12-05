@@ -11,7 +11,7 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
   browser=await chromium.launch({headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const origin="http://127.0.0.1:"+server.address().port;
   for(const width of [980,1024,1440,1536])for(const theme of ["light","dark"]){
-    const page=await browser.newPage({viewport:{width,height:900}}),errors=[];
+    const page=await browser.newPage({viewport:{width,height:width<1100?1440:900},hasTouch:width<1100,isMobile:false}),errors=[];
     page.on("pageerror",e=>errors.push(e.message));
     await page.route("**/*",req=>new URL(req.request().url()).origin===origin?req.continue():req.abort());
     await page.goto(origin+"/?page=billing&theme="+theme+"&scenario=connection-status&long_label=1");
