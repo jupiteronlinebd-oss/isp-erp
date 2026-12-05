@@ -47,6 +47,7 @@ const source=fs.readFileSync('app/routes/_index.tsx','utf8');
 const loaderSource=source.slice(source.indexOf('export async function loader'),source.indexOf('\nconst money='));
 vm.runInContext(stripTypeScriptTypes(loaderSource,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.loader=loader;',context);
 const appearance=await load("app/lib/erp-appearance.ts");await appearance.evaluate();context.appearanceKey=appearance.namespace.appearanceKey;context.validAppearance=appearance.namespace.validAppearance;context.hydrateConnectionAppearance=appearance.namespace.hydrateConnectionAppearance;
+context.storeConnectionAppearance=appearance.namespace.storeConnectionAppearance;
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
 context.DEFAULT_APPEARANCE_CONFIG=appearance.namespace.DEFAULT_APPEARANCE_CONFIG;
 const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
