@@ -18,7 +18,7 @@ permissions:
 jobs:
   auto-fix:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'ai-fix')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
 
     steps:
       - name: Checkout Repository
