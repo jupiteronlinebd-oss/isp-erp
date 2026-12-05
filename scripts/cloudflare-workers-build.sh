@@ -123,6 +123,7 @@ node scripts/test-mikrotik-api-profiles.cjs
 node scripts/test-mikrotik-api-observations.cjs
 node scripts/test-mikrotik-direct-operations.cjs
 node scripts/test-mikrotik-pppoe-freeze.mjs
+node scripts/test-owner-design.mjs
 node scripts/test-collector-schedule-hook.mjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
@@ -229,6 +230,7 @@ FONTCONFIG_EOF
   echo "Running mandatory Chromium visual regression with user-space libraries"
   node scripts/test-olt-switch-browser.cjs
   node scripts/test-client-roster-browser.cjs
+  node scripts/test-brand-shell-browser.cjs
 )
 npm run build
 node scripts/test-worker-navigation.mjs

@@ -16,7 +16,7 @@ import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } fr
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
-import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
+import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, hydrateConnectionAppearance, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
@@ -53,7 +53,7 @@ const publicShellPath = (path: string) => ["/login", "/forgot-password", "/inter
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
     if (!row) return null;
-    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? value : null; } catch { return null; }
+    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? hydrateConnectionAppearance(value) : null; } catch { return null; }
   }).catch(() => null);
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
@@ -575,7 +575,7 @@ export default function App() {
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
       {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
-       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{t(name)}</small></NavLink>)}
+       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"||(path==="/network"&&/^\/network\/online-clients(?:\/|$)/.test(location.pathname))} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{t(name)}</small></NavLink>)}
        <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}><span aria-hidden="true">•••</span><small>{t("More")}</small></button>
       </nav>}
     </UnifiedAppShell>

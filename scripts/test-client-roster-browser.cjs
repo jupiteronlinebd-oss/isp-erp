@@ -314,7 +314,7 @@ async function assertConnectionFill(page,indicator,expected,message){
     {element:await indicator.elementHandle(),color:expected},{timeout:3000});
   assert.equal(await indicator.evaluate(element=>getComputedStyle(element).backgroundColor),expected,message);
 }
-async function assertPillGeometry(button,desired){
+async function assertPillGeometry(button,desired,size='standard'){
   await button.evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));});
   const shape=await button.evaluate(element=>{
     const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
@@ -333,8 +333,10 @@ async function assertPillGeometry(button,desired){
   assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
   assert.equal(shape.knobColor,'rgb(255, 255, 255)','The state knob stays white in both themes and pending state');
   assert.equal(shape.knobWidth,shape.knobHeight,'The knob remains circular');
-  assert.equal(shape.width,shape.monitoring?40:shape.mobile?98:88);assert.equal(shape.height,shape.monitoring?22:shape.mobile?44:34);
-  if(shape.monitoring){assert.equal(shape.knobWidth,16);assert.equal(shape.knobHeight,16);assert.ok(shape.knobTop>=2&&shape.height-shape.knobBottom>=2,"Monitoring thumb keeps its vertical inset");}
+  const [width,height,knob]=({compact:[44,20,14],standard:[56,26,20],large:[70,32,26]})[size];
+  assert.equal(shape.width,width);assert.equal(shape.height,height);
+  assert.equal(shape.knobWidth,knob);assert.equal(shape.knobHeight,knob);
+  assert.ok(shape.knobTop>=2&&shape.height-shape.knobBottom>=2,"The thumb keeps its vertical inset in every size");
   assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
   assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
   assert.equal(shape.pendingNodes,0,'The routine pending-text node is removed rather than CSS-hidden');
@@ -348,6 +350,35 @@ async function assertPillGeometry(button,desired){
   }
   if(desired==='on')assert.ok(shape.labelRight<shape.knobLeft,'ON text stays on the physical left and white knob on the right');
   else assert.ok(shape.knobRight<shape.labelLeft,'OFF white knob stays on the physical left and text on the right');
+}
+async function checkConnectionAppearance(page,rowsSelector){
+  const rows=page.locator(rowsSelector), shell=page.locator('.j-shell');
+  const tokens={
+    '--connection-switch-width':'44px','--connection-switch-height':'20px','--connection-switch-knob':'14px','--connection-switch-font':'9px',
+    '--connection-switch-radius':'4px','--connection-switch-shadow':'none','--connection-switch-on':'#FFFF00','--connection-switch-off':'#112233',
+    '--connection-switch-on-ink':'#000000','--connection-switch-off-ink':'#FFFFFF',
+  };
+  const prior=await shell.evaluate((el,keys)=>Object.fromEntries(keys.map(k=>[k,[el.style.getPropertyValue(k),el.style.getPropertyPriority(k)]])),Object.keys(tokens));
+  const status=rows.first().locator('.connection-status-line');
+  const readStatus=()=>status.evaluate(el=>{const s=getComputedStyle(el);return [s.fontSize,s.fontWeight,s.color,el.getBoundingClientRect().width]});
+  const initialStatus=await readStatus();
+  try{
+    await shell.evaluate((el,vars)=>{for(const [k,v] of Object.entries(vars))el.style.setProperty(k,v)},tokens);
+    for(const [index,desired,fill,ink] of [[0,'on','rgb(255, 255, 0)','rgb(0, 0, 0)'],[1,'off','rgb(17, 34, 51)','rgb(255, 255, 255)'],[2,'on','rgb(100, 116, 139)','rgb(255, 255, 255)']]){
+      const pill=rows.nth(index).locator('button.connection-pill');
+      await assertConnectionFill(page,pill,fill,'Custom colors never change the neutral pending state');
+      await assertPillGeometry(pill,desired,'compact');
+      assert.deepEqual(await pill.evaluate(el=>{const s=getComputedStyle(el);return [s.borderRadius,s.color,s.fontSize]}),['4px',ink,'9px']);
+    }
+    await shell.evaluate(el=>{for(const [k,v] of Object.entries({'--connection-switch-width':'70px','--connection-switch-height':'32px','--connection-switch-knob':'26px','--connection-switch-font':'12px','--connection-switch-radius':'999px','--connection-switch-shadow':'0 2px 3px #0004'}))el.style.setProperty(k,v)});
+    for(const [index,desired] of [[0,'on'],[1,'off'],[2,'on']])await assertPillGeometry(rows.nth(index).locator('button.connection-pill'),desired,'large');
+    assert.deepEqual(await readStatus(),initialStatus,'Switch customization leaves the observed timer appearance unchanged');
+  }finally{
+    await shell.evaluate((el,vars)=>{for(const [k,[v,p]] of Object.entries(vars)){if(v)el.style.setProperty(k,v,p);else el.style.removeProperty(k)}},prior);
+    await settleLayout(page);
+  }
+  await assertConnectionFill(page,rows.first().locator('button.connection-pill'),'rgb(4, 120, 87)','Default ON restored after customization');
+  await assertPillGeometry(rows.first().locator('button.connection-pill'),'on');
 }
 async function assertConnectionBadges(rows){
   const badges=await rows.locator('.connection-status-badge').evaluateAll(nodes=>nodes.filter(node=>node.getBoundingClientRect().width>0).map(node=>{
@@ -814,7 +845,7 @@ async function connectionStatusOnly(){
       assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
       assert.equal(await rows.locator('.roster-presence-dot').count(),0,'Avatar status copies are removed');
       assert.equal(await rows.locator('button.connection-pill').count(),readonly?0:6,'Read-only monitoring does not create a router control');
-      if(!readonly)await checkConnectionPills(page,rowSelector);
+      if(!readonly){await checkConnectionPills(page,rowSelector);if(['customers','billing','monitoring'].includes(name)&&[390,1440].includes(width))await checkConnectionAppearance(page,rowSelector);}
       else await assertConnectionBadges(rows);
       const measured=[];
       for(let index=0;index<6;index++){
@@ -826,6 +857,7 @@ async function connectionStatusOnly(){
           const action=element.querySelector('.billing-status-action'),trigger=action?.querySelector('.billing-status-button');
           return {status:line.dataset.connectionStatus,text:line.textContent.trim().replace(/^([●○])\s*/,'$1 '),font:style.fontSize,color:style.color,
             line:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,client:line.clientWidth,scroll:line.scrollWidth},
+            control:line.closest('.connection-list-control')?.getBoundingClientRect().toJSON(),
             pill:p?{left:p.left,right:p.right,top:p.top,bottom:p.bottom,width:p.width}:null,glyphs,
             otherText:element.innerText.replace(line.innerText,''),statusParent:line.closest('[data-roster-group]')?.dataset.rosterGroup,
             payment:action?{text:action.innerText.trim(),trigger:trigger?.innerText.trim(),dateNodes:action.querySelectorAll('time,.bl-payment-meta,.roster-expiry,.bl-expiry,.ocm-expiry').length}:null,
@@ -847,8 +879,9 @@ async function connectionStatusOnly(){
         assert.doesNotMatch(detail.otherText,/\bOffline\b|Last Seen|Never connected/,'No Offline/Last Seen copy appears elsewhere in the row');
         if(detail.pill){
           assert.ok(detail.line.top>=detail.pill.bottom,'Status appears below the pill');
-          assert.ok(detail.line.left>=detail.pill.left-1&&detail.line.right<=detail.pill.right+1,'Status bounds stay within the pill width');
-          assert.ok(detail.glyphs.every(glyph=>glyph.left>=detail.pill.left-1&&glyph.right<=detail.pill.right+1),'Every status glyph stays inside the pill width');
+          assert.ok(detail.control&&detail.line.left>=detail.control.left-1&&detail.line.right<=detail.control.right+1,'Status bounds stay inside its own control container');
+          assert.ok(Math.abs((detail.line.left+detail.line.right-detail.pill.left-detail.pill.right)/2)<=2,'The independent timer stays centered under the switch');
+          assert.ok(detail.glyphs.every(glyph=>glyph.left>=detail.line.left-1&&glyph.right<=detail.line.right+1),'Every status glyph stays inside its unchanged badge width');
         }
         if(detail.payment){
           assert.equal(detail.payment.text,detail.payment.trigger,'The payment action has only its visible button text');
@@ -1149,6 +1182,12 @@ async function main() {
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
+          if(name==='customers')assert.ok(Math.max(...measured.rowHeights)<=300,'Mobile Client cards must not create narrow implicit tracks or full-screen rows');
+          if(name==='customers'||name==='monitoring'){
+            const cards=await page.locator('table.client-roster-table tbody>tr[data-client-id][data-ref-expanded=false]').evaluateAll(rows=>rows.map(row=>{const box=row.getBoundingClientRect(),avatar=row.querySelector('.roster-avatar')?.getBoundingClientRect();return {height:box.height,margin:getComputedStyle(row).marginBottom,avatar:avatar&&{width:avatar.width,height:avatar.height}};}));
+            assert.ok(cards.length>0,'Phone uses one ordinary customer-card row per record');
+            for(const card of cards){assert.ok(card.height>=82&&card.height<=300,'Billing-reference mobile density: '+JSON.stringify(card));assert.equal(card.margin,'5px');if(card.avatar&&card.avatar.width>0){assert.ok(Math.abs(card.avatar.width-46)<=1&&Math.abs(card.avatar.height-40)<=1,'Billing-reference portrait geometry');}}
+          }
           if (name === 'billing' && width <= 400) {
             assert.ok(Math.max(...measured.rowHeights) <= 420,
               `Collapsed phone billing cards should fit half the 844px fixture viewport: ${measured.rowHeights}`);
@@ -1619,10 +1658,13 @@ async function main() {
         assert.equal(view.revision,8);assert.equal(view.rosterOrder,'custom');assert.equal(view.rosterActionsVersion,1);if(name==='billing')assert.equal(view.billingRosterVersion,1,'Only a post-repair Billing customization opts out of legacy repair');
         assert.deepEqual(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c0','c1','c2'],'An explicit V4 custom order is preserved');
         const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');await menu.locator('summary').click();
+        // Native details opens before the toggle handler anchors and reveals the panel.
+        await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');
+        await menu.locator('[data-roster-action="profile"]').waitFor({state:'visible'});
         assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions.filter(id=>id!=='laser'),'An explicit V4 hidden action is not restored as a legacy default');
         assert.equal(await menu.locator('[data-roster-action="profile"]').innerText(),'Open subscriber');
         assert.equal(await menu.locator('[data-roster-action="profile"]').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(23, 75, 133)');
-        await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
         assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=1911);console.log('PASS '+label);
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}

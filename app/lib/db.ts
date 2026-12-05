@@ -46,6 +46,8 @@ export type CustomerDirectoryFilters = {
   attention?: "expired_due" | "disabled" | "";
   /** Server-resolved verified session matches; never accepted directly from a URL. */
   verifiedSessionIds?: number[];
+  /** Ordinary staff roster only; historical/accounting callers retain their existing scope. */
+  excludeLeft?: boolean;
 };
 
 /** Shared read-only directory mapping. A name is never a router identifier;
@@ -81,6 +83,7 @@ export async function getCustomersPaginated(
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
+  if (filters.excludeLeft) conditions.push("lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'");
   const searchParams: (string | number)[] = [];
   const scope = customerReadScope(session);
   conditions.push(scope.sql);

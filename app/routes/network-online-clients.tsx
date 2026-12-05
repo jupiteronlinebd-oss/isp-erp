@@ -1,6 +1,6 @@
 import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
 import {fillLedgerNetwork} from "../lib/ledger-network.server";
-import {StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
+import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
@@ -31,7 +31,7 @@ import "../styles/client-roster.css";
 type Option={id:number;name:string;parent_id?:number|null};
 type CompactOptical={customer_id:number;olt_name:string;pon_port_key:string;onu_key:string;rx_power_dbm:number|null;status:string|null;last_seen_at:string|null;router_bridge_interface:string|null;router_vlan_id:number|null};
 type Client={
- id:number;name:string;phone:string|null;client_code:string|null;username:string|null;
+ id:number;name:string;phone:string|null;client_code:string|null;username:string|null;has_profile_photo?:number;
  server_name:string|null;protocol_type:string|null;connection_type:string|null;
  mikrotik_profile:string|null;zone_name:string|null;sub_zone_name:string|null;
  box_name:string|null;package_name:string|null;live_status:string;
@@ -78,7 +78,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  });
  const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout,env);
  if(!canNetworkDetails)actionView.items=actionView.items.filter(item=>item.id!=="laser");
- const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
+ const notLeft="lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'";
+ const scope=(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL)+" AND "+notLeft,scopeArgs=admin?[]:[session.staffId];
  const customerFrom=" FROM customers c LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
  const visibleCustomers=" WHERE c.archived_at IS NULL"+scope;
  const url=new URL(request.url);
@@ -117,7 +118,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(f.olt&&(!canOlt||!cleanId(f.olt)||!olts.some(o=>o.id===Number(f.olt))))
    throw new Response("OLT not accessible",{status:403});
  for(const k of ["zone","sub_zone","box"] as const)if(f[k]&&!cleanId(f[k]))throw new Response("Invalid location filter",{status:400});
- const conditions=["c.archived_at IS NULL",...(admin?[]:[STAFF_CUSTOMER_SCOPE_SQL])],args:(string|number)[]=[...scopeArgs];
+ const conditions=["c.archived_at IS NULL",notLeft,...(admin?[]:[STAFF_CUSTOMER_SCOPE_SQL])],args:(string|number)[]=[...scopeArgs];
  for(const [key,col] of [["server","c.server_name"],["protocol","c.protocol_type"],["connection_type","c.connection_type"],["zone","z.id"],["sub_zone","sz.id"],["box","b.id"]] as const){
   if(!f[key])continue;
   conditions.push(col+"=?");
@@ -334,7 +335,7 @@ export default function OnlineClientMonitoring(){
  const primaryFields=networkView?filterFields.filter(field=>["server","interface","olt"].includes(field.name)):filterFields.slice(0,2),advancedFields=filterFields.filter(field=>!primaryFields.includes(field)),activeFilters=filterFields.filter(field=>f[field.name as keyof typeof f]),activeAdvanced=advancedFields.filter(field=>f[field.name as keyof typeof f]);
  const removeFilter=(name:string)=>{const p=new URLSearchParams();if(sort){p.set("sort",sort);p.set("dir",sortDir.toLowerCase())}if(pageSize!==100)p.set("limit",String(pageSize));for(const [key,value] of Object.entries(f))if(value&&key!==name)p.set(key,value);if(networkView)p.set("view","network");return "/network/online-clients"+(p.size?"?"+p.toString():"");};
  const statusBadge=(client:Client)=><ConnectionDuration status={client.live_status} since={canNetworkDetails?(client.live_status==="online"?client.online_since:client.live_status==="offline"?client.offline_since:undefined):undefined} history={canNetworkDetails?client.connection_history:undefined} presentation="status" neverLabel={tr("Never connected")}/>;
- const identity=(client:Client)=><><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(client.name||"C").trim().split(/\s+/).slice(0,2).map(word=>word[0]).join("").toUpperCase()}</span><div className="ocm-identity"><Link className="roster-name" to={"/customers/"+client.id}>{client.name}</Link><small className="ocm-code">PPP: <ClientRemoteIpLink ip={client.network?.live_pppoe_ip} state={client.network?.ip_state}>{client.username||"—"}</ClientRemoteIpLink>{client.username&&<button type="button" className="ocm-copy" aria-label={tr("Copy PPPoE username")} onClick={()=>void copy(client.username!)}>⧉</button>}<span>· {tr("Code")}: {client.client_code||"—"}</span>{client.client_code&&<button type="button" className="ocm-copy" aria-label={tr("Copy customer code")} onClick={()=>void copy(client.client_code!)}>⧉</button>}</small></div></div>{canNetworkDetails&&<div className="ocm-optical"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails}/></div>}</>;
+ const identity=(client:Client)=><><div className="roster-identity"><RosterPhoto id={client.id} name={String(client.name||"C")} photo={Number(client.has_profile_photo)===1} className="roster-avatar"/><div className="ocm-identity"><Link className="roster-name" to={"/customers/"+client.id}>{client.name}</Link><small className="ocm-code">PPP: <ClientRemoteIpLink ip={client.network?.live_pppoe_ip} state={client.network?.ip_state}>{client.username||"—"}</ClientRemoteIpLink>{client.username&&<button type="button" className="ocm-copy" aria-label={tr("Copy PPPoE username")} onClick={()=>void copy(client.username!)}>⧉</button>}<span>· {tr("Code")}: {client.client_code||"—"}</span>{client.client_code&&<button type="button" className="ocm-copy" aria-label={tr("Copy customer code")} onClick={()=>void copy(client.client_code!)}>⧉</button>}</small></div></div>{canNetworkDetails&&<div className="ocm-optical"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails}/></div>}</>;
  const sampleNote=(client:Client)=>client.network?.rate_sampled_at?tr("Traffic updated {time}").replace("{time}",bd(client.network.rate_sampled_at)):tr(client.network?.ip_state==="stale"?"Traffic sample is old":client.network?.ip_state==="live"?"Waiting for speed samples":"No current traffic sample")+(client.network?.ip_state==="stale"&&client.network.ip_checked_at?" · "+bd(client.network.ip_checked_at):"");
  const monitoringLink=(client:Client)=><Link className="ocm-monitor-link" data-menu-key="client-monitoring-profile" to={"/customers/"+client.id+"?tab=monitoring#customer-profile-monitoring"}>{tr("Monitoring")} <span aria-hidden="true">↗</span></Link>;
  const clientDetails=(client:Client)=><details className="ocm-details" data-erp-style="item:client-monitoring-details"><summary>{tr("Details")}</summary><div>{monitoringLink(client)}<dl className="ocm-detail-grid">

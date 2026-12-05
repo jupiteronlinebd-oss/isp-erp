@@ -320,3 +320,16 @@ Owner-approved on 2026-12-03 (Asia/Dhaka). This directive governs the timing of 
 - Record an approved exception in `owner_unfreeze_records` with its scope, warning/approval, reason, previous baseline and verification evidence. Make only the approved change and retain all unaffected protections. After deployment, obtain the owner's new post-live confirmation under step 1 before establishing the replacement lifetime baseline.
 
 This directive itself may not be weakened or removed without explicit written owner authorization.
+
+
+## Owner Directive — Reference Design Compliance (2026-12-05, Asia/Dhaka)
+
+Owner-approved reference-design scope: preserve all previous rules, exact-commit qualification, root-owned owner-design approval, tenant isolation, strict ON = Show / OFF = Completely Hide, and every existing frozen boundary. This addition does not authorize changing the lifetime manifest or bypassing any QA or release gate.
+
+- Match the owner's supplied desktop and mobile reference images in layout, colours, typography, spacing, alignment, icons, buttons, card geometry and shadows. Do not introduce unrelated designs. Preserve working accepted views, including the currently accepted mobile Billing card layout, except for the specifically requested compact Action menu and photo preview.
+- Shipped default palette: primary #0088CC, secondary #7A2382, blue tint #E6F4FA, purple tint #F3EAF4, canvas #F4F7FA, surface #FFFFFF, text #1E293B. Resolve styling through existing centrally configurable appearance tokens and tenant overrides, not hardcoded tenant data or forced palettes. Support Light and Dark modes.
+- Keep compact PC tables and mobile cards, consistent sidebar submenu alignment, a compact scrollable Action menu, and click-to-enlarge authorized customer photos. Preserve the frozen ON/OFF control, independent connection observation and timer. Do not introduce duplicated customer controls or show disabled/unauthorized fields.
+- Visual QA must compare actual rendered browser screenshots against the supplied references at desktop widths 1280, 1440 and 1536 CSS px and phone widths 360, 390 and 412 CSS px in both themes, including saved layouts, permissions and navigation. Check overflow, overlapping text, photo preview, menu reachability and interactions. Automated PASS alone is not evidence of reference fidelity.
+- Preserve existing Billing, Payment Gateway, RouterOS Agent, Collector and database behaviour. The separately authorized Left-client list filtering is a presentation/read-scope change, not a deletion or financial adjustment. Release only after existing qualification and owner-design approval. Obtain explicit post-live owner confirmation before recording any new lifetime design lock.
+
+- The accepted live Billing phone-card dimensions are the sizing reference for the ordinary Client, Monitoring and Left Client lists. Do not change Billing card sizing to match another page. Reuse its spacing, portrait geometry and surface tokens for the other lists, allow content-dependent height for legibility, preserve expanded/custom details, and retain each page's original actions and permissions. No new control or synthetic network state in Left Client history; no change to frozen connection-control geometry. Verify actual rendered sizing against Billing before publication.
