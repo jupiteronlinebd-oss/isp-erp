@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
+import vm from "node:vm";
 
 const dashboard = readFileSync("app/routes/_index.tsx", "utf8");
 const routes = readFileSync("app/routes.ts", "utf8");
@@ -265,6 +266,117 @@ assert.ok(!dashboard.includes('aria-label={tr("Monthly client summary")}'), "Omi
 assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
 assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status=>') && dashboard.includes('statusesAvailable ? countLabel(customerStatusCount(status)) : "—"'), "Group the three current client statuses with the monthly registration count");
+
+// Execute the actual cosmetic account-bar effect in modern and legacy WebViews.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const rootAst=ts.createSourceFile("root.tsx",rootSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const effects=[];
+ visit(rootAst,node=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(rootAst)==="useEffect"&&
+     node.arguments[0]?.getText(rootAst).includes("new ResizeObserver(measure)"))effects.push(node.arguments[0]);
+ });
+ assert.equal(effects.length,1,"Expected one account-bar sizing effect");
+ const effectJs=ts.transpileModule("("+effects[0].getText(rootAst)+")()",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+ }).outputText;
+ function fixture({native=true,pathname="/",hasBar=true,hasShell=true}={}){
+  let width=240.4,observed=0,disconnected=0,queryCount=0,observerCallback;
+  const styles=new Map(),listeners=new Map();
+  const shell={style:{setProperty:(key,value)=>styles.set(key,value),removeProperty:key=>styles.delete(key)}};
+  const bar={closest:()=>hasShell?shell:null,getBoundingClientRect:()=>({width})};
+  const context={location:{pathname},document:{querySelector:()=>{queryCount++;return hasBar?bar:null;}},
+   window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{assert.equal(listeners.get(name),fn);listeners.delete(name);}}};
+  if(native)context.ResizeObserver=class{
+   constructor(fn){observerCallback=fn;}
+   observe(node){assert.equal(node,bar);observed++;}
+   disconnect(){disconnected++;}
+  };
+  const cleanup=vm.runInNewContext(effectJs,context);
+  return {styles,listeners,cleanup,counts:()=>[observed,disconnected,queryCount],
+   resize:n=>{width=n;observerCallback?.();listeners.get("resize")?.();}};
+ }
+ for(const native of [true,false]){
+  const f=fixture({native});
+  assert.equal(f.styles.get("--account-bar-width"),"241px");
+  assert.equal(f.listeners.size,native?0:1);
+  assert.deepEqual(f.counts(),[native?1:0,0,1]);
+  f.resize(319.2);
+  assert.equal(f.styles.get("--account-bar-width"),"320px");
+  f.cleanup();
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+  assert.deepEqual(f.counts(),[native?1:0,native?1:0,1]);
+ }
+ for(const options of [{pathname:"/customers"},{hasBar:false},{hasShell:false}]){
+  const f=fixture(options);
+  assert.equal(f.cleanup,undefined);
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+ }
+}
+
+// #510: exercise the optional dark-theme contrast helper with isolated browser APIs.
+{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=readFileSync('app/lib/readable-ink.ts','utf8');
+ const js=stripTypeScriptTypes(source,{mode:'strip'}).replace('export function watchReadableInk','function watchReadableInk')+'\nwatchReadableInk;';
+ function fixture(native){
+  const root={},timers=new Map(),listeners=new Map();let observed=0,disconnected=0,sequence=0;
+  const target=name=>({addEventListener:(event,fn,capture)=>listeners.set(name+event,{fn,capture}),removeEventListener:(event,fn,capture)=>{const key=name+event;assert.equal(listeners.get(key)?.fn,fn);assert.equal(listeners.get(key)?.capture,capture);listeners.delete(key);}});
+  const context={window:{...target('window'),setTimeout(fn,delay){assert.equal(delay,70);timers.set(++sequence,fn);return sequence;}},document:{...target('document'),createTreeWalker(node){assert.equal(node,root);return{nextNode:()=>false};}},clearTimeout:id=>timers.delete(id),NodeFilter:{SHOW_ELEMENT:1}};
+  if(native)context.MutationObserver=class{constructor(fn){assert.equal(typeof fn,'function');}observe(node){assert.equal(node,root);observed++;}disconnect(){disconnected++;}};
+  const start=vm.runInNewContext(js,context),cleanup=start(root);
+  return {timers,listeners,cleanup,counts:()=>[observed,disconnected],flush(){for(const [id,fn] of [...timers]){timers.delete(id);fn();}}};
+ }
+ const legacy=fixture(false);
+ assert.equal(typeof legacy.cleanup,'function');
+ assert.equal(legacy.timers.size,0);assert.equal(legacy.listeners.size,0);
+ legacy.cleanup();assert.deepEqual(legacy.counts(),[0,0]);
+ const modern=fixture(true);
+ assert.equal(modern.timers.size,1);assert.equal(modern.listeners.size,2);
+ modern.flush();assert.deepEqual(modern.counts(),[1,1]);
+ modern.listeners.get('windowresize').fn();assert.equal(modern.timers.size,1);
+ modern.cleanup();assert.equal(modern.timers.size,0);assert.equal(modern.listeners.size,0);assert.deepEqual(modern.counts(),[1,2]);
+}
+
+// #510/#318: the shared sidebar must mount even on older MediaQueryList APIs.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const effect=rootSource.match(/  useEffect\(\(\) => \{\n    const media = window\.matchMedia[\s\S]*?\n  \}, \[\]\);/);
+ assert.ok(effect,"Expected shared drawer layout effect");
+ function fixture(mode){
+  const callbacks=new Map(),layouts=[],opens=[];
+  const register=(kind,fn)=>{assert.ok(!callbacks.has(kind));callbacks.set(kind,fn);};
+  const remove=(kind,fn)=>{assert.equal(callbacks.get(kind),fn);callbacks.delete(kind);};
+  const media={matches:false};
+  if(mode==="modern"||mode==="both"){
+   media.addEventListener=(event,fn)=>{assert.equal(event,"change");register("modern",fn);};
+   media.removeEventListener=(event,fn)=>{assert.equal(event,"change");remove("modern",fn);};
+  }
+  if(mode==="legacy"||mode==="both"){
+   media.addListener=fn=>register("legacy",fn);
+   media.removeListener=fn=>remove("legacy",fn);
+  }
+  if(mode==="partial")media.addEventListener=()=>assert.fail("Do not register without matching cleanup");
+  let cleanup;
+  const window={matchMedia:query=>{assert.equal(query,"(width < 1101px), (max-device-width: 760px)");return media;},
+   addEventListener:(event,fn)=>{assert.equal(event,"resize");register("resize",fn);},
+   removeEventListener:(event,fn)=>{assert.equal(event,"resize");remove("resize",fn);}};
+  vm.runInNewContext(effect[0],{window,useEffect:fn=>{cleanup=fn();},setDrawerLayout:v=>layouts.push(v),setDrawerOpen:v=>opens.push(v)});
+  return {callbacks,layouts,opens,cleanup,change(value){media.matches=value;for(const fn of callbacks.values())fn();}};
+ }
+ for(const [mode,expected] of [["modern","modern"],["both","modern"],["legacy","legacy"],["none","resize"],["partial","resize"]]){
+  const f=fixture(mode);
+  assert.deepEqual([...f.callbacks.keys()],[expected]);
+  assert.deepEqual(f.layouts,[false]);assert.deepEqual(f.opens,[false]);
+  f.change(true);f.change(false);
+  assert.deepEqual(f.layouts,[false,true,false]);assert.deepEqual(f.opens,[false,false,false]);
+  f.cleanup();assert.equal(f.callbacks.size,0);
+  f.change(true);assert.deepEqual(f.layouts,[false,true,false]);
+  console.log("PASS: shared drawer listener "+mode);
+ }
+}
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 

@@ -9,11 +9,11 @@ export default function SessionLocationGuard(){
  const [unavailable,setUnavailable]=useState(false);
  useEffect(()=>{
   let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false;
-  let gpsAttempt=0,gpsStartedAt=0,probeAttempt=0,probeStartedAt=0;
+  let gpsAttempt=0,gpsStartedAt=0,probeAttempt=0,probeStartedAt=0,verifiedLocationRevision=0;
   const permissionTimers=new Set<number>();
   type Status={success?:boolean;required?:boolean;should_logout?:boolean};
   const notice=(value:boolean)=>{if(mounted&&!expired)setUnavailable(value);};
-  const observe=(response:Response,data:Status,locationVerified=false)=>{
+  const observe=(response:Response,data:Status,locationVerified=false,reportFailure=true)=>{
    // Never turn an origin/validation error, offline request or browser timer
    // into a destructive logout. Explicit server revocation remains enforced.
    if((response.status===401||response.status===403)&&data.should_logout===true){
@@ -24,7 +24,7 @@ export default function SessionLocationGuard(){
     return false;
    }
    if(!response.ok||data.success!==true||typeof data.required!=="boolean"){
-    notice(true);
+    if(reportFailure)notice(true);
     return false;
    }
    required=data.required;
@@ -44,13 +44,16 @@ export default function SessionLocationGuard(){
    probing=true;
    probeStartedAt=Date.now();
    const attempt=++probeAttempt;
+   // An older transient GET failure must not erase a newer verified GPS result.
+   // Successful policy reads and explicit server revocation remain authoritative.
+   const verifiedAtStart=verifiedLocationRevision;
    const current=()=>mounted&&!expired&&probeAttempt===attempt;
    try{
     const response=await fetch("/api/session-location",{method:"GET",credentials:"same-origin",cache:"no-store"});
     const data=await response.json() as Status;
     if(!current())return;
-    if(observe(response,data)&&required&&retryLocation)tick();
-   }catch{if(current())notice(true);}
+    if(observe(response,data,false,verifiedAtStart===verifiedLocationRevision)&&required&&retryLocation)tick();
+   }catch{if(current()&&verifiedAtStart===verifiedLocationRevision)notice(true);}
    finally{if(current())probing=false;}
   };
   const tick=async()=>{
@@ -67,19 +70,25 @@ export default function SessionLocationGuard(){
     notice(true);
     void probe();
    }
-   if(!navigator.geolocation){notice(true);void probe();return;}
+   let geolocation:Geolocation|undefined;
+   try{geolocation=navigator.geolocation;}catch{
+    notice(true);void probe();return;
+   }
+   if(!geolocation){notice(true);void probe();return;}
    inFlight=true;
    gpsStartedAt=Date.now();
    const attempt=++gpsAttempt;
    const current=()=>mounted&&!expired&&gpsAttempt===attempt&&document.visibilityState!=="hidden";
    const release=()=>{if(gpsAttempt===attempt)inFlight=false;};
-   if(navigator.permissions?.query){
-    let timeout:number|undefined;
-    try{
+   let timeout:number|undefined;
+   try{
+    // Optional browser API property access may itself throw in a WebView.
+    const permissions=navigator.permissions;
+    if(permissions?.query){
      // Some embedded Android browsers never settle permissions.query(); do not
      // let that optional preflight prevent a fresh, server-verified GPS sample.
      const permission=await Promise.race([
-      navigator.permissions.query({name:"geolocation"}),
+      permissions.query({name:"geolocation"}),
       new Promise<null>(resolve=>{
        timeout=window.setTimeout(()=>resolve(null),3_000);
        permissionTimers.add(timeout);
@@ -87,18 +96,18 @@ export default function SessionLocationGuard(){
      ]);
      if(!current()){release();return;}
      if(permission?.state==="denied"){release();notice(true);void probe();return;}
-    }catch{
-     // A rejected Permissions API request is not session revocation.
-    }finally{
-     if(timeout!==undefined){
-      window.clearTimeout(timeout);
-      permissionTimers.delete(timeout);
-     }
+    }
+   }catch{
+    // A failed optional Permissions API preflight is not session revocation.
+   }finally{
+    if(timeout!==undefined){
+     window.clearTimeout(timeout);
+     permissionTimers.delete(timeout);
     }
    }
    if(!current()){release();return;}
    try{
-    navigator.geolocation.getCurrentPosition(async position=>{
+    geolocation.getCurrentPosition(async position=>{
      if(!current())return;
      try{
       const response=await fetch("/api/session-location",{
@@ -111,7 +120,7 @@ export default function SessionLocationGuard(){
        })
       });
       const data=await response.json() as Status;
-      if(current())observe(response,data,true);
+      if(current()&&observe(response,data,true))verifiedLocationRevision++;
      }catch{if(current())notice(true);}
      finally{release();}
     },()=>{

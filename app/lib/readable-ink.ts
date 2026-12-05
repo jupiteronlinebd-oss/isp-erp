@@ -23,6 +23,8 @@ function contrast(a:Color,b:Color) {
 // Custom fields and older route components can supply their own surface and ink.
 // Only correct visible text that is too close to its effective background.
 export function watchReadableInk(root: HTMLElement) {
+  // Optional contrast correction must not reject the dark-mode effect on older WebViews.
+  if (typeof MutationObserver !== "function") return () => {};
   const marker="data-erp-ink";
   let pending=0;
   const marked=new Set<Element>();
