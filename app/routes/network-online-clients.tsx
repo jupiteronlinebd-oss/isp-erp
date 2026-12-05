@@ -47,7 +47,8 @@ const cleanId=(v:string)=>/^[1-9]\d{0,9}$/.test(v)&&Number.isSafeInteger(Number(
 
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv, db=env.DB;
- const session=await getStaffSession(env,request);
+ const session=await getStaffSession(env,request,false,{throwOnError:true})
+  .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
  if(!session)throw redirect("/login");
  const admin=session.role==="admin"||session.role==="super_admin";
  if(!admin&&!hasPermission(session,"customers.view")&&!hasPermission(session,"customers.list"))
