@@ -278,8 +278,37 @@ def read_ready(policy):
     return command([SYSTEMCTL,"is-active",SERVICES["collector"]]).stdout.strip()=="active"
 
 
-def read_cycle(policy, submit):
+def deliver_read_receipt(path, body, submit):
+    try:
+        response=submit(body)
+    except ERPRequestError as error:
+        if error.status!=409:
+            raise
+        path.unlink()
+        return False
+    if not isinstance(response,dict) or response.get("accepted") is not True:
+        raise ValueError("Invalid read acknowledgment")
+    path.unlink()
+    return True
+
+
+def read_cycle(policy, submit, state, binding):
     if not read_ready(policy):
+        return
+    receipt=state/"pending-inspector-read.json"
+    if receipt.exists():
+        saved=json.loads(receipt.read_text())
+        if not isinstance(saved,dict) or type(saved.get("expires_ms")) is not int:
+            raise ValueError("Invalid saved read receipt")
+        if saved.get("binding")!=binding or saved["expires_ms"]<=int(time.time()*1000):
+            receipt.unlink()
+            return
+        body=saved.get("body")
+        if (not isinstance(body,dict) or body.get("op")!="inspector-ack" or not isinstance(body.get("device"),str)
+                or body["device"].startswith("router:") or not isinstance(body.get("lease"),str)
+                or set(body)-{"op","device","lease","result","sysName","sysObject","ticks"}):
+            raise ValueError("Invalid saved read receipt")
+        deliver_read_receipt(receipt,body,submit)
         return
     # Reuse the canonical fixed-scalar GET implementation; no operation queue,
     # RW credentials, arbitrary OIDs or command replay enters this path.
@@ -295,24 +324,32 @@ def read_cycle(policy, submit):
             result=observe(task,policy.get("diagnostic_networks",[]),policy.get("allow_public_snmp_v3") is True)
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
             result={"result":"invalid_reply"}
-        # Persist neither the task's credentials nor an ambiguous read receipt.
-        # The server fences this lease and will issue a new read only when due.
-        try:
-            submit({"op":"inspector-ack","device":task["device"],"lease":task["lease"],
-                    **{key:result[key] for key in ("result","sysName","sysObject","ticks") if key in result}})
-        except ERPRequestError as error:
-            if error.status==409:
-                return
-            raise
+        body={"op":"inspector-ack","device":task["device"],"lease":task["lease"],
+              **{key:result[key] for key in ("result","sysName","sysObject","ticks") if key in result}}
+        if task["device"].startswith("router:"):
+            # Keep existing router ACK semantics; only OLT/Switch supports exact recovery.
+            try:
+                submit(body)
+            except ERPRequestError as error:
+                if error.status==409:
+                    return
+                raise
+            continue
+        if task["expires_ms"]<=int(time.time()*1000):
+            return
+        # Save only the bounded observation, never the poll task or its credentials.
+        atomic(receipt,json.dumps({"binding":binding,"expires_ms":task["expires_ms"],"body":body}).encode(),0o600)
+        if not deliver_read_receipt(receipt,body,submit):
+            return
 
 
-def read_worker(cfg):
+def read_worker(cfg,state):
     failures=0
     while True:
         delay=30
         try:
             policy=json.loads((ETC/"policy.json").read_text())
-            read_cycle(policy,lambda body:rpc(cfg,cfg["key"],body))
+            read_cycle(policy,lambda body:rpc(cfg,cfg["key"],body),state,[cfg["origin"],cfg["node"]])
             failures=0
         except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException,subprocess.SubprocessError) as error:
             failures+=1
@@ -473,7 +510,7 @@ def main():
         cfg=json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"])/"node.json").read_text())
         state=Path(os.environ["STATE_DIRECTORY"])
         # Slow device reads never block management commands or health reporting.
-        threading.Thread(target=read_worker,args=(cfg,),daemon=True).start()
+        threading.Thread(target=read_worker,args=(cfg,state),daemon=True).start()
         failures=0
         while True:
             delay=poll_delay()
