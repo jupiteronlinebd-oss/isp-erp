@@ -522,6 +522,45 @@ test('client heartbeat rejects corrupt stored sessions without confusing them wi
   }finally{f.close()}
  }
 });
+
+test('corrupt client receipts cannot abort password-change revocation across KV pages',async()=>{
+ const clientAuth=loadTs('app/lib/client-auth.server.ts',{'./auth.server':auth});
+ const f=await fixture();try{
+  f.sqlite.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,client_code TEXT,status TEXT); CREATE TABLE customer_portal_auth(customer_id INTEGER PRIMARY KEY,password_hash TEXT,password_salt TEXT,iterations INTEGER,is_enabled INTEGER,password_changed_at TEXT,updated_at TEXT); INSERT INTO customers VALUES(1,'Synthetic A','FIXTURE-A','active'),(2,'Synthetic B','FIXTURE-B','active'); INSERT INTO customer_portal_auth VALUES(1,'old-a','salt',1,1,NULL,NULL),(2,'old-b','salt',1,1,NULL,NULL)");
+  const prefix='client-auth:session:',rev='client-auth:revoked:';
+  const id=n=>String(n).padStart(64,'0');
+  const receipts=['null','{broken','{"customerId":true}','{"customerId":[1]}','{"customerId":1}','{"customerId":"1"}','{"customerId":2}','[]','{"customerId":0}','{"customerId":"2"}'];
+  for(let n=1;n<=receipts.length;n++)f.cache.set(prefix+id(n),receipts[n-1]);
+  const cursors=[];
+  f.env.CACHE.list=async({prefix:requested,cursor})=>{
+   assert.equal(requested,prefix);cursors.push(cursor);
+   const nums=cursor?[6,7,8,9,10,11]:[1,2,3,4,5];
+   return {keys:nums.map(n=>({name:prefix+id(n)})),list_complete:Boolean(cursor),cursor:cursor?undefined:'fixture-next-page'};
+  };
+  const password='synthetic-password-only';
+  await clientAuth.setClientPassword(f.env,1,password);
+  assert.deepEqual(cursors,[undefined,'fixture-next-page']);
+  for(const n of [1,2,3,4,8,9]){
+   assert.equal(f.cache.has(prefix+id(n)),false);
+   assert.equal(f.cache.has(rev+id(n)),false);
+  }
+  for(const n of [5,6]){
+   assert.equal(f.cache.has(prefix+id(n)),false);
+   assert.equal(f.cache.get(rev+id(n)),'1');
+   assert.equal(await clientAuth.getClientSession(f.env,new Request(origin,{headers:{Cookie:'jupiter_client_session='+id(n)}})),null);
+  }
+  for(const n of [7,10]){
+   assert.equal(f.cache.get(prefix+id(n)),receipts[n-1]);
+   assert.equal(f.cache.has(rev+id(n)),false);
+   assert.equal((await clientAuth.getClientSession(f.env,new Request(origin,{headers:{Cookie:'jupiter_client_session='+id(n)}})))?.customerId,2);
+  }
+  const changed=f.sqlite.prepare('SELECT password_hash,password_salt,iterations FROM customer_portal_auth WHERE customer_id=1').get();
+  assert.equal(await auth.verifyPassword(password,changed.password_hash,changed.password_salt,changed.iterations),true);
+  assert.equal(f.sqlite.prepare('SELECT password_hash FROM customer_portal_auth WHERE customer_id=2').get().password_hash,'old-b');
+  assert.equal(f.cache.get(sessionKey),JSON.stringify({staffId:11,createdAt:now-86_400_000,geoEnforced:true,rememberMe:true}));
+  assert.equal(f.deletes.includes(sessionKey),false);
+ }finally{f.close()}
+});
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);
