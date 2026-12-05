@@ -206,3 +206,9 @@
 .roster-photo-dialog>header>strong{min-width:0;overflow-wrap:anywhere}
 .roster-photo-dialog>header>button{flex:none;min-height:36px;padding:4px 10px;border:1px solid var(--jos-line);border-radius:7px;background:var(--jos-paper);color:inherit;cursor:pointer}
 .roster-photo-dialog img{display:block;width:100%;height:auto;max-height:calc(100dvh - 100px);object-fit:contain;margin:auto}
+
+/* Phone-only Client List spacing: keep the existing Billing phone cards untouched.
+   Preserve row content and readable controls while avoiding excess vertical padding. */
+@media screen and (max-width:400px){
+ .j-shell .j-content #customer-list-table.client-roster-table tbody>tr{padding-block:10px}
+}
