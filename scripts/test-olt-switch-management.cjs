@@ -119,7 +119,27 @@ async function testOracleIntegration(){
  assert.equal(completed.id,requestId);assert.equal(completed.result,"read");assert.equal(completed.ticks,32100);
  assert.deepEqual({...await activeInspectorCount(db,s.tenant,"a".repeat(64))},{assigned:1,active:1});
  assert.deepEqual({...await activeInspectorCount(db,"other","a".repeat(64))},{assigned:0,active:0});
- await assert.rejects(host(ack),status(409));await setup({revision:1,enabled:false});assert.equal((await host({op:"poll"})).task,null);
+ // An exact lost-response retry is a read-only receipt lookup; no sample or grant
+ // is refreshed. Changed payloads, expired receipts and paused collection fail.
+ const savedLegacyReceipt=legacySnapshot();
+ assert.deepEqual(await host(ack),{accepted:true});
+ assert.equal(legacySnapshot(),savedLegacyReceipt);
+ await assert.rejects(host({...ack,ticks:32101}),status(409));
+ await assert.rejects(host({...ack,result:"timeout"}),status(409));
+ try{
+   setLegacyDevice("0");await assert.rejects(host(ack),status(409));
+   assert.equal(legacySnapshot(),savedLegacyReceipt);
+ }finally{setLegacyDevice("1")}
+ try{
+   setLegacyMaster({...collectorControlDefaults(),offline_after_seconds:240});
+   await assert.rejects(host(ack),status(409));assert.equal(legacySnapshot(),savedLegacyReceipt);
+ }finally{setLegacyMaster(collectorControlDefaults())}
+ const receiptGrant=raw.prepare("SELECT value FROM settings WHERE key=?").get(legacyGrantKey).value;
+ raw.prepare("UPDATE settings SET value=json_set(value,'$.due',0) WHERE key=?").run(legacyGrantKey);
+ await assert.rejects(host(ack),status(409));
+ raw.prepare("UPDATE settings SET value=? WHERE key=?").run(receiptGrant,legacyGrantKey);
+ await setup({revision:1,enabled:false});
+ await assert.rejects(host(ack),status(409));assert.equal((await host({op:"poll"})).task,null);
  const usm={user:"fixture",auth:"fixture-auth",priv:"fixture-private",authProtocol:"SHA-256",privProtocol:"AES"};
  const v3=await mutate(env,s,undefined,"save",{...input,name:"USM switch",host:"switch.invalid",device_category:"SWITCH",snmp_version:"3",snmp_port:18161,snmp_rw_enabled:false,rw_credential:undefined,ro_credential:usm});
  const v3device=await ownDevice(db,s,v3.id);
@@ -182,7 +202,15 @@ async function testOracleIntegration(){
  const backupTask=(await backupPoll()).task;assert.equal(backupTask.device,id);
  await assert.rejects(from(primary,primaryKey,readAck(primaryTask)),status(409));
  assert.equal((await from(backup,backupKey,readAck(backupTask))).accepted,true);
- await assert.rejects(from(backup,backupKey,readAck(backupTask)),status(409));
+ const acceptedBackupGrant=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+ const acceptedBackupSample=raw.prepare("SELECT last_sample,uptime_text FROM network_olt_switches WHERE id=?").get(id);
+ assert.deepEqual(await from(backup,backupKey,readAck(backupTask)),{accepted:true});
+ assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,acceptedBackupGrant);
+ assert.deepEqual(raw.prepare("SELECT last_sample,uptime_text FROM network_olt_switches WHERE id=?").get(id),acceptedBackupSample);
+ await assert.rejects(from(backup,backupKey,{...readAck(backupTask),ticks:43211}),status(409));
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);
+ try{await assert.rejects(from(backup,backupKey,readAck(backupTask)),status(409))}
+ finally{raw.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primary)}
  // A recovered primary fences an outstanding backup receipt and wins the next due read.
  due();const returningTask=(await backupPoll()).task;
  raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);
