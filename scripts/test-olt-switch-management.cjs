@@ -258,6 +258,30 @@ async function testOracleIntegration(){
  await assert.rejects(nodeCall(backup,backupKey,readAck(raceAck),{...env,DB:recoveringDb}),status(409));
  assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeAckRace);
  raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);
+ // Selection and the final SQL fence must agree on the capability JSON type.
+ // A scalar or object containing the magic string is not an enrolled capability list.
+ for(const malformed of [JSON.stringify({fake:"inspector-snmp-read"}),JSON.stringify("inspector-snmp-read")]){
+   const malformedDb={...db,prepare(query){
+     const statement=db.prepare(query);
+     if(query.startsWith("SELECT id,pop_id,enabled,token_hash IS NOT NULL AS enrolled")){
+       const all=statement.all.bind(statement);
+       statement.all=()=>{const result=all();raw.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(malformed,primary);return result};
+     }
+     return statement;
+   }};
+   due();const beforeMalformedPoll=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+   try{
+     assert.equal((await (await nodeCall(primary,primaryKey,{op:"inspector-poll"},{...env,DB:malformedDb})).json()).task,null);
+     assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeMalformedPoll);
+   }finally{raw.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(caps,primary)}
+   const malformedAckTask=(await primaryPoll()).task;assert.equal(malformedAckTask.device,id);
+   const beforeMalformedAck=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+   try{
+     await assert.rejects(nodeCall(primary,primaryKey,readAck(malformedAckTask),{...env,DB:malformedDb}),status(409));
+     assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeMalformedAck);
+   }finally{raw.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(caps,primary)}
+   assert.equal((await from(primary,primaryKey,readAck(malformedAckTask))).accepted,true);
+ }
  // Other POPs keep their existing Oracle path; public DST NAT keeps v3 + pinned identity.
  await configureInspector(env,s.tenant,1,await ownDevice(db,s,id),{enabled:false,revision:1});
  await configureInspector(env,s.tenant,1,publicDevice,natGrant);

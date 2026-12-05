@@ -186,7 +186,7 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
   const ownerArgs=node?[node.pop_id]:control.primary_node_id?[control.primary_node_id]:[];
   const policyFence=" AND (SELECT value FROM settings WHERE key=?) IS ?";
   const policyArgs=[collectorControlKey,control.version];
-  const capable="CASE WHEN json_valid(capabilities) THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END";
+  const capable="CASE WHEN json_valid(capabilities) THEN CASE WHEN json_type(capabilities)='array' THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END ELSE 0 END";
   const freshness="-"+control.offline_after_seconds+" seconds";
   const nodeFence=node?` AND EXISTS(SELECT 1 FROM collector_hosts WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1 AND pop_id=?
     AND last_seen_at>=datetime('now',?) AND ${capable})`+(node.id===control.backup_node_id?` AND EXISTS(SELECT 1 FROM collector_hosts
