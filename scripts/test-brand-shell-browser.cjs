@@ -196,7 +196,7 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     assert.ok(geometry.toolbarSeparated,"Month information, status filters and search must not overlap");
     const row=rows.first(),trigger=row.locator(".list-row-actions>summary"),url=desktop.url();
     await trigger.scrollIntoViewIfNeeded();await trigger.click();
-    const panel=row.locator(".roster-menu-panel");await panel.waitFor();
+    const panel=row.locator(".list-row-actions > .roster-menu-panel[data-anchor-ready=true]");await panel.waitFor({state:"visible"});
     const menu=await panel.boundingBox();assert.ok(menu&&menu.x>=-1&&menu.x+menu.width<=width+1&&menu.y>=-1&&menu.y+menu.height<=desktop.viewportSize().height+1,"Action menu is reachable inside desktop viewport");
     assert.equal(desktop.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");
     await desktop.keyboard.press("Escape");
