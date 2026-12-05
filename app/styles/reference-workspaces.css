@@ -311,7 +311,6 @@
 @media screen{
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-topbar,.j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-head{background:transparent!important;background-image:none!important;color:inherit!important}
 .bl-page[data-reference-invoice=true] .bl-period nav strong{color:var(--jos-ink,#172b42)!important}
-.j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] tr[data-ref-expanded=false] td[data-roster-group=control] .connection-pill{zoom:.77}
 }
 @media screen and (max-width:800px){
 .j-shell[data-jupiter-brand] .bl-page[data-reference-invoice=true] #billing-list-table tr[data-ref-expanded=false]>:is(.ref-invoice-code,.ref-invoice-month,.ref-invoice-received,.ref-invoice-due){display:none!important}
@@ -335,7 +334,6 @@
 #customer-list-table .roster-select{grid-column:1}#customer-list-table [data-roster-group=identity]{grid-column:2}
 #customer-list-table .ref-client-presence{grid-column:3;display:block}#customer-list-table [data-roster-group=package]{grid-column:4}#customer-list-table [data-roster-group=status]{grid-column:5}#customer-list-table [data-roster-group=network]{grid-column:6}#customer-list-table [data-roster-group=payment]{grid-column:7}#customer-list-table [data-roster-group=control]{grid-column:8}#customer-list-table [data-roster-group=actions]{grid-column:9}
 .j-shell[data-jupiter-brand] #customer-list-table tr:has(>[data-roster-order=default]):not([data-ref-expanded=true])>[data-roster-group=contact],.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has(>[data-roster-order=default]) :is([data-roster-group=identity] [data-list-col=c1],[data-roster-group=payment] .roster-field:not([data-list-col=c11]),.connection-status-line,.list-row-actions){display:none!important}
-.j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has(>[data-roster-order=default]) .connection-pill{zoom:.76}
 .j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false] .ref-client-expand{font-weight:bold;min-height:23px;border-radius:6px;align-items:center;justify-content:center;width:27px}
 #customer-list-table .ref-client-presence span{color:#455668;background:#eaf0f6;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:650}
 #customer-list-table .ref-client-presence [data-line-state=online]{background:#def6e7;color:#16683d}#customer-list-table .ref-client-presence [data-line-state=offline]{background:#ffe3e9;color:#9c2c49}
@@ -380,7 +378,6 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr{border:0!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>thead>tr>th{background:color-mix(in srgb,var(--color-primary) 7%,var(--ref-white))!important;font-weight:650}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr:is(:hover,:focus-within)>td{background:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
-.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table) tr[data-ref-expanded=false] td[data-roster-group=control] .connection-pill,.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page :is(.client-roster-table,.ocm-compact-scroll table) .connection-pill{zoom:.72}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table,.ocm-page table) .billing-status-button{min-height:24px!important;max-width:100%;padding:1px 5px!important;font-size:10px!important}
 }
 
@@ -394,7 +391,6 @@
 .j-shell[data-jupiter-brand] .ocm-page .client-roster-table tr[data-ref-expanded=false] :is(.ocm-optical,.ocm-details,.ocm-copy,.ocm-traffic-meta){display:none!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>td{height:48px!important;padding-block:2px!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control]>div{zoom:1}
-.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control] .connection-pill{zoom:1}
 }
 
 /* Keep the sidebar and its divider together while the staff workspace scrolls.
@@ -420,9 +416,8 @@
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar :is(nav,[class*="sidebar-nav"],[class*="sidebar-menu"]){scrollbar-color:color-mix(in srgb,var(--staff-divider) 68%,white) var(--staff-divider);scrollbar-width:thin}
 }
 
-@media(min-width:1000px){.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page :is(.ocm-compact-scroll table,.client-roster-table tr[data-ref-expanded=true]) .connection-pill{zoom:1!important}}
 
-/* The switch and the observed status below it inherit the same width on both themes. */
+/* Preserve the independent observed-status width in Monitoring. */
 .j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill){
  --connection-pill-width:40px;
 }
@@ -432,18 +427,8 @@
 .j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line>span:last-child{
  flex:0 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;
 }
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control .connection-pill{
- --connection-pill-height:22px;--connection-pill-knob:16px;
- box-sizing:border-box;width:var(--connection-pill-width)!important;min-width:var(--connection-pill-width)!important;max-width:var(--connection-pill-width)!important;
- height:22px!important;min-height:22px!important;max-height:22px!important;
- padding:2px;border-width:1px;font-size:8px;line-height:1;zoom:1!important;overflow:visible;
-}
-.j-shell.appearance-shell .j-content .ocm-page .connection-pill .connection-pill-knob{left:2px;width:16px;height:16px}
-.j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-knob{left:calc(100% - 18px)}
-.j-shell.appearance-shell .j-content .ocm-page .connection-pill .connection-pill-label{left:19px;right:2px;font-size:8px;letter-spacing:0}
-.j-shell.appearance-shell .j-content .ocm-page .connection-pill[data-desired-state=on] .connection-pill-label{left:2px;right:19px}
 /* Extend the touch target vertically without adding horizontal scroll to the switch. */
-@media(pointer:coarse){.ocm-page .connection-list-control .connection-pill::after{content:"";position:absolute;inset:-11px 0;border-radius:inherit}}
+@media(pointer:coarse){.ocm-page .connection-list-control button.connection-pill::after{content:"";position:absolute;inset:min(0px,calc((var(--connection-pill-height) - 44px) / 2)) 0;border-radius:inherit}}
 
 @media screen and (min-width:1000px){
  /* The collapsed ledger has separate ID and code columns. In Details put the
@@ -486,8 +471,12 @@
 }
 @media screen and (min-width:1000px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
+ /* Include the two table border pixels so Actions stays inside the Staff Grid row. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>:is(thead,tbody)>tr:has(>[data-staff-col]):not([data-ref-expanded=true]){width:calc(100% + 2px)!important;min-width:calc(100% + 2px)!important}
  /* Keep the established sort glyph space after resetting inherited card padding. */
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true] thead th:has(.staff-sort){padding-inline:5px 22px!important}
+ /* Preserve the Staff Grid final Actions track; do not apply the phone-card named area. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>tbody>tr[data-ref-expanded=false]>td[data-roster-group=actions][data-staff-col]{grid-area:auto!important;grid-column:var(--staff-slot)!important;grid-row:1!important}
 }
 
 /* Mobile Clients: the default and saved custom layouts must not share implicit

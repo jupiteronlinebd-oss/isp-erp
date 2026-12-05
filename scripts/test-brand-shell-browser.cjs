@@ -90,7 +90,7 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
    if(["customers","billing","monitoring"].includes(view)){
     const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();
-    assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
+    assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();await menu.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
     if(width===1440){const cells=row.locator(":scope>td:visible");for(const cell of await cells.all())assert.equal(await cell.evaluate(el=>getComputedStyle(el).borderRightStyle),"solid");}
     await page.keyboard.press("Escape");assert.equal(await menu.getAttribute("open"),null);
    }
@@ -196,7 +196,7 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     assert.ok(geometry.toolbarSeparated,"Month information, status filters and search must not overlap");
     const row=rows.first(),trigger=row.locator(".list-row-actions>summary"),url=desktop.url();
     await trigger.scrollIntoViewIfNeeded();await trigger.click();
-    const panel=row.locator(".roster-menu-panel");await panel.waitFor();
+    const panel=row.locator(".list-row-actions > .roster-menu-panel[data-anchor-ready=true]");await panel.waitFor({state:"visible"});
     const menu=await panel.boundingBox();assert.ok(menu&&menu.x>=-1&&menu.x+menu.width<=width+1&&menu.y>=-1&&menu.y+menu.height<=desktop.viewportSize().height+1,"Action menu is reachable inside desktop viewport");
     assert.equal(desktop.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");
     await desktop.keyboard.press("Escape");
