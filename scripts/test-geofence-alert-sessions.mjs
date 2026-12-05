@@ -412,12 +412,15 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
   '../lib/auth.server':auth,'../lib/session-continuity.server':continuity,
   '../lib/client-auth.server':new Proxy({},{get(){return()=>{throw Error('Unexpected client authentication')}}})
  });
- for(const outcome of ['normal','newer','revoked','expired','disabled','permission-change','block','read-failure','transient-recovered','transient-exhausted']){
+ for(const outcome of ['normal','newer','revoked','expired','disabled','permission-change','block','read-failure','transient-recovered','transient-exhausted','foreign-identity','other-tenant','role-disabled','grace-exhausted']){
   const f=await fixture();try{
    f.env.STAFF_SESSION_D1_MODE='authoritative';
    f.env.PAYMENT_POLICY_MODE='owner_standalone';
    f.sqlite.exec('CREATE TABLE staff_auth_session_records(tenant_id TEXT,session_digest TEXT,staff_id INTEGER,created_at_ms INTEGER,last_activity_at_ms INTEGER,expires_at_ms INTEGER,geo_enforced INTEGER,remember_me INTEGER,revoked_at_ms INTEGER,PRIMARY KEY(tenant_id,session_digest))');
    f.sqlite.prepare('INSERT INTO staff_auth_session_records VALUES(?,?,?,?,?,?,?,?,NULL)').run('owner_standalone',digest,11,now-86400000,now-181000,now+86400000,1,1);
+   if(outcome==='foreign-identity'){
+    f.sqlite.exec("INSERT INTO staff VALUES(12,'Other fixture','other@example.invalid','staff',1); INSERT INTO hrm_staff_account_controls VALUES(12,1,0)");
+   }
    const original=f.env.DB.prepare;let touches=0,reads=0,unavailable=false,remainingReadFailures=0;
    f.env.DB.batch=async statements=>{f.sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());f.sqlite.exec('COMMIT');return results;}catch(error){f.sqlite.exec('ROLLBACK');throw error;}};
    f.env.DB.prepare=sql=>{
@@ -437,27 +440,42 @@ test('a superseded D1 activity heartbeat cannot log out a still-valid staff sess
         if(outcome==='block')f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='block'");
         if(outcome==='read-failure')unavailable=true;
         if(outcome==='transient-recovered')remainingReadFailures=1;
-        if(outcome==='transient-exhausted')remainingReadFailures=3;
+        if(outcome==='transient-exhausted'||outcome==='grace-exhausted')remainingReadFailures=3;
+        if(outcome==='foreign-identity')f.sqlite.prepare('UPDATE staff_auth_session_records SET staff_id=12 WHERE tenant_id=? AND session_digest=?').run('owner_standalone',digest);
+        if(outcome==='other-tenant')f.sqlite.prepare("UPDATE staff_auth_session_records SET tenant_id='other' WHERE tenant_id=? AND session_digest=?").run('owner_standalone',digest);
+        if(outcome==='role-disabled')f.sqlite.exec('UPDATE roles SET is_active=0 WHERE id=1');
        }
       }
       return bound.run();
      }
     }}};
    };
-   const request=new Request(origin+'/api/session-heartbeat',{method:'POST',headers:{Origin:origin,Cookie:'jupiter_session='+token,'Content-Type':'application/json'},body:'{}'});
+   let cookie='jupiter_session='+token;
+   const makeRequest=()=>new Request(origin+'/api/session-heartbeat',{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:'{}'});
+   if(outcome==='grace-exhausted'){
+    f.env.SESSION_GRACE_HMAC_KEY='b'.repeat(64);
+    const headers=new Headers();
+    await continuity.issueContinuity(f.env,makeRequest(),'staff',token,headers);
+    cookie+='; '+headers.get('Set-Cookie').split(';')[0];
+   }
+   const request=makeRequest();
    const response=await heartbeat.action({request,context:{cloudflare:{env:f.env}}});
    const result=await response.json();
-   const valid=['normal','newer','permission-change','transient-recovered'].includes(outcome);
+   const valid=['normal','newer','permission-change','transient-recovered','role-disabled','grace-exhausted'].includes(outcome);
    const retryable=['read-failure','transient-exhausted'].includes(outcome);
    assert.equal(response.status,valid?200:retryable?503:401,outcome);
    assert.equal(Boolean(result.should_logout),!valid&&!retryable,outcome);
    assert.equal(touches,1,'Never retry the activity mutation');
-   assert.equal(reads,outcome==='normal'?1:outcome==='transient-recovered'?3:outcome==='transient-exhausted'?4:2,'Only ambiguous zero-row activity needs re-verification; retry transient reads only');
+   assert.equal(reads,outcome==='normal'?1:outcome==='transient-recovered'?3:['transient-exhausted','grace-exhausted'].includes(outcome)?4:2,'Only ambiguous zero-row activity needs re-verification; retry transient reads only');
    const row=f.sqlite.prepare('SELECT * FROM staff_auth_session_records').get();
    assert.equal(row.last_activity_at_ms,outcome==='normal'?now:now+50,'An older heartbeat must not overwrite newer activity');
-   if(outcome==='permission-change'){
+   if(outcome==='permission-change'||outcome==='role-disabled'){
     const session=await auth.getStaffSession(f.env,f.request(),false,{throwOnError:true});
-    assert.ok(session);assert.deepEqual([...session.permissions].sort(),['customers.view']);
+    assert.ok(session);assert.deepEqual([...session.permissions].sort(),outcome==='permission-change'?['customers.view']:['reports.view']);
+   }
+   if(outcome==='grace-exhausted'){
+    assert.equal(result.session_state,'grace');
+    assert.equal(response.headers.get('Set-Cookie'),null,'An unverified heartbeat must not renew the continuity receipt or session');
    }
    if(outcome==='revoked'||outcome==='disabled'||outcome==='block')assert.notEqual(row.revoked_at_ms,null);
    if(retryable)assert.equal(result.retryable,true);
