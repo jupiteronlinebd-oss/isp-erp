@@ -30,9 +30,11 @@ export function validCollectorControl(value: unknown): value is CollectorControl
     Number.isSafeInteger(v.offline_after_seconds) && Number(v.offline_after_seconds) >= 60 && Number(v.offline_after_seconds) <= 3600;
 }
 export async function readCollectorControl(db: D1Database) {
-  const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(collectorControlKey).first<{ value: string }>();
+  const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(collectorControlKey).first<{ value: string | null }>();
   const version = row?.value ?? null;
-  if (version === null) return { ...collectorControlDefaults(), version, valid: true };
+  // A missing setting uses the legacy default; a present NULL row is invalid.
+  if (!row) return { ...collectorControlDefaults(), version, valid: true };
+  if (version === null) return { ...collectorControlDefaults(), enabled: false, version, valid: false };
   let value: unknown;
   try { value = JSON.parse(version); } catch { /* invalid stored policy fails closed */ }
   return validCollectorControl(value)
@@ -80,7 +82,7 @@ export const collectorMasterSql = `coalesce((SELECT CASE WHEN json_valid(policy.
   THEN 1 ELSE 0 END ELSE 0 END FROM settings policy WHERE policy.key='${collectorControlKey}'),1)=1`;
 export function collectionDeviceSql(kind: CollectionKind, idExpression: string) {
   const id = kind === "inspector" ? "(" + idExpression + ")" : "cast((" + idExpression + ") AS INTEGER)";
-  return `coalesce((SELECT value='1' FROM settings WHERE key='${collectorDevicePrefix}${kind}.'||${id}),1)=1`;
+  return `coalesce((SELECT CASE WHEN value='1' THEN 1 ELSE 0 END FROM settings WHERE key='${collectorDevicePrefix}${kind}.'||${id}),1)=1`;
 }
 export function collectionAllowedSql(kind: CollectionKind, idExpression: string) {
   return `(${collectorMasterSql}) AND (${collectionDeviceSql(kind, idExpression)})`;

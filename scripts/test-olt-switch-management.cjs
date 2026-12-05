@@ -11,7 +11,7 @@ require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
 const {snmpTestWaitSeconds,probeDefaults,snmpAccessKey}=require('../app/lib/olt-switch.ts');
-const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectionDeviceSql}=require('../app/lib/collector-policy.server.ts');
+const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectionDeviceSql,readCollectorControl,collectionKinds}=require('../app/lib/collector-policy.server.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 function fixture(){
 const raw=new DatabaseSync(':memory:');
@@ -366,7 +366,9 @@ async function testOracleIntegration(){
  const pausedPolicies=[
   [collectorControlKey,JSON.stringify({...collectorControlDefaults(),enabled:false})],
   [collectorControlKey,"malformed-policy"],
+  [collectorControlKey,null],
   [collectorDevicePrefix+"inspector."+id,"0"],
+  [collectorDevicePrefix+"inspector."+id,null],
  ];
  const pausePut=raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
  const pauseRemove=raw.prepare("DELETE FROM settings WHERE key=?");
@@ -385,6 +387,24 @@ async function testOracleIntegration(){
     pauseRemove.run(policyKey);
    }
   }finally{db.batch=originalBatch;pauseRemove.run(policyKey)}
+ }
+ // Missing and explicitly invalid SQL NULL policies must not be conflated.
+ try{
+  assert.equal((await readCollectorControl(db)).valid,true);
+  pausePut.run(collectorControlKey,null);
+  const invalidControl=await readCollectorControl(db);
+  assert.equal(invalidControl.enabled,false);assert.equal(invalidControl.valid,false);
+ }finally{pauseRemove.run(collectorControlKey)}
+ for(const kind of collectionKinds){
+  const fixtureId=kind==="inspector"?"null-fixture":44444;
+  const key=collectorDevicePrefix+kind+"."+fixtureId;
+  const check=()=>raw.prepare("SELECT "+collectionDeviceSql(kind,"?")+" AS allowed").get(fixtureId).allowed;
+  try{
+   assert.equal(check(),1);
+   for(const [value,allowed] of [[null,0],["0",0],["1",1],["invalid",0],["",0]]){
+    pausePut.run(key,value);assert.equal(check(),allowed);
+   }
+  }finally{pauseRemove.run(key)}
  }
  // An inventory-backed inspector also honors its canonical device switch.
  const deviceKey=collectorDevicePrefix+"device.44";
