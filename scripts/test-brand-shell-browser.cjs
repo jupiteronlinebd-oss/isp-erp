@@ -63,6 +63,22 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await menu.click();const width=choice.getByRole("spinbutton");await width.fill("177");await width.press("Enter");await menu.click();await page.reload();await header("ledger-name").waitFor();
    await page.waitForFunction(()=>Math.abs(document.querySelector("th[data-staff-col=ledger-name]").getBoundingClientRect().width-177)<2);
    await menu.click();await tools.getByRole("button",{name:"Restore default"}).click();await menu.click();
+   // A status refresh must not dismantle and rebuild every desktop grid slot:
+   // that caused transient rightward Action button shifts on the dense Billing ledger.
+   const refreshGeometry=await table.evaluate(async el=>{
+    const section=el.closest("[data-staff-list-root]"),wrap=el.closest(".client-roster-wrap");
+    const heads=Array.from(el.querySelectorAll("thead [data-staff-col]"));
+    const action=el.querySelector("tbody tr[data-client-id] .list-row-actions>summary");
+    const before={positions:heads.map(th=>th.getBoundingClientRect().x),actionX:action?.getBoundingClientRect().x,scrollLeft:wrap?.scrollLeft};
+    let removed=0;const observer=new MutationObserver(records=>{for(const record of records)if(record.attributeName==="data-staff-col"&&!record.target.hasAttribute("data-staff-col"))removed++});
+    observer.observe(el,{subtree:true,attributes:true,attributeFilter:["data-staff-col"]});
+    section.dispatchEvent(new Event("change",{bubbles:true}));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    observer.disconnect();
+    return {removed,delta:Math.max(0,...heads.map((th,i)=>Math.abs(th.getBoundingClientRect().x-before.positions[i]))),actionDelta:Math.abs((action?.getBoundingClientRect().x??0)-(before.actionX??0)),scrollDelta:Math.abs((wrap?.scrollLeft??0)-(before.scrollLeft??0))};
+   });
+   assert.equal(refreshGeometry.removed,0,view+" desktop column slots stay mounted during refresh "+JSON.stringify(refreshGeometry));
+   assert.ok(refreshGeometry.delta<2&&refreshGeometry.actionDelta<2&&refreshGeometry.scrollDelta<2,view+" table and Action stay fixed during refresh "+JSON.stringify(refreshGeometry));
    const detailRow=table.locator("tbody tr[data-client-id]").nth(3);const trigger=detailRow.locator(".list-row-actions>summary");await trigger.scrollIntoViewIfNeeded();
    await trigger.evaluate(el=>{const root=el.closest("details"),panel=root.querySelector("nav"),side=document.querySelector(".j-sidebar");window.__menuFrames=[];const check=()=>{const r=panel.getBoundingClientRect();if(root.open&&r.width&&getComputedStyle(panel).visibility==="visible")window.__menuFrames.push({ready:panel.dataset.anchorReady,x:r.x,right:side.getBoundingClientRect().right,scroll:window.scrollY});};window.__menuInitialScroll=window.scrollY;let live=true;const obs=new MutationObserver(check);obs.observe(root,{attributes:true,subtree:true});const tick=()=>{if(live){check();requestAnimationFrame(tick)}};requestAnimationFrame(tick);window.__stopMenuFrames=()=>{live=false;obs.disconnect()}});
    await trigger.click();await detailRow.locator("[data-anchor-ready=true]").waitFor();await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));const frames=await page.evaluate(()=>{window.__stopMenuFrames();return window.__menuFrames});assert.ok(frames.length&&frames.every(f=>f.ready==="true"&&f.x>=f.right&&Math.abs(f.scroll-frames[0].scroll)<2),view+" action stays beside the table from the first visible frame");await detailRow.locator(".roster-details-item").click();
@@ -87,6 +103,38 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(["customers","billing","monitoring"].includes(view)){
+    const headerActions=page.locator(".billing-reference-actions").first();
+    const quick=page.locator(".billing-reference-quickbar").first();
+    const pills=quick.locator(".billing-reference-pills>a");
+    const search=page.locator("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)").first();
+    assert.equal(await headerActions.isVisible(),true,view+" uses canonical Billing header actions at "+width);
+    const compactBilling=view==="billing"&&width===360;
+    const mobileFilter=page.locator(".bl-main-filters > .ref-mobile-filter");
+    const firstInvoice=page.locator("#billing-list-table tbody>tr[data-client-id]").first();
+    let closedInvoiceHeight;
+    if(compactBilling){
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters default closed");
+     assert.equal(await quick.isVisible(),false,"Closed Billing filters hide the quick bar");
+     assert.equal(await search.isVisible(),true,"Closed Billing filters retain search");
+     closedInvoiceHeight=(await firstInvoice.boundingBox()).height;
+     await mobileFilter.click();
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"true","Billing mobile filters open");
+    }
+    assert.equal(await quick.isVisible(),true,view+" uses canonical Billing quick bar at "+width);
+    assert.ok(await pills.count()>=3,view+" has its authorized quick-filter choices");
+    assert.equal(await search.isVisible(),true,view+" retains searchable filters");
+    const placement=await page.evaluate(()=>{const q=document.querySelector(".billing-reference-quickbar"),s=document.querySelector("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)");if(!q||!s)return null;const a=q.getBoundingClientRect(),b=s.getBoundingClientRect();return {quickTop:a.top,searchTop:b.top,quickWidth:a.width,searchWidth:b.width,overflow:document.documentElement.scrollWidth-innerWidth}});
+    assert.ok(placement&&placement.quickTop<placement.searchTop+1&&placement.quickWidth>60&&placement.searchWidth>60&&placement.overflow<=1,"Billing filter order and geometry "+view+" "+width+" "+JSON.stringify(placement));
+    if(compactBilling){
+     assert.equal(await page.locator(".bl-filter-tools .list-columns>summary").isVisible(),true,"Opened Billing filters expose column settings");
+     await mobileFilter.click();
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters close again");
+     assert.equal(await quick.isVisible(),false,"Closing Billing filters restores compact quick bar state");
+     assert.equal(await search.isVisible(),true,"Search remains reachable after closing filters");
+     assert.ok(Math.abs((await firstInvoice.boundingBox()).height-closedInvoiceHeight)<1,"Filter toggle preserves compact Billing invoice row height");
+    }
+   }
    if(view==="customers"||view==="monitoring"){
     const panels=await page.locator('[data-staff-filters],[data-staff-results]').evaluateAll(nodes=>nodes.map(el=>{const style=getComputedStyle(el),box=el.getBoundingClientRect();return {radius:parseFloat(style.borderTopLeftRadius),border:style.borderTopStyle,background:style.backgroundColor,width:box.width,right:box.right}}));
     assert.equal(panels.length,2,"Billing-reference filter and result panels for "+view);
@@ -114,6 +162,13 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     if(await settings.count())assert.ok(await settings.isVisible(),"Client settings reachable from heading at "+width);
    }
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
+   if(view==="monitoring"&&width===360){
+    const row=page.locator("#monitoring-list-table tbody>tr").first(),box=await row.boundingBox();
+    assert.ok(box&&box.height<=155,"Collapsed Monitoring should match Billing compact card density: "+box?.height);
+    assert.ok(await row.locator(".ocm-rate").isVisible(),"Fresh RX/TX rates remain visible in compact Monitoring");
+    const optical=row.locator(".ocm-optical");
+    if(await optical.count())assert.equal(await optical.isVisible(),false,"Secondary optical info must remain available on expansion only");
+   }
    if(["customers","billing","monitoring"].includes(view)){
     const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();
     assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();await menu.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");

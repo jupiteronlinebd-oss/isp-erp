@@ -1,6 +1,6 @@
 import {usePreferenceMenu} from "./use-preference-menu";
 import {ledgerOrder,useLedgerGroups} from "./StaffLedgerCells";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 
 import {useSearchParams} from "react-router";
@@ -30,27 +30,46 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort}:
  const setWidth=(k:string,n:number)=>save({...prefs,widths:{...prefs.widths,[k]:clamp(n,k)}});
 
  useEffect(()=>{const key=owner?"jupiter.staff-grid.v1."+location.host+"."+encodeURIComponent(owner)+"."+list:"";setStoreKey(key);setPrefs(key?readPrefs(key):empty())},[owner,list]);
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const section=root.current?.closest("[data-staff-list-root]");if(!section)return;
   let frame=0;const media=window.matchMedia("(min-width:1000px)");
   const render=()=>{frame=0;const table=document.getElementById(tableId) as HTMLTableElement|null;if(!table||!table.tHead?.rows.length)return;
-   delete table.dataset.personalGrid;
-   for(const el of table.querySelectorAll<HTMLElement>("[data-staff-col]")){delete el.dataset.staffCol;el.style.removeProperty("--staff-slot");delete el.dataset.staffColHidden}
-   for(const row of Array.from(table.tBodies[0]?.rows||[])){const id=Number(row.dataset.clientId);if(Number.isSafeInteger(id)&&id>0)row.style.setProperty("--staff-row-h",String(Math.round((id*137.508)%360)))}
+   // Keep a live desktop grid in place while React refreshes its rows. Tearing
+   // down every slot before measuring forces a full layout and shifts actions
+   // on wide Billing ledgers, especially when connection status revalidates.
+   const existingGrid=media.matches&&table.dataset.personalGrid==="true"&&heads.current.size>0&&Array.from(heads.current.values()).every(th=>table.contains(th));
+   if(!existingGrid){
+    delete table.dataset.personalGrid;
+    for(const el of table.querySelectorAll<HTMLElement>("[data-staff-col]")){delete el.dataset.staffCol;el.style.removeProperty("--staff-slot");delete el.dataset.staffColHidden}
+   }
+   for(const row of Array.from(table.tBodies[0]?.rows||[])){const id=Number(row.dataset.clientId);if(Number.isSafeInteger(id)&&id>0&&!row.style.getPropertyValue("--staff-row-h"))row.style.setProperty("--staff-row-h",String(Math.round((id*137.508)%360)))}
    if(!media.matches){if(heads.current.size){heads.current.clear();setEpoch(e=>e+1)}return;}
    const flat=table.dataset.flatLedger==="true";
-   const base=Array.from(table.tHead.rows[0].cells).map(th=>({th,key:columnKey(th),label:(th.querySelector("summary")?.textContent||Array.from(th.childNodes).filter(n=>!(n instanceof Element&&n.classList.contains("staff-head-tools"))).map(n=>n.textContent).join("")||t("Select")).replace(/[↕↑↓]/g,"").trim(),box:th.getBoundingClientRect()})).filter(x=>x.key&&x.box.width>.5).sort((a,b)=>flat?ledgerOrder.indexOf(a.key)-ledgerOrder.indexOf(b.key):a.box.x-b.box.x);
+   const base=(existingGrid?Array.from(heads.current.values()):Array.from(table.tHead.rows[0].cells)).map(th=>({th,key:columnKey(th),label:(th.querySelector("summary")?.textContent||Array.from(th.childNodes).filter(n=>!(n instanceof Element&&n.classList.contains("staff-head-tools"))).map(n=>n.textContent).join("")||t("Select")).replace(/[↕↑↓]/g,"").trim(),box:th.getBoundingClientRect()})).filter(x=>x.key&&(existingGrid||x.box.width>.5)).sort((a,b)=>flat?ledgerOrder.indexOf(a.key)-ledgerOrder.indexOf(b.key):a.box.x-b.box.x);
    const nextHeads=new Map(base.map(x=>[x.key,x.th] as const));if(nextHeads.size!==heads.current.size||base.some(x=>heads.current.get(x.key)!==x.th)){heads.current=nextHeads;setEpoch(e=>e+1)}
    const ids=base.map(c=>c.key),known=new Set(ids);const seq=[...prefs.order.filter(k=>known.has(k)),...ids.filter(k=>!prefs.order.includes(k))];
    const listCols=seq.map(key=>({key,label:flat&&key==="control"?"M.Status":flat&&key==="status"?"B.Status":base.find(x=>x.key===key)!.label}));setColumns(prev=>JSON.stringify(prev)===JSON.stringify(listCols)?prev:listCols);
    let visible=seq.filter(k=>!prefs.hidden.includes(k));if(!visible.length)visible=seq;
    if(!visible.length)return;
-   table.style.setProperty("--staff-grid-template",visible.map(k=>prefs.widths[k]?clamp(prefs.widths[k],k)+"px":weight(k)).join(" "));table.dataset.personalGrid="true";
-   table.style.setProperty("--staff-grid-min",String(visible.reduce((sum,k)=>sum+(prefs.widths[k]?clamp(prefs.widths[k],k):preferredWidth(k)),0))+"px");
+   const template=visible.map(k=>prefs.widths[k]?clamp(prefs.widths[k],k)+"px":weight(k)).join(" ");
+   if(table.style.getPropertyValue("--staff-grid-template")!==template)table.style.setProperty("--staff-grid-template",template);
+   if(table.dataset.personalGrid!=="true")table.dataset.personalGrid="true";
+   const gridMin=String(visible.reduce((sum,k)=>sum+(prefs.widths[k]?clamp(prefs.widths[k],k):preferredWidth(k)),0))+"px";
+   if(table.style.getPropertyValue("--staff-grid-min")!==gridMin)table.style.setProperty("--staff-grid-min",gridMin);
    const slots=new Map(visible.map((key,i)=>[key,i+1]));
    for(const row of Array.from(table.rows)){
     if(row.dataset.refExpanded==="true"||row.cells.length===1&&row.cells[0].colSpan>1)continue;
-    for(const el of Array.from(row.cells)){const key=columnKey(el);if(!known.has(key))continue;el.dataset.staffCol=key;const slot=slots.get(key);if(slot)el.style.setProperty("--staff-slot",String(slot));else el.dataset.staffColHidden="true"}
+    for(const el of Array.from(row.cells)){
+     const key=columnKey(el);if(!known.has(key))continue;
+     if(el.dataset.staffCol!==key)el.dataset.staffCol=key;
+     const slot=slots.get(key);
+     if(slot){
+      if(el.style.getPropertyValue("--staff-slot")!==String(slot))el.style.setProperty("--staff-slot",String(slot));
+      if(el.hasAttribute("data-staff-col-hidden"))delete el.dataset.staffColHidden;
+     }else{
+      if(!el.hasAttribute("data-staff-col-hidden"))el.dataset.staffColHidden="true";
+     }
+    }
    }
   };
   const schedule=()=>{if(!frame)frame=requestAnimationFrame(render)};

@@ -498,6 +498,11 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     throw Error('Unexpected action renderer dependency: '+name);
   },
 });
+const billingReferenceComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BillingReferenceListFrame.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+ exports:billingReferenceComponents,
+ require(name){if(name==='react'||name==='react/jsx-runtime')return require(name);throw Error('Unexpected Billing frame dependency: '+name);}
+});
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
   require(name){
@@ -518,6 +523,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
+    if(name.endsWith('/BillingReferenceListFrame'))return billingReferenceComponents;
     if(name.endsWith('/UnifiedSearchBar'))return require('./unified-search-fixture.cjs');
     throw Error('Unexpected billing view dependency: '+name);
   },

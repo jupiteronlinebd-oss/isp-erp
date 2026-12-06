@@ -3,6 +3,7 @@ import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
+import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls } from "../components/BillingReferenceListFrame";
 import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
@@ -492,13 +493,13 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
-      <div data-staff-head className="customer-header">
+      <header data-staff-head className="customer-header bl-head billing-reference-header">
         <div className="roster-page-title">
           <h1><span className="ref-heading-icon"><ReferenceIcon name="clients"/></span>{t("Client List")}</h1>
           <span className="roster-title-count">{t("Subscriber workspace")} · {t("Service, billing & network")}</span>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <BillingReferenceActions className="customer-reference-actions">
           {listView.canManage&&<Link data-menu-key="clients-visible-settings" className="list-config-link" to="/settings/list-layout/clients">⚙ {t("List settings")}</Link>}
           <ListActions compact list="clients" mode="page" view={listView} selected={selected.length} commands={{
             excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
@@ -512,10 +513,10 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
             }}/>])),
             clear:<button disabled={!selected.length} onClick={()=>{setSelected([]);setBulkMessage("");setBulkOpen(false);}}/>
           }}/>
-        </div>
-      </div>
+        </BillingReferenceActions>
+      </header>
 
-      <StaffSummaryCards list="clients" owner={preferenceOwner}><section data-staff-kpis className="roster-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
+      <StaffSummaryCards list="clients" owner={preferenceOwner}><section data-staff-kpis className="roster-kpis billing-reference-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
         <Link className="roster-kpi" data-menu-key="client-summary-total" data-card-title={t("Total Clients")} data-tone="blue" aria-current={!activeFilters.length?"page":undefined} to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
         {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-online" data-card-title={t("Online Clients")} data-tone="green" aria-current={filters.connectionStatus==="online"?"page":undefined} to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
         {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-offline" data-card-title={t("Offline Clients")} data-tone="red" aria-current={filters.connectionStatus==="offline"?"page":undefined} to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
@@ -523,7 +524,10 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
         {canFilterAttention&&<Link className="roster-kpi" data-menu-key="client-summary-attention" data-card-title={t("Expired / Due")} data-tone="amber" aria-current={filters.attention==="expired_due"?"page":undefined} to="/customers?attention=expired_due" title={t("Expired service date or unpaid invoice balance")}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.expiredDue?.toLocaleString("en-BD")??"—"}</strong><small>{t("Expired / Due")}</small></span></Link>}
         <Link className="roster-kpi" data-menu-key="client-summary-disabled" data-card-title={t("Disabled")} data-tone="purple" aria-current={filters.attention==="disabled"?"page":undefined} to="/customers?attention=disabled" title={t("Blocked or deactivated client accounts")}><span className="roster-kpi-icon" aria-hidden="true">⊘</span><span><strong>{stats.disabled?.toLocaleString("en-BD")??"—"}</strong><small>{t("Disabled")}</small></span></Link>
       {stats.newThisMonth!=null&&<div className="roster-kpi" data-menu-key="client-summary-new-month" data-card-title={t("New this month")} data-optional-card><span className="roster-kpi-icon" aria-hidden="true">＋</span><span><strong>{Number(stats.newThisMonth).toLocaleString("en-BD")}</strong><small>{t("New this month")}</small></span></div>}</section></StaffSummaryCards>
-      <nav data-staff-filters className="roster-filterbar" data-filters-open={filterDrawer} aria-label={t("Client filters")} data-erp-style="item:client-filters">
+      <nav data-staff-filters className="roster-filterbar billing-reference-filters" data-filters-open={filterDrawer} aria-label={t("Client filters")} data-erp-style="item:client-filters"><BillingReferenceQuickFilters label={t("Client quick filters")} className="roster-tabs"><Link to={filterUrl({connection_status:"",payment_status:"",internet_state:"",attention:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState&&!filters.attention?"page":undefined}>{t("All")}</Link>
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
+          {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:"",attention:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}</BillingReferenceQuickFilters><BillingReferenceFilterControls className="client-reference-filter-controls">
         <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" key={search} defaultValue={search} maxLength={100} placeholder={t(canSearchMac?"Name / PPPoE / mobile / IP / MAC":canNetworkDetails?"Name / PPPoE / mobile / IP":"Name / code / PPPoE / mobile")} /></div>
         <button type="button" className="ref-client-filter" aria-expanded={filterDrawer} onClick={()=>setFilterDrawer(v=>!v)}>{t("Filter")}</button>
         {canFilterServer&&<select form="client-list-filters" name="router" aria-label={t("Router")} value={filters.routerId||""} onChange={e=>navigate(filterUrl({router:e.target.value}))}><option value="">{t("All Routers")}</option>{(filterOptions.routers||[]).filter((row:any)=>(!filters.branchId||String(row.branch_id)===filters.branchId)&&(!filters.popId||String(row.pop_id)===filters.popId)).map((row:any)=><option key={row.id} value={row.id}>{row.name} · #{row.id}</option>)}</select>}
@@ -533,14 +537,8 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
         {canFilterServer&&<select form="client-list-filters" name="pop" aria-label={t("POP")} value={filters.popId||""} onChange={e=>navigate(filterUrl({pop:e.target.value,router:""}))}><option value="">{t("All POPs")}</option>{(filterOptions.pops||[]).filter((row:any)=>!filters.branchId||String(row.branch_id)===filters.branchId).map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>}
         <select form="client-list-filters" name="package" aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((row:any)=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
         <select form="client-list-filters" name="status" aria-label={t("Customer Status")} value={status} onChange={e=>navigate(filterUrl({status:e.target.value,attention:""}))}><option value="">{t("All client statuses")}</option>{["active","inactive","blocked","deactivated","waiver"].map(value=><option key={value} value={value}>{localizedKnownStatus(value)}</option>)}</select>
-        <div className="roster-tabs">
-          <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:"",attention:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState&&!filters.attention?"page":undefined}>{t("All")}</Link>
-          {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
-          {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:"",attention:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
-          {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:"",attention:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
-        </div>
-        <ListColumns list="clients" view={listView}/>
-      </nav>
+        
+        <ListColumns list="clients" view={listView}/></BillingReferenceFilterControls></nav>
       <div className="client-workspace-context">
         <span>{t("Matching clients")}: <strong>{total.toLocaleString("en-BD")}</strong>{activeFilters.length>0&&<> · {activeFilters.length} {t("filters")}</>}</span>
         {canFilterConnection&&<Link data-menu-key="client-summary-unknown" to="/customers?connection_status=unknown" title={t("Unverified or stale")}>{t("Unknown / Stale Clients")}: {stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</Link>}

@@ -27,7 +27,9 @@ jobs:
     # Never execute fork PR code on a persistent owner-managed runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
-    timeout-minutes: 15
+    # Actual ARM64 browser run reached the former 15-minute job limit after 110 PASS lines.
+    # Leave time for all remaining browser assertions and visual evidence; no checks waived.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,17 +47,55 @@ jobs:
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
+      - name: Render actual four-list Billing-reference matrix at 8 widths in both themes
+        run: node scripts/test-billing-reference-cross-list-browser.cjs
       - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
         run: |
           BROWSER_BIN="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')" node scripts/test-olt-switch-browser.cjs
-      - name: Save synthetic-data visual review evidence
+      - name: Inventory and hash synthetic browser evidence
         if: always()
+        id: visual_manifest
+        run: |
+          test -d artifacts/client-roster
+          count="$(find artifacts/client-roster -type f | wc -l)"
+          test "$count" -gt 0
+          find artifacts/client-roster -type f -print0 | sort -z | xargs -0 sha256sum > artifacts/client-roster-sha256.txt
+          test -s artifacts/client-roster-sha256.txt
+          echo "Evidence files: $count" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save synthetic-data visual review evidence
+        if: always() && steps.visual_manifest.outcome == 'success'
+        id: visual_upload
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: client-roster-visual-review
-          path: artifacts/client-roster/
-          if-no-files-found: warn
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          if-no-files-found: error
           retention-days: 7
+      - name: Preserve visual evidence in separate Actions cache if artifact quota is full
+        if: always() && steps.visual_manifest.outcome == 'success' && steps.visual_upload.outcome == 'failure'
+        id: visual_cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Enforce screenshot evidence retention
+        if: always()
+        run: |
+          test "${{ steps.visual_manifest.outcome }}" = "success"
+          if [ "${{ steps.visual_upload.outcome }}" = "success" ]; then
+            echo "Evidence archived as GitHub Actions artifact." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.visual_cache.outcome }}" = "success" ]; then
+            echo "GitHub artifact quota blocked upload; evidence saved in Actions cache with SHA256 manifest." >> "$GITHUB_STEP_SUMMARY"
+            echo "Cache key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Evidence could not be preserved: fail closed." >&2
+            exit 1
+          fi
   security-and-billing:
     # Never execute fork PR code on a persistent owner-managed runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -181,7 +221,17 @@ jobs:
         run: python scripts/test-oracle-mikrotik-api-config.py
       - name: Oracle global host bootstrap, discovery and approved bundle contracts
         run: |
-          python scripts/test-oracle-host.py
+          # Diagnostic only: setup-python may need loader paths stripped by the launcher.
+          toolcache_python="$(command -v python)"
+          if env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$toolcache_python" -I -B -c 'import sys, ssl, hashlib; print(sys.version.split()[0])'; then
+            echo 'Toolchain Python starts with launcher environment'
+          else
+            echo 'Toolchain Python cannot start with launcher environment; see diagnostic above'
+          fi
+          # Qualify the actual systemd service interpreter, not the CI toolchain.
+          # No fallback, host package installation, credential inheritance or skipped assertions.
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -B -c 'import sys, ssl, hashlib; assert sys.version_info >= (3, 10); print(sys.version.split()[0])'
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B scripts/test-oracle-host.py
           node scripts/test-oracle-host-installer.mjs
           node scripts/test-oracle-setup-ui.cjs
       - name: Switch SNMP FIFO preservation and shared collector compatibility
