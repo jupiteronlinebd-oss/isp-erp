@@ -3,6 +3,7 @@ import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
+import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls } from "../components/BillingReferenceListFrame";
 import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
@@ -418,7 +419,7 @@ export default function BillingListPage(){
   <header className="bl-topbar bl-no-print" data-staff-head>
     <div className="bl-head">
       <div><div className="bl-breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Billing List")}</strong></div><h1><span className="ref-heading-icon"><ReferenceIcon name="invoice"/></span>{t("Billing List")}</h1><p className="ref-bill-intro">{t("Manage client bills, payments and service status")}</p><div className="bl-period"><nav aria-label={t("Billing month")}><Link to={periodUrl(-1)} aria-label={t("Previous month")}>‹</Link><strong>{periodLabel}</strong><Link to={periodUrl(1)} aria-label={t("Next month")}>›</Link></nav><span>{t("Total Bills")}: <b>{Number(ps.total_bills||0).toLocaleString("en-BD")}</b> · {t("Paid Clients")}: <b>{ps.paid_clients??"—"}</b> · {t("Due Clients")}: <b>{ps.unpaid_clients??"—"}</b> · {t("Partial")}: <b>{ps.partial_clients??"—"}</b></span></div></div>
-      <div className="bl-head-actions bl-reference-actions">
+      <BillingReferenceActions>
         {d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ <span className="ref-wide-caption">{t("Create Invoice")}</span><span className="ref-small-caption">{t("Add")}</span></Link>}
         {referenceInvoice&&d.listView.items.some(i=>i.id==="refresh"&&["menu","toolbar"].includes(i.place))&&<div className="ref-bill-refresh"><ListActions list="billing" mode="page" view={{...d.listView,canManage:false,items:d.listView.items.filter(i=>i.id==="refresh").map(i=>({...i,place:"toolbar" as const}))}} commands={pageCommands}/></div>}
         {d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}
@@ -427,7 +428,7 @@ export default function BillingListPage(){
             <ListActions list="billing" mode="page" view={moreView} selected={selected.length} commands={pageCommands}/>
             {d.listView.canManage&&<><Link data-menu-key="billing-settings" to="/settings/list-layout/billing">{t("Customize list")}</Link><Link data-menu-key="billing-action-settings" to="/settings/list-layout/billing?tab=row-actions">{t("Customize actions")}</Link></>}
           </ListActionDisclosure>}
-      </div>
+      </BillingReferenceActions>
     </div>
   </header>
   <span className="bl-copy-notice" role="status" aria-live="polite">{copyNotice}</span>
@@ -497,13 +498,13 @@ export default function BillingListPage(){
   {d.canFilterPayment&&ps.due!=null&&<Link className="bl-stat" data-menu-key="billing-summary-due-amount" data-card-title={t("Due Amount")} data-optional-card to={filterUrl({payment_status:"due"})}><span className="bl-stat-icon" aria-hidden="true">৳</span><span><strong>{money(ps.due)}</strong><small>{t("Due Amount")}</small></span></Link>}
   {d.canFilterConnection&&(["online","offline"] as const).map(state=>{const label=t(state==="online"?"Online Clients":"Offline Clients");return <Link key={state} className="bl-stat" data-menu-key={"billing-summary-"+state} data-card-title={label} data-optional-card data-connection-card={state} preventScrollReset to={filterUrl({connection_status:state,page:"1"})}><span className="bl-stat-icon" aria-hidden="true">{state==="online"?"●":"○"}</span><span><strong>{ps[state+"_clients"]==null?"—":Number(ps[state+"_clients"]).toLocaleString("en-BD")}</strong><small>{label}</small></span></Link>})}</nav></StaffSummaryCards>
   <div className="bl-period-note"><span>{periodLabel} · {t("Collections and dues for this invoice month")}</span>{d.canFilterPayment&&<nav className="bl-invoice-scope" aria-label={language==="bn"?"মাসিক ইনভয়েসের পরিসর":"Monthly invoice coverage"}><Link data-menu-key="billing-billed-month" aria-current={d.f.payment==="billed"?"page":undefined} to={filterUrl({payment_status:"billed"})}>{billedMonthLabel} <b>{Number(ps.billed_clients||0).toLocaleString("en-BD")}</b></Link><Link data-menu-key="billing-no-invoice" aria-current={d.f.payment==="no-invoice"?"page":undefined} to={filterUrl({payment_status:"no-invoice"})}>{t("No Invoice")} <b>{Number(ps.no_invoice_clients??Math.max(0,Number(ps.total_clients||0)-Number(ps.billed_clients||0))).toLocaleString("en-BD")}</b></Link></nav>}</div>
-  <section data-staff-filters className="bl-filter"><nav className="bl-quickbar" aria-label={t("Billing quick filters")}><div className="bl-quick-pills">
+  <section data-staff-filters className="bl-filter"><BillingReferenceQuickFilters label={t("Billing quick filters")}>
     <Link preventScrollReset aria-current={!d.f.payment?"page":undefined} className={!d.f.payment?"is-active":""} to={filterUrl({payment_status:""})}>{allClientsLabel} <b>{Number(ps.total_clients||0).toLocaleString("en-BD")}</b></Link>
     <Link preventScrollReset aria-current={d.f.payment==="paid"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="paid"?"is-active bl-paid-pill":"bl-paid-pill"} to={filterUrl({payment_status:"paid"})}>{t("Paid")} <b>{ps.paid_clients??"—"}</b></Link>
     <Link preventScrollReset aria-current={d.f.payment==="unpaid"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="unpaid"?"is-active bl-due-pill":"bl-due-pill"} to={filterUrl({payment_status:"unpaid"})}>{t("Due")} <b>{ps.unpaid_clients??"—"}</b></Link>
     <Link preventScrollReset aria-current={d.f.payment==="partial"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="partial"?"is-active bl-partial-pill":"bl-partial-pill"} to={filterUrl({payment_status:"partial"})}>{t("Partial")} <b>{ps.partial_clients??"—"}</b></Link>
-      </div></nav><h2 className="ref-ledger-title">{t("Filters")}</h2>
-    <div className="bl-filterbar">
+      </BillingReferenceQuickFilters><h2 className="ref-ledger-title">{t("Filters")}</h2>
+    <BillingReferenceFilterControls>
       <Form method="get" action="/billing/list" className="bl-main-filters" data-filters-open={mobileFilters} role="search" aria-label={t("Billing List")} data-erp-style="item:billing-list-search">
         <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/>
         {Array.from(params.entries()).filter(([key])=>!["limit","period","page","q","zone","package","payment_method"].includes(key)).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}
@@ -518,7 +519,7 @@ export default function BillingListPage(){
         <button type="button" className="bl-btn bl-advanced-toggle" aria-label={t("Advanced Filters")} title={t("Advanced Filters")} aria-expanded={expanded} aria-controls="billing-advanced-filters" onClick={()=>setExpanded(v=>!v)}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--jos-paper,#fff)"/><circle cx="15" cy="17" r="2.5" fill="var(--jos-paper,#fff)"/></svg></button>
         <div className="bl-columns-control" title={t("Column Visibility")}><ListColumns list="billing" view={d.listView}/></div>
       </div>
-    </div>
+    </BillingReferenceFilterControls>
     {expanded&&<Form id="billing-advanced-filters" className="bl-advanced-filters" method="get" action="/billing/list">
       <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/><input type="hidden" name="payment_method" value={d.f.method}/><input type="hidden" name="sort" value={d.sortKey}/><input type="hidden" name="dir" value={d.sortDirection}/>
       <div className="bl-fields">
