@@ -4,23 +4,13 @@
  * sidebar/header to jump when navigating to Dashboard or other workspaces.
  * Do not redefine --erp-*, --jos-chrome-*, or --jos-sidebar-* here.
  * Keep only shared directory/search layout rules below. */
-.j-list-mobile-brand { display:none; }
-.j-shell[data-list-page] .j-topbar > .j-top-actions { margin-inline-start:auto; }
-@media(max-width:760px) {
-  .j-shell[data-list-page][data-theme] .j-main > .j-topbar {
-    display:flex!important; align-items:center; flex-wrap:nowrap; gap:6px;
-    width:100%; min-width:0; height:62px; min-height:62px; padding:8px 10px;
-  }
-  .j-shell[data-list-page][data-theme] .j-list-mobile-brand {
-    display:block; flex:1 1 auto; min-width:0; color:inherit;
-    font-size:14px; font-weight:800; letter-spacing:-.3px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-  }
-  .j-shell[data-list-page][data-theme] .j-topbar > .j-top-actions { flex:0 0 auto;width:auto;min-width:0;gap:4px;margin-inline-start:0;flex-wrap:nowrap }
-  .j-shell[data-list-page][data-theme] .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger) {flex:0 0 40px;width:40px;height:40px;min-height:40px}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button {width:40px!important;height:40px;min-height:40px;padding:0!important;font-size:0!important;gap:0}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button .j-staff-photo {display:block;width:24px;height:24px;margin:0}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button:not(:has(.j-staff-photo:not([hidden])))::before {content:'';display:block;width:22px;height:22px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z'/%3E%3C/svg%3E") center/contain no-repeat}
+/* Keep the shared Top Header layout, height, search and account controls on
+ * every route. Directory pages must NOT activate their own 62px mobile header:
+ * Dashboard, Billing, Client, Monitoring and Left share the same shell. */
+.j-list-mobile-brand{display:none}
+@media(max-width:760px){
+  /* The two connection-control boundaries below are existing protected
+     presentation rules, not part of the route-specific Top Header override. */
   .j-shell[data-list-page] .connection-control [role="switch"] { min-height:36px; }
   .j-shell[data-list-page] .connection-sync-details > summary {
     min-height:24px; padding-block:4px; box-sizing:border-box;
