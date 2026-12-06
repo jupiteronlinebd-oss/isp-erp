@@ -32,8 +32,19 @@ const assert=require("node:assert/strict");
       await page.goto(origin+"/?page="+view+"&theme="+theme+"&scenario=connection-status",{waitUntil:"domcontentloaded"});
       const root=view==="left"?"[data-billing-reference-list=left]":"[data-staff-list-root]";
       await page.locator(root).first().waitFor();
-      const quick=page.locator(".billing-reference-quickbar").first();
-      await quick.waitFor({state:"visible"});
+      // The accepted Billing phone view collapses status pills by default.
+      // Exercise the REAL Filter control; never force hidden CSS visible or
+      // treat the presence of a hidden nav as a passing interaction.
+      const quick=page.locator(root+" .billing-reference-quickbar").first();
+      await quick.waitFor({state:"attached"});
+      if(!(await quick.isVisible())){
+       const toggle=page.locator(root+" .ref-mobile-filter, "+root+" .ref-client-filter").first();
+       assert.ok(await toggle.isVisible(),view+" "+width+" "+theme+" must expose an accessible filter toggle when the quick pills are collapsed");
+       assert.equal(await toggle.getAttribute("aria-expanded"),"false",view+" phone filters start collapsed");
+       await toggle.click();
+       assert.equal(await toggle.getAttribute("aria-expanded"),"true",view+" clicking Filter expands the real panel");
+      }
+      await quick.waitFor({state:"visible",timeout:5000});
       const result=await page.evaluate(view=>{
        const root=view==="left"?document.querySelector("[data-billing-reference-list=left]"):document.querySelector("[data-staff-list-root]");
        const quick=root.querySelector(".billing-reference-quickbar");
