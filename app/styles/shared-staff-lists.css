@@ -224,3 +224,54 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]{--staff-paper:var(--ref-white)}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page #billing-list-table[data-flat-ledger=true] tbody tr[data-client-id]:nth-child(even){--staff-paper:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
 }
+
+/* Unified Billing List reference treatment. Reuse presentation only; preserve
+   each route's filters, permission gates, row actions and data projections. */
+.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(
+  [data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]
+){--list-reference-ink:var(--jos-ink,var(--ref-ink,#1e293b));--list-reference-line:var(--jos-line,var(--ref-line,#d7ddeb));--list-reference-paper:var(--jos-paper,var(--ref-white,#fff));color:var(--list-reference-ink);min-width:0;max-width:100%;box-sizing:border-box}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(
+  [data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]
+) :is([data-staff-head],[data-left-list-header]){display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0;padding:2px 3px;margin:0 0 8px;background:transparent}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(
+  [data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]
+) :is([data-staff-head],[data-left-list-header]) h1{font-size:22px!important;font-weight:800;line-height:1.2;letter-spacing:0;min-width:0}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(
+  [data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]
+) :is([data-staff-filters],[data-left-list-filters],[data-staff-results],[data-left-list-results]){border:1px solid var(--list-reference-line)!important;border-radius:12px!important;background:var(--list-reference-paper)!important;box-shadow:0 2px 7px #10233f09;min-width:0;max-width:100%;box-sizing:border-box}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content :is(
+  [data-staff-list-root="clients"],[data-staff-list-root="monitoring"]
+) :is([data-staff-filters],[data-staff-results]){padding:8px!important;margin-bottom:9px}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"]{margin-inline:auto}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-filters]{padding:9px!important;margin-bottom:9px!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-filters] form{gap:7px!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-filters] :is(input,select){background:var(--list-reference-paper)!important;color:var(--list-reference-ink)!important;border-color:var(--list-reference-line)!important;min-height:34px;box-sizing:border-box}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-results]{overflow:hidden}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-billing-scroll{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table{font-size:12px!important;line-height:1.25;color:var(--list-reference-ink);border-collapse:separate!important;border-spacing:0!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table thead{background:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--list-reference-paper))}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table thead th{background:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--list-reference-paper))!important;color:var(--list-reference-ink)!important;font-weight:750!important;border-bottom:1px solid var(--list-reference-line)!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table tbody tr{background:var(--list-reference-paper)}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table tbody tr:nth-child(even){background:color-mix(in srgb,var(--color-primary,#0088cc) 3%,var(--list-reference-paper))}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table tbody td{border-bottom:1px solid var(--list-reference-line)!important;vertical-align:middle}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] :is([data-left-list-header] a,[data-left-list-header] button,[data-left-list-results] button){border-radius:7px;min-height:30px}
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger=true] thead tr>th[data-staff-col],
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] #monitoring-list-table[data-flat-ledger=true] thead tr>th[data-staff-col]{background:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--ref-white,#fff))!important;color:var(--ref-ink,#1e293b)!important;border-bottom:1px solid var(--ref-line,#d7ddeb)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) table[data-flat-ledger=true] thead tr>th[data-staff-col] .staff-sort{color:var(--ref-ink,#1e293b)!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) table[data-flat-ledger=true] tbody tr[data-ref-expanded=false]>td.staff-ledger-cell{font-size:12px!important;line-height:1.25!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) table[data-flat-ledger=true] tbody tr[data-client-id]{--staff-paper:var(--ref-white,#fff)}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) table[data-flat-ledger=true] tbody tr[data-client-id]:nth-child(even){--staff-paper:color-mix(in srgb,var(--color-primary,#0088cc) 3%,var(--ref-white,#fff))}
+}
+@media screen and (max-width:600px){
+ /* Mobile keeps the previously verified compact row placement, not desktop spacing. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) :is([data-staff-filters],[data-staff-results]){padding:5px!important;margin-bottom:0!important}
+ /* Billing reference keeps the first client row above the 360px fold. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] [data-staff-filters]{padding-block:1px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) [data-staff-head]{margin-bottom:0!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]) :is([data-staff-head],[data-left-list-header]) h1{font-size:19px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"],[data-billing-reference-list="left"]) :is([data-staff-filters],[data-staff-results],[data-left-list-filters],[data-left-list-results]){border-radius:9px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-filters] form{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] [data-left-list-filters] form>label:first-child{grid-column:1/-1}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .left-card-table{font-size:11px!important}
+}

@@ -87,6 +87,11 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(view==="customers"||view==="monitoring"){
+    const panels=await page.locator('[data-staff-filters],[data-staff-results]').evaluateAll(nodes=>nodes.map(el=>{const style=getComputedStyle(el),box=el.getBoundingClientRect();return {radius:parseFloat(style.borderTopLeftRadius),border:style.borderTopStyle,background:style.backgroundColor,width:box.width,right:box.right}}));
+    assert.equal(panels.length,2,"Billing-reference filter and result panels for "+view);
+    assert.ok(panels.every(p=>p.radius>=8&&p.border==="solid"&&p.width>0),"Matching Billing panel treatment "+view+" "+width+" "+JSON.stringify(panels));
+   }
    if(view==="monitoring"){
     const controls=page.locator('[data-menu-key="monitoring-list-view-settings"]');
     await controls.waitFor();const cols=controls.locator('.list-columns>summary');
