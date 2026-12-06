@@ -99,6 +99,9 @@
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.erp-search-bar {grid-column:1!important}
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.ref-mobile-filter{display:block!important;grid-column:2;border:1px solid var(--ref-line);border-radius:8px;background:var(--ref-white);color:inherit}
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters[data-filters-open=false]>select{display:none}
+  /* Prevent legacy Billing select grid-column:3/5 from creating implicit columns
+     and collapsing the search to ~19px when filters open on 360px phones. */
+  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters[data-filters-open=true]>select{grid-column:1/-1!important;grid-row:auto!important;min-width:0;max-width:100%}
  .j-shell[data-jupiter-brand] .bl-period-note>span,.j-shell[data-jupiter-brand] .bl-head .bl-breadcrumb {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-card-toggle{display:inline-flex!important;align-items:center;min-height:26px;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:7px;color:inherit;font:inherit;font-size:11px}
  .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-pay-actions{display:inline-flex!important;align-items:center;gap:3px;vertical-align:middle}
