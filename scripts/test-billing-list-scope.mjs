@@ -488,7 +488,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
-    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children,RosterPhoto:({name,className})=>React.createElement("span",{className},name)};
     if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
     if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
@@ -510,7 +510,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
-    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children,RosterPhoto:({name,className})=>React.createElement("span",{className},name)};
     if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
     if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
     if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
@@ -684,6 +684,27 @@ for(const row of groupedRows){
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
 console.log('PASS actual Billing grouping: invoice fields and original controls, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
+
+// Both current Left classifications are excluded from the ordinary roster for
+// every role, without deleting any invoice or payment history.
+principal=actor(1,['*'],'admin');
+const beforeLeft=await call('?limit=100');
+const previousInvoices=sqlite.prepare('SELECT COUNT(*) n FROM invoices').get().n;
+const previousPayments=sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n;
+try {
+  sqlite.exec("UPDATE customers SET status='left' WHERE id=1; UPDATE customers SET billing_status='left' WHERE id=3");
+  for(const who of [actor(1,['*'],'admin'),actor(100)]){
+    principal=who;
+    const list=await call('?limit=100');
+    assert.ok(!list.rows.some(row=>[1,3].includes(row.id)));
+    assert.equal((await call('?q=C1&limit=100')).rows.some(row=>row.id===1),false);
+    assert.equal((await call('?billing_status=left')).rows.length,0);
+    if(who.role==='admin')assert.equal(Number(list.periodSummary.total_clients),Number(beforeLeft.periodSummary.total_clients)-2);
+  }
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM invoices').get().n,previousInvoices);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n,previousPayments);
+} finally { sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3"); }
+console.log('PASS ordinary Billing excludes both Left classifications, without changing financial records');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

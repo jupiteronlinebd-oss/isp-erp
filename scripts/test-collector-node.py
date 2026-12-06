@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline Linux policy, host sensor and restore drills. No production sockets or services."""
 import importlib.util
+import http.client
 import json
 from pathlib import Path
 import sys
@@ -46,6 +47,10 @@ class HostTests(unittest.TestCase):
         self.assertNotIn(assembled.UNIT,assembled.rules())
 
     def test_bounded_read_cycle_submits_only_fenced_read_results(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state=Path(tmp.name)
+        binding=["https://erp.invalid","node-fixture"]
         sent=[]
         policy={"diagnostic_networks":["10.2.0.0/24"]}
         def submit(body):
@@ -53,7 +58,7 @@ class HostTests(unittest.TestCase):
             return {"task":{"device":"synthetic","lease":"lease-"+str(len(sent)),"expires_ms":int(assembled.time.time()*1000)+60000,"community":"never-persist"}} if body["op"]=="inspector-poll" else {"accepted":True}
         observation={"result":"read","sysName":"fixture","sysObject":"1.3.6.1.4.1.99","ticks":23,"community":"never-forward"}
         with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value=observation) as observe:
-            assembled.read_cycle(policy,submit)
+            assembled.read_cycle(policy,submit,state,binding)
         self.assertEqual(observe.call_count,4)
         self.assertEqual([body["op"] for body in sent],["inspector-poll","inspector-ack"]*4)
         self.assertNotIn("community",json.dumps(sent))
@@ -66,8 +71,80 @@ class HostTests(unittest.TestCase):
             if body["op"]=="inspector-ack":raise assembled.ERPRequestError(409)
             return {"task":{"device":"synthetic","lease":"stale","expires_ms":int(assembled.time.time()*1000)+60000}}
         with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value=observation) as observe:
-            assembled.read_cycle(policy,stale)
+            assembled.read_cycle(policy,stale,state,binding)
         self.assertEqual(observe.call_count,1);self.assertEqual(len(calls),2)
+
+    def test_read_receipt_recovery_before_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            binding=["https://erp.invalid","node-fixture"]
+            receipt=state/"pending-inspector-read.json"
+            task={"device":"fixture-olt","lease":"lease","expires_ms":int(assembled.time.time()*1000)+60000,"community":"never-persist"}
+            observation={"result":"read","sysName":"fixture","sysObject":"1.3.6.1.4.1.99","ticks":23,"community":"never-persist"}
+            calls=[]
+            def lost(body):
+                calls.append(body)
+                if body["op"]=="inspector-poll":
+                    return {"task":task}
+                raise http.client.IncompleteRead(b"")
+            with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value=observation) as observe:
+                with self.assertRaises(http.client.IncompleteRead):
+                    assembled.read_cycle({},lost,state,binding)
+                saved=json.loads(receipt.read_text())
+                self.assertEqual(saved["body"],calls[-1])
+                self.assertNotIn("never-persist",receipt.read_text())
+                if sys.platform!="win32":
+                    self.assertEqual(receipt.stat().st_mode&0o777,0o600)
+                retry=[]
+                def recover(body):
+                    retry.append(body)
+                    return {"accepted":True}
+                assembled.read_cycle({},recover,state,binding)
+                self.assertEqual(retry,[saved["body"]])
+                self.assertEqual(observe.call_count,1)
+                self.assertFalse(receipt.exists())
+
+    def test_saved_read_receipt_fail_closed_and_no_router_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            binding=["https://erp.invalid","node-fixture"]
+            receipt=state/"pending-inspector-read.json"
+            expiry=int(assembled.time.time()*1000)+60000
+            body={"op":"inspector-ack","device":"fixture-olt","lease":"lease","result":"timeout"}
+            saved={"binding":binding,"expires_ms":expiry,"body":body}
+            def save(value):
+                assembled.atomic(receipt,json.dumps(value).encode(),0o600)
+            calls=[]
+            def stale(request):
+                calls.append(request)
+                raise assembled.ERPRequestError(409)
+            with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value={"result":"timeout"}) as observe:
+                save(saved)
+                assembled.read_cycle({},stale,state,binding)
+                self.assertEqual(calls,[body])
+                self.assertFalse(receipt.exists())
+                for value in ({**saved,"expires_ms":0},{**saved,"binding":["https://other.invalid","other"]}):
+                    save(value)
+                    assembled.read_cycle({},stale,state,binding)
+                    self.assertFalse(receipt.exists())
+                self.assertEqual(calls,[body])
+                save(saved)
+                with self.assertRaises(ValueError):
+                    assembled.read_cycle({},lambda _:{"accepted":False},state,binding)
+                self.assertTrue(receipt.exists())
+                with patch.object(assembled,"read_ready",return_value=False):
+                    assembled.read_cycle({},stale,state,binding)
+                self.assertEqual(calls,[body])
+                self.assertTrue(receipt.exists())
+                receipt.unlink()
+                def router(request):
+                    if request["op"]=="inspector-poll":
+                        return {"task":{"device":"router:1","lease":"router-lease","expires_ms":expiry}}
+                    raise http.client.IncompleteRead(b"")
+                with self.assertRaises(http.client.IncompleteRead):
+                    assembled.read_cycle({},router,state,binding)
+                self.assertFalse(receipt.exists())
+                self.assertEqual(observe.call_count,1)
 
     def test_public_snmpv3_requires_explicit_local_permission(self):
         task={"access":"dst_nat","host":"11.12.13.14","port":18161,"version":"3"}

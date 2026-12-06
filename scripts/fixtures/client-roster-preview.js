@@ -32,13 +32,15 @@ const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3
 if(readOnlyMonitoring)Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view'],assignedRoleNames:['Monitoring'],staffName:'Observer'});
 if(hiddenBillingMonitoring)Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view','customers.update','network.mikrotik.manage','network.nms.view','network.olt.view','btrc.accounting.view','billing.view','payments.view','payments.create'],assignedRoleNames:['Staff'],staffName:'Staff'});
 if(savedState)Object.assign(rootData,{sessionRole:savedState.actor.role,sessionPermissions:savedState.actor.permissions});
-if(search.has('published')||savedState){
- const config=__r('app/lib/ui-catalog.ts').defaultUi();
+const publishedMenuScenario=search.get('menu')==='published';
+if(search.has('published')||savedState||publishedMenuScenario){
+ const catalog=__r('app/lib/ui-catalog.ts'),config=catalog.defaultUi();
+ if(publishedMenuScenario)config.navigation.items=catalog.defaultMenu();
  if(search.get('published')==='custom'){
   const palette=config.theme.presets.find(preset=>preset.key===config.theme.activePreset)[mode];
   Object.assign(palette,{primary:'#276749',header:'#284239',background:'#edf5ef',sidebar:'#e2eee5',sidebarText:'#163925'});
  }
- rootData.ui={...config,revision:1,customNav:false};
+ rootData.ui={...config,revision:1,customNav:publishedMenuScenario};
  // Match the real root loader's public brand projection, including the theme
  // consumed by the shell's appearance effect dependencies.
  rootData.brand={...config.branding,address:'',helpline:'',publicTheme:config.theme};

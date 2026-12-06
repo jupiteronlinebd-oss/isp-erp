@@ -40,7 +40,7 @@ function binary(){
    const family=new URL(req.url,"http://localhost").searchParams.get("family");return res.end(JSON.stringify({...deviceFormData,devices:states[family]?[states[family]]:[]}));
  }
  if(req.url==="/api/olt-switches"&&req.method==="POST"){
-   const b=JSON.parse(body);assert.equal(b.snmp_port,18161);assert.ok(b.ro_credential);assert.equal(b.snmp_rw_enabled,false);assert.equal(b.vendor_profile_key,"CoreLink_EPON");
+   const b=JSON.parse(body);assert.equal(b.snmp_port,18161);assert.ok(b.ro_credential);assert.equal(b.snmp_rw_enabled,false);assert.ok(!Object.hasOwn(b,"rw_credential"));assert.equal(b.vendor_profile_key,"CoreLink_EPON");
    if(b.snmp_access==="dst_nat"){assert.equal(b.host,"11.12.13.14");assert.equal(b.snmp_version,"3");assert.equal(b.ro_credential.authProtocol,"MD5");assert.equal(b.ro_credential.privProtocol,"DES")}
    const record={...d,...b,id:"created-"+state.devices.length,revision:1,readonly:false,enrolled:false,oracle:{...oracle,active:false,probe:null}};
    delete record.ro_credential;state.devices.push(record);state.groups.OLT.push(record);
@@ -72,15 +72,16 @@ function binary(){
  await call("Page.navigate",{url:"http://127.0.0.1:"+server.address().port+"/?"+lang});
  const expression="("+async function(language){
  const one=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s)),wait=async(fn,msg)=>{for(let i=0;i<160;i++){if(fn())return;await new Promise(r=>setTimeout(r,40))}throw Error(msg)};
- await wait(()=>one(".os-table [role=switch]"),"Device did not render");
+ await wait(()=>one(".os-health strong")?.textContent==="Fixture OLT"&&one(".os-table"),"Device did not render");
+ if(one(".os-table [role=switch]")||one(".os-table [name=description]")||all(".os-perms input").length!==1)throw Error("Historical write controls exposed");
  if(all(".os-kpi").length!==4||all(".os-table nav button").length!==3)throw Error("Summary or subtabs missing");
  if(language==="bn"&&!one(".os-top h1").textContent.includes("নেটওয়ার্ক"))throw Error("Bengali heading missing");
  one(".os-top button").click();await wait(()=>one("dialog[open]"),"Add did not open");
  if(!one("input[name=ro_community]")||one("input[name=rw_community]")||one("input[name=ro_user]"))throw Error("Incorrect default OLT credentials");
- const flags=all(".os-dialog .os-check input");flags[1].click();await wait(()=>one("[name=rw_community]")&&one("[name=ro_community]"),"Credential field missing");
- flags[1].click();await wait(()=>!one("[name=rw_community]")&&!one("[name=ro_user]"),"Credential retained");
+ const flags=all(".os-dialog .os-check input");if(flags.length!==1)throw Error("Write mode control exposed");flags[0].click();await wait(()=>!one("[name=rw_community]")&&!one("[name=ro_user]"),"Unexpected write credential");
+ flags[0].click();await wait(()=>one("[name=ro_community]")&&!one("[name=rw_community]"),"Read-only credential field missing");
  one("dialog footer button").click();await wait(()=>!one("dialog"),"Cancel failed");
- all(".os-perms input")[1].click();await wait(()=>!one(".os-table [name=description]")&&!one(".os-table [role=switch]"),"Write tools visible when off");
+ if(one(".os-table [name=description]")||one(".os-table [role=switch]"))throw Error("Write tools visible");
  all(".os-devices button").find(b=>b.textContent.includes("Fixture switch")).click();
  await wait(()=>one(".os-health strong")?.textContent==="Fixture switch","Switch did not render");
  if(one(".os-health button")?.disabled||!all(".os-perms input")[0].checked||one(".os-table [role=switch]"))throw Error("Unenrolled switch did not retain read settings or exposed unavailable controls");

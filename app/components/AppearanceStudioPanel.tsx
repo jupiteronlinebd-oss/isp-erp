@@ -1,6 +1,10 @@
 import type { CSSProperties } from "react";
+import "./customer-connection-control.css";
 import {
   appearanceTokens,
+  connectionButtonTokens,
+  DEFAULT_CONNECTION_BUTTON_DESIGN,
+  type ConnectionButtonDesign,
   SHORTCUT_PLACEMENTS,
   type AppearanceStudioConfig,
   type Mode,
@@ -32,6 +36,9 @@ type Props = {
 export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
   const update = <K extends keyof AppearanceStudioConfig,>(key: K, value: AppearanceStudioConfig[K]) =>
     onChange({ ...config, [key]: value });
+  const connectionButton = config.connectionButton ?? DEFAULT_CONNECTION_BUTTON_DESIGN;
+  const updateConnection = <K extends keyof ConnectionButtonDesign,>(key: K, value: ConnectionButtonDesign[K]) =>
+    update("connectionButton", { ...connectionButton, [key]: value });
 
   return (
     <div className="appearance-studio-grid">
@@ -99,6 +106,37 @@ export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
               <option value="comfortable">{t("Comfortable")}</option>
             </select>
           </label>
+        </fieldset>
+        <fieldset>
+          <legend>{t("Internet ON/OFF button")}</legend>
+          <label>{t("Button size")}
+            <select value={connectionButton.size} onChange={e => updateConnection("size", e.currentTarget.value as ConnectionButtonDesign["size"])}>
+              <option value="compact">{t("Compact")} (44 × 20)</option>
+              <option value="standard">{t("Standard")} (56 × 26)</option>
+              <option value="large">{t("Large")} (70 × 32)</option>
+            </select>
+          </label>
+          <label>{t("Button design")}
+            <select value={connectionButton.style} onChange={e => updateConnection("style", e.currentTarget.value as ConnectionButtonDesign["style"])}>
+              <option value="rounded">{t("Rounded")}</option>
+              <option value="square">{t("Square")}</option>
+              <option value="tactile">{t("3D Tactile")}</option>
+            </select>
+          </label>
+          <div className="appearance-studio-theme">
+            {([["onColor", "ON color"], ["offColor", "OFF color"]] as const).map(([key, label]) =>
+              <label key={key}>{t(label)}<input type="color" value={connectionButton[key]} onChange={e => updateConnection(key, e.currentTarget.value)}/>
+                <span>{connectionButton[key].toUpperCase()}</span></label>)}
+          </div>
+          <div aria-label={t("ON/OFF appearance preview (no router command)")} style={{...connectionButtonTokens(connectionButton), display:"flex", gap:12, flexWrap:"wrap", alignItems:"center"} as CSSProperties}>
+            {(["on", "off"] as const).map(state =>
+              <span key={state} className="connection-list-control" aria-hidden="true">
+                <span className="connection-pill" data-connection-state={state} data-desired-state={state} style={{cursor:"default"}}>
+                  <span className="connection-pill-label">{state.toUpperCase()}</span><span className="connection-pill-knob"/>
+                </span>
+              </span>)}
+          </div>
+          <button type="button" onClick={() => update("connectionButton", {...DEFAULT_CONNECTION_BUTTON_DESIGN})}>{t("Reset ON/OFF design")}</button>
         </fieldset>
         <fieldset className="appearance-studio-placements">
           <legend>{t("Shortcut placement")}</legend>

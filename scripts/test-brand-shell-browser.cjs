@@ -29,7 +29,7 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
    if(view==="billing"){await editor.locator("summary").click();for(const state of ["online","offline"]){const add=editor.getByRole("button",{name:"+ "+(state==="online"?"Online Clients":"Offline Clients"),exact:true});await add.click();await page.locator('[data-connection-card="'+state+'"]').waitFor()}await page.reload();for(const state of ["online","offline"]){const card=page.locator('[data-connection-card="'+state+'"]');const count=Number(await card.locator("strong").innerText());await card.click();await page.waitForFunction(n=>document.querySelectorAll("#billing-list-table tbody tr[data-client-id]").length===n,count)}await page.goto(start);await editor.locator("summary").click();await editor.getByRole("button",{name:"Restore default cards"}).click();await editor.locator("summary").click()}
    const faces=table.locator("td[data-ledger-key=name] .ledger-portrait img");await faces.first().waitFor();await page.waitForFunction(()=>[...document.querySelectorAll("td[data-ledger-key=name] .ledger-portrait img")].some(i=>i.naturalWidth>0));const circle=await faces.first().boundingBox();assert.ok(circle&&Math.abs(circle.width-circle.height)<1&&circle.width>=37&&circle.width<=40);assert.ok(await table.locator("td[data-ledger-key=name] .ledger-portrait:not(:has(img))").count()>0,"Photo fallback present");
    const portrait=table.locator('tr[data-client-id="1"] .ledger-portrait'),dot=portrait.locator(".ledger-presence-dot"),sync=portrait.getByRole("button",{name:/Refresh connection status/});
-   assert.equal(await dot.getAttribute("data-presence"),"online",view+" latest sample");const dim=await portrait.evaluate(p=>{const r=p.getBoundingClientRect(),a=p.querySelector("button").getBoundingClientRect(),b=p.querySelector("[data-presence]").getBoundingClientRect();return a.left>=r.left&&b.right<=r.right&&a.right<=b.left&&Math.max(a.bottom,b.bottom)<=r.bottom&&Math.min(a.top,b.top)>r.top+r.height/2-3});assert.ok(dim,view+" portrait corners");
+   assert.equal(await dot.getAttribute("data-presence"),"online",view+" latest sample");const dim=await portrait.evaluate(p=>{const r=p.getBoundingClientRect(),a=p.querySelector(":scope > .ledger-photo-sync").getBoundingClientRect(),b=p.querySelector(":scope > .ledger-presence-dot").getBoundingClientRect();return a.left>=r.left&&b.right<=r.right&&a.right<=b.left&&Math.max(a.bottom,b.bottom)<=r.bottom&&Math.min(a.top,b.top)>r.top+r.height/2-3});assert.ok(dim,view+" portrait corners");
    const url=page.url();await page.evaluate(()=>{window.__samePortraitDocument=1});
    for(const [status,age,expected] of [["offline",5000,"offline"],["online",310000,"unknown"],["online",-60000,"unknown"],["online",null,"unknown"],["online",0,"online"]]){
     await page.evaluate(([status,age])=>{window.__fixturePendingObservation={id:1,status,at:age===null?null:new Date(Date.now()-age).toISOString()}},[status,age]);await sync.click();
@@ -87,10 +87,36 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(view==="customers"||view==="monitoring"){
+    const panels=await page.locator('[data-staff-filters],[data-staff-results]').evaluateAll(nodes=>nodes.map(el=>{const style=getComputedStyle(el),box=el.getBoundingClientRect();return {radius:parseFloat(style.borderTopLeftRadius),border:style.borderTopStyle,background:style.backgroundColor,width:box.width,right:box.right}}));
+    assert.equal(panels.length,2,"Billing-reference filter and result panels for "+view);
+    assert.ok(panels.every(p=>p.radius>=8&&p.border==="solid"&&p.width>0),"Matching Billing panel treatment "+view+" "+width+" "+JSON.stringify(panels));
+   }
+   if(view==="monitoring"){
+    const controls=page.locator('[data-menu-key="monitoring-list-view-settings"]');
+    await controls.waitFor();const cols=controls.locator('.list-columns>summary');
+    assert.ok(await cols.isVisible(),"Monitoring shares Billing-style visible column settings at "+width);
+    await cols.click();assert.ok(await controls.locator(".list-column-options").isVisible(),"Monitoring column options open at "+width);
+    const savedClient=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith("jupiter-list-columns:v4:clients:")).map(k=>[k,localStorage.getItem(k)]));
+    const firstChoice=controls.locator(".list-column-options input[type=checkbox]").first(),wasChecked=await firstChoice.isChecked();
+    await firstChoice.setChecked(!wasChecked);
+    const isolated=await page.evaluate(()=>({monitoring:Object.keys(localStorage).some(k=>k.startsWith("jupiter-list-columns:v4:monitoring:")),client:Object.keys(localStorage).filter(k=>k.startsWith("jupiter-list-columns:v4:clients:")).map(k=>[k,localStorage.getItem(k)])}));
+    assert.equal(isolated.monitoring,true,"Monitoring saves its own view preferences");assert.deepEqual(isolated.client,savedClient,"Monitoring cannot overwrite Client column choices");
+    await firstChoice.setChecked(wasChecked);await cols.click();
+    const tools=controls.locator('[data-menu-key="monitoring-tools"]');
+    if(await tools.count()){await tools.click();await controls.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});
+     assert.match(await controls.locator('[data-menu-key="monitoring-client-settings"]').getAttribute("href"),/\/settings\/list-layout\/clients/);
+     await page.keyboard.press("Escape");}
+   }
+   if(view==="customers"){
+    assert.ok(await page.locator(".roster-filterbar .list-columns>summary").isVisible(),"Client column settings visible at "+width);
+    const settings=page.locator('[data-menu-key="clients-visible-settings"]');
+    if(await settings.count())assert.ok(await settings.isVisible(),"Client settings reachable from heading at "+width);
+   }
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
    if(["customers","billing","monitoring"].includes(view)){
     const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();
-    assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
+    assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();await menu.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
     if(width===1440){const cells=row.locator(":scope>td:visible");for(const cell of await cells.all())assert.equal(await cell.evaluate(el=>getComputedStyle(el).borderRightStyle),"solid");}
     await page.keyboard.press("Escape");assert.equal(await menu.getAttribute("open"),null);
    }
@@ -108,6 +134,101 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    if(view==="billing"){const field=page.locator('[name=q][type=search]').last();assert.ok((await field.boundingBox()).width>100,"Readable billing search at "+width)}
    if(view==="package")await page.locator("tbody tr").first().getByRole("button",{name:/Edit/i}).first().click();
    if(process.env.JUPITER_BRAND_PREVIEW_DIR)await page.screenshot({path:path.join(process.env.JUPITER_BRAND_PREVIEW_DIR,view+"-"+width+".png")});
+  }
+
+  // Owner's live phone screenshots showed one-letter-wide cells and a
+  // tall drawer. Test actual geometry, not only document scrollWidth.
+  for(const width of [360,390])for(const theme of ["light","dark"])for(const view of ["customers","monitoring"]){
+   await page.setViewportSize({width,height:844});
+   await page.goto(origin+"/?page="+view+"&theme="+theme+"&scenario=connection-status");
+   const table=page.locator(view==="customers"?"#customer-list-table":"#monitoring-list-table");
+   const rows=table.locator("tbody>tr[data-client-id]");
+   await rows.first().waitFor();
+   const assertPhoneCells=async row=>{
+    const metrics=await row.evaluate(el=>{
+     const box=el.getBoundingClientRect();
+     const cells=Array.from(el.querySelectorAll(":scope>td[data-roster-group]")).map(cell=>({group:cell.dataset.rosterGroup,rect:cell.getBoundingClientRect()})).filter(({rect})=>rect.width>0&&rect.height>0);
+     const bad=cells.filter(({rect:r})=>r.width<20||r.left<box.left-1||r.right>box.right+1||r.top<box.top-1||r.bottom>box.bottom+1).map(c=>c.group);
+     const overlaps=[];
+     for(let i=0;i<cells.length;i++)for(let j=i+1;j<cells.length;j++){
+      const a=cells[i],b=cells[j];
+      if(Math.min(a.rect.right,b.rect.right)-Math.max(a.rect.left,b.rect.left)>2&&Math.min(a.rect.bottom,b.rect.bottom)-Math.max(a.rect.top,b.rect.top)>2)overlaps.push([a.group,b.group]);
+     }
+     return {height:box.height,bad,overlaps,overflow:document.documentElement.scrollWidth-innerWidth};
+    });
+    assert.deepEqual(metrics.bad,[],view+" phone cells fit the card "+JSON.stringify(metrics));
+    assert.deepEqual(metrics.overlaps,[],view+" phone cells must not overlap");
+    assert.ok(metrics.overflow<=1,view+" phone document width");
+    return metrics.height;
+   };
+   for(const row of await rows.all())assert.ok(await assertPhoneCells(row)<=300,view+" compact collapsed card");
+   const first=rows.first();
+   await first.locator(".list-row-actions>summary").click();
+   await first.locator(".roster-details-item").click();
+   assert.equal(await first.getAttribute("data-ref-expanded"),"true");
+   await assertPhoneCells(first);
+   const dock=page.locator(".j-staff-dock");
+   assert.equal(await dock.locator("a[aria-current=page]").count(),1,view+" one active bottom navigation destination");
+   assert.equal(await dock.locator("a[aria-current=page]").getAttribute("href"),view==="customers"?"/customers":"/network/online-clients");
+   await page.locator(".j-menu-toggle").click();
+   const drawer=page.locator(".j-sidebar.j-sidebar-open");
+   await drawer.waitFor();
+   const geometry=await drawer.evaluate(el=>{
+    const b=el.querySelector(".j-brand").getBoundingClientRect(),nav=el.querySelector(".j-nav"),n=nav.getBoundingClientRect(),foot=el.querySelector(".j-mobile-logout").getBoundingClientRect();
+    const links=Array.from(nav.querySelectorAll("a,summary")).filter(x=>x.getClientRects().length>0).map(x=>({height:x.getBoundingClientRect().height,scroll:x.scrollWidth,client:x.clientWidth}));
+    return {header:b.height,navHeight:n.height,headerBottom:b.bottom,navTop:n.top,navBottom:n.bottom,footerTop:foot.top,links};
+   });
+   assert.ok(geometry.header<=55&&geometry.navHeight>0,view+" compact independent drawer header");
+   assert.ok(geometry.headerBottom<=geometry.navTop+1&&geometry.navBottom<=geometry.footerTop+1,view+" drawer header/list/footer do not overlap");
+   assert.ok(geometry.links.length&&geometry.links.every(l=>l.height>=32&&l.height<=76&&l.scroll<=l.client+1),view+" compact readable menu items "+JSON.stringify(geometry.links));
+   await page.locator(".j-sidebar-backdrop").click({position:{x:width-10,y:100}});
+   await page.waitForFunction(()=>!document.querySelector(".j-sidebar").classList.contains("j-sidebar-open"));
+  }
+
+  // Desktop site on a phone uses a ~980 CSS-pixel viewport, while tablets
+  // and PCs can enter the configurable ledger immediately above 1000px.
+  // Keep actual header/row geometry correct on both sides of that boundary.
+  for(const width of [980,1024,1440,1536])for(const theme of ["light","dark"]){
+   const desktop=await browser.newPage({viewport:{width,height:width<1100?1440:900},hasTouch:width<1100,isMobile:false});
+   const errors=[];desktop.on("pageerror",error=>errors.push(error.message));
+   await desktop.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+   try{
+    await desktop.goto(origin+"/?page=billing&theme="+theme+"&scenario=connection-status&long_label=1");
+    const ledger=desktop.locator("#billing-list-table"),rows=ledger.locator("tbody>tr[data-client-id]");
+    await rows.first().waitFor();
+    if(width>=1000)await desktop.waitForFunction(()=>document.querySelector("#billing-list-table")?.dataset.personalGrid==="true");
+    const geometry=await ledger.evaluate(el=>{
+     const wrap=el.closest(".bl-wrap"),visible=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
+     const key=c=>c.dataset.staffCol||c.dataset.ledgerKey||c.dataset.rosterGroup||(c.classList.contains("roster-select")?"select":Array.from(c.classList).find(k=>k.startsWith("ref-invoice-")&&k!=="ref-invoice-cell"));
+     const heads=new Map(Array.from(el.tHead.rows[0].cells).filter(visible).map(c=>[key(c),c.getBoundingClientRect()]));
+     const problems=[],heights=[];
+     for(const row of el.tBodies[0].rows){
+      if(!row.dataset.clientId)continue;
+      const bounds=row.getBoundingClientRect();heights.push(bounds.height);
+      for(const cell of Array.from(row.cells).filter(visible)){
+       const id=key(cell),box=cell.getBoundingClientRect(),header=heads.get(id);
+       if(!header||Math.abs(header.left-box.left)>2||Math.abs(header.width-box.width)>2||box.left<bounds.left-1||box.right>bounds.right+1||box.top<bounds.top-1||box.bottom>bounds.bottom+1)problems.push(id||cell.className);
+      }
+     }
+     const note=document.querySelector(".bl-period-note").getBoundingClientRect(),quick=document.querySelector(".bl-quickbar").getBoundingClientRect(),filter=document.querySelector(".bl-main-filters").getBoundingClientRect();
+     return {problems,heights,headerKeys:[...heads.keys()],width:el.getBoundingClientRect().width,wrap:wrap.clientWidth,scrollWidth:wrap.scrollWidth,overflow:document.documentElement.scrollWidth-innerWidth,toolbarSeparated:note.bottom<=quick.top+1&&quick.bottom<=filter.top+1};
+    });
+    assert.ok(geometry.headerKeys.length>=10,"Desktop Billing headings are visible "+width);
+    assert.ok(geometry.headerKeys.includes(width<1000?"ref-invoice-date":"ledger-expire"),"Expiry has its own aligned heading");
+    assert.deepEqual(geometry.problems,[],"Desktop Billing header/cell geometry "+width+" "+theme+" "+JSON.stringify(geometry));
+    assert.ok(geometry.heights.length&&geometry.heights.every(h=>h<=150),"No tall single-letter-wrapped rows "+width+" "+JSON.stringify(geometry.heights));
+    assert.ok(geometry.overflow<=1&&geometry.width>=geometry.wrap-2,"The ledger scrolls internally, not the entire page");
+    if(width<1100)assert.ok(geometry.scrollWidth>geometry.wrap,"Narrow desktop site retains readable horizontal tracks");
+    assert.ok(geometry.toolbarSeparated,"Month information, status filters and search must not overlap");
+    const row=rows.first(),trigger=row.locator(".list-row-actions>summary"),url=desktop.url();
+    await trigger.scrollIntoViewIfNeeded();await trigger.click();
+    const panel=row.locator(".list-row-actions > .roster-menu-panel[data-anchor-ready=true]");await panel.waitFor({state:"visible"});
+    const menu=await panel.boundingBox();assert.ok(menu&&menu.x>=-1&&menu.x+menu.width<=width+1&&menu.y>=-1&&menu.y+menu.height<=desktop.viewportSize().height+1,"Action menu is reachable inside desktop viewport");
+    assert.equal(desktop.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");
+    await desktop.keyboard.press("Escape");
+    assert.deepEqual(errors,[],"Desktop Billing browser errors");
+    if(process.env.JUPITER_BRAND_PREVIEW_DIR)await desktop.screenshot({path:path.join(process.env.JUPITER_BRAND_PREVIEW_DIR,"billing-desktop-site-"+width+"-"+theme+".png")});
+   }finally{await desktop.close()}
   }
   console.log("PASS actual staff shell on Clients, Billing, Billing Status, Edit Package, Analyzer, VPN, Network, MikroTik and Collectors at 360 and 1440 px, navigation, gradient, tenant color tokens and page width.");
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}

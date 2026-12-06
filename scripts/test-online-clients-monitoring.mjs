@@ -61,7 +61,8 @@ const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,customer_photo_key TEXT,
     package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,box_id INTEGER,server_name TEXT,
-    protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT);
+    protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT,
+    status TEXT DEFAULT 'active',billing_status TEXT DEFAULT 'active');
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,mikrotik_router_id INTEGER);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
@@ -181,7 +182,32 @@ for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
     assert.ok(!JSON.stringify(data).includes('Foreign'),'No foreign filter metadata');
   }
 }
+// Ordinary Monitoring must exclude both lifecycle and billing Left records,
+// including a still-live session, without altering historical accounting.
+const beforeLeftInvoices=plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all());
+const beforeLeftPayments=plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all());
+try {
+  sqlite.exec("UPDATE customers SET status=' Left ' WHERE id=1; UPDATE customers SET billing_status='LEFT' WHERE id=3");
+  for(const who of [actor(100),actor(1,'admin',['*'])]){
+    principal=who;
+    for(const query of ['', '?view=network']){
+      const data=await call(query);
+      assert.ok(data.clients.every(row=>row.id!==1&&row.id!==3),'Both Left states excluded from Monitoring: '+query);
+      if(who.staffId===100){
+        assert.equal(data.stats.total,0);
+        assert.equal(data.matching,0);
+      }
+    }
+    assert.equal((await call('?q=FIX-1')).matching,0,'Search cannot reveal a Left customer');
+    assert.equal((await call('?q=FIX-3')).matching,0,'Search cannot reveal billing Left');
+  }
+  assert.deepEqual(plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all()),beforeLeftInvoices);
+  assert.deepEqual(plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all()),beforeLeftPayments);
+} finally {
+  sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3");
+}
 principal=actor(100);
+assert.deepEqual(plain((await call()).clients.map(row=>row.id)),[3,1],'Restored customers reappear');
 assert.equal((await call('?q=Foreign')).matching,0);
 await assert.rejects(call('?olt=20'),error=>error.status===403);
 principal=actor(100,'staff',['customers.view','network.olt.view']);

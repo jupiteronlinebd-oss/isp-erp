@@ -4,7 +4,7 @@ import {
   hasPermission,
   isSameOrigin,
 } from "../lib/auth.server";
-import { appearanceKey, validAppearance } from "../lib/erp-appearance";
+import { appearanceKey, validAppearance, hydrateConnectionAppearance, storeConnectionAppearance } from "../lib/erp-appearance";
 export async function action({ request, context }: ActionFunctionArgs) {
   const reply = (v: object, status: number) =>
     Response.json(v, {
@@ -25,9 +25,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return reply({ error: "Appearance permission required." }, 403);
   const body = await request.json().catch(() => null);
   if (!validAppearance(body)) return reply({ error: "Invalid appearance settings." }, 400);
-  // A legacy palette-only writer must not discard the existing Studio.
+  // Older palette-only and full-Studio writers must not discard the switch preference.
   let studio = body.studio;
-  if (!studio && body.revision) {
+  let connectionButton = studio?.connectionButton ?? body.connectionButton;
+  if ((!studio || !connectionButton) && body.revision) {
     const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?")
       .bind(appearanceKey).first<{ value: string }>();
     if (row) {
@@ -35,20 +36,22 @@ export async function action({ request, context }: ActionFunctionArgs) {
         const current: unknown = JSON.parse(row.value);
         if (!validAppearance(current) || current.revision !== body.revision)
           return reply({ error: "Another administrator saved changes. Reload the page." }, 409);
-        studio = current.studio;
+        if (!studio) studio = current.studio;
+        connectionButton ??= current.studio?.connectionButton ?? current.connectionButton;
       } catch {
         return reply({ error: "Stored appearance settings are invalid." }, 409);
       }
     }
   }
-  const next = {
+  const next = hydrateConnectionAppearance({
       hiddenHelp:[...new Set(body.hiddenHelp||[])],
       light: body.light,
       dark: body.dark,
       ...(studio ? { studio } : {}),
+      ...(connectionButton ? { connectionButton } : {}),
       revision: crypto.randomUUID(),
-    },
-    json = JSON.stringify(next);
+    }),
+    json = JSON.stringify(storeConnectionAppearance(next));
   const saved = body.revision
     ? await env.DB.prepare(
         "UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND json_extract(value,'$.revision')=?",

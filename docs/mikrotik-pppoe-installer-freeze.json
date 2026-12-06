@@ -167,6 +167,26 @@
   ],
   "owner_unfreeze_records": [
     {
+      "owner_approval": "2026-12-06 (Asia/Dhaka). Owner replied 'ok kor' to the explicit warning that the scoped ON/OFF pending-spinner CSS edit in app/components/customer-connection-control.css is frozen and requires new Scoped Unfreeze Approval before QA/release. This authorizes only this spinner geometry correction and its reviewed candidate hash, not unrelated control behavior or a post-live lifetime lock.",
+      "reason": "Keep the rotating pending spinner inside the physical white knob, particularly the 14px thumb used by the compact 44x20 switch. Limit the spinner's CSS width and height to min(10px, calc(var(--connection-pill-knob) - 6px)). Preserve ON/OFF words, state, permission, queue/ACK, observed-status timer, billing, and RouterOS/Agent scripts.",
+      "previous_baseline": "shared-connection-control-style sha256 097cbe7be3c2ac8140aa355f92f10b25fd71969be3d6c58068429ddb1b4caabc retained in the historical owner_confirmed_baseline; prior PR #990 candidate 8c93ff3a5a80485b1b6188f1c2c6630f5666b59c",
+      "affected_boundaries": [
+        "shared-connection-control-style"
+      ],
+      "acceptance_evidence": "Failed exact Cloudflare build f32674ac-b08b-4683-bb4d-4ee894f109e9 stopped at the freeze guard only after prior source/connection/browser checks; guard observed current source sha256 863166f259e4f6131e60e760ad7b4d44f4dd8d2f723cc370413b983eaebb7e3d versus old 097cbe7be3c2ac8140aa355f92f10b25fd71969be3d6c58068429ddb1b4caabc. Scoped owner approval granted after disclosure. New exact-head full build/browser QA, Oracle release qualification, deployed CSS visual acceptance and post-live lifetime freeze confirmation remain mandatory. This is a reviewed pending-release descriptor, not post-live acceptance."
+    },
+    {
+      "owner_approval": "2026-12-05, following the hard warning for customer-connection-control.css and its associated frozen design scope, the project owner explicitly approved: Standard default and owner-editable ON/OFF button size, color and design, only this button and nothing else. The owner then requested completing and releasing this scoped work. This is pre-release authorization, not post-live freeze confirmation.",
+      "reason": "Separate the shared ON/OFF appearance from its immutable execution contract; retain old validated Appearance Studio records and reuse the existing authorized settings API. Only visual declarations, visual geometry tests and their candidate hashes change; the switch component/commands/ACK, timer, billing, router scripts, permissions and other UI remain unchanged.",
+      "previous_baseline": "7bde32056ffb01dae0e7b4d05efcf5bc968bcb36 manifest SHA256 8e5f4f1eb26cf058010bc786be25af84214e94be916ceccd1ce341974af27a8b",
+      "affected_boundaries": [
+        "shared-connection-control-style",
+        "connection-control-regressions",
+        "connection-control-browser-regressions"
+      ],
+      "acceptance_evidence": "Scoped candidate only: 44x20, 56x26 default, 70x32; independent ON/OFF colors with readable label contrast, rounded/square/tactile, unchanged neutral pending and white physical thumb. Existing guard coverage and historical owner_confirmed_baseline retained. New source/geometry, persistence and scope tests are included; full actual browser, Oracle owner-design review/qualification and live owner acceptance are mandatory and remain pending."
+    },
+    {
       "owner_approval": "2026-12-05 (Asia/Dhaka). After being informed that the existing protected browser size check would reject a slimmer Monitoring switch, the owner explicitly authorized updating that regression and then specified a 40 px wide by 22 px high track, a 16 by 16 px thumb and 2–3 px inset. Preserve 40 px customer photos, RX/TX values and menus.",
       "reason": "Measure the approved Monitoring-only visual size directly. Keep the shared switch behavior, permissions, queue, acknowledgments, timers, other screens and frozen RouterOS scripts unchanged.",
       "previous_baseline": "c03ebf94edb2bc31f175d8b645884708aa6dc4df; connection-control-browser-regressions 17aa6f974b4f30cbc058bd4145a070e7c73b38f27af1064e07838e9a3ee431c6",
@@ -301,7 +321,7 @@
     {"id":"owner-freeze-policy","path":"AI_RULES.md","kind":"text-region","start":"<!-- BEGIN owner-approved PPPoE installer lifetime freeze -->","end":"<!-- END owner-approved PPPoE installer lifetime freeze -->","sha256":"3b2d37e88953eda36e48aa9755805006f3fb2cd298a499b2e7ce4d488d0a279b"},
     {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b"},
     {"id":"shared-connection-control","path":"app/components/customer-connection-control.tsx","kind":"typescript-declarations","names":["State","Control","AgentStatus","Read","connectionStatusBadge","CustomerConnectionControl"],"sha256":"e1df9c915daee243d3df5b19af61b84c9a27ba109d436e3208204d5e7eecee15"},
-    {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"b2b950c72efa01f44c82146224564d2e5567f198870eac68fa98dbcb313c76c0"},
+    {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"863166f259e4f6131e60e760ad7b4d44f4dd8d2f723cc370413b983eaebb7e3d"},
     {"id":"customer-zone-selection","path":"app/routes/customers.$customerId.edit.tsx","kind":"typescript-declarations","names":["CustomerLocationSelection","locationOptionId","readCustomerLocation"],"sha256":"cf76963c534be7ce0979c66483ca9420c49ebf119687f6b5f2f396c8a98b009c"},
     {"id":"connection-control-style-import","path":"app/components/customer-connection-control.tsx","kind":"text-region","start":"// BEGIN owner-freeze: connection-control-style-import","end":"// END owner-freeze: connection-control-style-import","sha256":"21fed438a8d8cdf1065b6759e33b60bc13e6d07bf6f69f9c71aeb4f528b413cd"},
     {"id":"client-list-control-import","path":"app/routes/customers._index.tsx","kind":"text-region","start":"// BEGIN owner-freeze: client-list-control-import","end":"// END owner-freeze: client-list-control-import","sha256":"fe97fdfc1f16415b392d9bcbb4283e25c9caf29416295b701e01b98272476fd0"},
@@ -325,8 +345,8 @@
     {"id":"customer-zone-component-test","path":"scripts/test-customer-nid-form-actions.mjs","kind":"text-region","start":"// BEGIN owner-freeze: customer-zone-component-test","end":"// END owner-freeze: customer-zone-component-test","sha256":"a94c292bfb61396a793e7631b7069aa0da1fbfdfdeff1f60f4fa75ff0754f300"},
     {"id":"monitoring-observed-badge","path":"app/routes/network-online-clients.tsx","kind":"typescript-declarations","names":["statusBadge"],"sha256":"884aac39707e9712d99dc7ef929626b5e59b40b83a113d0c97cde36815bdf75e"},
     {"id":"billing-observed-presence","path":"app/routes/billing-list.tsx","kind":"typescript-declarations","names":["observedPresence"],"sha256":"ab7ac6da09d7ad4909853d5720b865c2371aed64432c915c66408c5b2c831ac7"},
-    {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"77694b3704e52097ef4dba73bf0a791a25430a19443714fb3e671aeabb803452"},
-    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"0b1b05e37327f311ffdb72d2acd768fda5935098a24d2a93e27bd2d464c6c61b"},
+    {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"27f29bb2126c4f2cac5d09cbc0f6c420541b1bdc24f37dc2315f6ac63ab9be83"},
+    {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"5d8915e97c47a2691c8666d185d6c6420d4d228a11512d270ccce1bf86248b43"},
     {"id":"routeros-native-regression","path":"scripts/test-r5-monitor-import.py","kind":"file","sha256":"7a7dc597f8c0e4877efbd86a5caa95887db6a3bde593087dc90788d358cf6b60"},
     {"id":"connection-roster-legacy-exclusion-1","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-1 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-1 */","sha256":"af33f057a15ea4f879f383603b3d444ff8513f23307acc889b0842aa196d7cf4"},
     {"id":"connection-roster-legacy-exclusion-2","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-2 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-2 */","sha256":"89a289fbd030682e2698e312ca2f5bb4c589dc43ad0a35a1fef6299a174b9355"},
