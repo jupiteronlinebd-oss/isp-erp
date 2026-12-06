@@ -158,6 +158,10 @@
 .j-shell[data-jupiter-brand] .roster-filterbar .roster-tabs{grid-column:1/-1;display:flex!important;flex-wrap:nowrap;gap:4px}
 .j-shell[data-jupiter-brand] .roster-filterbar .roster-tabs a{flex:1;padding:3px 6px!important;min-height:23px!important;line-height:1.1;font-size:10px}
 .j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>:has(>details),.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>details{display:none}
+/* Column visibility is a primary list-view control, not an advanced filter. */
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar[data-filters-open=false]>details.list-columns{display:block!important;flex:0 0 auto;min-width:0;position:relative}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .list-columns>summary{min-height:27px!important;padding:3px 7px!important;font-size:10px!important;white-space:nowrap}
+.j-shell[data-jupiter-brand] .customers-page .roster-filterbar .list-columns .list-column-options{max-width:min(280px,calc(100vw - 22px));right:0;left:auto;z-index:20}
 .j-shell[data-jupiter-brand] .client-roster-wrap #customer-list-table tbody>tr:has([data-roster-order="default"]){display:grid!important;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)!important;padding:7px!important;gap:3px 6px!important}
 .j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]){grid-template-areas:"id status" "pkg payment" "control actions"}
 .j-shell[data-jupiter-brand] #customer-list-table tr[data-ref-expanded=false]:has([data-roster-order="default"]) :is(td[data-roster-group="network"],td[data-roster-group="contact"],.roster-extra,.roster-field-label,.client-optical-link,.roster-identity~div,.roster-copy,.client-live-rates){display:none!important}

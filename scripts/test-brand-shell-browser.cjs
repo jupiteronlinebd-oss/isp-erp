@@ -87,6 +87,27 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(view==="monitoring"){
+    const controls=page.locator('[data-menu-key="monitoring-list-view-settings"]');
+    await controls.waitFor();const cols=controls.locator('.list-columns>summary');
+    assert.ok(await cols.isVisible(),"Monitoring shares Billing-style visible column settings at "+width);
+    await cols.click();assert.ok(await controls.locator(".list-column-options").isVisible(),"Monitoring column options open at "+width);
+    const savedClient=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith("jupiter-list-columns:v4:clients:")).map(k=>[k,localStorage.getItem(k)]));
+    const firstChoice=controls.locator(".list-column-options input[type=checkbox]").first(),wasChecked=await firstChoice.isChecked();
+    await firstChoice.setChecked(!wasChecked);
+    const isolated=await page.evaluate(()=>({monitoring:Object.keys(localStorage).some(k=>k.startsWith("jupiter-list-columns:v4:monitoring:")),client:Object.keys(localStorage).filter(k=>k.startsWith("jupiter-list-columns:v4:clients:")).map(k=>[k,localStorage.getItem(k)])}));
+    assert.equal(isolated.monitoring,true,"Monitoring saves its own view preferences");assert.deepEqual(isolated.client,savedClient,"Monitoring cannot overwrite Client column choices");
+    await firstChoice.setChecked(wasChecked);await cols.click();
+    const tools=controls.locator('[data-menu-key="monitoring-tools"]');
+    if(await tools.count()){await tools.click();await controls.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});
+     assert.match(await controls.locator('[data-menu-key="monitoring-client-settings"]').getAttribute("href"),/\/settings\/list-layout\/clients/);
+     await page.keyboard.press("Escape");}
+   }
+   if(view==="customers"){
+    assert.ok(await page.locator(".roster-filterbar .list-columns>summary").isVisible(),"Client column settings visible at "+width);
+    const settings=page.locator('[data-menu-key="clients-visible-settings"]');
+    if(await settings.count())assert.ok(await settings.isVisible(),"Client settings reachable from heading at "+width);
+   }
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
    if(["customers","billing","monitoring"].includes(view)){
     const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();

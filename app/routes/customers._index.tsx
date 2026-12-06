@@ -498,7 +498,8 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
           <span className="roster-title-count">{t("Subscriber workspace")} · {t("Service, billing & network")}</span>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {listView.canManage&&<Link data-menu-key="clients-visible-settings" className="list-config-link" to="/settings/list-layout/clients">⚙ {t("List settings")}</Link>}
           <ListActions compact list="clients" mode="page" view={listView} selected={selected.length} commands={{
             excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
             refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
