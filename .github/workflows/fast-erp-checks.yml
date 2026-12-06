@@ -155,6 +155,13 @@ jobs:
         run: python scripts/test-daily-collection-branch-scope.py
       - name: Staff API Branch POP and report export isolation
         run: node --experimental-vm-modules scripts/test-staff-api-scope.mjs
+      - name: SMS master switch, scoped encrypted vault and billing notification regressions
+        run: |
+          node scripts/test-sms-master-switch.mjs
+          node scripts/test-billing-proration.mjs
+          node scripts/test-staff-self-profile.mjs
+      - name: Verify owner-frozen PPPoE installer boundaries
+        run: node scripts/test-mikrotik-pppoe-freeze.mjs
       - name: Scoped archive review and transaction races
         run: node --experimental-vm-modules scripts/test-record-archive-scope.mjs
       - name: NMS streamed ingest body limit
