@@ -21,9 +21,28 @@ const assert=require("node:assert/strict");
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   let completed=0;
-  // Theme colours belong to the shared shell, not individual list pages.
-  // Billing is the accepted same-width, same-theme baseline for every route.
-  const shellBaseline=new Map();
+  // The old test compared only the four list routes, all of which inherited
+  // the same WRONG list-only palette. Compare each one against a non-list
+  // Configuration route as well; this catches sidebar/header color jumps.
+  const chrome=page=>page.evaluate(()=>{
+   const selectors=[".j-sidebar",".j-topbar"];
+   return Object.fromEntries(selectors.map(selector=>{
+    const el=document.querySelector(selector);
+    if(!el)throw Error("Missing shared shell "+selector);
+    const css=getComputedStyle(el);
+    return [selector,{backgroundColor:css.backgroundColor,backgroundImage:css.backgroundImage,color:css.color,borderColor:css.borderColor}];
+   }));
+  });
+  const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map();
+  for(const width of [360,390,412,980,1024,1280,1440,1536])
+   for(const theme of ["light","dark"]){
+    const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
+    try{
+     await page.goto(origin+"/?page=configuration&theme="+theme+"&scenario=connection-status",{waitUntil:"domcontentloaded"});
+     await page.locator(".j-sidebar").first().waitFor();
+     nonListChrome.set(width+"-"+theme,await chrome(page));
+    }finally{await page.close()}
+   }
   for(const view of ["billing","customers","monitoring","left"])
    for(const width of [360,390,412,980,1024,1280,1440,1536])
     for(const theme of ["light","dark"]){
@@ -58,11 +77,14 @@ const assert=require("node:assert/strict");
        const scroll=table?.closest(view==="left"?".left-billing-scroll":".client-roster-wrap");
        const rect=e=>e?.getBoundingClientRect();
        const q=rect(quick),f=rect(filter),r=rect(root);
+       const rows=[...root.querySelectorAll(view==="left"?"tbody>tr[data-left-row]":"tbody>tr[data-client-id]")].filter(el=>rect(el)?.height>0).slice(0,4);
+       const rowHeights=rows.map(el=>Math.round(rect(el).height*10)/10);
+       const kpis=[...root.querySelectorAll("[data-staff-kpis]>[data-summary-card]")].filter(el=>rect(el)?.height>0).slice(0,4).map(el=>({x:rect(el).x,y:rect(el).y,width:rect(el).width,height:rect(el).height}));
        const rowCount=view==="left"?root.querySelectorAll("tr[data-left-row]").length:root.querySelectorAll("tbody tr[data-client-id]").length;
        return {bodyOverflow:document.documentElement.scrollWidth-innerWidth,rootWidth:r?.width||0,
         quickVisible:!!q&&q.width>0&&q.height>0,filtersVisible:!!f&&f.width>0&&f.height>0,
         ordered:!!q&&!!f&&q.top<=f.top,actions:!!actions,results:!!result,table:!!table,
-        rowCount,scrollable:!!scroll,scrollWidth:scroll?.scrollWidth||0,clientWidth:scroll?.clientWidth||0,
+        rowCount,rowHeights,kpis,scrollable:!!scroll,scrollWidth:scroll?.scrollWidth||0,clientWidth:scroll?.clientWidth||0,
         isRealLeft:view!=="left"||!!root.querySelector("tr[data-left-row] [data-left-field=recovery]"),
         badPage:view==="left"&&!!root.querySelector("#customer-list-table"),
         theme:getComputedStyle(document.documentElement).colorScheme
@@ -73,19 +95,26 @@ const assert=require("node:assert/strict");
       assert.ok(result.bodyOverflow<=2,view+" horizontal scroll belongs inside list, not document "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.isRealLeft&&!result.badPage,view+" genuine Left route, not Client fallback");
       assert.deepEqual(errors,[],view+" runtime errors "+width+" "+theme);
-      const shell=await page.evaluate(()=>{
-       const parts=[".j-sidebar",".j-topbar"];
-       return Object.fromEntries(parts.map(selector=>{
-        const el=document.querySelector(selector);
-        assertShellElement(el,selector);
-        const style=getComputedStyle(el);
-        return [selector,{backgroundColor:style.backgroundColor,backgroundImage:style.backgroundImage,color:style.color,borderColor:style.borderColor}];
-       }));
-       function assertShellElement(el,selector){if(!el)throw Error("Missing shared shell "+selector)}
-      });
+      const shell=await chrome(page);
       const shellKey=width+"-"+theme;
-      if(view==="billing")shellBaseline.set(shellKey,shell);
-      else assert.deepEqual(shell,shellBaseline.get(shellKey),view+" must preserve Billing sidebar and top-header colours at "+shellKey);
+      assert.deepEqual(shell,nonListChrome.get(shellKey),view+" sidebar/top-header palette must match Configuration (not merely other list routes) "+shellKey);
+      if(view==="billing"){
+       shellBaseline.set(shellKey,shell);
+       if(result.rowHeights.length)billingRowHeight.set(shellKey,result.rowHeights.slice().sort((a,b)=>a-b)[Math.floor(result.rowHeights.length/2)]);
+      }else{
+       assert.deepEqual(shell,shellBaseline.get(shellKey),view+" must preserve Billing sidebar and top-header colours at "+shellKey);
+      }
+      if(width>=1280&&result.rowHeights.length&&view!=="billing"){
+       const median=result.rowHeights.slice().sort((a,b)=>a-b)[Math.floor(result.rowHeights.length/2)];
+       const accepted=billingRowHeight.get(shellKey);
+       const maximum=view==="left"?Math.max(90,accepted*2):Math.max(82,accepted*1.85);
+       assert.ok(median<=maximum,view+" is not Billing-density compact at "+shellKey+": median "+median+"px vs Billing "+accepted+"px (limit "+maximum+"px)");
+      }
+      if(width<=412&&result.kpis.length>=3){
+       const [first,second,third]=result.kpis;
+       assert.ok(Math.abs(first.y-second.y)<=3&&third.y>first.y+8&&Math.abs(first.width-second.width)<=4,
+        view+" phone KPI cards must follow Billing two-per-row geometry "+shellKey+" "+JSON.stringify(result.kpis));
+      }
       await page.screenshot({path:path.join(evidence,view+"-"+width+"-"+theme+".png"),fullPage:false});
       completed++;
      }finally{await page.close()}
