@@ -93,11 +93,31 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const pills=quick.locator(".billing-reference-pills>a");
     const search=page.locator("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)").first();
     assert.equal(await headerActions.isVisible(),true,view+" uses canonical Billing header actions at "+width);
+    const compactBilling=view==="billing"&&width===360;
+    const mobileFilter=page.locator(".bl-main-filters > .ref-mobile-filter");
+    const firstInvoice=page.locator("#billing-list-table tbody>tr[data-client-id]").first();
+    let closedInvoiceHeight;
+    if(compactBilling){
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters default closed");
+     assert.equal(await quick.isVisible(),false,"Closed Billing filters hide the quick bar");
+     assert.equal(await search.isVisible(),true,"Closed Billing filters retain search");
+     closedInvoiceHeight=(await firstInvoice.boundingBox()).height;
+     await mobileFilter.click();
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"true","Billing mobile filters open");
+    }
     assert.equal(await quick.isVisible(),true,view+" uses canonical Billing quick bar at "+width);
     assert.ok(await pills.count()>=3,view+" has its authorized quick-filter choices");
     assert.equal(await search.isVisible(),true,view+" retains searchable filters");
     const placement=await page.evaluate(()=>{const q=document.querySelector(".billing-reference-quickbar"),s=document.querySelector("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)");if(!q||!s)return null;const a=q.getBoundingClientRect(),b=s.getBoundingClientRect();return {quickTop:a.top,searchTop:b.top,quickWidth:a.width,searchWidth:b.width,overflow:document.documentElement.scrollWidth-innerWidth}});
     assert.ok(placement&&placement.quickTop<placement.searchTop+1&&placement.quickWidth>60&&placement.searchWidth>60&&placement.overflow<=1,"Billing filter order and geometry "+view+" "+width+" "+JSON.stringify(placement));
+    if(compactBilling){
+     assert.equal(await page.locator(".bl-filter-tools .list-columns>summary").isVisible(),true,"Opened Billing filters expose column settings");
+     await mobileFilter.click();
+     assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters close again");
+     assert.equal(await quick.isVisible(),false,"Closing Billing filters restores compact quick bar state");
+     assert.equal(await search.isVisible(),true,"Search remains reachable after closing filters");
+     assert.ok(Math.abs((await firstInvoice.boundingBox()).height-closedInvoiceHeight)<1,"Filter toggle preserves compact Billing invoice row height");
+    }
    }
    if(view==="customers"||view==="monitoring"){
     const panels=await page.locator('[data-staff-filters],[data-staff-results]').evaluateAll(nodes=>nodes.map(el=>{const style=getComputedStyle(el),box=el.getBoundingClientRect();return {radius:parseFloat(style.borderTopLeftRadius),border:style.borderTopStyle,background:style.backgroundColor,width:box.width,right:box.right}}));
