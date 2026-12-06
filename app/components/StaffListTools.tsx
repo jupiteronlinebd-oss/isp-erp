@@ -34,12 +34,18 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort}:
   const section=root.current?.closest("[data-staff-list-root]");if(!section)return;
   let frame=0;const media=window.matchMedia("(min-width:1000px)");
   const render=()=>{frame=0;const table=document.getElementById(tableId) as HTMLTableElement|null;if(!table||!table.tHead?.rows.length)return;
-   delete table.dataset.personalGrid;
-   for(const el of table.querySelectorAll<HTMLElement>("[data-staff-col]")){delete el.dataset.staffCol;el.style.removeProperty("--staff-slot");delete el.dataset.staffColHidden}
-   for(const row of Array.from(table.tBodies[0]?.rows||[])){const id=Number(row.dataset.clientId);if(Number.isSafeInteger(id)&&id>0)row.style.setProperty("--staff-row-h",String(Math.round((id*137.508)%360)))}
+   // Keep a live desktop grid in place while React refreshes its rows. Tearing
+   // down every slot before measuring forces a full layout and shifts actions
+   // on wide Billing ledgers, especially when connection status revalidates.
+   const existingGrid=media.matches&&table.dataset.personalGrid==="true"&&heads.current.size>0&&Array.from(heads.current.values()).every(th=>table.contains(th));
+   if(!existingGrid){
+    delete table.dataset.personalGrid;
+    for(const el of table.querySelectorAll<HTMLElement>("[data-staff-col]")){delete el.dataset.staffCol;el.style.removeProperty("--staff-slot");delete el.dataset.staffColHidden}
+   }
+   for(const row of Array.from(table.tBodies[0]?.rows||[])){const id=Number(row.dataset.clientId);if(Number.isSafeInteger(id)&&id>0&&!row.style.getPropertyValue("--staff-row-h"))row.style.setProperty("--staff-row-h",String(Math.round((id*137.508)%360)))}
    if(!media.matches){if(heads.current.size){heads.current.clear();setEpoch(e=>e+1)}return;}
    const flat=table.dataset.flatLedger==="true";
-   const base=Array.from(table.tHead.rows[0].cells).map(th=>({th,key:columnKey(th),label:(th.querySelector("summary")?.textContent||Array.from(th.childNodes).filter(n=>!(n instanceof Element&&n.classList.contains("staff-head-tools"))).map(n=>n.textContent).join("")||t("Select")).replace(/[↕↑↓]/g,"").trim(),box:th.getBoundingClientRect()})).filter(x=>x.key&&x.box.width>.5).sort((a,b)=>flat?ledgerOrder.indexOf(a.key)-ledgerOrder.indexOf(b.key):a.box.x-b.box.x);
+   const base=(existingGrid?Array.from(heads.current.values()):Array.from(table.tHead.rows[0].cells)).map(th=>({th,key:columnKey(th),label:(th.querySelector("summary")?.textContent||Array.from(th.childNodes).filter(n=>!(n instanceof Element&&n.classList.contains("staff-head-tools"))).map(n=>n.textContent).join("")||t("Select")).replace(/[↕↑↓]/g,"").trim(),box:th.getBoundingClientRect()})).filter(x=>x.key&&(existingGrid||x.box.width>.5)).sort((a,b)=>flat?ledgerOrder.indexOf(a.key)-ledgerOrder.indexOf(b.key):a.box.x-b.box.x);
    const nextHeads=new Map(base.map(x=>[x.key,x.th] as const));if(nextHeads.size!==heads.current.size||base.some(x=>heads.current.get(x.key)!==x.th)){heads.current=nextHeads;setEpoch(e=>e+1)}
    const ids=base.map(c=>c.key),known=new Set(ids);const seq=[...prefs.order.filter(k=>known.has(k)),...ids.filter(k=>!prefs.order.includes(k))];
    const listCols=seq.map(key=>({key,label:flat&&key==="control"?"M.Status":flat&&key==="status"?"B.Status":base.find(x=>x.key===key)!.label}));setColumns(prev=>JSON.stringify(prev)===JSON.stringify(listCols)?prev:listCols);
