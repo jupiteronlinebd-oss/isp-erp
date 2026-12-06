@@ -42,3 +42,19 @@
 @media(max-width:1200px){.client-network-popover{position:fixed;inset:auto 12px 18px;width:auto;max-width:none;max-height:min(70vh,520px);overflow-y:auto;z-index:1200}.client-network-trigger{min-height:28px;font-size:11px}}
 
 .client-traffic-sparkline{display:block;width:100%;max-width:144px;height:26px;margin-top:3px;overflow:hidden}
+
+/* Resolve tenant appearance action colours through the shared shell on
+ * EVERY ERP route. The older list-only --jos-action override incorrectly
+ * disappeared when the hardcoded blue list palette was removed. Do not alter
+ * the default/reference palette or a user's custom Sidebar/Header colours. */
+.j-shell[data-customized="yes"][data-jupiter-brand="tenant"]{
+  --jos-action:var(--erp-primary);
+  --jos-action-text:var(--erp-buttonText);
+}
+
+/* On 360px phones, keep the primary Billing/ISP title readable in the shared
+ * Top Header. The descriptive platform subtitle is secondary information;
+ * it must not push the brand text into clipping or widen the header. */
+@media screen and (max-width:375px){
+  .j-shell .j-topbar .ref-mobile-title .ref-bill-platform{display:none!important}
+}
