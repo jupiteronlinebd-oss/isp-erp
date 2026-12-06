@@ -51,12 +51,25 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort}:
    const listCols=seq.map(key=>({key,label:flat&&key==="control"?"M.Status":flat&&key==="status"?"B.Status":base.find(x=>x.key===key)!.label}));setColumns(prev=>JSON.stringify(prev)===JSON.stringify(listCols)?prev:listCols);
    let visible=seq.filter(k=>!prefs.hidden.includes(k));if(!visible.length)visible=seq;
    if(!visible.length)return;
-   table.style.setProperty("--staff-grid-template",visible.map(k=>prefs.widths[k]?clamp(prefs.widths[k],k)+"px":weight(k)).join(" "));table.dataset.personalGrid="true";
-   table.style.setProperty("--staff-grid-min",String(visible.reduce((sum,k)=>sum+(prefs.widths[k]?clamp(prefs.widths[k],k):preferredWidth(k)),0))+"px");
+   const template=visible.map(k=>prefs.widths[k]?clamp(prefs.widths[k],k)+"px":weight(k)).join(" ");
+   if(table.style.getPropertyValue("--staff-grid-template")!==template)table.style.setProperty("--staff-grid-template",template);
+   if(table.dataset.personalGrid!=="true")table.dataset.personalGrid="true";
+   const gridMin=String(visible.reduce((sum,k)=>sum+(prefs.widths[k]?clamp(prefs.widths[k],k):preferredWidth(k)),0))+"px";
+   if(table.style.getPropertyValue("--staff-grid-min")!==gridMin)table.style.setProperty("--staff-grid-min",gridMin);
    const slots=new Map(visible.map((key,i)=>[key,i+1]));
    for(const row of Array.from(table.rows)){
     if(row.dataset.refExpanded==="true"||row.cells.length===1&&row.cells[0].colSpan>1)continue;
-    for(const el of Array.from(row.cells)){const key=columnKey(el);if(!known.has(key))continue;el.dataset.staffCol=key;const slot=slots.get(key);if(slot)el.style.setProperty("--staff-slot",String(slot));else el.dataset.staffColHidden="true"}
+    for(const el of Array.from(row.cells)){
+     const key=columnKey(el);if(!known.has(key))continue;
+     if(el.dataset.staffCol!==key)el.dataset.staffCol=key;
+     const slot=slots.get(key);
+     if(slot){
+      if(el.style.getPropertyValue("--staff-slot")!==String(slot))el.style.setProperty("--staff-slot",String(slot));
+      if(el.hasAttribute("data-staff-col-hidden"))delete el.dataset.staffColHidden;
+     }else{
+      if(!el.hasAttribute("data-staff-col-hidden"))el.dataset.staffColHidden="true";
+     }
+    }
    }
   };
   const schedule=()=>{if(!frame)frame=requestAnimationFrame(render)};
