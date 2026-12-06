@@ -3,6 +3,7 @@ import {networkPolicy,networkInventory} from "../lib/package-network.server";
 import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
 import {ClientNetworkFields} from "../components/ClientNetworkFields";
 import {entryValueTable} from "../lib/customer-entry-storage";
+import {normalizeCustomerBanglaName} from "../lib/customer-bangla-name.server";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
 import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
 import {readEntryLayout,saveEntryLayout} from "../lib/customer-entry.server";
@@ -144,6 +145,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
+  let nameBn: string;
+  try { nameBn = rules.get("name_bn")?.hidden ? "" : normalizeCustomerBanglaName(form.get("name_bn")); }
+  catch(error) { return {field:"name_bn",error:(error as Error).message}; }
   if(binding)Object.assign(input,binding);
   const invalidOption=await invalidConfiguration(env.DB,input);
   if(invalidOption)return {field:invalidOption,error:"Select an active configured option."};
@@ -309,7 +313,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding);
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -627,7 +631,7 @@ export default function NewCustomerPage() {
   }
   const inputs:Record<string,React.ReactNode>={
     name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
-    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn"/>,
     father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
     mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
     gender:<Field required={required("gender")} label={fieldLabel("gender")} name="gender"><select required={required("gender")} name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>,
