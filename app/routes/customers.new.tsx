@@ -15,6 +15,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import React, { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerAgeField from "../components/CustomerAgeField";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -578,28 +579,6 @@ function CustomerMapPicker({label}:{label:string}) {
   </div>;
 }
 
-function CustomerAgeField({required=false,label}:{required?:boolean;label:string}) {
-  const [dob,setDob]=useState("");
-  const dobRef=useRef<HTMLInputElement>(null);
-  useEffect(()=>{
-    const el=dobRef.current;
-    if(!el)return;
-    const sync=()=>setDob(el.value);
-    el.addEventListener("input",sync);
-    el.addEventListener("change",sync);
-    sync();
-    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
-  },[]);
-  const age=(()=>{
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
-    const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
-    let years=today.getFullYear()-date.getFullYear();
-    if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
-    return years>=0&&years<=130?years:null;
-  })();
-  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
-}
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const { policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
@@ -618,7 +597,10 @@ export default function NewCustomerPage() {
   const [protocol,setProtocol]=useState("");
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
    const [selectedPackageId,setSelectedPackageId] = useState("");
-  const [kycBusy,setKycBusy] = useState(false);
+  const [smartKycBusy,setKycBusy] = useState(false);
+  const [nidFrontBusy,setNidFrontBusy] = useState(false);
+  const [nidBackBusy,setNidBackBusy] = useState(false);
+  const kycBusy=smartKycBusy||nidFrontBusy||nidBackBusy;
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
@@ -656,8 +638,8 @@ export default function NewCustomerPage() {
     special_note:<div className="client-note"><Field required={required("special_note")} label={fieldLabel("special_note")} name="special_note" multiline/></div>,
     customer_photo:<Field required={required("customer_photo")} label={fieldLabel("customer_photo")} name="customer_photo" type="file"/>,
     registration_form_photo:<Field required={required("registration_form_photo")} label={fieldLabel("registration_form_photo")} name="registration_form_photo" type="file"/>,
-    nid_photo:<CustomerNidDocuments label={fieldLabel("nid_photo")} compact side="front" required={required("nid_photo")}/>,
-    nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")}/>,
+    nid_photo:<CustomerNidDocuments label={fieldLabel("nid_photo")} compact side="front" required={required("nid_photo")} onScanBusyChange={setNidFrontBusy}/>,
+    nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")} onScanBusyChange={setNidBackBusy}/>,
     mobile_number:<Field required={required("mobile_number")} label={fieldLabel("mobile_number")} name="mobile_number" type="tel"/>,
     phone:<Field required={required("phone")} label={fieldLabel("phone")} name="phone" type="tel"/>,
     email:<div className="client-span-two"><Field required={required("email")} label={fieldLabel("email")} name="email" type="email"/></div>,

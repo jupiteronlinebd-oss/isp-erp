@@ -10,6 +10,7 @@ import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import {customValueError,entryRequired,conditionSources,type EntryField,type EntrySection} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerAgeField from "../components/CustomerAgeField";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
 import {CustomerFieldIssues,CustomerFieldMessage} from "../components/CustomerFieldIssues";
@@ -130,7 +131,11 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const published=await readCustomerEditFields(db,id);
   const policy=configuredProtocols(await networkPolicy(db),configRows.results);
   if(policy)Object.assign(customer,await readNetworkProfile(db,id));
-  return { proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const hasSavedNid = Boolean(customer.nid_number_ciphertext || customer.nid_number);
+  // A blank Edit input is not proof that the saved identity number is absent.
+  delete customer.nid_number;
+  delete customer.nid_number_ciphertext;
+  return { hasSavedNid,proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -765,28 +770,6 @@ function Section({title,children,tone,id}:any) {
 function SelectField({label,name,value,children}:any) {
   return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
-function CustomerAgeField({required=false,label,initialValue=""}:{required?:boolean;label:string;initialValue?:string|null}) {
-  const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
-  const dobRef=useRef<HTMLInputElement>(null);
-  useEffect(()=>{
-    const el=dobRef.current;
-    if(!el)return;
-    const sync=()=>setDob(el.value);
-    el.addEventListener("input",sync);
-    el.addEventListener("change",sync);
-    sync();
-    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
-  },[]);
-  const age=(()=>{
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
-    const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
-    let years=today.getFullYear()-date.getFullYear();
-    if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
-    return years>=0&&years<=130?years:null;
-  })();
-  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
-}
 function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
   const [selected,setSelected]=useState<string[]>(initial);
   const {t}=useUiLanguage();
@@ -801,14 +784,17 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {hasSavedNid,proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
   const [quickZoneName,setQuickZoneName]=useState("");
   const [quickSubZoneName,setQuickSubZoneName]=useState("");
   const [quickBoxName,setQuickBoxName]=useState("");
-  const [kycBusy,setKycBusy]=useState(false);
+  const [smartKycBusy,setKycBusy]=useState(false);
+  const [nidFrontBusy,setNidFrontBusy]=useState(false);
+  const [nidBackBusy,setNidBackBusy]=useState(false);
+  const kycBusy=smartKycBusy||nidFrontBusy||nidBackBusy;
 // BEGIN owner-freeze: customer-zone-draft
   const [locationDraft,setLocationDraft]=useState<{customerId:number;zone:string;subZone:string;box:string}|null>(null);
   const currentLocation=locationDraft?.customerId===Number(c.id)?locationDraft:null;
@@ -856,8 +842,8 @@ export default function EditCustomerPage() {
     special_note:<div className="client-note">{fieldNode("special_note","text",true)}</div>,
     customer_photo:<div className="client-form-stack"><Input label={label("customer_photo")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer">{t("View current customer photo")}</a>}</div>,
     registration_form_photo:<div className="client-form-stack"><Input label={label("registration_form_photo")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&canViewSensitiveDocuments&&<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer">{t("View current registration form")}</a>}</div>,
-    nid_photo:<CustomerNidDocuments label={label("nid_photo")} compact side="front" customerId={c.id} hasFront={Boolean(c.nid_photo_key)} canView={canViewSensitiveDocuments}/>,
-    nid_back_photo:<CustomerNidDocuments label={label("nid_back_photo")} compact side="back" customerId={c.id} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>,
+    nid_photo:<CustomerNidDocuments label={label("nid_photo")} compact side="front" customerId={c.id} hasFront={Boolean(c.nid_photo_key)} canView={canViewSensitiveDocuments} onScanBusyChange={setNidFrontBusy} lockedAutoFillFields={[...(hasSavedNid?["nid_number"]:[]),...(c.name_bn?["name_bn"]:[])]}/>,
+    nid_back_photo:<CustomerNidDocuments label={label("nid_back_photo")} compact side="back" customerId={c.id} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable} onScanBusyChange={setNidBackBusy}/>,
     mobile_number:fieldNode("mobile_number","tel"),
     phone:fieldNode("phone","tel"),
     email:<div className="client-span-two">{fieldNode("email","email")}</div>,
