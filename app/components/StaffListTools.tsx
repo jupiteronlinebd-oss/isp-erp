@@ -1,6 +1,6 @@
 import {usePreferenceMenu} from "./use-preference-menu";
 import {ledgerOrder,useLedgerGroups} from "./StaffLedgerCells";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 
 import {useSearchParams} from "react-router";
@@ -30,7 +30,7 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort}:
  const setWidth=(k:string,n:number)=>save({...prefs,widths:{...prefs.widths,[k]:clamp(n,k)}});
 
  useEffect(()=>{const key=owner?"jupiter.staff-grid.v1."+location.host+"."+encodeURIComponent(owner)+"."+list:"";setStoreKey(key);setPrefs(key?readPrefs(key):empty())},[owner,list]);
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const section=root.current?.closest("[data-staff-list-root]");if(!section)return;
   let frame=0;const media=window.matchMedia("(min-width:1000px)");
   const render=()=>{frame=0;const table=document.getElementById(tableId) as HTMLTableElement|null;if(!table||!table.tHead?.rows.length)return;
