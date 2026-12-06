@@ -120,7 +120,29 @@ const assert=require("node:assert/strict");
      }finally{await page.close()}
     }
   assert.equal(completed,64);
-  console.log("PASS actual four-route visual geometry: 4 lists x 8 widths x 2 themes = "+completed+" screenshots");
+  // The owner's reported tall Client list used saved/published custom-v4
+  // columns; testing only the default Billing reference hides that regression.
+  let savedLayoutCases=0;
+  for(const width of [1280,1440,1536])for(const theme of ["light","dark"]){
+   const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
+   try{
+    await page.goto(origin+"/?page=customers&layout=custom-v4&theme="+theme+"&scenario=connection-status",{waitUntil:"domcontentloaded"});
+    const table=page.locator("#customer-list-table[data-flat-ledger=false]");
+    await table.first().waitFor();
+    const first=table.locator("tbody tr[data-client-id]").first();
+    const height=await first.evaluate(el=>el.getBoundingClientRect().height);
+    const billing=billingRowHeight.get(width+"-"+theme);
+    assert.ok(height<=Math.max(94,billing*2.1),"Saved custom Client roster is still abnormally tall at "+width+" "+theme+": "+height+"px vs Billing "+billing+"px");
+    assert.ok(await first.locator(".roster-details-item").count(),"Saved layout must retain its own Details action");
+    await first.locator(".list-row-actions>summary").first().click();
+    await first.locator(".roster-details-item").first().click();
+    assert.equal(await first.getAttribute("data-ref-expanded"),"true","Saved Client layout must expand authorized detail");
+    await page.screenshot({path:path.join(evidence,"customers-custom-"+width+"-"+theme+".png"),fullPage:false});
+    savedLayoutCases++;
+   }finally{await page.close()}
+  }
+  assert.equal(savedLayoutCases,6);
+  console.log("PASS actual four-route visual geometry: "+completed+" core screenshots + "+savedLayoutCases+" expanded saved-layout screens; Configuration chrome baseline at all 16 viewports");
  }finally{
   await browser?.close();
   if(server?.listening)await new Promise(resolve=>server.close(resolve));
