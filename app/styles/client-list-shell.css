@@ -1,84 +1,9 @@
-/* The shell marks an untouched shipped palette, including a published default
-   snapshot. Real custom palettes and per-item appearance rules retain priority. */
-.j-shell[data-list-page][data-list-reference="true"] {
-  --jos-chrome-header: #0b46a0;
-  --jos-chrome-header-text: #fff;
-  --jos-chrome-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-chrome-selected-text: #fff;
-  --jos-chrome-accent: #1266ed;
-  --jos-sidebar-header: var(--jos-chrome-header);
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-selected: var(--jos-chrome-selected);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-focus: #1266ed;
-}
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"]) {
-  --erp-primary: #1266ed!important;
-  --erp-secondary: #0b46a0!important;
-  --erp-background: #f4f7fe!important;
-  --erp-header: #0b46a0!important;
-  --erp-headerText: #fff!important;
-  --erp-sidebar: #f6f9ff!important;
-  --erp-sidebarText: #142440!important;
-  --erp-buttonText: #fff!important;
-  --jos-mast: #0b46a0;
-  --jos-plum: #0b46a0;
-  --jos-cyan: #1266ed;
-  --jos-ink: #142440;
-  --jos-muted: #64748b;
-  --jos-paper: #fff;
-  --jos-canvas: #f4f7fe;
-  --jos-line: #dce5f1;
-  --jos-action: #1266ed;
-  --jos-action-text: #fff;
-  --jos-wash: #edf4ff;
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-nav-current: #0b46a0;
-  --jos-nav-active: #e7effe;
-  --jos-chrome-hover: #e7effe;
-  --jos-chrome-hover-text: #0b46a0;
-}
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"])>.j-sidebar {
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-sidebar-header: #0b46a0;
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-hover: #e7effe;
-  --jos-sidebar-hover-text: #0b46a0;
-  --jos-sidebar-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-guide: #dce5f1;
-  --jos-sidebar-footer: #f4f7fe;
-}
-.j-shell[data-list-page][data-list-reference="true"] .j-sidebar .j-nav a.active {
-  background:var(--jos-sidebar-selected)!important;
-  color:var(--jos-sidebar-selected-text)!important;
-  box-shadow:inset 3px 0 #69b6ff!important;
-}
-.j-shell[data-list-page][data-customized="yes"]:not([data-list-reference="true"]) {
-  --jos-action:var(--erp-primary);
-  --jos-action-text:var(--erp-buttonText);
-  --jos-ink:var(--erp-text);
-  --jos-muted:var(--erp-mutedText);
-  --jos-paper:var(--erp-card);
-  --jos-canvas:var(--erp-background);
-  --jos-line:var(--erp-border);
-  --jos-nav:var(--erp-sidebar);
-  --jos-nav-text:var(--erp-sidebarText);
-  --jos-chrome-header:var(--erp-header);
-  --jos-chrome-header-text:var(--erp-headerText);
-  --jos-chrome-selected:var(--erp-primary);
-  --jos-chrome-selected-text:var(--erp-buttonText);
-  --jos-chrome-accent:var(--erp-primary);
-  --jos-chrome-surface:var(--erp-card);
-  --jos-chrome-ink:var(--erp-text);
-  --jos-chrome-line:var(--erp-border);
-  --jos-sidebar-header:var(--erp-header);
-  --jos-sidebar-title:var(--erp-headerText);
-  --jos-sidebar-selected:var(--erp-primary);
-  --jos-sidebar-selected-text:var(--erp-buttonText);
-}
+/* Staff shell colour/gradient belongs to the central Appearance theme, not
+ * to individual list routes. Previous data-list-reference selectors forced a
+ * blue/light-only palette on Client/Billing/Monitoring/Left and caused the
+ * sidebar/header to jump when navigating to Dashboard or other workspaces.
+ * Do not redefine --erp-*, --jos-chrome-*, or --jos-sidebar-* here.
+ * Keep only shared directory/search layout rules below. */
 .j-list-mobile-brand { display:none; }
 .j-shell[data-list-page] .j-topbar > .j-top-actions { margin-inline-start:auto; }
 @media(max-width:760px) {
