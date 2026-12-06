@@ -113,7 +113,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
  }
  const verified=()=>sqlite.prepare('SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?').get(digest)?.last_verified_ms;
  const events=()=>sqlite.prepare('SELECT * FROM staff_geo_session_checkpoints ORDER BY id').all();
- const unchangedSession=()=>{assert.equal(cache.get(sessionKey),original);assert.equal(deletes.length,0);assert.equal(puts.filter(p=>p.key===sessionKey).length,0,'GPS must not extend or recreate the auth KV session')};
+ const unchangedSession=(expectedDeletes=[])=>{assert.equal(cache.get(sessionKey),original);assert.deepEqual(deletes,expectedDeletes,'Only the explicitly expected session keys may be deleted');assert.equal(puts.filter(p=>p.key===sessionKey).length,0,'GPS must not extend or recreate the auth KV session')};
  return{sqlite,env,cache,puts,deletes,queries,failures,request,call,workerCall,verified,events,unchangedSession,close:()=>sqlite.close()};
 }
 test('alert and default policy survive five stale minutes, preserve RBAC, then refresh fresh GPS',async()=>{
@@ -518,7 +518,10 @@ test('client heartbeat rejects corrupt stored sessions without confusing them wi
    assert.equal(f.puts.filter(p=>p.key===key).length,scenario.writes);
    assert.equal((response.headers.get('Set-Cookie')||'').includes('jupiter_client_session='),scenario.status===200);
    assert.equal(response.headers.get('Cache-Control'),'no-store');
-   f.unchangedSession();
+   // Authoritative disabled-account verification removes only its client KV session.
+   // Corrupt, missing, revoked and unavailable reads must not delete any session.
+   assert.equal(f.cache.get(key),scenario.disabled||scenario.raw===null?undefined:scenario.raw,JSON.stringify(scenario));
+   f.unchangedSession(scenario.disabled?[key]:[]);
   }finally{f.close()}
  }
 });
