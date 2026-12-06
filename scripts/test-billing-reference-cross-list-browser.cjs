@@ -30,7 +30,9 @@ const assert=require("node:assert/strict");
     const el=document.querySelector(selector);
     if(!el)throw Error("Missing shared shell "+selector);
     const css=getComputedStyle(el);
-    return [selector,{backgroundColor:css.backgroundColor,backgroundImage:css.backgroundImage,color:css.color,borderColor:css.borderColor}];
+    const r=el.getBoundingClientRect();
+    return [selector,{backgroundColor:css.backgroundColor,backgroundImage:css.backgroundImage,color:css.color,borderColor:css.borderColor,
+     display:css.display,height:Math.round(r.height*10)/10,paddingTop:css.paddingTop,paddingBottom:css.paddingBottom,borderBottomWidth:css.borderBottomWidth}];
    }));
   });
   const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map();
