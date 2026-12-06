@@ -528,11 +528,11 @@
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=payment]{grid-area:date!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=status]{grid-area:status!important;align-self:end}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;justify-self:stretch;align-self:end}
- /* Monitoring's independent connection-status/timer needs more than the narrow
-    98px portrait track. Let it use the portrait + detail columns on collapsed
-    phones, preserving the frozen ON/OFF pill and live RX/TX fields. */
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-areas:"photo id more" "photo pkg status" "ctrl ctrl date"!important}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;grid-column:1/3!important;justify-self:stretch;min-width:0!important}
+ /* Overlay-free compact Monitoring card: reserve the first row for the photo,
+    then span the frozen ON/OFF control across the two metadata rows. This avoids
+    adding its 83px timer height after an independent status/payment row. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-areas:"photo id more" "ctrl pkg status" "ctrl date status"!important;grid-template-rows:44px min-content min-content!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;grid-column:1/2!important;justify-self:stretch;min-width:0!important}
 
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=actions]{grid-area:more!important;justify-self:end}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td:is([data-roster-group=contact],[data-roster-group=network]){display:none!important}
