@@ -301,6 +301,16 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
 @media screen and (max-width:600px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-header{gap:3px!important;margin:0 0 1px!important;padding:0!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-actions{gap:3px!important;max-width:100%;overflow-x:auto;flex-wrap:nowrap!important}
+ /* Monitoring column choices were inside the horizontally scrolling Billing-style
+    action rail. In the opened state the inherited static mobile list menu could
+    end outside the viewport. Anchor the open panel to the header instead; no
+    business logic, saved preferences or connection control is changed. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .billing-reference-header{position:relative!important;overflow:visible!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .billing-reference-actions:has(.list-columns[open]){overflow:visible!important;flex-wrap:wrap!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .ocm-list-view-settings,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .ocm-list-view-settings>.list-columns{position:static!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .ocm-list-view-settings>.list-columns[open]>.list-column-options{position:absolute!important;inset:100% 8px auto!important;width:auto!important;min-width:0!important;max-width:none!important;max-height:min(50dvh,400px);overflow:auto;z-index:1301!important}
+
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-actions :is(a,button,summary){min-height:25px!important;padding:3px 5px!important;font-size:10px!important;white-space:nowrap}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis{display:flex!important;flex-wrap:nowrap;gap:5px!important;overflow-x:auto;margin:4px 0!important;padding:0!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis>.roster-kpi{flex:0 0 calc((100% - 15px)/4);min-height:51px!important;padding:5px!important;border-radius:9px}
