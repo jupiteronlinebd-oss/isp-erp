@@ -87,6 +87,18 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
     assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
     await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(["customers","billing","monitoring"].includes(view)){
+    const headerActions=page.locator(".billing-reference-actions").first();
+    const quick=page.locator(".billing-reference-quickbar").first();
+    const pills=quick.locator(".billing-reference-pills>a");
+    const search=page.locator("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)").first();
+    assert.equal(await headerActions.isVisible(),true,view+" uses canonical Billing header actions at "+width);
+    assert.equal(await quick.isVisible(),true,view+" uses canonical Billing quick bar at "+width);
+    assert.ok(await pills.count()>=3,view+" has its authorized quick-filter choices");
+    assert.equal(await search.isVisible(),true,view+" retains searchable filters");
+    const placement=await page.evaluate(()=>{const q=document.querySelector(".billing-reference-quickbar"),s=document.querySelector("[data-staff-filters] :is(.erp-search-bar,.ocm-search-field)");if(!q||!s)return null;const a=q.getBoundingClientRect(),b=s.getBoundingClientRect();return {quickTop:a.top,searchTop:b.top,quickWidth:a.width,searchWidth:b.width,overflow:document.documentElement.scrollWidth-innerWidth}});
+    assert.ok(placement&&placement.quickTop<placement.searchTop+1&&placement.quickWidth>60&&placement.searchWidth>60&&placement.overflow<=1,"Billing filter order and geometry "+view+" "+width+" "+JSON.stringify(placement));
+   }
    if(view==="customers"||view==="monitoring"){
     const panels=await page.locator('[data-staff-filters],[data-staff-results]').evaluateAll(nodes=>nodes.map(el=>{const style=getComputedStyle(el),box=el.getBoundingClientRect();return {radius:parseFloat(style.borderTopLeftRadius),border:style.borderTopStyle,background:style.backgroundColor,width:box.width,right:box.right}}));
     assert.equal(panels.length,2,"Billing-reference filter and result panels for "+view);
