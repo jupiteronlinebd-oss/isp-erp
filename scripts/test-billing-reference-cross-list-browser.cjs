@@ -60,7 +60,7 @@ const assert=require("node:assert/strict");
    assert.equal(await toggle.getAttribute("aria-expanded"),"false","menu closes");
    return measured;
   };
-  const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map();
+  const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map(),billingKpiGeometry=new Map();
   for(const width of [360,390,412,980,1024,1280,1440,1536])
    for(const theme of ["light","dark"]){
     const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
@@ -137,10 +137,30 @@ const assert=require("node:assert/strict");
        const maximum=view==="left"?Math.max(90,accepted*2):Math.max(82,accepted*1.85);
        assert.ok(median<=maximum,view+" is not Billing-density compact at "+shellKey+": median "+median+"px vs Billing "+accepted+"px (limit "+maximum+"px)");
       }
-      if(width<=412&&result.kpis.length>=3){
-       const [first,second,third]=result.kpis;
-       assert.ok(Math.abs(first.y-second.y)<=3&&third.y>first.y+8&&Math.abs(first.width-second.width)<=4,
-        view+" phone KPI cards must follow Billing two-per-row geometry "+shellKey+" "+JSON.stringify(result.kpis));
+      if(width<=412&&view!=="left"){
+       // The CURRENT, APPROVED Billing view is the sole reference: it uses
+       // four compact cards side by side in a horizontally scrolling ribbon.
+       // Compare actual other-list geometry to rendered Billing; never
+       // change Billing dimensions to accommodate a hardcoded fixture.
+       assert.equal(result.kpis.length,4,view+" must show four permitted first-row KPI cards "+width+" "+theme);
+       const first=result.kpis[0];
+       assert.ok(result.kpis.every(card=>card.width>0&&card.height>0&&Math.abs(card.y-first.y)<=3),
+        view+" must keep the first four KPI cards on one compact row "+width+" "+theme+" "+JSON.stringify(result.kpis));
+       const gaps=result.kpis.slice(1).map((card,i)=>card.x-(result.kpis[i].x+result.kpis[i].width));
+       assert.ok(gaps.every(gap=>gap>=-1&&gap<=12),
+        view+" KPI cards must not overlap or have unapproved gaps "+width+" "+theme+" "+JSON.stringify(gaps));
+       if(view==="billing")billingKpiGeometry.set(shellKey,result.kpis);
+       else{
+        const accepted=billingKpiGeometry.get(shellKey);
+        assert.ok(accepted&&accepted.length===4,"Billing must be measured before comparing "+view+" "+shellKey);
+        for(let i=0;i<4;i++){
+         const card=result.kpis[i],reference=accepted[i];
+         assert.ok(Math.abs(card.width-reference.width)<=10&&
+          Math.abs((card.x-first.x)-(reference.x-accepted[0].x))<=12,
+          view+" KPI "+(i+1)+" must match measured Billing card widths and gaps "+shellKey+
+          ": got "+JSON.stringify(card)+", Billing "+JSON.stringify(reference));
+        }
+       }
       }
       await page.screenshot({path:path.join(evidence,view+"-"+width+"-"+theme+".png"),fullPage:false});
       completed++;
