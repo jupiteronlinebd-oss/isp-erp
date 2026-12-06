@@ -63,6 +63,22 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await menu.click();const width=choice.getByRole("spinbutton");await width.fill("177");await width.press("Enter");await menu.click();await page.reload();await header("ledger-name").waitFor();
    await page.waitForFunction(()=>Math.abs(document.querySelector("th[data-staff-col=ledger-name]").getBoundingClientRect().width-177)<2);
    await menu.click();await tools.getByRole("button",{name:"Restore default"}).click();await menu.click();
+   // A status refresh must not dismantle and rebuild every desktop grid slot:
+   // that caused transient rightward Action button shifts on the dense Billing ledger.
+   const refreshGeometry=await table.evaluate(async el=>{
+    const section=el.closest("[data-staff-list-root]"),wrap=el.closest(".client-roster-wrap");
+    const heads=Array.from(el.querySelectorAll("thead [data-staff-col]"));
+    const action=el.querySelector("tbody tr[data-client-id] .list-row-actions>summary");
+    const before={positions:heads.map(th=>th.getBoundingClientRect().x),actionX:action?.getBoundingClientRect().x,scrollLeft:wrap?.scrollLeft};
+    let removed=0;const observer=new MutationObserver(records=>{for(const record of records)if(record.attributeName==="data-staff-col"&&!record.target.hasAttribute("data-staff-col"))removed++});
+    observer.observe(el,{subtree:true,attributes:true,attributeFilter:["data-staff-col"]});
+    section.dispatchEvent(new Event("change",{bubbles:true}));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    observer.disconnect();
+    return {removed,delta:Math.max(0,...heads.map((th,i)=>Math.abs(th.getBoundingClientRect().x-before.positions[i]))),actionDelta:Math.abs((action?.getBoundingClientRect().x??0)-(before.actionX??0)),scrollDelta:Math.abs((wrap?.scrollLeft??0)-(before.scrollLeft??0))};
+   });
+   assert.equal(refreshGeometry.removed,0,view+" desktop column slots stay mounted during refresh "+JSON.stringify(refreshGeometry));
+   assert.ok(refreshGeometry.delta<2&&refreshGeometry.actionDelta<2&&refreshGeometry.scrollDelta<2,view+" table and Action stay fixed during refresh "+JSON.stringify(refreshGeometry));
    const detailRow=table.locator("tbody tr[data-client-id]").nth(3);const trigger=detailRow.locator(".list-row-actions>summary");await trigger.scrollIntoViewIfNeeded();
    await trigger.evaluate(el=>{const root=el.closest("details"),panel=root.querySelector("nav"),side=document.querySelector(".j-sidebar");window.__menuFrames=[];const check=()=>{const r=panel.getBoundingClientRect();if(root.open&&r.width&&getComputedStyle(panel).visibility==="visible")window.__menuFrames.push({ready:panel.dataset.anchorReady,x:r.x,right:side.getBoundingClientRect().right,scroll:window.scrollY});};window.__menuInitialScroll=window.scrollY;let live=true;const obs=new MutationObserver(check);obs.observe(root,{attributes:true,subtree:true});const tick=()=>{if(live){check();requestAnimationFrame(tick)}};requestAnimationFrame(tick);window.__stopMenuFrames=()=>{live=false;obs.disconnect()}});
    await trigger.click();await detailRow.locator("[data-anchor-ready=true]").waitFor();await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));const frames=await page.evaluate(()=>{window.__stopMenuFrames();return window.__menuFrames});assert.ok(frames.length&&frames.every(f=>f.ready==="true"&&f.x>=f.right&&Math.abs(f.scroll-frames[0].scroll)<2),view+" action stays beside the table from the first visible frame");await detailRow.locator(".roster-details-item").click();
