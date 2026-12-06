@@ -425,26 +425,10 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  }
 }
 
-/* Billing's two-column phone KPI cadence is the shared responsive contract.
- * The old Client/Monitoring four-wide horizontally scrolling ribbon is not
- * the owner's accepted Billing phone reference. Preserve per-staff card
- * visibility and the optional seventh Client card rather than dropping data. */
-@media screen and (max-width:600px){
- .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis{
-  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
-  gap:6px!important;overflow:visible!important;flex-wrap:wrap!important;
-  padding:0!important;margin:6px 0 9px!important;scroll-snap-type:none!important;
- }
- .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis>.roster-kpi{
-  width:auto!important;max-width:100%!important;min-width:0!important;
-  flex:initial!important;min-height:56px!important;height:auto!important;
-  padding:7px 8px!important;display:flex!important;flex-direction:row!important;
-  align-items:center!important;gap:6px!important;scroll-snap-align:none!important;
- }
- .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis>.roster-kpi strong{
-  font-size:16px!important;
- }
-}
+/* Mobile KPI density is anchored to the currently accepted Billing layout:
+ * four compact cards visible per row in a horizontally scrollable ribbon.
+ * The shared Client/Monitoring four-card rule above remains authoritative;
+ * DO NOT override it with two-column cards or change Billing dimensions. */
 /* The observed-time badge belongs inside Monitoring's switch column.
  * Reserve the natural row height for the immutable control + badge; do not
  * resize/reposition either protected connection-control component. */
