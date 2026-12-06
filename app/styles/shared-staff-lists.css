@@ -360,3 +360,67 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .ocm-expiry{margin-top:0;font-size:10px}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .ocm-payment-main{gap:2px;line-height:1.2}
 }
+
+/*
+ * Billing-anchored density for the ordinary desktop Client roster.
+ * This is a PRESENTATION-only default-layout projection. Keep every field,
+ * permission and control in the DOM; expanded rows and staff-saved custom
+ * column layouts continue to expose their own authorized detail.
+ *
+ * The previous 7-column Client default stacked multiple field labels, optical
+ * diagnostics, traffic charts and repeated "Details" links in each row; at
+ * 1440/1536px it occupied >2x the height of Billing's accepted table rows.
+ * Neither Billing row dimensions nor frozen ON/OFF controls are changed here.
+ */
+@media screen and (min-width:851px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-kpis,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .billing-reference-kpis{
+  gap:7px!important;margin-block:7px 10px!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-kpis>.roster-kpi,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .billing-reference-kpis>.roster-kpi{
+  min-height:60px!important;padding:7px 9px!important;gap:7px!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-kpis>.roster-kpi strong,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .billing-reference-kpis>.roster-kpi strong{
+  font-size:17px!important;line-height:1.15!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]:has(>td[data-roster-order="default"]){
+  height:auto!important;min-height:44px!important;vertical-align:middle;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-order="default"]{
+  padding:4px 6px!important;vertical-align:middle!important;line-height:1.2!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] .roster-group-content{
+  gap:2px 3px!important;min-height:0!important;padding:0!important;
+ }
+ /* The primary compact cells show code + name, phone, package, expiry/bill/
+    due, assigned router, actual connection switch, billing status and actions.
+    Other source fields remain accessible when the row's Details action expands. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] .roster-extra,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] .roster-field-label,
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] :is(.roster-bandwidth,.client-live-address,.client-router-location,.roster-network-details,.client-network-details){
+  display:none!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="identity"] .roster-field:not([data-list-col="c0"]):not([data-list-col="c2"]),
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="contact"] .roster-field:not([data-list-col="c3"]),
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="network"] .roster-field:not([data-list-col="c18"]),
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="payment"] .roster-field:not([data-list-col="c11"]):not([data-list-col="c12"]):not([data-list-col="c15"]){
+  display:none!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="identity"] .roster-identity{
+  display:flex;flex-wrap:nowrap;align-items:center;gap:5px;min-width:0;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="identity"] :is(.roster-name,.roster-code){
+  font-size:11px!important;line-height:1.2!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="identity"] .roster-avatar{
+  width:28px!important;height:28px!important;flex-basis:28px!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="payment"] .roster-group-content{
+  display:flex!important;flex-wrap:wrap;align-items:center;gap:1px 7px!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="payment"] .roster-field{
+  font-size:10px!important;line-height:1.2!important;
+ }
+}
