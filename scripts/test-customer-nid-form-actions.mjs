@@ -907,7 +907,9 @@ console.log('PASS existing profile edit without router evidence; new clients and
   const state=fixture();
   const {sqlite,env}=state;
   try {
-    sqlite.exec(fs.readFileSync('migrations/2026-12-06-customer-bangla-name.sql','utf8'));
+    // Production already has this nullable column. Recreate the same shape only in the fixture.
+    sqlite.exec('ALTER TABLE customer_entry_values ADD COLUMN name_bn TEXT');
+    sqlite.prepare('INSERT INTO customer_entry_values(id,name_bn) VALUES(1,?)').run('বিদ্যমান নমুনা');
     realCreateFixtures.add(env.DB);
     principal=actor();
     const layout=(await create.loader(args(state,undefined,1,'GET'))).layout;
@@ -924,6 +926,7 @@ console.log('PASS existing profile edit without router evidence; new clients and
     assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
     assertSaved(await update({name_bn:'সংশোধিত নাম'}),'Edit saves Bangla name');
     assert.equal((await reload()).customer.name_bn,'সংশোধিত নাম');
+    assert.equal((await edit.loader(args(state,undefined,1,'GET'))).customer.name_bn,'বিদ্যমান নমুনা');
     assertSaved(await update({}),'An omitted field keeps the saved name');
     assert.equal(values().name_bn,'সংশোধিত নাম');
     assert.equal((await update({name_bn:'ক'.repeat(151)})).field,'name_bn');
