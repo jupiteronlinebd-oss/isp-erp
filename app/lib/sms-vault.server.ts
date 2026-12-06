@@ -1,4 +1,4 @@
-import { isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
+import { isValidSmsMessage, isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_MODULE_SETTING, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
 
 /** Outbound messaging only. MFS receipt listeners never use this vault.
@@ -15,56 +15,151 @@ export type SmsVaultContext={
 };
 export type SmsGatewayCredentials=Record<string,string>;
 type SmsVaultEnvelope={encrypted_credentials:string;encryption_iv:string};
-const smsProvider=(p:string):p is SmsGatewayProvider=>Object.prototype.hasOwnProperty.call(SMS_GATEWAY_PRESETS,p);
+const smsProvider=(p:unknown):p is SmsGatewayProvider=>typeof p==="string"&&Object.prototype.hasOwnProperty.call(SMS_GATEWAY_PRESETS,p);
 function smsVaultKey(ctx:SmsVaultContext,provider:SmsGatewayProvider){
-  if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(ctx.tenantId)||!smsProvider(provider)||!/^[a-f0-9]{64}$/i.test(ctx.rootSecret))
+  if(typeof ctx.tenantId!=="string"||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(ctx.tenantId)||!smsProvider(provider)||typeof ctx.rootSecret!=="string"||!/^[a-f0-9]{64}$/i.test(ctx.rootSecret))
     throw new Error("SMS vault context unavailable");
   return "sms_vault:"+ctx.tenantId+":"+provider;
 }
 function smsVaultScope(ctx:SmsVaultContext,provider:SmsGatewayProvider){
   return {provider:"sms:"+provider,branch_id:0,pop_id:null,environment:"outbound",account_name:ctx.tenantId};
 }
-function validateSmsCredentials(value:SmsGatewayCredentials){
+function validateSmsCredentials(value:unknown):asserts value is SmsGatewayCredentials{
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Invalid SMS credentials");
   const entries=Object.entries(value);
-  if(!entries.length||entries.length>20||entries.some(([k,v])=>!/^([a-zA-Z][a-zA-Z0-9_]{0,39})$/.test(k)||typeof v!=="string"||v.length>2048||/[\r\n\u0000]/.test(v)))
+  if(!entries.length||entries.length>20||entries.some(([k,v])=>!/^([a-zA-Z][a-zA-Z0-9_]{0,39})$/.test(k)||typeof v!=="string"||v.length>2048||/[\u0000-\u001f\u007f]/.test(v)))
     throw new Error("Invalid SMS credentials");
 }
-async function readSmsVaultEnvelope(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<SmsVaultEnvelope|null>{
-  const row=await ctx.db.prepare("SELECT value FROM settings WHERE key=?").bind(smsVaultKey(ctx,provider)).first<{value:string}>();
-  if(!row)return null;
-  const envelope:unknown=JSON.parse(row.value);
+function parseSmsVaultEnvelope(value:string):SmsVaultEnvelope{
+  const envelope:unknown=JSON.parse(value);
   if(!envelope||typeof envelope!=="object"||!("encrypted_credentials" in envelope)||!("encryption_iv" in envelope)||
     typeof envelope.encrypted_credentials!=="string"||typeof envelope.encryption_iv!=="string")throw new Error("Invalid SMS vault envelope");
   return {encrypted_credentials:envelope.encrypted_credentials,encryption_iv:envelope.encryption_iv};
 }
+async function readSmsVaultValue(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<string|null>{
+  const row=await ctx.db.prepare("SELECT value FROM settings WHERE key=?").bind(smsVaultKey(ctx,provider)).first<{value:string}>();
+  if(row===null)return null;
+  if(!row||typeof row.value!=="string")throw new Error("SMS vault read unavailable");
+  return row.value;
+}
+async function readSmsVaultEnvelope(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<SmsVaultEnvelope|null>{
+  const value=await readSmsVaultValue(ctx,provider);
+  return value===null?null:parseSmsVaultEnvelope(value);
+}
+async function smsVaultRevision(ctx:SmsVaultContext,provider:SmsGatewayProvider,value:string):Promise<string>{
+  // Bind the exact encrypted row (including its save receipt) to tenant and
+  // provider. A revision is only an optimistic concurrency marker, not auth.
+  const envelope=parseSmsVaultEnvelope(value);
+  if(!envelope.encrypted_credentials||!envelope.encryption_iv)throw new Error("Invalid SMS vault envelope");
+  const bytes=new TextEncoder().encode(JSON.stringify(["sms-vault-revision-v1",smsVaultKey(ctx,provider),value]));
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+}
+/** Dormant server-only replacement preflight. Call only after admin and
+ * tenant authorization; no ciphertext or plaintext is returned to callers. */
+export async function readSmsGatewayRevision(ctx:SmsVaultContext,provider:SmsGatewayProvider,stillAuthorized:()=>Promise<boolean>):Promise<string|null>{
+  if(!await isSmsModuleEnabled(ctx.db)||!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  const value=await readSmsVaultValue(ctx,provider);
+  const revision=value===null?null:await smsVaultRevision(ctx,provider,value);
+  if(!await stillAuthorized()||!await isSmsModuleEnabled(ctx.db))throw new Error("SMS vault authorization changed");
+  return revision;
+}
 /** Server-only persistence. Caller must enforce admin re-authentication and RBAC.
  * The audit entry and encrypted upsert are atomic. No plaintext in settings or logs.
+ * expectedValue is a server-read raw stored value, never a client-provided credential.
+ * Default null is create-only; replacement requires the exact trusted prior value.
  */
-export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,credentials:SmsGatewayCredentials,staffId:number){
+export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,credentials:SmsGatewayCredentials,staffId:number,stillAuthorized:()=>Promise<boolean>,passwordProof:Readonly<{hash:string;salt:string;iterations:number;sessionDigest:string}>,expectedValue:string|null=null){
   if(!Number.isSafeInteger(staffId)||staffId<1)throw new Error("Invalid audit actor");
+  if(!passwordProof||typeof passwordProof.hash!=="string"||!passwordProof.hash||typeof passwordProof.salt!=="string"||!passwordProof.salt||!Number.isSafeInteger(passwordProof.iterations)||passwordProof.iterations<1)throw new Error("Invalid SMS password proof");
+  if(typeof passwordProof.sessionDigest!=="string"||!/^[a-f0-9]{64}$/.test(passwordProof.sessionDigest))throw new Error("Invalid SMS session proof");
   validateSmsCredentials(credentials);
   const key=smsVaultKey(ctx,provider),scope=smsVaultScope(ctx,provider);
+  if(provider==="telegram_bot"||provider==="viber")throw new Error("Verified recipient mapping required");
+  makeSmsGatewayRequest(ctx,provider,credentials,"","",true);
+  if(!await isSmsModuleEnabled(ctx.db))throw new Error("SMS module is disabled");
+  if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
   const envelope=await encryptMerchant(credentials,ctx.rootSecret,[scope.provider,scope.branch_id,scope.pop_id,scope.environment,scope.account_name]);
-  await ctx.db.batch([
-    ctx.db.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(key,JSON.stringify(envelope)),
-    ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)").bind(JSON.stringify({action:"gateway_vault_saved",tenant:ctx.tenantId,provider}),staffId)
+  if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  // Both statements run in a single D1 batch transaction. Authorize the
+  // encrypted upsert once, at the write, using the exact prior value,
+  // password, active administrator, switch and D1-authoritative session.
+  // The subsequent audit is tied to this unique persisted operation rather
+  // than re-evaluating time-sensitive authorization at a different instant.
+  // Existing readers ignore the non-secret save receipt; legacy envelopes
+  // remain readable. Use database time rounded to the end of the second.
+  const saveId=crypto.randomUUID();
+  const storedValue=JSON.stringify({...envelope,save_id:saveId});
+  const guard="EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1') AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?)) OR EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)) AND EXISTS(SELECT 1 FROM staff_auth a JOIN staff s ON s.id=a.staff_id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE a.staff_id=? AND s.is_active=1 AND s.role IN ('admin','super_admin') AND COALESCE(c.login_enabled,1)=1 AND a.password_hash=? AND a.password_salt=? AND a.iterations=? AND EXISTS(SELECT 1 FROM staff_auth_session_records r WHERE r.tenant_id=? AND r.session_digest=? AND r.staff_id=s.id AND r.revoked_at_ms IS NULL AND r.created_at_ms>COALESCE(c.revoked_after_ms,0) AND r.expires_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000+999))";
+  const args=[SMS_MODULE_SETTING,expectedValue,key,key,expectedValue,staffId,passwordProof.hash,passwordProof.salt,passwordProof.iterations,ctx.tenantId,passwordProof.sessionDigest] as const;
+  const results=await ctx.db.batch([
+    ctx.db.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${guard} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,storedValue,...args),
+    ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-settings',?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(JSON.stringify({action:"gateway_vault_saved",tenant:ctx.tenantId,provider,save_id:saveId}),staffId,key,storedValue)
   ]);
+  // Require both indexed receipts; Array.some on the returned array would
+  // silently skip holes and could acknowledge an unconfirmed write or audit.
+  if(!Array.isArray(results)||results.length!==2||[0,1].some(index=>
+    !Object.prototype.hasOwnProperty.call(results,index)||results[index]?.success!==true||results[index]?.meta?.changes!==1
+  ))throw new Error("SMS vault save not confirmed");
 }
-async function openSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<SmsGatewayCredentials>{
-  const envelope=await readSmsVaultEnvelope(ctx,provider);
+/** Dormant replacement primitive. Never trust client-supplied ciphertext.
+ * The existing atomic save guard still compares the exact server-read value
+ * at write time, so a change after revision validation cannot be overwritten.
+ * No HTTP route or UI is enabled by this helper. */
+export async function replaceSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,credentials:SmsGatewayCredentials,staffId:number,stillAuthorized:()=>Promise<boolean>,passwordProof:Parameters<typeof saveSmsGatewayCredentials>[5],expectedRevision:string){
+  if(typeof expectedRevision!=="string"||!/^[a-f0-9]{64}$/.test(expectedRevision)||expectedRevision.length!==64)throw new Error("Invalid SMS vault revision");
+  if(!await isSmsModuleEnabled(ctx.db)||!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  const value=await readSmsVaultValue(ctx,provider);
+  if(value===null||await smsVaultRevision(ctx,provider,value)!==expectedRevision)throw new Error("SMS vault revision changed");
+  await saveSmsGatewayCredentials(ctx,provider,credentials,staffId,stillAuthorized,passwordProof,value);
+}
+async function openSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,snapshot?:SmsVaultEnvelope):Promise<SmsGatewayCredentials>{
+  const envelope=snapshot??await readSmsVaultEnvelope(ctx,provider);
   if(!envelope)throw new Error("SMS gateway not configured");
-  return decryptMerchant({...smsVaultScope(ctx,provider),...envelope},ctx.rootSecret);
+  const credentials=await decryptMerchant({...smsVaultScope(ctx,provider),...envelope},ctx.rootSecret);
+  validateSmsCredentials(credentials);
+  return credentials;
 }
-/** Metadata only; never serialize the encrypted envelope or root key. */
+/** Presence is separate from local adapter readiness. An unreadable or
+ * malformed existing vault must never be presented as an empty slot. */
+export async function smsGatewayStorageState(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<"absent"|"stored"|"unavailable">{
+  try{
+    const row=await ctx.db.prepare("SELECT 1 AS present FROM settings WHERE key=?").bind(smsVaultKey(ctx,provider)).first<{present:number}>();
+    return row===null?"absent":row?.present===1?"stored":"unavailable";
+  }catch{return "unavailable";}
+}
+
+/** Local readiness only: never serialize secrets or claim provider acceptance.
+ * Check the existing adapter contract without submitting an external request.
+ */
 export async function smsGatewayConfigured(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<boolean>{
-  try{return Boolean(await readSmsVaultEnvelope(ctx,provider));}catch{return false;}
+  try{
+    if(provider==="telegram_bot"||provider==="viber")return false;
+    const envelope=await readSmsVaultEnvelope(ctx,provider);
+    if(!envelope)return false;
+    const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
+    // Use the canonical request builder with empty synthetic payload fields.
+    // This checks the approved URL, required fields and header construction;
+    // it does not call fetch and never proves external provider acceptance.
+    makeSmsGatewayRequest(ctx,provider,credentials,"","");
+    const current=await readSmsVaultEnvelope(ctx,provider);
+    return !!current&&current.encrypted_credentials===envelope.encrypted_credentials&&current.encryption_iv===envelope.encryption_iv;
+  }catch{return false;}
 }
 function approvedSmsEndpoint(ctx:SmsVaultContext,provider:SmsGatewayProvider):URL{
-  const raw=ctx.approvedEndpoints[provider];
-  if(!raw)throw new Error("Unapproved SMS endpoint");
+  const endpoints=ctx.approvedEndpoints;
+  if(!endpoints||!Object.prototype.hasOwnProperty.call(endpoints,provider))throw new Error("Unapproved SMS endpoint");
+  const raw=endpoints[provider];
+  if(typeof raw!=="string"||!raw)throw new Error("Unapproved SMS endpoint");
+  // WHATWG URL normalizes whitespace and backslashes. Reject ambiguous
+  // approvals rather than silently reinterpret the configured endpoint.
+  if(/[\u0000-\u0020\u007f\\]/.test(raw))throw new Error("Invalid SMS endpoint");
+  // Require an explicit HTTPS authority, not a URL repaired by the parser.
+  // Reject empty userinfo, encoded authority aliases, noncanonical ports,
+  // and even empty query/fragment delimiters. Encoded path characters remain valid.
+  if(!/^https:\/\/[^/?#@%:]+(?::443)?(?:\/|$)/i.test(raw)||/[?#]/.test(raw))throw new Error("Invalid SMS endpoint");
   const url=new URL(raw);
   if(url.protocol!=="https:"||url.username||url.password||url.hash||url.search||url.port&&url.port!=="443"||
-     !url.hostname.includes(".")||/^[\d.]+$/.test(url.hostname)||/\.(localhost|local|internal|test|invalid)$/.test(url.hostname))
+     !url.hostname.includes(".")||url.hostname.endsWith(".")||/^[\d.]+$/.test(url.hostname)||/\.(localhost|local|internal|test|invalid)$/.test(url.hostname))
     throw new Error("Invalid SMS endpoint");
   return url;
 }
@@ -78,69 +173,95 @@ function smsBasic(user:string,secret:string){return "Basic "+btoa(user+":"+secre
  * Regional/QR/SIM presets intentionally use a tenant-approved normalized HTTPS
  * relay, not guessed proprietary APIs. No automatic failover after uncertain I/O.
  */
-function makeSmsGatewayRequest(ctx:SmsVaultContext,provider:SmsGatewayProvider,c:SmsGatewayCredentials,to:string,message:string){
+function makeSmsGatewayRequest(ctx:SmsVaultContext,provider:SmsGatewayProvider,c:SmsGatewayCredentials,to:string,message:string,strictFields=false){
   const url=approvedSmsEndpoint(ctx,provider);
   const headers=new Headers({"Content-Type":"application/json","Accept":"application/json"});
   let body:string;
+  // Save accepts exactly the credentials consumed by the canonical adapter.
+  // Existing encrypted records keep their previous read/send compatibility.
+  const used=new Set<string>();
+  const field=(key:string)=>{
+    if(strictFields&&!Object.prototype.hasOwnProperty.call(c,key))throw new Error("Missing SMS gateway field");
+    if(strictFields)used.add(key);
+    return requiredSmsField(c,key);
+  };
   switch(SMS_GATEWAY_PRESETS[provider]){
     case "twilio":
-      headers.set("Authorization",smsBasic(requiredSmsField(c,"accountSid"),requiredSmsField(c,"apiKey")));
+      headers.set("Authorization",smsBasic(field("accountSid"),field("apiKey")));
       headers.set("Content-Type","application/x-www-form-urlencoded");
-      body=new URLSearchParams({To:"+"+to,From:requiredSmsField(c,"senderId"),Body:message}).toString();break;
+      body=new URLSearchParams({To:"+"+to,From:field("senderId"),Body:message}).toString();break;
     case "vonage":
-      body=JSON.stringify({api_key:requiredSmsField(c,"apiKey"),api_secret:requiredSmsField(c,"apiSecret"),from:requiredSmsField(c,"senderId"),to,text:message});break;
+      body=JSON.stringify({api_key:field("apiKey"),api_secret:field("apiSecret"),from:field("senderId"),to,text:message});break;
     case "infobip":
-      headers.set("Authorization","App "+requiredSmsField(c,"apiKey"));
-      body=JSON.stringify({messages:[{from:requiredSmsField(c,"senderId"),destinations:[{to}],text:message}]});break;
+      headers.set("Authorization","App "+field("apiKey"));
+      body=JSON.stringify({messages:[{from:field("senderId"),destinations:[{to}],text:message}]});break;
     case "meta":
-      headers.set("Authorization","Bearer "+requiredSmsField(c,"apiKey"));
+      headers.set("Authorization","Bearer "+field("apiKey"));
       body=JSON.stringify({messaging_product:"whatsapp",to,type:"text",text:{body:message}});break;
     case "telegram":
       // Telegram authenticates via token in its path. Append only to the
       // approved base endpoint; never accept a URL from the credential object.
-      if(!/^[0-9]+:[A-Za-z0-9_-]+$/.test(requiredSmsField(c,"apiKey")))throw new Error("Invalid bot token");
+      if(!/^[0-9]+:[A-Za-z0-9_-]+$/.test(field("apiKey")))throw new Error("Invalid bot token");
       url.pathname=url.pathname.replace(/\/$/,"")+"/bot"+c.apiKey+"/sendMessage";
-      body=JSON.stringify({chat_id:requiredSmsField(c,"chatId"),text:message});break;
+      body=JSON.stringify({chat_id:field("chatId"),text:message});break;
     case "viber":
-      headers.set("X-Viber-Auth-Token",requiredSmsField(c,"apiKey"));
-      body=JSON.stringify({receiver:requiredSmsField(c,"receiverId"),type:"text",sender:{name:requiredSmsField(c,"senderId")},text:message});break;
+      headers.set("X-Viber-Auth-Token",field("apiKey"));
+      body=JSON.stringify({receiver:field("receiverId"),type:"text",sender:{name:field("senderId")},text:message});break;
     case "relay":
-      headers.set("Authorization","Bearer "+requiredSmsField(c,"apiKey"));
-      body=JSON.stringify({provider,to,message,sender:requiredSmsField(c,"senderId")});break;
+      headers.set("Authorization","Bearer "+field("apiKey"));
+      body=JSON.stringify({provider,to,message,sender:field("senderId")});break;
   }
+  if(strictFields&&Object.keys(c).some(key=>!used.has(key)))throw new Error("Unexpected SMS gateway field");
   return {url,init:{method:"POST",headers,body,redirect:"error",signal:AbortSignal.timeout(10_000)} satisfies RequestInit};
 }
 function smsProviderAccepted(provider:SmsGatewayProvider,value:unknown):boolean{
-  if(!value||typeof value!=="object")return false;
+  if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const v=value as Record<string,unknown>;
-  const first=Array.isArray(v.messages)?v.messages[0]:null;
+  const nonempty=(id:unknown):id is string=>typeof id==="string"&&id.trim().length>0;
+  // One outbound recipient: ambiguous/multiple receipts are not proof of acceptance.
+  const first=Array.isArray(v.messages)&&v.messages.length===1?v.messages[0]:null;
   switch(SMS_GATEWAY_PRESETS[provider]){
-    case "twilio":return typeof v.sid==="string"&&["accepted","queued","sending","sent"].includes(String(v.status));
-    case "vonage":return Boolean(first&&typeof first==="object"&&first.status==="0"&&typeof first["message-id"]==="string");
-    case "infobip":return Boolean(first&&typeof first==="object"&&typeof first.messageId==="string"&&first.status&&[1,3].includes(Number(first.status.groupId)));
-    case "meta":return Boolean(first&&typeof first==="object"&&typeof first.id==="string");
+    case "twilio":return nonempty(v.sid)&&typeof v.status==="string"&&["accepted","queued","sending","sent"].includes(v.status);
+    case "vonage":return Boolean(first&&typeof first==="object"&&first.status==="0"&&nonempty(first["message-id"]));
+    case "infobip":return Boolean(first&&typeof first==="object"&&nonempty(first.messageId)&&first.status&&[1,3,"1","3"].includes(first.status.groupId));
+    case "meta":return Boolean(first&&typeof first==="object"&&nonempty(first.id));
     case "telegram":return v.ok===true;
     case "viber":return v.status===0&&v.message_token!=null;
-    case "relay":return v.accepted===true&&typeof v.message_id==="string"&&v.message_id.length>0;
+    case "relay":return v.accepted===true&&nonempty(v.message_id);
   }
 }
+
 /** Explicit server-side opt-in to a selected encrypted gateway.
  * Existing sendSms callers retain their legacy contract until securely wired.
  * The trusted caller owns recipient authorization and idempotency.
  */
 export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayProvider,phone:string,message:string,notificationId?:string):Promise<SmsResult>{
   if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
-  let to=String(phone||"").replace(/\D/g,"");
+  // Reject malformed input before opening the credential vault or contacting a provider.
+  const invalid={success:false,error:"Invalid SMS recipient or message"};
+  if(typeof phone!=="string"||!isValidSmsMessage(message))return invalid;
+  // Validate every supplied request identity before touching the vault. Only
+  // adapters with the existing idempotency contract forward the header.
+  if(notificationId!==undefined&&(typeof notificationId!=="string"||!/^[a-zA-Z0-9._:-]{1,128}$/.test(notificationId)))
+    return {success:false,error:"Invalid notification identity"};
+  const raw=phone.trim();
+  if(!/^(?:\+[1-9]\d{7,14}|[1-9]\d{7,14}|01[3-9]\d{8})$/.test(raw))return invalid;
+  let to=raw.startsWith("+")?raw.slice(1):raw;
   if(/^01[3-9]\d{8}$/.test(to))to="88"+to;
-  if(!/^[1-9]\d{7,14}$/.test(to)||!message.trim()||message.length>640)return {success:false,error:"Invalid SMS recipient or message"};
   try{
     if(provider==="telegram_bot"||provider==="viber")return {success:false,error:"Verified recipient mapping required"};
-    const credentials=await openSmsGatewayCredentials(ctx,provider);
+    const envelope=await readSmsVaultEnvelope(ctx,provider);
+    if(!envelope)throw new Error("SMS gateway not configured");
+    const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
     const request=makeSmsGatewayRequest(ctx,provider,credentials,to,message);
-    if(notificationId && (provider==="android_sim_gateway"||provider==="whatsapp_qr_api")){
-      if(!/^[a-zA-Z0-9._:-]{1,128}$/.test(notificationId))return {success:false,error:"Invalid notification identity"};
+    if(notificationId!==undefined && (provider==="android_sim_gateway"||provider==="whatsapp_qr_api")){
       request.init.headers.set("Idempotency-Key",notificationId);
     }
+    // Do not submit using credentials that were rotated or removed during
+    // decryption/request preparation. This cannot recall an in-flight request.
+    const current=await readSmsVaultEnvelope(ctx,provider);
+    if(!current||current.encrypted_credentials!==envelope.encrypted_credentials||current.encryption_iv!==envelope.encryption_iv)
+      return {success:false,error:"SMS gateway credentials changed"};
     if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
     const response=await fetch(request.url.href,request.init);
     if(!response.ok)return {success:false,error:"Gateway HTTP "+response.status};
@@ -159,10 +280,17 @@ export async function revealSmsGatewayCredentials(
   ctx:SmsVaultContext,provider:SmsGatewayProvider,staffId:number
 ):Promise<SmsGatewayCredentials>{
   if(!Number.isSafeInteger(staffId)||staffId<1)throw new Error("Invalid audit actor");
-  const credentials=await openSmsGatewayCredentials(ctx,provider);
+  const envelope=await readSmsVaultEnvelope(ctx,provider);
+  if(!envelope)throw new Error("SMS gateway not configured");
+  const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
   const audit=await ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)")
     .bind(JSON.stringify({action:"gateway_vault_revealed",tenant:ctx.tenantId,provider}),staffId).run();
-  if(!audit.success||Number(audit.meta.changes)!==1)throw new Error("SMS reveal audit unavailable");
+  if(audit?.success!==true||audit.meta?.changes!==1)throw new Error("SMS reveal audit unavailable");
+  // The audited snapshot must still be current; a concurrent rotation or removal
+  // must not disclose stale credentials after the audit await.
+  const current=await readSmsVaultEnvelope(ctx,provider);
+  if(!current||current.encrypted_credentials!==envelope.encrypted_credentials||current.encryption_iv!==envelope.encryption_iv)
+    throw new Error("SMS gateway credentials changed");
   return credentials;
 }
 

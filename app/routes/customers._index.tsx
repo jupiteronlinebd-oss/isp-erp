@@ -43,10 +43,10 @@ import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-ro
 import type { LoaderFunctionArgs } from "react-router";
 import { CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL, getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
-import { getStaffSession, hasPermission } from "../lib/auth.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { findVerifiedSessionCustomers, loadClientConnectionHistory, loadClientNetworkObservations, parseSessionSearch } from "../lib/online-client-monitoring.server";
-import { getSmsConfig } from "../lib/sms";
+import { allowsLegacySmsInstallation, getSmsConfig } from "../lib/sms";
 
 const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"var(--jos-muted,#526777)"} as const;
 const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,padding:9,border:"1px solid var(--jos-line,#d4e0e7)",borderRadius:8,background:"var(--jos-paper,#fff)",color:"var(--jos-ink,#142440)",fontSize:12};
@@ -172,7 +172,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   const canNotify = Boolean(session && hasPermission(session,"billing.create_invoice"));
   const canPay = Boolean(session && hasPermission(session,"payments.create"));
-  const smsConfig = canNotify ? await getSmsConfig(db) : null;
+  const smsConfig = canNotify && allowsLegacySmsInstallation(env as Env & AuthEnv) ? await getSmsConfig(db) : null;
   const integrationEnv = env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string };
   // Geography options have no independent Branch/POP owner. For scoped staff,
   // expose only options actually referenced by a visible customer. Never let a
@@ -460,7 +460,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
     window.open("/billing/invoices/print?customer_ids="+selected.slice(0,100).join(","),"_blank","noopener,noreferrer");
   };
   const notifySelected = async (channel:"sms"|"email") => {
-    if (!selected.length || !canNotify || bulkBusy) return;
+    if (!selected.length || !canNotify || bulkBusy || (channel==="sms"&&!smsConfigured)) return;
     const label = channel === "sms" ? "SMS" : "Email";
     if (!window.confirm(t("Queue a {channel} notice for the latest unpaid or partially paid invoices of {count} selected clients? This will not create an invoice or payment.").replace("{channel}",label).replace("{count}",String(selected.length)))) return;
     setBulkBusy(true);

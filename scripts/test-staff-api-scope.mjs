@@ -24,11 +24,15 @@ const auth = {
   verifyPassword: async () => {throw new Error('Unexpected SMS password re-authentication in legacy staff scope fixture');},
   digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
+// Keep the actual canonical recipient parser while stubbing provider I/O.
+const smsSource = new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(path.resolve(root,'app/lib/sms.ts'),'utf8'),{mode:'strip'}),{context});
+await smsSource.link(()=>{throw Error('Unexpected SMS parser dependency');});
+await smsSource.evaluate();
 const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
-  'sms.ts': {SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
+  'sms.ts': {allowsLegacySmsInstallation:smsSource.namespace.allowsLegacySmsInstallation,normalizeSmsBangladeshMobile:smsSource.namespace.normalizeSmsBangladeshMobile,resolveCustomerSmsMessage:smsSource.namespace.resolveCustomerSmsMessage,SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message,notificationId) => {notificationCalls++; sentMessages.push({phone,message,notificationId}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'customer-retention.server.ts': {retentionAccess:async()=>{throw Error('Unexpected retention action in legacy SMS fixture')},retentionPreview:async()=>{throw Error('Unexpected retention preview in legacy SMS fixture')}},
   'sms-vault.server.ts': {revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
@@ -334,54 +338,67 @@ setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
 const smsApi=await route('api.sms-send.tsx');
+const smsArgs=(...values)=>{const input=args(...values);input.context.cloudflare.env.PAYMENT_POLICY_MODE='owner_standalone';return input;};
 let composer;
 const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
 const callsBefore=notificationCalls;
-assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Master OFF denies send');
+assert.equal((await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,403,'Master OFF denies send');
 assert.equal(notificationCalls,callsBefore);
 sqlite.prepare("INSERT INTO settings VALUES('sms_module_enabled','1')").run();
-composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+// Neither the legacy composer nor its send route may access installation-scoped
+// customer contacts or audit claims under managed/ambiguous bindings.
+for(const role of ["manager","admin"])for(const binding of [{},{PAYMENT_POLICY_MODE:"managed"},{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_TENANT_ID:"fixture"},{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_DB:{}}]){
+  principal=actor(role==="admin"?1:100,role);
+  const before=writes;
+  const blocked=(...values)=>{const input=args(...values);input.context.cloudflare.env={...binding,DB:{prepare(){throw Error("Unexpected installation-scoped DB access");}}};return input;};
+  for(const [method,input] of [["loader",blocked("/api/sms-send?customer_id=1")],["action",blocked("/api/sms-send","POST",message())]]){
+    const response=await smsApi[method](input);assert.equal(response.status,403);assert.equal((await response.json()).error,"Isolated installation required.");
+  }
+  assert.equal(writes,before);assert.equal(notificationCalls,callsBefore);
+}
+principal=actor();
+composer=await (await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).json();
 assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
 for(const list of ['clients','billing']){
   const key='staff_list_layout_v1:'+list;
   const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
   const actionLayout=action=>({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id===action?{...item,permission:'private.action'}:item)});
   sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('message')));
-  assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Both saved action grants protect the composer');
-  assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Both saved action grants protect sending');
+  assert.equal((await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).status,403,'Both saved action grants protect the composer');
+  assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,403,'Both saved action grants protect sending');
   sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('profile')));
   assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).status,403,'Profile action grant is enforced at the API');
   if(original)sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,original.value);else sqlite.prepare('DELETE FROM settings WHERE key=?').run(key);
 }
 assert.equal(notificationCalls,callsBefore);
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,400);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,400);
 sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
-composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+composer=await (await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).json();
 assert.equal(composer.customer_id,1);assert.equal(composer.phone,'8801700000001');assert.equal(composer.gateway_ready,false);
 assert.equal(notificationCalls,callsBefore,'Opening composer does not send');
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,503);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,503);
 smsGatewayReady=true;
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message(),'https://foreign.example.invalid'))).status,403);
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message({customer_id:3})))).status,404);
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message({message:'x'.repeat(641)})))).status,400);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message(),'https://foreign.example.invalid'))).status,403);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message({customer_id:3})))).status,404);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message({message:'x'.repeat(641)})))).status,400);
 principal=actor(100,'manager',['customers.view']);
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403);
-composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();assert.equal(composer.can_send,false);assert.equal(composer.phone,'8801700000001');
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,403);
+composer=await (await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).json();assert.equal(composer.can_send,false);assert.equal(composer.phone,'8801700000001');
 principal=actor();
 const valid=message();
-const submitted=await smsApi.action(args('/api/sms-send','POST',valid));assert.equal(submitted.status,200);assert.equal((await submitted.json()).status,'accepted');
-assert.equal(notificationCalls,callsBefore+1);assert.deepEqual(sentMessages.at(-1),{phone:'8801700000001',message:'Fixture message'});
-assert.equal((await smsApi.action(args('/api/sms-send','POST',valid))).status,200);assert.equal(notificationCalls,callsBefore+1,'Duplicate request must not send again');
-assert.equal((await smsApi.action(args('/api/sms-send','POST',{...valid,message:'Different message'}))).status,409);
+const submitted=await smsApi.action(smsArgs('/api/sms-send','POST',valid));assert.equal(submitted.status,200);assert.equal((await submitted.json()).status,'accepted');
+assert.equal(notificationCalls,callsBefore+1);assert.deepEqual(sentMessages.at(-1),{phone:'8801700000001',message:'Fixture message',notificationId:valid.request_id});
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',valid))).status,200);assert.equal(notificationCalls,callsBefore+1,'Duplicate request must not send again');
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',{...valid,message:'Different message'}))).status,409);
 smsOutcome={success:false,error:'Network timeout'};
-const uncertain=message();assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,502);
-assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,409);assert.equal(notificationCalls,callsBefore+2,'Uncertain provider delivery must not auto-retry');
+const uncertain=message();assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',uncertain))).status,502);assert.equal(sentMessages.at(-1).notificationId,uncertain.request_id);
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',uncertain))).status,409);assert.equal(notificationCalls,callsBefore+2,'Uncertain provider delivery must not auto-retry');
 const audit=sqlite.prepare("SELECT message FROM system_logs WHERE category='sms' ORDER BY id LIMIT 1").get();
 assert.equal(JSON.parse(audit.message).status,'accepted');assert.ok(!audit.message.includes('Fixture message'));assert.ok(!audit.message.includes('8801700000001'));
 const remaining=30-sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms' AND staff_id=100").get().n;
 for(let i=0;i<remaining;i++)sqlite.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms','{}',100)").run();
-assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,409);assert.equal(notificationCalls,callsBefore+2,'Sending cap is enforced before gateway call');
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,409);assert.equal(notificationCalls,callsBefore+2,'Sending cap is enforced before gateway call');
 console.log('PASS scoped profile/message actions: source grants, clicked-client identity, no send on read, permission/origin/size gates, duplicate and uncertain-delivery protection, masked audit, rate cap');
 
 const notificationsApi=await route('api.billing-notifications.tsx');

@@ -1,3 +1,5 @@
+import { normalizeSmsBangladeshMobile } from "./sms";
+
 export type CustomerOtpSecretEnv = {
   CUSTOMER_OTP_SECRET?: string;
   NID_ENCRYPTION_KEY?: string;
@@ -8,12 +10,9 @@ export function getCustomerOtpSecret(env: CustomerOtpSecretEnv): string | null {
   return secret.length >= 32 ? secret : null;
 }
 
-export function normalizeBangladeshMobile(value: string): string | null {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (/^01[3-9]\d{8}$/.test(digits)) return "+880" + digits.slice(1);
-  if (/^8801[3-9]\d{8}$/.test(digits)) return "+" + digits;
-  if (/^1[3-9]\d{8}$/.test(digits)) return "+880" + digits;
-  return null;
+export function normalizeBangladeshMobile(value:unknown):string|null {
+  const digits=normalizeSmsBangladeshMobile(value,true);
+  return digits?"+"+digits:null;
 }
 
 export async function customerOtpHmacHex(secret: string, value: string): Promise<string> {
@@ -40,7 +39,8 @@ export async function reserveVerifiedCustomerOtp(
     "WHERE challenge_id=? AND phone_hash=? AND staff_id=? AND status='verified' " +
     "AND verified_at>=datetime('now','-10 minutes')"
   ).bind(challengeId, phoneHash, staffId).run();
-  if (Number(result.meta?.changes || 0) !== 1) return null;
+  // A failed or malformed D1 receipt cannot authorize customer onboarding.
+  if (result?.success !== true || result.meta?.changes !== 1) return null;
   return { challengeId, phoneHash };
 }
 
