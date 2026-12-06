@@ -21,6 +21,9 @@ const assert=require("node:assert/strict");
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   let completed=0;
+  // Theme colours belong to the shared shell, not individual list pages.
+  // Billing is the accepted same-width, same-theme baseline for every route.
+  const shellBaseline=new Map();
   for(const view of ["billing","customers","monitoring","left"])
    for(const width of [360,390,412,980,1024,1280,1440,1536])
     for(const theme of ["light","dark"]){
@@ -70,6 +73,19 @@ const assert=require("node:assert/strict");
       assert.ok(result.bodyOverflow<=2,view+" horizontal scroll belongs inside list, not document "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.isRealLeft&&!result.badPage,view+" genuine Left route, not Client fallback");
       assert.deepEqual(errors,[],view+" runtime errors "+width+" "+theme);
+      const shell=await page.evaluate(()=>{
+       const parts=[".j-sidebar",".j-topbar"];
+       return Object.fromEntries(parts.map(selector=>{
+        const el=document.querySelector(selector);
+        assertShellElement(el,selector);
+        const style=getComputedStyle(el);
+        return [selector,{backgroundColor:style.backgroundColor,backgroundImage:style.backgroundImage,color:style.color,borderColor:style.borderColor}];
+       }));
+       function assertShellElement(el,selector){if(!el)throw Error("Missing shared shell "+selector)}
+      });
+      const shellKey=width+"-"+theme;
+      if(view==="billing")shellBaseline.set(shellKey,shell);
+      else assert.deepEqual(shell,shellBaseline.get(shellKey),view+" must preserve Billing sidebar and top-header colours at "+shellKey);
       await page.screenshot({path:path.join(evidence,view+"-"+width+"-"+theme+".png"),fullPage:false});
       completed++;
      }finally{await page.close()}
