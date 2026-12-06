@@ -399,7 +399,7 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
     Other source fields remain accessible when the row's Details action expands. */
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] .roster-extra,
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] .roster-field-label,
- .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] :is(.roster-bandwidth,.client-live-address,.client-router-location,.roster-network-details,.client-network-details){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"] :is(.roster-bandwidth,.client-live-address,.client-router-location,.roster-network-details,td[data-roster-group="network"] .client-network-details){
   display:none!important;
  }
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] #customer-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="identity"] .roster-field:not([data-list-col="c0"]):not([data-list-col="c2"]),
