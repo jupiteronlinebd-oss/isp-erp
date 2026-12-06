@@ -199,6 +199,17 @@ const vaultCtx={tenantId:"fixture",rootSecret:"a".repeat(64),approvedEndpoints:{
 const vaultSend=(phone,message="hello",id="id-1")=>vaultModule.sendSmsViaVault(vaultCtx,"android_sim_gateway",phone,message,id);
 for(const phone of ["abc01700000000","01700000000 ext 1","++8801700000000","+01700000000","01700 000000","01700-000000",null,1700000000,"","1234567","1234567890123456"])
   assert.equal((await vaultSend(phone)).success,false);
+// Control bytes must be rejected before trimming or opening the vault.
+for(const code of [...Array.from({length:32},(_,i)=>i),127]){
+  const control=String.fromCharCode(code);
+  for(const phone of [control+"01700000000","01700000000"+control,"01700"+control+"000000"]){
+    const result=await vaultSend(phone);
+    assert.equal(result.success,false);
+    assert.equal(result.error,"Invalid SMS recipient or message");
+    assert.equal(vaultReads,0);
+    assert.equal(vaultRequests.length,0);
+  }
+}
 for(const message of [null,23,""," ","x".repeat(641),"a\u0000b","a\u000bb"])
   assert.equal((await vaultSend("01700000000",message)).success,false);
 assert.equal(vaultReads,0);

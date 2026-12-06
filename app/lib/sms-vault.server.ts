@@ -239,7 +239,7 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
   if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
   // Reject malformed input before opening the credential vault or contacting a provider.
   const invalid={success:false,error:"Invalid SMS recipient or message"};
-  if(typeof phone!=="string"||!isValidSmsMessage(message))return invalid;
+  if(typeof phone!=="string"||/[\u0000-\u001f\u007f]/.test(phone)||!isValidSmsMessage(message))return invalid;
   // Validate every supplied request identity before touching the vault. Only
   // adapters with the existing idempotency contract forward the header.
   if(notificationId!==undefined&&(typeof notificationId!=="string"||!/^[a-zA-Z0-9._:-]{1,128}$/.test(notificationId)))
