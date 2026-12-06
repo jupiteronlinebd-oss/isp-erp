@@ -78,14 +78,17 @@ const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
 const alertCalls = [];
-const {collectionPermitted}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted};")();
+const {collectionPermitted,collectionAllowedSql,collectionDeviceSql}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted,collectionAllowedSql,collectionDeviceSql};")();
 let collectionEnabled=true;
-const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", source)(
+const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", "collectionAllowedSql", "collectionDeviceSql", source)(
   value => createHash("sha256").update(value).digest("hex"),
   (a, b) => a === b,
   readNmsIngestBody,
-  async (_db, _deviceId, metrics, onus) => { alertCalls.push({metrics, onus}); },
-  collectionPermitted,
+  async (_db, _deviceId, metrics, onus) => {
+   alertCalls.push({metrics, onus});
+   if(metrics.some(m=>m.entity_key==="fixture-alert-processing-failure"))throw Error("private-alert-fixture");
+  },
+  collectionPermitted, collectionAllowedSql, collectionDeviceSql,
 );
 let savedEvent;
 let failBatch = true;
@@ -111,10 +114,11 @@ const DB = {
       },
     };
   },
-  async batch([receipt, observation]) {
+  async batch([receipt, observation, liveness]) {
     batchCalls++;
     assert.match(receipt.sql, /^INSERT INTO nms_ingest_events/);
     assert.match(observation.sql, /^INSERT INTO nms_metric_samples/);
+    assert.match(liveness.sql, /^UPDATE nms_agent_registrations/);
     if (failBatch) throw new Error("Simulated rolled back batch");
     savedEvent = { agent_id: receipt.params[1], payload_hash: receipt.params[4] };
     if (loseCommitResponse) throw new Error("Simulated committed batch with lost response");
@@ -201,8 +205,8 @@ const actual = {
  };}};},
  async batch(stmts){sqlite.exec("BEGIN");try{const result=stmts.map(s=>s.execute());sqlite.exec("COMMIT");return result;}catch(e){sqlite.exec("ROLLBACK");throw e;}}
 };
-const snapshot = (id,timestamp,counter,oper,status,mac,token=tokenA) => action({
- context:{cloudflare:{env:{DB:actual}}},
+const snapshot = (id,timestamp,counter,oper,status,mac,token=tokenA,db=actual) => action({
+ context:{cloudflare:{env:{DB:db}}},
  request:new Request("https://example.test/api/nms/ingest",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({event_id:id,event_type:"onu_snapshot",device_id:1,timestamp,
   interfaces:[{if_index:1,if_name:"wan1",rx_octets:counter,tx_octets:counter,oper_status:oper}],
   onus:[{pon_port_key:"pon1",onu_key:"onu1",status,learned_mac:mac,rx_power_dbm:status==="online"?-20:-35}],
@@ -308,6 +312,156 @@ assert.equal(pauseResult.results[1].result.duplicate,true);assert.equal(countEve
 sqlite.prepare("UPDATE settings SET value='1' WHERE key=?").run("network.collector.device.device.1");
 assert.equal((await sendBatch([event("batch-paused")])).status,200);assert.equal(countEvents(),++count);
 assert.equal((await sendBatch([event("batch-1")],tokenB)).status,207,"another collector cannot claim this collector's existing receipt");
+// A revocation between preflight and the actual write transaction must abort
+// both the receipt and observations. Restore policy in this isolated fixture,
+// then retry the identical event to verify no poisoned receipt remains.
+const setPolicy=(k,v)=>sqlite.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k,v);
+const clearPolicy=k=>sqlite.prepare("DELETE FROM settings WHERE key=?").run(k);
+const masterKey="network.collector.control.v1",collectorKey="network.collector.device.collector.1",deviceKey="network.collector.device.device.1";
+const disabledMaster=JSON.stringify({enabled:false,primary_node_id:null,backup_node_id:null,failover_enabled:false,offline_after_seconds:180});
+const races=[
+ ["master-pause",()=>setPolicy(masterKey,disabledMaster),()=>clearPolicy(masterKey)],
+ ["malformed-master",()=>setPolicy(masterKey,"{invalid"),()=>clearPolicy(masterKey)],
+ ["collector-pause",()=>setPolicy(collectorKey,"0"),()=>clearPolicy(collectorKey)],
+ ["device-pause",()=>setPolicy(deviceKey,"0"),()=>setPolicy(deviceKey,"1")],
+ ["agent-disabled",()=>sqlite.exec("UPDATE nms_agent_registrations SET is_active=0 WHERE id=1"),()=>sqlite.exec("UPDATE nms_agent_registrations SET is_active=1 WHERE id=1")],
+ ["token-rotated",()=>sqlite.prepare("UPDATE nms_agent_registrations SET token_hash=? WHERE id=1").run(hash("d".repeat(64))),()=>sqlite.prepare("UPDATE nms_agent_registrations SET token_hash=? WHERE id=1").run(hash(tokenA))],
+ ["assignment-revoked",()=>sqlite.exec("DELETE FROM nms_agent_device_map WHERE agent_id=1 AND device_id=1"),()=>sqlite.exec("INSERT INTO nms_agent_device_map(agent_id,device_id) VALUES(1,1)")],
+];
+const resetLiveness=()=>sqlite.exec("UPDATE nms_agent_registrations SET last_seen_at='2000-01-01 00:00:00',last_error='fixture' WHERE id=1");
+const liveness=()=>({...sqlite.prepare("SELECT last_seen_at,last_error FROM nms_agent_registrations WHERE id=1").get()});
+for(const [name,revoke,restore] of races){
+ resetLiveness();
+ const beforeLiveness=liveness();
+ const item=event("admission-race-"+name);
+ item.metrics[0].entity_key="race-"+name;
+ const before=countEvents(),alertsBefore=alertCalls.length;
+ const countMetric=()=>sqlite.prepare("SELECT count(*) AS n FROM nms_metric_samples WHERE entity_key=?").get("race-"+name).n;
+ const raceDb={...actual,batch:async statements=>{revoke();try{return await actual.batch(statements);}finally{restore();}}};
+ const result=await sendBatch([item],tokenA,raceDb);
+ assert.equal(result.status,207,name);
+ const row=(await result.json()).results[0];
+ assert.equal(row.status,503,name);assert.equal(row.result.receipt,undefined,name);
+ assert.equal(countEvents(),before,name);assert.equal(countMetric(),0,name);
+ assert.equal(alertCalls.length,alertsBefore,name);
+ assert.deepEqual(liveness(),beforeLiveness,name+" denied admission must not update liveness");
+ assert.equal((await sendBatch([item])).status,200,name);
+ assert.notEqual(liveness().last_seen_at,beforeLiveness.last_seen_at,name);
+ assert.equal(liveness().last_error,null,name);
+ assert.equal(countEvents(),before+1,name);assert.equal(countMetric(),1,name);
+}
+console.log("PASS: seven atomic NMS admission revocation races roll back receipts, observations and liveness, with exact retry");
+resetLiveness();
+const livenessBeforeLostCommit=liveness(),eventCountBeforeLostCommit=countEvents();
+const lostEvent=event("liveness-lost-commit");
+const lostCommitDb={...actual,batch:async statements=>{await actual.batch(statements);throw Error("Fixture committed but response lost");}};
+const lostAck=await sendBatch([lostEvent],tokenA,lostCommitDb);
+assert.equal(lostAck.status,200);
+assert.equal((await lostAck.json()).results[0].result.duplicate,true);
+assert.equal(countEvents(),eventCountBeforeLostCommit+1);
+assert.notEqual(liveness().last_seen_at,livenessBeforeLostCommit.last_seen_at);
+assert.equal(liveness().last_error,null);
+resetLiveness();
+const beforeDuplicate=liveness();
+assert.equal((await sendBatch([lostEvent])).status,200);
+assert.deepEqual(liveness(),beforeDuplicate,"replayed receipt must not extend liveness");
+assert.equal(countEvents(),eventCountBeforeLostCommit+1);
+console.log("PASS: committed receipt and liveness survive lost storage response; exact replay does not renew liveness");
+// An overlapping primary/backup sample at the same stored key must not change
+// the first collector's value while leaving its attribution behind, or drive
+// an alert from a row that did not commit. New timestamps still permit failover.
+const ownershipEvent=(id,value,timestamp=t4)=>({...event(id),timestamp,
+ metrics:[{entity_kind:"device",entity_key:"source-ownership",metric_key:"load",value}]});
+const ownedSample=()=>({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key='source-ownership' AND source_timestamp=?").get(t4)});
+assert.equal((await sendBatch([ownershipEvent("owned-primary",12)],tokenA)).status,200);
+assert.deepEqual(ownedSample(),{metric_value:12,agent_id:1});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,12);
+const overlap=await sendBatch([ownershipEvent("owned-backup",99)],tokenB);
+assert.equal(overlap.status,200,"event-commit receipt is distinct from per-row admission");
+assert.ok((await overlap.json()).results[0].result.receipt);
+assert.deepEqual(ownedSample(),{metric_value:12,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics,[],"non-admitted overlapping sample cannot drive alerts");
+assert.equal((await sendBatch([ownershipEvent("owned-correction",13)],tokenA)).status,200);
+assert.deepEqual(ownedSample(),{metric_value:13,agent_id:1});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,13);
+const laterStamp=new Date(Date.parse(t4)+60000).toISOString();
+assert.equal((await sendBatch([ownershipEvent("owned-failover",21,laterStamp)],tokenB)).status,200);
+assert.deepEqual({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key='source-ownership' AND source_timestamp=?").get(laterStamp)},{metric_value:21,agent_id:2});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,21);
+const invalidMetric={...event("invalid-alert-metric"),metrics:[{entity_kind:"invalid",entity_key:"source-ownership",metric_key:"load",value:123}]};
+assert.equal((await sendBatch([invalidMetric])).status,200);
+assert.deepEqual(alertCalls.at(-1).metrics,[],"rejected metric cannot drive alerts");
+console.log("PASS: overlapping NMS sources preserve attribution, non-admitted samples cannot drive alerts, later failover samples commit");
+const repeatedMetricEvent=(id,entity,values)=>({...event(id),timestamp:t4,metrics:values.map(value=>({entity_kind:"device",entity_key:entity,metric_key:"temperature_c",value}))});
+const repeatedMetricRow=entity=>({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key=? AND source_timestamp=?").get(entity,t4)});
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-final","same-event-final",[99,20])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-final"),{metric_value:20,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics.map(m=>m.metric_value),[20],"only the final committed value can drive an alert");
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-null","same-event-null",[99,null])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-null"),{metric_value:null,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics,[],"an explicit final null cannot emit an overwritten numeric alert");
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-zero","same-event-zero",[99,0])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-zero"),{metric_value:0,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics.map(m=>m.metric_value),[0],"measured zero remains eligible for alert evaluation");
+console.log("PASS: duplicate generic samples in one event drive alerts only from the final committed numeric value");
+
+ // A committed snapshot is not permission to link using a stale session or
+ // revoked router/device association. Inject revocation at the actual mapping
+ // write boundary, after the observation batch has committed.
+ sqlite.exec("UPDATE nms_onu_pppoe_mappings SET confidence='auto_mac',router_bridge_interface='old-bridge',router_vlan_id=10");
+ const mappingState=()=>({...sqlite.prepare("SELECT customer_id,confidence,router_bridge_interface,router_vlan_id FROM nms_onu_pppoe_mappings").get()});
+ const mappingBefore=mappingState();
+ assert.equal(mappingBefore.customer_id,2);
+ const mappingWriteDb=(before,after)=>({...actual,prepare(sql){
+  const p=actual.prepare(sql);
+  if(!sql.startsWith("INSERT INTO nms_onu_pppoe_mappings"))return p;
+  return {bind(...params){const stmt=p.bind(...params);return {...stmt,run:async()=>{before();try{return await stmt.run();}finally{after();}}};}};
+ }});
+ const mappingRaces=[
+  ["link",()=>sqlite.exec("UPDATE network_device_router_links SET removed_at='revoked'"),()=>sqlite.exec("UPDATE network_device_router_links SET removed_at=NULL")],
+  ["router",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET is_active=0"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET is_active=1")],
+  ["ingest-router",()=>sqlite.exec("UPDATE network_ingest_routers SET is_active=0"),()=>sqlite.exec("UPDATE network_ingest_routers SET is_active=1")],
+  ["branch",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET branch_id=2"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET branch_id=1")],
+  ["pop",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET pop_id=2"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET pop_id=1")],
+  ["session",()=>sqlite.exec("UPDATE network_pppoe_sessions SET status='inactive' WHERE customer_id=1"),()=>sqlite.exec("UPDATE network_pppoe_sessions SET status='active' WHERE customer_id=1")],
+  ["ambiguity",()=>sqlite.exec("INSERT INTO network_pppoe_sessions VALUES(21,'active',2,'collision','00:11:22:33:44:55','2026-11-22T00:00:00Z')"),()=>sqlite.exec("DELETE FROM network_pppoe_sessions WHERE pppoe_username='collision'")]
+ ];
+ const afterT4=n=>new Date(Date.parse(t4)+n*60000).toISOString();
+ for(const [i,[name,before,after]] of mappingRaces.entries()){
+  const response=await snapshot("mapping-race-"+name,afterT4(i+2),500+i*100,1,"online",macA,tokenA,mappingWriteDb(before,after));
+  assert.equal(response.status,200,name);
+  assert.ok((await response.json()).receipt,name);
+  assert.deepEqual(mappingState(),mappingBefore,name+" cannot overwrite the mapping using stale authorization");
+ }
+ const mappingFaultId="mapping-post-commit-failure",mappingFaultStamp=afterT4(10);
+ const mappingFault=await snapshot(mappingFaultId,mappingFaultStamp,1500,1,"online",macA,tokenA,mappingWriteDb(()=>{throw Error("private-mapping-fixture");},()=>{}));
+ assert.equal(mappingFault.status,200);
+ const mappingFaultBody=await mappingFault.json();
+ assert.deepEqual(mappingFaultBody.post_commit_warnings,["onu_mapping_unavailable"]);
+ assert.ok(mappingFaultBody.receipt);
+ assert.ok(!JSON.stringify(mappingFaultBody).includes("private-mapping-fixture"));
+ assert.deepEqual(mappingState(),mappingBefore);
+ assert.equal(alertCalls.at(-1).onus[0].status,"online","a mapping failure does not suppress other derived processing");
+ const mappingFaultReplay=await (await snapshot(mappingFaultId,mappingFaultStamp,1500,1,"online",macA)).json();
+ assert.equal(mappingFaultReplay.duplicate,true);
+ assert.deepEqual(mappingFaultReplay.receipt,mappingFaultBody.receipt);
+ assert.deepEqual(mappingState(),mappingBefore,"receipt replay does not rerun mapping");
+ assert.equal((await snapshot("mapping-authorized",afterT4(11),1600,1,"online",macA)).status,200);
+ assert.deepEqual(mappingState(),{customer_id:1,confidence:"auto_mac",router_bridge_interface:null,router_vlan_id:null});
+ const alertFailureEvent={...event("alert-post-commit-failure"),timestamp:afterT4(12),metrics:[{entity_kind:"device",entity_key:"fixture-alert-processing-failure",metric_key:"load",value:12}]};
+ const alertFailureBatch=await sendBatch([alertFailureEvent,event("after-alert-failure")]);
+ assert.equal(alertFailureBatch.status,200);
+ const alertFailureRows=(await alertFailureBatch.json()).results;
+ assert.deepEqual(alertFailureRows[0].result.post_commit_warnings,["alert_evaluation_unavailable"]);
+ assert.ok(alertFailureRows[0].result.receipt);
+ assert.ok(alertFailureRows[1].result.receipt);
+ assert.equal(alertFailureRows[1].result.post_commit_warnings,undefined);
+ assert.ok(!JSON.stringify(alertFailureRows).includes("private-alert-fixture"));
+ const alertFailureReplay=(await (await sendBatch([alertFailureEvent])).json()).results[0].result;
+ assert.equal(alertFailureReplay.duplicate,true);
+ assert.deepEqual(alertFailureReplay.receipt,alertFailureRows[0].result.receipt);
+ console.log("PASS: atomic ONU session/association rechecks; committed receipts survive derived processing faults without replay or credential leakage");
+
 sqlite.close();
 console.log("PASS: bounded telemetry batches, per-event receipts, scope checks, retry after partial storage failure and collection pause");
 

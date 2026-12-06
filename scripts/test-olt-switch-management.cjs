@@ -404,6 +404,59 @@ async function testOracleIntegration(){
  const equalSample={sampled_at:at,health:{oper_status:'online',cpu_usage_pct:22},ports:[{key:'1',kind:'pon',oper_status:'up'}],onus:[{key:'1.2',pppoe_username:'user',oper_status:'los',admin_status:'down',rx_power_dbm:-29}]};
  assert.deepEqual(await agent('telemetry',equalSample),{accepted:true});
  const beforeEqual=()=>JSON.stringify(['network_olt_switches','network_olt_ports','network_olt_onus'].map(table=>raw.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()));
+ // Bound modern telemetry retains the legacy exact sample guard and adds the
+ // original master/inspector/inventory policy snapshot to EVERY mutation.
+ const bound={...equalSample,policy_revisions:config.policy_revisions};
+ assert.equal(config.policy_revisions.length,3);
+ assert.deepEqual(await agent('telemetry',bound),{accepted:true,policy_revisions:bound.policy_revisions,sampled_at:at});
+ // Verify the actual HTTP route binds its success to the bounded request bytes,
+ // not just to the cycle's timestamp/revisions shared by every chunk.
+ const {action:telemetryAction}=require('../app/routes/api.collector-olt-telemetry.ts');
+ const sendRaw=body=>telemetryAction({request:new Request(request.url,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body}),context:{cloudflare:{env}}});
+ const shaBody=body=>require('node:crypto').createHash('sha256').update(body).digest('hex');
+ const chunkBase={device_id:id,revision:2,op:'telemetry',sampled_at:at,policy_revisions:config.policy_revisions};
+ const hashes=new Set();
+ for(const chunk of [{health:equalSample.health},{ports:equalSample.ports},{onus:equalSample.onus}]){
+  const body=JSON.stringify({...chunkBase,...chunk},null,2);
+  const first=await sendRaw(body);assert.equal(first.status,200);
+  const receipt=await first.json();assert.equal(receipt.request_sha256,shaBody(body));hashes.add(receipt.request_sha256);
+  const repeat=await sendRaw(body);assert.equal(repeat.status,200);assert.deepEqual(await repeat.json(),receipt);
+ }
+ assert.equal(hashes.size,3);
+ const legacy=await sendRaw(JSON.stringify({device_id:id,revision:2,op:'telemetry',...equalSample}));
+ assert.equal(legacy.status,200);assert.deepEqual(await legacy.json(),{accepted:true});
+ const denied=await sendRaw(JSON.stringify({...chunkBase,health:{oper_status:'offline'}}));
+ assert.equal(denied.status,409);assert.equal(Object.hasOwn(await denied.json(),'request_sha256'),false);
+ const beforeBound=beforeEqual(),putBinding=raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"),removeBinding=raw.prepare("DELETE FROM settings WHERE key=?");
+ for(const invalid of [null,{},[],[null,null],[null,null,null,null],[true,null,null],["invalid",null,null]]){
+  await assert.rejects(agent('telemetry',{...bound,policy_revisions:invalid}),status(400));assert.equal(beforeEqual(),beforeBound);
+ }
+ for(const [key,off] of [[collectorControlKey,JSON.stringify({...collectorControlDefaults(),enabled:false})],[collectorDevicePrefix+"inspector."+id,"0"]]){
+  const revKey=collectorPolicyRevisionKey(key);
+  const saved=raw.prepare("SELECT value FROM settings WHERE key=?").get(key),savedRevision=raw.prepare("SELECT value FROM settings WHERE key=?").get(revKey);
+  const rotate=()=>putBinding.run(revKey,crypto.randomUUID());
+  const old=(await agent('poll')).policy_revisions;
+  try{
+   putBinding.run(key,off);rotate();
+   await assert.rejects(agent('telemetry',{...equalSample,policy_revisions:old}),status(409));
+   if(saved)putBinding.run(key,saved.value);else removeBinding.run(key);
+   rotate();
+   await assert.rejects(agent('telemetry',{...equalSample,policy_revisions:old}),status(409));
+   const fresh=(await agent('poll')).policy_revisions;
+   assert.deepEqual(await agent('telemetry',{...equalSample,policy_revisions:fresh}),{accepted:true,policy_revisions:fresh,sampled_at:at});
+   const batch=db.batch;
+   try{
+    db.batch=async items=>{rotate();return batch.call(db,items)};
+    await assert.rejects(agent('telemetry',{...equalSample,policy_revisions:fresh}),status(409));
+   }finally{db.batch=batch}
+   assert.equal(beforeEqual(),beforeBound);
+  }finally{
+   if(saved)putBinding.run(key,saved.value);else removeBinding.run(key);
+   if(savedRevision)putBinding.run(revKey,savedRevision.value);else removeBinding.run(revKey);
+  }
+ }
+ // Older enrolled collectors still receive the original acknowledgement.
+ assert.deepEqual(await agent('telemetry',equalSample),{accepted:true});
  for(const conflicting of [{health:{oper_status:'offline'}},{ports:[{key:'1',kind:'pon',oper_status:'down'}]},{onus:[{...equalSample.onus[0],rx_power_dbm:-30}]},{health:equalSample.health,ports:[{key:'2',kind:'pon'}],onus:[{...equalSample.onus[0],rx_power_dbm:-30},{key:'1.3',oper_status:'online'}]}]){
   const snapshot=beforeEqual();
   await assert.rejects(agent('telemetry',{sampled_at:at,...conflicting}),status(409));

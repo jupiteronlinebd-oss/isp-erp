@@ -86,6 +86,13 @@ def response_json(resp, op):
     return strict_json(raw)
 
 
+def valid_policy_revisions(value):
+    return (isinstance(value, list) and len(value) == 3
+            and all(v is None or isinstance(v, str)
+                    and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", v)
+                    is not None for v in value))
+
+
 def post(config, op, **data):
     payload = json.dumps({"device_id": config["device_id"], "op": op, **data}).encode()
     req = urllib.request.Request(endpoint(config), data=payload, headers={
@@ -96,6 +103,15 @@ def post(config, op, **data):
         raise ValueError("Invalid collector response")
     if op in ("ack", "telemetry") and reply.get("accepted") is not True:
         raise RuntimeError("Collector receipt not accepted")
+    if op == "telemetry" and "policy_revisions" in data:
+        # A legacy or rolled-back receiver cannot acknowledge a bound sample
+        # merely by returning its old generic accepted flag.
+        if (not valid_policy_revisions(reply.get("policy_revisions"))
+                or reply["policy_revisions"] != data["policy_revisions"]
+                or type(reply.get("sampled_at")) is not int
+                or reply["sampled_at"] != data["sampled_at"]
+                or reply.get("request_sha256") != hashlib.sha256(payload).hexdigest()):
+            raise RuntimeError("Collector telemetry receipt binding mismatch")
     return reply
 
 
@@ -265,10 +281,11 @@ class ProbeReceiptJournal:
             if (not isinstance(batch, dict) or type(batch.get("revision")) is not int
                     or batch["revision"] < 0 or type(batch.get("sampled_at")) is not int
                     or batch["sampled_at"] <= 0
-                    or (batch["revision"], batch["sampled_at"]) !=
-                       (batches[0]["revision"], batches[0]["sampled_at"])):
+                    or not valid_policy_revisions(batch.get("policy_revisions"))
+                    or (batch["revision"], batch["sampled_at"], batch["policy_revisions"]) !=
+                       (batches[0]["revision"], batches[0]["sampled_at"], batches[0]["policy_revisions"])):
                 raise ValueError("Invalid saved telemetry sample")
-            fields = set(batch) - {"revision", "sampled_at"}
+            fields = set(batch) - {"revision", "sampled_at", "policy_revisions"}
             if i == 0:
                 valid = fields == {"health"} and isinstance(batch.get("health"), dict)
             else:
@@ -283,8 +300,12 @@ class ProbeReceiptJournal:
     def save_telemetry(self, batches):
         if self._telemetry_record() is not None:
             raise RuntimeError("Unresolved telemetry receipt")
-        self._write({"scope": self.scope, "batches": batches, "next": 0},
-                    "telemetry.json", self.TELEMETRY_LIMIT)
+        record = {"scope": self.scope, "batches": batches, "next": 0}
+        # Reserve space for the largest possible checkpoint and a terminal denial.
+        largest = {**record, "next": len(batches), "blocked": True}
+        if len(json.dumps(largest, separators=(",", ":"), allow_nan=False).encode()) > self.TELEMETRY_LIMIT:
+            raise ValueError("Oversized collector receipt")
+        self._write(record, "telemetry.json", self.TELEMETRY_LIMIT)
 
     def recover_telemetry(self, cfg):
         if self.assignment(cfg) != self.scope:
@@ -531,20 +552,28 @@ def cycle(cfg, journal=None):
     telemetry_profile=policy.get("telemetry_profile",policy["profile"])
     if credentials.get("ro") is not None and telemetry_profile:
         stamp=int(time.time())
+        sample={"revision":policy["revision"],"sampled_at":stamp}
+        if "policy_revisions" in policy:
+            if not valid_policy_revisions(policy["policy_revisions"]):
+                raise ValueError("Invalid collector policy revision binding")
+            sample["policy_revisions"]=list(policy["policy_revisions"])
+        elif journal is not None:
+            # The staged durable mode must not create or replay an unbound cycle.
+            # Legacy in-process collectors retain their older-server contract.
+            raise RuntimeError("Durable telemetry requires a revision-bound receiver")
         with private_session(policy["version"],credentials["ro"]) as env:
             verify_pinned_identity(policy, cfg, env)
             try:
                 health,ports,onus=observation({**policy,"profile":telemetry_profile},cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
                 verify_pinned_identity(policy, cfg, env)
-                deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"offline"}}])
+                deliver_telemetry(cfg,journal,[{**sample,"health":{"oper_status":"offline"}}])
                 raise
             except (OSError,RuntimeError):
                 verify_pinned_identity(policy, cfg, env)
-                deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"unknown"}}])
+                deliver_telemetry(cfg,journal,[{**sample,"health":{"oper_status":"unknown"}}])
                 raise
             verify_pinned_identity(policy, cfg, env)
-        sample = {"revision":policy["revision"],"sampled_at":stamp}
         batches = [{**sample,"health":health}]
         chunk=min(100,positive(cfg["batch_rows"]))
         for key,rows in (("ports",ports),("onus",onus)):
