@@ -299,7 +299,7 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
 .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .ocm-filters{display:flex!important;flex-direction:column;align-items:stretch;gap:5px!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] .ocm-reference-filterbar{width:100%;display:block!important;min-width:0}
 @media screen and (max-width:600px){
- .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-header{gap:3px!important;margin:0 0 3px!important;padding:0!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-header{gap:3px!important;margin:0 0 1px!important;padding:0!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-actions{gap:3px!important;max-width:100%;overflow-x:auto;flex-wrap:nowrap!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-actions :is(a,button,summary){min-height:25px!important;padding:3px 5px!important;font-size:10px!important;white-space:nowrap}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-kpis{display:flex!important;flex-wrap:nowrap;gap:5px!important;overflow-x:auto;margin:4px 0!important;padding:0!important}
@@ -307,6 +307,7 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-quickbar{min-height:0;margin:0!important;padding:0!important;border:0}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-pills{width:100%;max-width:100%;gap:4px!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is([data-staff-list-root="clients"],[data-staff-list-root="monitoring"]) .billing-reference-pills>a{flex:1 1 auto;min-height:24px!important;padding:3px 6px!important;font-size:10px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] [data-staff-filters]{padding-block:0!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .client-reference-filter-controls{display:grid!important;grid-template-columns:minmax(0,1fr) auto auto;gap:4px!important;align-items:center}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .client-reference-filter-controls>.list-search{grid-column:1!important;grid-row:1!important;width:100%!important;min-width:0}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .client-reference-filter-controls>.ref-client-filter{grid-column:2!important;grid-row:1!important}
@@ -345,4 +346,16 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .billing-reference-actions :is(a,button){white-space:nowrap;min-height:29px;padding:3px 6px;font-size:10px}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .billing-reference-pills{flex-wrap:nowrap;gap:4px}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-list="left"] .billing-reference-pills>a{flex:1 1 0;min-width:0;white-space:nowrap;padding:3px 5px;font-size:10px}
+}
+
+
+/* Measured 360px Monitoring rows still carried multi-line optical and live
+ * graph details in the collapsed preview. Keep all source DOM data and
+ * action permission checks intact; the existing row Details restores it. */
+@media screen and (max-width:600px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] :is(.ocm-optical,.ocm-rate,.ocm-traffic-meta,.client-traffic-sparkline,.ocm-copy){display:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .ocm-code{display:block!important;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .roster-name{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .ocm-expiry{margin-top:0;font-size:10px}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page:not(.ocm-reference-panel) #monitoring-list-table tbody>tr[data-ref-expanded=false] .ocm-payment-main{gap:2px;line-height:1.2}
 }
