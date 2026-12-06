@@ -27,7 +27,9 @@ jobs:
     # Never execute fork PR code on a persistent owner-managed runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
-    timeout-minutes: 15
+    # Actual ARM64 browser run reached the former 15-minute job limit after 110 PASS lines.
+    # Leave time for all remaining browser assertions and visual evidence; no checks waived.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
