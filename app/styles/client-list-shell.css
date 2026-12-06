@@ -58,3 +58,20 @@
 @media screen and (max-width:375px){
   .j-shell .j-topbar .ref-mobile-title .ref-bill-platform{display:none!important}
 }
+
+/* 360px Billing header: hiding the tagline alone still left the localized
+ * company name in a nowrap inline <b>. Allow the *actual title text* to
+ * wrap within its allotted header slot instead of clipping/overrunning.
+ * Keep the shared header dimensions and all adjacent action controls. */
+@media screen and (max-width:375px){
+  .j-shell[data-list-page] .j-topbar > .ref-mobile-title:has(> b){
+    flex:1 1 0!important;min-width:0!important;max-width:100%!important;
+    white-space:normal!important;overflow-wrap:anywhere!important;
+    word-break:normal!important;font-size:11px!important;line-height:1.08!important;
+  }
+  .j-shell[data-list-page] .j-topbar > .ref-mobile-title > b{
+    display:block;min-width:0;max-width:100%;
+    white-space:normal!important;overflow-wrap:anywhere!important;
+    word-break:normal!important;line-height:1.08!important;
+  }
+}
