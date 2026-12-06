@@ -50,14 +50,50 @@ jobs:
       - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
         run: |
           BROWSER_BIN="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')" node scripts/test-olt-switch-browser.cjs
-      - name: Save synthetic-data visual review evidence
+      - name: Inventory and hash synthetic browser evidence
         if: always()
+        id: visual_manifest
+        run: |
+          test -d artifacts/client-roster
+          count="$(find artifacts/client-roster -type f | wc -l)"
+          test "$count" -gt 0
+          find artifacts/client-roster -type f -print0 | sort -z | xargs -0 sha256sum > artifacts/client-roster-sha256.txt
+          test -s artifacts/client-roster-sha256.txt
+          echo "Evidence files: $count" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save synthetic-data visual review evidence
+        if: always() && steps.visual_manifest.outcome == 'success'
+        id: visual_upload
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: client-roster-visual-review
-          path: artifacts/client-roster/
-          if-no-files-found: warn
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          if-no-files-found: error
           retention-days: 7
+      - name: Preserve visual evidence in separate Actions cache if artifact quota is full
+        if: always() && steps.visual_manifest.outcome == 'success' && steps.visual_upload.outcome == 'failure'
+        id: visual_cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Enforce screenshot evidence retention
+        if: always()
+        run: |
+          test "${{ steps.visual_manifest.outcome }}" = "success"
+          if [ "${{ steps.visual_upload.outcome }}" = "success" ]; then
+            echo "Evidence archived as GitHub Actions artifact." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.visual_cache.outcome }}" = "success" ]; then
+            echo "GitHub artifact quota blocked upload; evidence saved in Actions cache with SHA256 manifest." >> "$GITHUB_STEP_SUMMARY"
+            echo "Cache key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Evidence could not be preserved: fail closed." >&2
+            exit 1
+          fi
   security-and-billing:
     # Never execute fork PR code on a persistent owner-managed runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
