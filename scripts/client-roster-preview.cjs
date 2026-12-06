@@ -184,6 +184,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   }:null;
   const rootId = gather(path.join(repo, 'app/root.tsx'));
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
+  const leftId = gather(path.join(repo, 'app/routes/customers-left.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
   const printId = gather(path.join(repo, 'app/routes/billing-invoices-print.tsx'));
   const dailyId = gather(path.join(repo, 'app/routes/daily-collection.tsx'));
@@ -206,7 +207,7 @@ const brandPagesFixture=${JSON.stringify(extra)};
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=brandPagesFixture&&page==="dashboard"?__r(brandPagesFixture.dashboard).default:brandPagesFixture&&page==="network"?()=>React.createElement(__r(brandPagesFixture.network).DeviceWorkspace,{data:devicePreview}):brandPagesFixture&&page==="collector"?()=>React.createElement(__r(brandPagesFixture.collector).default,{setup:null,backups:null,endpoint:"/api/collector/hosts"}):brandPagesFixture&&page==="configuration"?__r(brandPagesFixture.config).default:brandPagesFixture&&page==="analyzer"?()=>React.createElement("main",{className:"jbd-dashboard"},React.createElement("style",null,brandPagesFixture.dashboardStyles),React.createElement(__r(brandPagesFixture.analyzer).CentralOverview,{initial:analyzerPreview,bn:false,presence:{available:true,online:4,offline:2},billed:3900,traffic:trafficPreview})):brandPagesFixture&&page==="vpn"?()=>React.createElement(__r(brandPagesFixture.vpn).VpnNodeWorkspace,{initial:brandPagesFixture.vpnData}):__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
+const Route=brandPagesFixture&&page==="dashboard"?__r(brandPagesFixture.dashboard).default:brandPagesFixture&&page==="network"?()=>React.createElement(__r(brandPagesFixture.network).DeviceWorkspace,{data:devicePreview}):brandPagesFixture&&page==="collector"?()=>React.createElement(__r(brandPagesFixture.collector).default,{setup:null,backups:null,endpoint:"/api/collector/hosts"}):brandPagesFixture&&page==="configuration"?__r(brandPagesFixture.config).default:brandPagesFixture&&page==="analyzer"?()=>React.createElement("main",{className:"jbd-dashboard"},React.createElement("style",null,brandPagesFixture.dashboardStyles),React.createElement(__r(brandPagesFixture.analyzer).CentralOverview,{initial:analyzerPreview,bn:false,presence:{available:true,online:4,offline:2},billed:3900,traffic:trafficPreview})):brandPagesFixture&&page==="vpn"?()=>React.createElement(__r(brandPagesFixture.vpn).VpnNodeWorkspace,{initial:brandPagesFixture.vpnData}):__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='left'?${JSON.stringify(leftId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');
@@ -215,7 +216,7 @@ ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,
     target: 'chrome120', nodePaths: [path.join(repo, 'node_modules')], define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'error' });
   fs.writeFileSync(path.join(outputDirectory, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script src="./app.js"></script></body></html>');
   const inlineScript = fs.readFileSync(path.join(outputDirectory, 'app.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-  for (const page of ['customers', 'billing', 'monitoring','scheduler','router-settings','network-control']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
+  for (const page of ['customers', 'billing', 'monitoring','left','scheduler','router-settings','network-control']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};\n${inlineScript}</script></body></html>`);
   return { directory: outputDirectory, modules: modules.size, styles: styles.map(item => item.id) };
 }
