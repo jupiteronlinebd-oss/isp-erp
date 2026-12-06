@@ -531,7 +531,7 @@
  /* Overlay-free compact Monitoring card: reserve the first row for the photo,
     then span the frozen ON/OFF control across the two metadata rows. This avoids
     adding its 83px timer height after an independent status/payment row. */
- .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-areas:"photo id more" "ctrl pkg status" "ctrl date status"!important;grid-template-rows:44px min-content min-content!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-areas:"photo id more" "ctrl pkg status" "ctrl date status"!important;grid-template-rows:40px min-content min-content!important;row-gap:1px!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;grid-column:1/2!important;justify-self:stretch;min-width:0!important}
  /* Remove only the collapsed Monitoring cell's inherited 8px vertical padding.
     Browser diagnostics: 360px row 159px; the same grid with zero padding is 143px.

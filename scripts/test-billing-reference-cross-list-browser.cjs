@@ -163,6 +163,18 @@ const assert=require("node:assert/strict");
        }
       }
       await page.screenshot({path:path.join(evidence,view+"-"+width+"-"+theme+".png"),fullPage:false});
+      // Enforce the existing release-build Monitoring 360px limit here too.
+      // This prevents a passing Oracle matrix from masking a known release failure.
+      if(view==="monitoring"&&width===360){
+       const geometry=await page.locator("#monitoring-list-table tbody>tr[data-client-id]").first().evaluate(row=>{
+        const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom}};
+        const css=getComputedStyle(row),portrait=row.querySelector(".roster-avatar"),control=row.querySelector("td[data-roster-group=control]");
+        return {height:rect(row).height,tracks:css.gridTemplateRows,gap:css.rowGap,padding:css.padding,portrait:portrait?rect(portrait):null,control:control?rect(control):null,cells:[...row.querySelectorAll(":scope>td[data-roster-group]")].map(e=>({group:e.dataset.rosterGroup,...rect(e),padding:getComputedStyle(e).padding})).filter(e=>e.width>0&&e.height>0)};
+       });
+       console.log("Monitoring 360 compact geometry "+theme+" "+JSON.stringify(geometry));
+       assert.ok(geometry.height<=155,"Collapsed Monitoring should match Billing compact card density at "+theme+": "+JSON.stringify(geometry));
+       if(geometry.portrait?.height&&geometry.control?.height)assert.ok(geometry.portrait.bottom<=geometry.control.y+1,"Portrait and preserved connection control must not overlap "+theme+" "+JSON.stringify(geometry));
+      }
       completed++;
      }finally{await page.close()}
     }
