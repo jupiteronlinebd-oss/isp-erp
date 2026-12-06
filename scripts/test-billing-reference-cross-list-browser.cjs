@@ -35,14 +35,39 @@ const assert=require("node:assert/strict");
      display:css.display,height:Math.round(r.height*10)/10,paddingTop:css.paddingTop,paddingBottom:css.paddingBottom,borderBottomWidth:css.borderBottomWidth}];
    }));
   });
+  // The sidebar is intentionally hidden on phone/tablet widths.
+  // Open it with the real menu button, verify it and close it before
+  // screenshotting; compare actual shown chrome with Configuration.
+  const visibleChrome=async(page,width)=>{
+   const sidebar=page.locator(".j-sidebar").first();
+   await sidebar.waitFor({state:"attached"});
+   if(width>=1101){
+    await sidebar.waitFor({state:"visible"});
+    return chrome(page);
+   }
+   const toggle=page.locator(".j-menu-toggle").first();
+   await toggle.waitFor({state:"visible"});
+   assert.equal(await toggle.getAttribute("aria-expanded"),"false","narrow sidebar begins closed");
+   assert.equal(await sidebar.isVisible(),false,"closed sidebar is hidden");
+   await toggle.click();
+   await sidebar.waitFor({state:"visible",timeout:6000});
+   assert.equal(await toggle.getAttribute("aria-expanded"),"true","menu toggles open");
+   const measured=await chrome(page);
+   const backdrop=page.locator(".j-sidebar-backdrop.j-backdrop-open").first();
+   if(await backdrop.count())await backdrop.click({position:{x:width-8,y:400}});
+   else await toggle.click();
+   await sidebar.waitFor({state:"hidden",timeout:6000});
+   assert.equal(await toggle.getAttribute("aria-expanded"),"false","menu closes");
+   return measured;
+  };
   const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map();
   for(const width of [360,390,412,980,1024,1280,1440,1536])
    for(const theme of ["light","dark"]){
     const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
     try{
      await page.goto(origin+"/?page=configuration&theme="+theme+"&scenario=connection-status",{waitUntil:"domcontentloaded"});
-     await page.locator(".j-sidebar").first().waitFor();
-     nonListChrome.set(width+"-"+theme,await chrome(page));
+     await page.locator(".j-sidebar").first().waitFor({state:"attached"});
+     nonListChrome.set(width+"-"+theme,await visibleChrome(page,width));
     }finally{await page.close()}
    }
   for(const view of ["billing","customers","monitoring","left"])
@@ -97,7 +122,7 @@ const assert=require("node:assert/strict");
       assert.ok(result.bodyOverflow<=2,view+" horizontal scroll belongs inside list, not document "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.isRealLeft&&!result.badPage,view+" genuine Left route, not Client fallback");
       assert.deepEqual(errors,[],view+" runtime errors "+width+" "+theme);
-      const shell=await chrome(page);
+      const shell=await visibleChrome(page,width);
       const shellKey=width+"-"+theme;
       assert.deepEqual(shell,nonListChrome.get(shellKey),view+" sidebar/top-header palette must match Configuration (not merely other list routes) "+shellKey);
       if(view==="billing"){
