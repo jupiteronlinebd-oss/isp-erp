@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 
 /** All four independent data routes use this single Billing visual root. */
 export type BillingReferenceWorkspace = "billing" | "clients" | "monitoring" | "left";
-export function billingReferenceWorkspaceAttrs(workspace:BillingReferenceWorkspace,enabled=true){
- return enabled?{"data-billing-reference-workspace":workspace,"data-billing-reference-master":"billing" as const}:{};
+// The status is presentation metadata only. Existing route loaders own
+// filtering, permissions and status semantics; Left keeps its history route.
+export function billingReferenceWorkspaceAttrs(workspace:BillingReferenceWorkspace,enabled=true,billingStatus?:string|null){
+ return enabled?{"data-billing-reference-workspace":workspace,"data-billing-reference-master":"billing" as const,"data-billing-reference-status":workspace==="left"?"left":billingStatus?.trim().toLowerCase()||"all"}:{};
 }
 
 /**

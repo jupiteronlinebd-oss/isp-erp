@@ -99,6 +99,7 @@ const assert=require("node:assert/strict");
       const workspaceKey=view==="customers"?"clients":view;
       const sharedRoot=page.locator('[data-billing-reference-workspace="'+workspaceKey+'"][data-billing-reference-master="billing"]');
       assert.equal(await sharedRoot.count(),1,view+" must use the shared Billing-reference workspace root");
+      assert.equal(await sharedRoot.getAttribute("data-billing-reference-status"),view==="left"?"left":"all",view+" base view stays in the same design contract");
       const tokenProof=await sharedRoot.evaluate(el=>{
        const pill=el.querySelector(".billing-reference-pills>a");
        if(!pill)throw Error("Missing actual canonical quick-filter control");
@@ -198,6 +199,47 @@ const assert=require("node:assert/strict");
      }finally{await page.close()}
     }
   assert.equal(completed,64);
+  // All five ordinary Billing Status views render through the SAME route root;
+  // Left is already covered at all 16 viewport/theme combinations above.
+  // These fixtures check visual propagation; actual data scope is tested in
+  // the real Client and Billing loader suites, not inferred from a mock.
+  let statusCases=0;
+  for(const status of ["pending","active","free","personal","inactive"])
+   for(const view of ["billing","customers"])
+    for(const width of [360,1440])
+     for(const theme of ["light","dark"]){
+      const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
+      const errors=[];
+      page.on("pageerror",e=>errors.push(e.message));
+      await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+       await page.goto(origin+"/?page="+view+"&theme="+theme+"&scenario=connection-status&status_fixture=1&billing_status="+status,{waitUntil:"domcontentloaded"});
+       const workspace=view==="billing"?"billing":"clients";
+       const root=page.locator('[data-billing-reference-workspace="'+workspace+'"][data-billing-reference-master="billing"][data-billing-reference-status="'+status+'"]');
+       await root.waitFor();
+       assert.equal(await root.locator('select[name="billing_status"]').first().inputValue(),status,"Selected Billing Status follows the route filter");
+       assert.equal(await root.locator("tbody>tr[data-client-id]").count(),1,"Render the corresponding scoped synthetic status row");
+       const quick=root.locator(".billing-reference-quickbar").first();
+       if(!(await quick.isVisible())){
+        const toggle=root.locator(".ref-mobile-filter,.ref-client-filter").first();
+        await toggle.click();
+       }
+       await quick.waitFor({state:"visible",timeout:5000});
+       const proof=await root.evaluate(el=>{
+        const pill=el.querySelector(".billing-reference-pills>a"),token="--billing-reference-pill-radius";
+        if(!pill)throw Error("Missing shared quick filter");
+        const value=el.style.getPropertyValue(token),priority=el.style.getPropertyPriority(token);
+        try{el.style.setProperty(token,"23px");return {radius:getComputedStyle(pill).borderTopLeftRadius,overflow:document.documentElement.scrollWidth-innerWidth};}
+        finally{if(value)el.style.setProperty(token,value,priority);else el.style.removeProperty(token);}
+       });
+       assert.equal(proof.radius,"23px",status+" "+view+" inherits the Billing master design");
+       assert.ok(proof.overflow<=2,status+" "+view+" must not overflow the page");
+       assert.deepEqual(errors,[],status+" "+view+" browser errors");
+       statusCases++;
+      }finally{await page.close()}
+     }
+  assert.equal(statusCases,40);
+  console.log("PASS shared design propagation for all five Billing Status filters: "+statusCases+" actual route render cases; Left checked in the core matrix");
   // The owner's reported tall Client list used saved/published custom-v4
   // columns; testing only the default Billing reference hides that regression.
   let savedLayoutCases=0;

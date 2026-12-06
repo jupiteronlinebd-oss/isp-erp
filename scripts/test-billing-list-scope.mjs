@@ -712,6 +712,26 @@ try {
 } finally { sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3"); }
 console.log('PASS ordinary Billing excludes both Left classifications, without changing financial records');
 
+// Each ordinary Billing Status filter reuses the real ledger loader and
+// existing staff scope; matching foreign customers remain inaccessible.
+{
+ const scopedIds=[1,3,9,12,13,14],saved=sqlite.prepare("SELECT id,billing_status FROM customers WHERE id IN (1,2,3,9,12,13,14)").all();
+ const set=sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=?");
+ const values=["pending","active","free","personal","inactive","left"];
+ try{
+  principal=actor(100);
+  scopedIds.forEach((id,i)=>set.run(values[i],id));
+  for(let i=0;i<5;i++){
+   const value=values[i];set.run(value,2);
+   const view=await call("?billing_status="+value+"&limit=all");
+   assert.deepEqual(sortedIds(view.rows),[scopedIds[i]],value+" Billing view remains scoped");
+   assert.equal(view.total,1,value+" Billing total matches the filtered rows");
+  }
+  assert.equal((await call("?billing_status=left")).rows.length,0,"Left must never reappear in ordinary Billing");
+ }finally{for(const row of saved)set.run(row.billing_status,row.id);}
+}
+console.log("PASS all five ordinary Billing Status views reuse scoped Billing loader; Left remains exclusive");
+
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
 principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');

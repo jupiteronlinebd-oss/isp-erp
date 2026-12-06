@@ -489,7 +489,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
   };
 
   return (
-    <div data-staff-list-root="clients" {...billingReferenceWorkspaceAttrs("clients")} className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
+    <div data-staff-list-root="clients" {...billingReferenceWorkspaceAttrs("clients",true,filters.billingStatus)} className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
