@@ -126,6 +126,13 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     if(await settings.count())assert.ok(await settings.isVisible(),"Client settings reachable from heading at "+width);
    }
    if(view==="customers"){const row=page.locator("#customer-list-table tbody>tr").first(),box=await row.boundingBox();console.log("Client List initial row",width,Math.round(box.y),Math.round(box.height));assert.ok(box.height<=(width===360?135:70),"Compact initial client row at "+width+": "+box.height);if(width===360){assert.ok(box.y<380,"Mobile filters do not push clients below the fold");}}
+   if(view==="monitoring"&&width===360){
+    const row=page.locator("#monitoring-list-table tbody>tr").first(),box=await row.boundingBox();
+    assert.ok(box&&box.height<=155,"Collapsed Monitoring should match Billing compact card density: "+box?.height);
+    assert.ok(await row.locator(".ocm-rate").isVisible(),"Fresh RX/TX rates remain visible in compact Monitoring");
+    const optical=row.locator(".ocm-optical");
+    if(await optical.count())assert.equal(await optical.isVisible(),false,"Secondary optical info must remain available on expansion only");
+   }
    if(["customers","billing","monitoring"].includes(view)){
     const row=page.locator(".client-roster-table tbody>tr").first(),menu=row.locator(".list-row-actions"),trigger=menu.locator("summary").first(),before=await row.boundingBox(),url=page.url();
     assert.equal((await trigger.innerText()).trim(),"⋯");await trigger.click();await menu.locator(".roster-menu-panel[data-anchor-ready=true]").waitFor({state:"visible"});assert.ok(await menu.locator(".roster-menu-panel").isVisible());assert.equal(page.url(),url);assert.equal(await row.getAttribute("data-ref-expanded"),"false");assert.ok(Math.abs((await row.boundingBox()).height-before.height)<1,"Opening Actions keeps the same row height");
