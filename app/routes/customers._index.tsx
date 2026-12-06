@@ -3,7 +3,7 @@ import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
-import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls } from "../components/BillingReferenceListFrame";
+import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls, billingReferenceWorkspaceAttrs } from "../components/BillingReferenceListFrame";
 import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
@@ -489,7 +489,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
   };
 
   return (
-    <div data-staff-list-root="clients" className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
+    <div data-staff-list-root="clients" {...billingReferenceWorkspaceAttrs("clients")} className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>

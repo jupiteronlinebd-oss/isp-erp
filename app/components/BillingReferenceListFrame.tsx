@@ -1,5 +1,11 @@
 import type { ReactNode } from "react";
 
+/** All four independent data routes use this single Billing visual root. */
+export type BillingReferenceWorkspace = "billing" | "clients" | "monitoring" | "left";
+export function billingReferenceWorkspaceAttrs(workspace:BillingReferenceWorkspace,enabled=true){
+ return enabled?{"data-billing-reference-workspace":workspace,"data-billing-reference-master":"billing" as const}:{};
+}
+
 /**
  * Canonical Billing List presentation primitives.
  *

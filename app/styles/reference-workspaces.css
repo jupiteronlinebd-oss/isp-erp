@@ -1,3 +1,14 @@
+/* One canonical presentation-token source for all four Billing-reference list routes.
+ * Existing page-specific modes retain their accepted responsive sizes and authorized data.
+ * New shared visual changes belong here, not in one route override. */
+:where([data-billing-reference-workspace]){
+ --billing-reference-panel-radius:12px;
+ --billing-reference-mobile-panel-radius:9px;
+ --billing-reference-action-radius:7px;
+ --billing-reference-action-gap:6px;
+ --billing-reference-pill-radius:20px;
+}
+
 /* The reference screens use one staff shell. Tenant tokens still determine the palette. */
 @media screen {
 .j-shell[data-jupiter-brand] {--ref-line:var(--surface-border,#e2e8f0);--ref-white:var(--bg-surface,#fff);--ref-pad:clamp(9px,1.2vw,16px);--ref-muted:var(--jos-muted,#536479)}
@@ -247,8 +258,8 @@
 .bl-page[data-reference-invoice=true] .bl-head .ref-bill-intro{grid-column:1;margin-left:46px}
 .j-shell[data-jupiter-brand] .bl-page .bl-stats{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px!important}
 .j-shell[data-jupiter-brand] .bl-page .bl-stat{padding:10px!important;min-height:75px}.bl-page .bl-stat strong{font-size:23px}.bl-page .bl-stat small{font-size:12px}
-.bl-page[data-reference-invoice=true] .bl-filter{position:relative;margin-top:36px;background:var(--ref-white);padding:9px 10px 5px;border:1px solid var(--ref-line);border-radius:12px 12px 0 0}
-.bl-page[data-reference-invoice=true] .bl-quickbar{position:absolute;left:0;bottom:calc(100% + 5px)}.bl-page .bl-quick-pills>a{border-radius:20px!important}
+.bl-page[data-reference-invoice=true] .bl-filter{position:relative;margin-top:36px;background:var(--ref-white);padding:9px 10px 5px;border:1px solid var(--ref-line);border-radius:var(--billing-reference-panel-radius,12px) var(--billing-reference-panel-radius,12px) 0 0}
+.bl-page[data-reference-invoice=true] .bl-quickbar{position:absolute;left:0;bottom:calc(100% + 5px)}.bl-page .bl-quick-pills>a{border-radius:var(--billing-reference-pill-radius,20px)!important}
 .bl-page[data-reference-invoice=true] .bl-filterbar{display:flex;align-items:center;gap:5px}.bl-page .bl-main-filters{flex:1;min-width:0}
 .bl-page[data-reference-invoice=true] .bl-roster-card{border-top:0;border-radius:0 0 12px 12px;padding:2px 8px 8px}
 .j-shell[data-jupiter-brand] #billing-list-table:has([data-roster-order=default]){width:100%;min-width:0!important;table-layout:fixed}

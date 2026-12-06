@@ -1,7 +1,7 @@
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import {billingChoicesSql} from "../lib/configuration-options";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
-import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls } from "../components/BillingReferenceListFrame";
+import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls, billingReferenceWorkspaceAttrs } from "../components/BillingReferenceListFrame";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -120,7 +120,7 @@ export default function CustomersLeftPage(){
  const buildUrl=(extra:Record<string,string>)=>{const p=new URLSearchParams();for(const [k,v] of Object.entries({q:d.filters.q,zone:d.filters.zone,connection:d.filters.connection,client_type:d.filters.clientType,package:d.filters.packageId,protocol:d.filters.protocol,from:d.filters.from,to:d.filters.to,assigned:d.filters.assigned,recovery:d.filters.recovery,recovered_by:d.filters.recoveredBy,...extra}))if(v)p.set(k,v);return "/customers/left?"+p.toString();};
  const csvUrl=buildUrl({format:"csv"});
  const pageUrl=(n:number)=>buildUrl({page:String(n)});
- return <main data-billing-reference-list="left" className="left-clients" style={{maxWidth:1300,margin:"0 auto",color:"#173448"}}>
+ return <main data-billing-reference-list="left" {...billingReferenceWorkspaceAttrs("left")} className="left-clients" style={{maxWidth:1300,margin:"0 auto",color:"#173448"}}>
   <style>{`@media print{.left-no-print{display:none!important}.left-clients{max-width:none!important}.left-clients table{min-width:0!important;font-size:9px!important}.left-clients th,.left-clients td{padding:4px!important}}`}</style>
   <header data-left-list-header style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:14}}><div><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Clients")}</div><h1 style={{fontSize:21,margin:"4px 0"}}>{t("Left Clients")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{d.total.toLocaleString("en-BD")} {t("records · recovery history is retained")}</p></div><BillingReferenceActions className="left-no-print">{d.canExport&&<a href={csvUrl} style={actionButton}>{t("Excel / CSV")}</a>}<button type="button" onClick={()=>window.print()} style={actionButton}>{t("PDF / Print")}</button><Link to="/customers" style={actionButton}>{t("Client List")}</Link></BillingReferenceActions></header>
   {actionData?.error&&<div role="alert" style={{padding:9,background:"#fff1f0",color:"#a33b35",borderRadius:7,marginBottom:10}}>{actionData.error}</div>}

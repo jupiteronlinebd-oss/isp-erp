@@ -94,6 +94,25 @@ const assert=require("node:assert/strict");
        assert.equal(await toggle.getAttribute("aria-expanded"),"true",view+" clicking Filter expands the real panel");
       }
       await quick.waitFor({state:"visible",timeout:5000});
+      // Prove a single canonical design token reaches the actual four routes.
+      // Preserve the accepted layout: restore the test value before geometry QA.
+      const workspaceKey=view==="customers"?"clients":view;
+      const sharedRoot=page.locator('[data-billing-reference-workspace="'+workspaceKey+'"][data-billing-reference-master="billing"]');
+      assert.equal(await sharedRoot.count(),1,view+" must use the shared Billing-reference workspace root");
+      const tokenProof=await sharedRoot.evaluate(el=>{
+       const pill=el.querySelector(".billing-reference-pills>a");
+       if(!pill)throw Error("Missing actual canonical quick-filter control");
+       const token="--billing-reference-pill-radius";
+       const before=getComputedStyle(pill).borderTopLeftRadius,previous=el.style.getPropertyValue(token),priority=el.style.getPropertyPriority(token);
+       try{
+        el.style.setProperty(token,"23px");
+        return {before,after:getComputedStyle(pill).borderTopLeftRadius};
+       }finally{
+        if(previous)el.style.setProperty(token,previous,priority);else el.style.removeProperty(token);
+       }
+      });
+      assert.equal(tokenProof.before,"20px",view+" uses Billing's canonical default quick-pill radius");
+      assert.equal(tokenProof.after,"23px",view+" must automatically inherit a shared Billing-reference design token change");
       const result=await page.evaluate(view=>{
        const root=view==="left"?document.querySelector("[data-billing-reference-list=left]"):document.querySelector("[data-staff-list-root]");
        const quick=root.querySelector(".billing-reference-quickbar");
