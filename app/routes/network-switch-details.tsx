@@ -14,7 +14,8 @@ const fresh=(t:string)=>{const age=Date.now()-Date.parse(t);return Number.isFini
 const moment=(t:string)=>new Date(t).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false});
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv & {SWITCH_COLLECTOR_TOKEN?:string};
- const session=await getStaffSession(env,request);
+ const session=await getStaffSession(env,request,false,{throwOnError:true})
+  .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
  if(!session)throw new Response("Sign in required",{status:401});
  const admin=session.role==="admin"||session.role==="super_admin";
  if(!admin&&!hasPermission(session,"network.switch.view"))throw new Response("Switch view permission required",{status:403});
