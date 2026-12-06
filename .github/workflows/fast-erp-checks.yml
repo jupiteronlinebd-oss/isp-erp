@@ -181,7 +181,17 @@ jobs:
         run: python scripts/test-oracle-mikrotik-api-config.py
       - name: Oracle global host bootstrap, discovery and approved bundle contracts
         run: |
-          python scripts/test-oracle-host.py
+          # Diagnostic only: setup-python may need loader paths stripped by the launcher.
+          toolcache_python="$(command -v python)"
+          if env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$toolcache_python" -I -B -c 'import sys, ssl, hashlib; print(sys.version.split()[0])'; then
+            echo 'Toolchain Python starts with launcher environment'
+          else
+            echo 'Toolchain Python cannot start with launcher environment; see diagnostic above'
+          fi
+          # Qualify the actual systemd service interpreter, not the CI toolchain.
+          # No fallback, host package installation, credential inheritance or skipped assertions.
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -B -c 'import sys, ssl, hashlib; assert sys.version_info >= (3, 10); print(sys.version.split()[0])'
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B scripts/test-oracle-host.py
           node scripts/test-oracle-host-installer.mjs
           node scripts/test-oracle-setup-ui.cjs
       - name: Switch SNMP FIFO preservation and shared collector compatibility
