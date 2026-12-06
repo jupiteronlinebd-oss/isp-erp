@@ -13,6 +13,7 @@ let principal = null;
 let createCalls = 0;
 let failCreateResponse = false;
 let lastCreateInput = null;
+const realCreateFixtures = new WeakSet();
 const root = process.cwd();
 const modules = new Map();
 const context = vm.createContext({Response, Request, URL, Headers, FormData, File, Blob, crypto, Error, Date, Uint8Array, TextEncoder, TextDecoder, atob, console:{...console,error(){}}});
@@ -34,7 +35,12 @@ const mocks = {
     releaseReservedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
     reserveVerifiedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
   },
-  'db.ts': {createCustomer: async (db,input,_secretKey,_nidKey,override) => {
+  'db.ts': {createCustomer: async (db,input,_secretKey,_nidKey,override,...rest) => {
+    if(realCreateFixtures.has(db)){
+      const real=await load('app/lib/db.ts',{real:true});
+      if(real.status!=='evaluated')await real.evaluate();
+      return real.namespace.createCustomer(db,input,_secretKey,_nidKey,override,...rest);
+    }
     createCalls++;
     lastCreateInput = {...input};
     const result = await db.prepare('INSERT INTO customers(name,phone,client_code,username,package_id,status,monthly_bill,nid_photo_key,customer_photo_key,registration_form_photo_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -894,3 +900,66 @@ console.log('PASS: exact authorized saved Zone preselection, active hierarchy va
   }finally{db.close();}
 }
 console.log('PASS existing profile edit without router evidence; new clients and changed service/network bindings still require verified connectivity');
+
+// A standard Bangla name follows the real Add/Edit actions, existing field
+// visibility and customer's own row. Only synthetic names are used.
+{
+  const state=fixture();
+  const {sqlite,env}=state;
+  try {
+    // Production already has this nullable column. Recreate the same shape only in the fixture.
+    sqlite.exec('ALTER TABLE customer_entry_values ADD COLUMN name_bn TEXT');
+    sqlite.prepare('INSERT INTO customer_entry_values(id,name_bn) VALUES(1,?)').run('বিদ্যমান নমুনা');
+    realCreateFixtures.add(env.DB);
+    principal=actor();
+    const layout=(await create.loader(args(state,undefined,1,'GET'))).layout;
+    const key='custom_11111111-1111-4111-8111-111111111111';
+    const fields=[...layout.fields,{id:key,label:'Test note',section:'identity',kind:'text',hidden:false,rule:'optional',source:'',equals:''}];
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields));
+    const requested=newForm({name_bn:'  নমুনা গ্রাহক  ',[key]:'Preserve this note'});
+    assertSaved(await call(create.action,args(state,requested)),'Add saves Bangla name with its configured extra fields');
+    const id=Number(sqlite.prepare("SELECT id FROM customers WHERE client_code='FIXTURE-NEW'").get().id);
+    const values=()=>sqlite.prepare('SELECT name_bn,custom_form_data FROM customer_entry_values WHERE id=?').get(id);
+    const reload=()=>edit.loader(args(state,undefined,id,'GET'));
+    const update=values=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(layout.revision),client_code:'FIXTURE-NEW',username:'fixture-new',protocol_type:'ipoe',...values}),id));
+    assert.equal((await reload()).customer.name_bn,'নমুনা গ্রাহক');
+    assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
+    assertSaved(await update({name_bn:'সংশোধিত নাম'}),'Edit saves Bangla name');
+    assert.equal((await reload()).customer.name_bn,'সংশোধিত নাম');
+    assert.equal((await edit.loader(args(state,undefined,1,'GET'))).customer.name_bn,'বিদ্যমান নমুনা');
+    assertSaved(await update({}),'An omitted field keeps the saved name');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    assert.equal((await update({name_bn:'ক'.repeat(151)})).field,'name_bn');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    principal=actor(200);
+    assert.ok((await call(edit.loader,args(state,undefined,id,'GET'))) instanceof Response,'An out-of-scope editor cannot read the stored name');
+    assert.ok((await update({name_bn:'অন্য শাখা'})) instanceof Response,'An out-of-scope editor cannot change the name');
+    principal=actor();
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields.map(f=>f.id==='name_bn'?{...f,hidden:true}:f)));
+    assert.equal((await reload()).customer.name_bn,undefined,'Disabled fields do not expose a saved name');
+    assert.equal((await update({name_bn:'অদৃশ্য ঘর'})).field,'name_bn');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields));
+    assertSaved(await update({name_bn:''}),'An explicitly cleared optional name stays empty');
+    assert.equal((await reload()).customer.name_bn,'');
+    assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
+  } finally { sqlite.close(); }
+}
+console.log('PASS Bangla name Add → Edit → reload, omission versus clear, field visibility, Branch/POP and custom data preservation');
+
+// Before the additive migration, name reads are compatible and explicit
+// Bangla-name saves fail atomically instead of claiming persistence.
+{
+  const state=fixture(), {sqlite,env}=state;
+  try {
+    realCreateFixtures.add(env.DB);
+    principal=actor();
+    const initial=await edit.loader(args(state,undefined,1,'GET'));
+    assert.equal(initial.customer.name_bn,'');
+    assertFailure(await call(create.action,args(state,newForm({name_bn:'নমুনা নাম'}))),'Missing name migration on Add');
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,0);
+    assertFailure(await call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),name:'Must remain unchanged',name_bn:'নমুনা নাম'}))),'Missing name migration on Edit');
+    assert.equal(row(state).name,profile.name,'A failed name write rolls back the rest of the edit');
+  } finally { sqlite.close(); }
+}
+console.log('PASS Bangla-name migration compatibility and atomic no-loss failures');

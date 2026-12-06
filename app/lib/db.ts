@@ -219,7 +219,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "") {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -314,7 +314,11 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
-  if(customValues && Object.keys(customValues).length) {
+  // Keep the optional Bangla name and configurable fields in one row.
+  // Put this directly after the customer INSERT, before other extension writes.
+  const banglaEntry = nameBn ? db.prepare("INSERT INTO customer_entry_values(id,name_bn,custom_form_data) SELECT last_insert_rowid(),?,? WHERE changes()=1")
+    .bind(nameBn,JSON.stringify(customValues??{})) : null;
+  if(!banglaEntry && customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
   }
@@ -329,7 +333,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
+  const extraWrites=banglaEntry?[banglaEntry,...extensions]:extensions;
+  const result=extraWrites.length?(await db.batch([statement,...extraWrites]))[0]:await statement.run();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }
