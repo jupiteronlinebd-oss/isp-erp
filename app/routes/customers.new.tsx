@@ -3,6 +3,7 @@ import {networkPolicy,networkInventory} from "../lib/package-network.server";
 import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
 import {ClientNetworkFields} from "../components/ClientNetworkFields";
 import {entryValueTable} from "../lib/customer-entry-storage";
+import {normalizeCustomerBanglaName} from "../lib/customer-bangla-name.server";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
 import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
 import {readEntryLayout,saveEntryLayout} from "../lib/customer-entry.server";
@@ -15,6 +16,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import React, { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerAgeField from "../components/CustomerAgeField";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -143,6 +145,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
+  let nameBn: string;
+  try { nameBn = rules.get("name_bn")?.hidden ? "" : normalizeCustomerBanglaName(form.get("name_bn")); }
+  catch(error) { return {field:"name_bn",error:(error as Error).message}; }
   if(binding)Object.assign(input,binding);
   const invalidOption=await invalidConfiguration(env.DB,input);
   if(invalidOption)return {field:invalidOption,error:"Select an active configured option."};
@@ -308,7 +313,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding);
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -578,28 +583,6 @@ function CustomerMapPicker({label}:{label:string}) {
   </div>;
 }
 
-function CustomerAgeField({required=false,label}:{required?:boolean;label:string}) {
-  const [dob,setDob]=useState("");
-  const dobRef=useRef<HTMLInputElement>(null);
-  useEffect(()=>{
-    const el=dobRef.current;
-    if(!el)return;
-    const sync=()=>setDob(el.value);
-    el.addEventListener("input",sync);
-    el.addEventListener("change",sync);
-    sync();
-    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
-  },[]);
-  const age=(()=>{
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
-    const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
-    let years=today.getFullYear()-date.getFullYear();
-    if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
-    return years>=0&&years<=130?years:null;
-  })();
-  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
-}
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const { policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
@@ -618,7 +601,10 @@ export default function NewCustomerPage() {
   const [protocol,setProtocol]=useState("");
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
    const [selectedPackageId,setSelectedPackageId] = useState("");
-  const [kycBusy,setKycBusy] = useState(false);
+  const [smartKycBusy,setKycBusy] = useState(false);
+  const [nidFrontBusy,setNidFrontBusy] = useState(false);
+  const [nidBackBusy,setNidBackBusy] = useState(false);
+  const kycBusy=smartKycBusy||nidFrontBusy||nidBackBusy;
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
@@ -645,7 +631,7 @@ export default function NewCustomerPage() {
   }
   const inputs:Record<string,React.ReactNode>={
     name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
-    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn"/>,
     father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
     mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
     gender:<Field required={required("gender")} label={fieldLabel("gender")} name="gender"><select required={required("gender")} name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>,
@@ -656,8 +642,8 @@ export default function NewCustomerPage() {
     special_note:<div className="client-note"><Field required={required("special_note")} label={fieldLabel("special_note")} name="special_note" multiline/></div>,
     customer_photo:<Field required={required("customer_photo")} label={fieldLabel("customer_photo")} name="customer_photo" type="file"/>,
     registration_form_photo:<Field required={required("registration_form_photo")} label={fieldLabel("registration_form_photo")} name="registration_form_photo" type="file"/>,
-    nid_photo:<CustomerNidDocuments label={fieldLabel("nid_photo")} compact side="front" required={required("nid_photo")}/>,
-    nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")}/>,
+    nid_photo:<CustomerNidDocuments label={fieldLabel("nid_photo")} compact side="front" required={required("nid_photo")} onScanBusyChange={setNidFrontBusy}/>,
+    nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")} onScanBusyChange={setNidBackBusy}/>,
     mobile_number:<Field required={required("mobile_number")} label={fieldLabel("mobile_number")} name="mobile_number" type="tel"/>,
     phone:<Field required={required("phone")} label={fieldLabel("phone")} name="phone" type="tel"/>,
     email:<div className="client-span-two"><Field required={required("email")} label={fieldLabel("email")} name="email" type="email"/></div>,
