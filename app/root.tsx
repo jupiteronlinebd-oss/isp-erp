@@ -394,7 +394,7 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  const hasDirectorySearch = ["/customers", "/customers/left", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
