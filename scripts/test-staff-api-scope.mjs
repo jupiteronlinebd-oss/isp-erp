@@ -415,7 +415,22 @@ console.log('PASS scoped profile/message actions: source grants, clicked-client 
 
 const notificationsApi=await route('api.billing-notifications.tsx');
 const writesBeforeNotice=writes;
-assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
+const noticeInput=()=>smsArgs('/api/billing-notifications','POST',{ids:[3],channel:'sms'});
+// Missing/managed installation bindings must fail before even reading legacy contacts.
+for(const binding of [{},{PAYMENT_POLICY_MODE:'managed'},{PAYMENT_POLICY_MODE:'owner_standalone',PAYMENT_POLICY_TENANT_ID:'fixture'},{PAYMENT_POLICY_MODE:'owner_standalone',PAYMENT_POLICY_DB:{}}]){
+  const input=noticeInput();
+  input.context.cloudflare.env={...binding,DB:{prepare(){throw Error('Unexpected installation-scoped billing notification DB access');}}};
+  const denied=await notificationsApi.action(input);
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).error,'Isolated installation required.');
+}
+sqlite.prepare("UPDATE settings SET value='0' WHERE key='sms_module_enabled'").run();
+const disabledNotice=await notificationsApi.action(noticeInput());
+assert.equal(disabledNotice.status,403);
+assert.equal((await disabledNotice.json()).error,'SMS module is disabled.');
+sqlite.prepare("UPDATE settings SET value='1' WHERE key='sms_module_enabled'").run();
+// Explicit isolated installation and enabled gateway allow exercising Branch/POP scope.
+assert.equal((await notificationsApi.action(noticeInput())).status,404);
 assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
 assert.equal(notificationCalls,callsBefore+2);
 sqlite.close();
