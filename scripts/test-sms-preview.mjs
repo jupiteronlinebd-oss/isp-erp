@@ -50,3 +50,45 @@ result=preview("Hello","0171234567 017123456789 01112345678 +8801112345678 123")
 assert.match(result.stats,/Unique valid recipients: 0 · Invalid entries: 5/);
 assert.match(preview("Hello","").estimated,/Estimated SMS units: 0\./);
 console.log("PASS: existing disabled SMS preview splits recipients, validates Bangladesh numbers and uses basic ASCII/Bangla segment boundaries; no sends");
+
+// Compatibility URL must not expose a separate composer or mock receipts.
+// Execute the actual alias loader and component; the canonical module owns
+// all role/installation/master-switch decisions at the destination.
+{
+ const aliasSource=readFileSync("app/routes/sms-management.tsx","utf8");
+ const alias=ts.transpileModule(aliasSource,{fileName:"sms-management.tsx",reportDiagnostics:true,
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
+ assert.equal(alias.diagnostics?.length||0,0);
+ for(const actor of [null,{staffId:1,role:"admin"},{staffId:2,role:"staff"}]){
+  const exports={};let reads=0,redirects=0;
+  const env=new Proxy({}, {get(){throw Error("Alias must not read database, contacts or credentials");}});
+  const request=new Request("https://example.invalid/settings/sms-management");
+  vm.runInNewContext(alias.outputText,{exports,Response,require:name=>{
+   if(name==="../lib/auth.server")return{getStaffSession:async(e,r)=>{assert.equal(e,env);assert.equal(r,request);reads++;return actor;}};
+   if(name==="react-router")return{redirect:(url,init)=>{redirects++;assert.equal(url,"/modules/sms");return new Response(null,{...init,headers:{...init.headers,Location:url}});}};
+   throw Error("Unexpected legacy SMS dependency: "+name);
+  }});
+  assert.equal(exports.default(),null,"No SMS DOM in compatibility route");
+  const invoke=()=>exports.loader({context:{cloudflare:{env}},request});
+  if(!actor)await assert.rejects(invoke,error=>error.status===401&&error.headers.get("Cache-Control")==="no-store");
+  else {
+   const response=await invoke();
+   assert.equal(response.status,302);assert.equal(response.headers.get("Location"),"/modules/sms");
+   assert.equal(response.headers.get("Cache-Control"),"no-store");
+  }
+  assert.equal(reads,1);assert.equal(redirects,actor?1:0);
+ }
+ const routes=readFileSync("app/routes.ts","utf8");
+ assert.match(routes,/route\("api\/sms-send",\s*"routes\/api\.sms-send\.tsx"\)/);
+ assert.match(routes,/route\("modules\/:module",\s*"routes\/module-placeholder\.tsx"\)/);
+ // The retention workflow uses an extensionless import. Exercise TypeScript
+ // resolution so a future .ts placeholder cannot shadow the canonical handler.
+ const retentionFile="app/routes/customer-retention.tsx";
+ const retention=readFileSync(retentionFile,"utf8");
+ assert.match(retention,/import\s*\{action as sendCustomerSms\}\s*from\s*['"]\.\/api\.sms-send['"]/);
+ const resolved=ts.resolveModuleName("./api.sms-send",retentionFile,
+  {moduleResolution:ts.ModuleResolutionKind.Bundler,jsx:ts.JsxEmit.ReactJSX},ts.sys).resolvedModule;
+ assert.ok(resolved,"Retention SMS import must resolve");
+ assert.match(resolved.resolvedFileName.replaceAll("\\","/"),/app\/routes\/api\.sms-send\.tsx$/);
+ console.log("PASS: legacy SMS URL has no mock composer or receipts; retention resolves only the canonical secured handler.");
+}
