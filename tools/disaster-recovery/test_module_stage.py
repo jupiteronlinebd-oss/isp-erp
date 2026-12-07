@@ -3,7 +3,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from module_stage import stage, stage_ping_history, stage_graph_history, PING_TABLES, file_hash
+from module_stage import stage, stage_ping_history, stage_graph_history, PING_TABLES, file_hash, read_btrc_daily_partitions
 
 
 class ModuleStageTest(unittest.TestCase):
@@ -259,6 +259,83 @@ class GraphHistoryArchiveTest(unittest.TestCase):
         with sqlite3.connect(self.dst) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ping_history_archive_manifest').fetchone(),(2,))
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name='network_traffic_samples'").fetchall(),[])
+
+
+class BtrcDailyPartitionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.archive, self.tail = self.root/'archive.sqlite', self.root/'tail.sqlite'
+        self.source_pin = '1'*64
+        ddl = '''CREATE TABLE network_traffic_samples(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          router_id INTEGER NOT NULL,event_id TEXT NOT NULL,interface_name TEXT NOT NULL,
+          rx_bps REAL NOT NULL,tx_bps REAL NOT NULL,source_timestamp TEXT NOT NULL,
+          received_at TEXT NOT NULL,UNIQUE(router_id,event_id))'''
+        rows = [(1,1,'a','wan',10,20,'2026-12-07T18:00:00Z','2026-12-07'),
+                (2,1,'b','wan',20,40,'2026-12-07T23:00:00Z','2026-12-07'),
+                (3,2,'c','wan',999,999,'2026-12-08T01:00:00Z','2026-12-08'),
+                (4,1,'d','other',888,888,'2026-12-08T01:00:00Z','2026-12-08'),
+                (7,1,'e','wan',90,180,'2026-12-07T19:00:00Z','2026-12-08'),
+                (8,1,'f','wan',400,500,'2026-12-08T18:00:00Z','2026-12-08')]
+        for path, subset in ((self.archive,rows[:4]),(self.tail,rows[4:])):
+            with sqlite3.connect(path) as db:
+                db.execute(ddl)
+                db.executemany('INSERT INTO network_traffic_samples VALUES(?,?,?,?,?,?,?,?)',subset)
+                if path == self.archive:
+                    db.execute("UPDATE sqlite_sequence SET seq=8 WHERE name='network_traffic_samples'")
+                    db.execute('CREATE TABLE graph_history_archive_manifest(table_name TEXT PRIMARY KEY,through_id INTEGER,row_count INTEGER,row_sha256 TEXT,source_sha256 TEXT,source_sequence INTEGER)')
+                    db.execute('INSERT INTO graph_history_archive_manifest VALUES(?,?,?,?,?,?)',('network_traffic_samples',4,4,'2'*64,self.source_pin,8))
+            path.chmod(0o600)
+
+    def read(self, **overrides):
+        args = dict(archive_sha256=file_hash(self.archive),tail_sha256=file_hash(self.tail),
+                    archive_source_sha256=self.source_pin,through_id=4,tail_through_id=8,
+                    tail_rows=2,router_id=1,interface='wan',from_date='2026-12-08',to_date='2026-12-08')
+        args.update(overrides)
+        return read_btrc_daily_partitions(self.archive,self.tail,**args)
+
+    def test_raw_union_weighted_scope_and_local_boundary(self):
+        before = (file_hash(self.archive),file_hash(self.tail))
+        r = self.read()
+        self.assertEqual(len(r),1)
+        self.assertEqual((r[0]['period'],r[0]['samples'],r[0]['average_rx_bps'],r[0]['average_tx_bps'],r[0]['peak_rx_bps'],r[0]['peak_tx_bps']),('2026-12-08',3,40,80,90,180))
+        self.assertEqual((r[0]['first_sample'],r[0]['last_sample']),('2026-12-07T18:00:00Z','2026-12-07T23:00:00Z'))
+        self.assertEqual(self.read(router_id=2)[0]['samples'],1)
+        self.assertEqual(self.read(interface='other')[0]['average_rx_bps'],888)
+        self.assertEqual(self.read(from_date='2026-12-09',to_date='2026-12-09')[0]['average_rx_bps'],400)
+        self.assertEqual((file_hash(self.archive),file_hash(self.tail)),before)
+
+    def test_pin_and_scope_rejections(self):
+        for kw in ({'archive_sha256':'0'*64},{'tail_sha256':'0'*64},{'archive_source_sha256':'0'*64},
+                   {'router_id':0},{'interface':''},{'from_date':'2026-02-30'},{'from_date':'2025-12-01'},
+                   {'through_id':3},{'tail_rows':3},{'tail_through_id':9}):
+            with self.subTest(kw=kw),self.assertRaises(ValueError): self.read(**kw)
+
+    def test_overlap_refused(self):
+        with sqlite3.connect(self.tail) as db:db.execute("UPDATE network_traffic_samples SET id=2 WHERE id=7")
+        with self.assertRaises(ValueError):self.read()
+
+    def test_replayed_event_refused(self):
+        with sqlite3.connect(self.tail) as db:db.execute("UPDATE network_traffic_samples SET event_id='a' WHERE id=7")
+        with self.assertRaises(ValueError):self.read()
+
+    def test_sequence_regression_refused(self):
+        with sqlite3.connect(self.tail) as db:db.execute("UPDATE sqlite_sequence SET seq=7 WHERE name='network_traffic_samples'")
+        with self.assertRaises(ValueError):self.read()
+
+    def test_archive_sequence_regression_refused(self):
+        with sqlite3.connect(self.archive) as db:db.execute("UPDATE sqlite_sequence SET seq=7 WHERE name='network_traffic_samples'")
+        with self.assertRaises(ValueError):self.read()
+
+    def test_empty_tail_retains_archive(self):
+        with sqlite3.connect(self.tail) as db:db.execute('DELETE FROM network_traffic_samples')
+        r = self.read(tail_rows=0,tail_through_id=4)
+        self.assertEqual((r[0]['samples'],r[0]['average_rx_bps']), (2,15))
+
+    def test_private_tail_required(self):
+        self.tail.chmod(0o644)
+        with self.assertRaises(ValueError):self.read()
 
 
 if __name__=='__main__':

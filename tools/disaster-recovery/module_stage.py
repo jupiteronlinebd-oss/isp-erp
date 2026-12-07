@@ -284,6 +284,83 @@ def _stage_history_prefix(source, output, limits, expected_source_sha256, tables
             return report
 
 
+def read_btrc_daily_partitions(archive, tail, *, archive_sha256, tail_sha256,
+                               archive_source_sha256, through_id, tail_through_id,
+                               tail_rows, router_id, interface, from_date, to_date):
+    """Offline read seam for an independently authorized and reconciled graph scope.
+
+    All pins, cutoffs and the router/interface must come from trusted receipts and
+    canonical authorization, never from a request or an archive key projection.
+    Both inputs are private quiescent copies; tail contains ONLY post-cutoff rows.
+    This is not an HTTP endpoint, authorization check or proof of global coverage.
+    """
+    import datetime
+    import re
+    pins = (archive_sha256, tail_sha256, archive_source_sha256)
+    if any(not isinstance(p, str) or not re.fullmatch('[0-9a-f]{64}', p) for p in pins):
+        raise ValueError('Expected trusted archive and tail pins')
+    if (type(through_id) is not int or through_id < 1 or type(tail_through_id) is not int
+            or tail_through_id < through_id or type(tail_rows) is not int or tail_rows < 0
+            or type(router_id) is not int or router_id < 1
+            or not isinstance(interface, str) or not 1 <= len(interface) <= 128
+            or any(ord(c) < 32 for c in interface)):
+        raise ValueError('Invalid graph partition scope')
+    def date(value):
+        if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            raise ValueError('Invalid graph date')
+        return datetime.date.fromisoformat(value)
+    days = (date(to_date) - date(from_date)).days
+    if not 0 <= days <= 365:
+        raise ValueError('Invalid graph date range')
+    archive = pathlib.Path(archive).resolve(strict=True)
+    tail = pathlib.Path(tail).resolve(strict=True)
+    if archive.samefile(tail) or file_hash(archive) != archive_sha256 or file_hash(tail) != tail_sha256:
+        raise ValueError('Graph partition pin mismatch')
+    table = 'network_traffic_samples'
+    with closing(open_snapshot(archive)) as db, closing(open_snapshot(tail)) as hot:
+        manifest = db.execute('SELECT table_name,through_id,row_count,source_sha256,source_sequence '
+                              'FROM graph_history_archive_manifest').fetchall()
+        if (len(manifest) != 1 or manifest[0][0:2] != (table, through_id)
+                or type(manifest[0][2]) is not int or manifest[0][2] < 1
+                or manifest[0][3] != archive_source_sha256
+                or type(manifest[0][4]) is not int or manifest[0][4] < through_id):
+            raise ValueError('Graph archive coverage mismatch')
+        if dict(sequences(db)).get(table) != manifest[0][4]:
+            raise ValueError('Graph archive sequence mismatch')
+        if signature(db, table) != signature(hot, table):
+            raise ValueError('Graph partition schema mismatch')
+        if db.execute('SELECT 1 FROM network_traffic_samples WHERE id<=0 OR id>? LIMIT 1', (through_id,)).fetchone():
+            raise ValueError('Graph archive cutoff mismatch')
+        n, low, high = hot.execute('SELECT COUNT(*),MIN(id),MAX(id) FROM network_traffic_samples').fetchone()
+        if (n != tail_rows or (n and (low <= through_id or high != tail_through_id))
+                or (not n and tail_through_id != through_id)):
+            raise ValueError('Graph tail coverage mismatch')
+        tail_sequence = dict(sequences(hot)).get(table)
+        if type(tail_sequence) is not int or tail_sequence < max(manifest[0][4], tail_through_id):
+            raise ValueError('Graph tail sequence mismatch')
+        db.execute('ATTACH DATABASE ? AS tail', (tail.as_uri() + '?mode=ro',))
+        # IDs are disjoint by cutoff; reject a replay with a new ID across the boundary.
+        if db.execute('SELECT 1 FROM main.network_traffic_samples a JOIN tail.network_traffic_samples t '
+                      'ON a.router_id=t.router_id AND a.event_id=t.event_id WHERE a.router_id=? LIMIT 1',
+                      (router_id,)).fetchone():
+            raise ValueError('Graph event replay across partitions')
+        # Aggregate the raw union once, not an average of partition averages. Timestamp
+        # membership is independent of the ID cutoff, including delayed samples.
+        cols = 'id,router_id,interface_name,rx_bps,tx_bps,source_timestamp'
+        sql = ("WITH samples AS (SELECT " + cols + " FROM main.network_traffic_samples WHERE router_id=? AND interface_name=? AND id<=? "
+               "UNION ALL SELECT " + cols + " FROM tail.network_traffic_samples WHERE router_id=? AND interface_name=? AND id>?) "
+               "SELECT strftime('%Y-%m-%d',datetime(source_timestamp,'+6 hours')) AS period, COUNT(*) AS samples, "
+               "AVG(rx_bps) AS average_rx_bps,AVG(tx_bps) AS average_tx_bps,MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps, "
+               "MIN(source_timestamp) AS first_sample,MAX(source_timestamp) AS last_sample "
+               "FROM samples WHERE datetime(source_timestamp)>=datetime(?,'-6 hours') AND datetime(source_timestamp)<datetime(?,'+1 day','-6 hours') "
+               "GROUP BY period ORDER BY period LIMIT 366")
+        cur = db.execute(sql, (router_id, interface, through_id, router_id, interface, through_id, from_date, to_date))
+        result = [dict(zip((d[0] for d in cur.description), row)) for row in cur]
+    if file_hash(archive) != archive_sha256 or file_hash(tail) != tail_sha256:
+        raise ValueError('Graph partition changed during read')
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source')
