@@ -16,10 +16,10 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   if(!await isSmsModuleEnabled(env.DB))return Response.json({success:false,skipped:true,error:"SMS module is disabled."},{status:403,headers});
   const raw=new URL(request.url).searchParams.get("limit")??"50";
   const limit=/^[1-9]\d{0,2}$/.test(raw)?Math.min(100,Number(raw)):50;
-  const {results}=await env.DB.prepare("SELECT id,level,category,message,created_at FROM system_logs WHERE category='system' AND message LIKE 'SMS%' ORDER BY created_at DESC LIMIT ?").bind(limit).all();
+  const logs=await env.DB.prepare("SELECT id,level,category,message,created_at FROM system_logs WHERE category='system' AND message LIKE 'SMS%' ORDER BY created_at DESC LIMIT ?").bind(limit).all();
   // Read-only reconciliation worklist. Do not return recipients, invoice contents,
   // provider errors or message text. Never offer a replay action for uncertain SMS.
-  const {results:manualReview}=await env.DB.prepare(`
+  const review=await env.DB.prepare(`
     SELECT id AS queue_id,invoice_id,attempts,status,updated_at,
       CASE WHEN status='sending' THEN 'interrupted'
            WHEN status='not_configured' THEN 'configuration_required'
@@ -29,7 +29,13 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       AND (status IN ('failed','not_configured') OR (status='sending' AND updated_at<datetime('now','-30 minutes')))
     ORDER BY updated_at DESC,id DESC LIMIT ?
   `).bind(limit).all();
-  // Recheck OFF after asynchronous reads before returning any records.
+  // Neither a partial nor an ambiguous D1 read is a valid reconciliation result.
+  if(logs?.success!==true||!Array.isArray(logs.results)||review?.success!==true||!Array.isArray(review.results))
+    return Response.json({success:false,error:"SMS reconciliation unavailable."},{status:503,headers});
+  // Recheck the same authorized principal as well as OFF after asynchronous reads.
+  const current=await getStaffSession(env,request);
+  if(!current||current.staffId!==actor.staffId||!(current.role==="admin"||current.role==="super_admin")||!hasPermission(current,"roles.manage")||!allowsLegacySmsInstallation(env))
+    return Response.json({success:false,error:"SMS administration permission required."},{status:403,headers});
   if(!await isSmsModuleEnabled(env.DB))return Response.json({success:false,skipped:true,error:"SMS module is disabled."},{status:403,headers});
-  return Response.json({success:true,data:results,manual_review:manualReview},{headers});
+  return Response.json({success:true,data:logs.results,manual_review:review.results},{headers});
 }

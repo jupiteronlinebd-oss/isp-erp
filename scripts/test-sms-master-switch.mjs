@@ -1865,13 +1865,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
       (6,106,'email',1,'failed',datetime('now'),'private-provider-error'),
       (7,107,'sms',1,'sent',datetime('now'),'private-provider-error');
   `);
-  let principal={role:"admin",permissions:["roles.manage"]},reads=0,flip=false;
+  let principal={staffId:7,role:"admin",permissions:["roles.manage"]},reads=0,flip=false,afterReview=null,badRead=null;
   const reviewStore={prepare(query){
     reads++;const stmt=reviewDb.prepare(query);let values=[];
     return {bind(...args){values=args;return this},async first(){return stmt.get(...values)??null},
       async all(){const results=stmt.all(...values);
         if(flip&&query.includes("FROM invoice_notification_queue"))reviewDb.exec("UPDATE settings SET value='0'");
-        return {results};}};
+        if(query.includes("FROM invoice_notification_queue")&&afterReview)principal=afterReview();
+        if(badRead&&query.includes(badRead.query))return badRead.result;
+        return {success:true,results};}};
   }};
   const {loader}=load("app/routes/api.sms-logs.tsx",{Response,require(name){
     if(name==="../lib/auth.server")return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes(key)};
@@ -1881,9 +1883,9 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const invoke=(env={},query="")=>loader({context:{cloudflare:{env:{DB:reviewStore,PAYMENT_POLICY_MODE:"owner_standalone",...env}}},request:{url:"https://fixture.invalid/api/sms-logs"+query}});
   const denied=async(env,status)=>{reads=0;const res=await invoke(env);assert.equal(res.status,status);assert.equal(reads,0);assert.equal(res.headers.get("Cache-Control"),"no-store");assert.equal((await res.json()).manual_review,undefined);};
   principal=null;await denied({},401);
-  principal={role:"staff",permissions:["roles.manage"]};await denied({},403);
-  principal={role:"admin",permissions:[]};await denied({},403);
-  principal={role:"admin",permissions:["roles.manage"]};
+  principal={staffId:7,role:"staff",permissions:["roles.manage"]};await denied({},403);
+  principal={staffId:7,role:"admin",permissions:[]};await denied({},403);
+  principal={staffId:7,role:"admin",permissions:["roles.manage"]};
   for(const env of [{PAYMENT_POLICY_MODE:"central_managed"},{PAYMENT_POLICY_MODE:undefined},{PAYMENT_POLICY_TENANT_ID:"fixture"},{PAYMENT_POLICY_DB:{}}])await denied(env,403);
   reviewDb.exec("UPDATE settings SET value='0'");
   reads=0;let res=await invoke();assert.equal(res.status,403);assert.equal(reads,1);
@@ -1897,10 +1899,21 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.ok(!JSON.stringify(result).includes("private-provider-error"));
   assert.equal((await (await invoke({},"?limit=1")).json()).manual_review.length,1);
   assert.equal((await (await invoke({},"?limit=invalid")).json()).manual_review.length,3);
+  for(const next of [null,{staffId:8,role:"admin",permissions:["roles.manage"]},{staffId:7,role:"staff",permissions:["roles.manage"]},{staffId:7,role:"admin",permissions:[]}]){
+    principal={staffId:7,role:"admin",permissions:["roles.manage"]};afterReview=()=>next;
+    res=await invoke();assert.equal(res.status,403);const body=await res.json();assert.equal(body.data,undefined);assert.equal(body.manual_review,undefined);
+  }
+  afterReview=null;principal={staffId:7,role:"admin",permissions:["roles.manage"]};
+  for(const query of ["FROM system_logs","FROM invoice_notification_queue"]){
+    for(const result of [null,undefined,{}, {success:false,results:[]},{results:[]},{success:true,results:null}]){
+      badRead={query,result};res=await invoke();assert.equal(res.status,503);const body=await res.json();assert.equal(body.data,undefined);assert.equal(body.manual_review,undefined);
+    }
+  }
+  badRead=null;
   flip=true;res=await invoke();assert.equal(res.status,403);assert.equal((await res.json()).manual_review,undefined);
   assert.equal(reviewDb.prepare("SELECT count(*) AS n FROM invoice_notification_queue").get().n,7);
   reviewDb.close();
-  console.log("PASS: standalone SMS review worklist RBAC, tenant fence, redacted queue fields, status/limit and OFF race.");
+  console.log("PASS: standalone SMS review worklist RBAC, tenant fence, redacted queue fields, status/limit, D1 read receipts and principal/OFF races.");
 }
 
 // The roster SMS queue controls must agree with the server's installation fence.
