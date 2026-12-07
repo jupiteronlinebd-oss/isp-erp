@@ -16,6 +16,11 @@
 .j-shell[data-jupiter-brand] [data-staff-list-root] [data-staff-results]{box-shadow:0 3px 12px #10233f0d;overflow:visible}
 .j-shell[data-jupiter-brand] [data-staff-list-root] [data-staff-results] .client-roster-wrap{overflow-x:auto;max-width:100%}
 .j-shell[data-jupiter-brand] [data-staff-list-root] :is(#billing-list-table,#customer-list-table,#monitoring-list-table)[data-personal-grid=true]{display:table;width:100%!important;min-width:var(--staff-grid-min,0px)!important;table-layout:fixed;border-collapse:separate;border-spacing:0}
+/* The desktop ledger must expose its authorized header cells BEFORE
+   StaffListTools measures them and sets data-personal-grid. Otherwise
+   the legacy <=1200px card rule hides the header, every measured column
+   has zero width, and Monitoring can never initialize its desktop grid. */
+.j-shell[data-jupiter-brand] [data-staff-list-root] table[data-flat-ledger=true]>thead{display:block!important;width:100%}
 .j-shell[data-jupiter-brand] [data-staff-list-root] [data-personal-grid=true] :is(thead,tbody){display:block!important;width:100%}
 .j-shell[data-jupiter-brand] [data-staff-list-root] [data-personal-grid=true] tr:has(>[data-staff-col]):not([data-ref-expanded=true]){display:grid!important;grid-template-columns:var(--staff-grid-template)!important;align-items:stretch!important;min-width:100%;width:100%}
 .j-shell[data-jupiter-brand] [data-staff-list-root] [data-personal-grid=true] tr>[data-staff-col]{grid-column:var(--staff-slot)!important;grid-row:1!important;min-width:0!important;width:auto!important;align-content:center;box-sizing:border-box;border-inline-end:1px solid var(--ref-line,#e2e8f0)!important}

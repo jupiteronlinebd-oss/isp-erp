@@ -141,6 +141,23 @@ const assert=require("node:assert/strict");
       });
       assert.equal(tokenProof.before,width<=800?"8px":"20px",view+" preserves Billing's canonical responsive quick-pill radius at "+width+" "+theme);
       assert.equal(tokenProof.after,"23px",view+" must automatically inherit a shared Billing-reference design token change");
+      // This is a real desktop-grid bootstrap check, not a source-only
+      // selector check. The legacy tablet CSS hid Monitoring's header
+      // before its width-based personalization could initialize at 1024px.
+      if(width>=1000&&view!=="left"){
+       const id=view==="billing"?"billing-list-table":view==="customers"?"customer-list-table":"monitoring-list-table";
+       const table=page.locator("#"+id);
+       try{
+        await table.locator("thead").waitFor({state:"visible",timeout:5000});
+        await page.waitForFunction(id=>{
+         const t=document.getElementById(id);
+         return t?.dataset.personalGrid==="true"&&Array.from(t.tHead?.rows[0]?.cells||[]).some(th=>th.dataset.staffCol&&th.getBoundingClientRect().width>.5);
+        },id,{timeout:5000});
+       }catch(error){
+        const diagnostic=await table.evaluate(t=>({grid:t.dataset.personalGrid||null,flat:t.dataset.flatLedger||null,headerDisplay:t.tHead?getComputedStyle(t.tHead).display:null,columns:Array.from(t.tHead?.rows[0]?.cells||[]).map(th=>({key:th.dataset.staffCol||th.dataset.ledgerKey||th.dataset.rosterGroup||null,width:th.getBoundingClientRect().width,display:getComputedStyle(th).display}))}));
+        throw new Error(view+" desktop grid bootstrap failed "+width+" "+theme+" "+JSON.stringify(diagnostic),{cause:error});
+       }
+      }
       const result=await page.evaluate(view=>{
        const root=view==="left"?document.querySelector("[data-billing-reference-list=left]"):document.querySelector("[data-staff-list-root]");
        const quick=root.querySelector(".billing-reference-quickbar");
@@ -232,7 +249,7 @@ const assert=require("node:assert/strict");
         }
         return {checked,failures};
        },view);
-       if(width>=1000)assert.ok(contrast.checked>0,view+" visible desktop header labels");
+       if(width>=1000)assert.ok(contrast.checked>0,view+" visible desktop header labels "+width+" "+theme+" "+JSON.stringify(contrast));
        assert.deepEqual(contrast.failures,[],view+" readable header and sort contrast "+width+" "+theme+" "+JSON.stringify(contrast));
       }
       if(view==="monitoring"&&width<=412){
