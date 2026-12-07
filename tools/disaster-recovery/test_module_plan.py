@@ -75,5 +75,40 @@ class ModulePlanTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ledger').fetchone()[0],0)
             db.close()
 
+    def test_transaction_group_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=pathlib.Path(root)/'test.sqlite'
+            db=sqlite3.connect(path)
+            db.executescript("""CREATE TABLE payment(id INTEGER PRIMARY KEY);
+                CREATE TABLE ledger(id INTEGER PRIMARY KEY);
+                CREATE TABLE staff(id INTEGER PRIMARY KEY);
+                CREATE TABLE queue(id INTEGER PRIMARY KEY);
+                CREATE TABLE audit(id INTEGER PRIMARY KEY);
+                CREATE VIEW allowed AS SELECT id FROM staff;
+                CREATE TRIGGER pay_audit AFTER INSERT ON payment BEGIN INSERT INTO audit VALUES(new.id); END;""")
+            db.close()
+            before=hashlib.sha256(path.read_bytes()).hexdigest()
+            roles={r:{'label':r,'tables':[]} for r in ROLES}
+            roles['01']['tables']=['payment','ledger']
+            roles['10']['tables']=['staff','audit']
+            roles['04']['tables']=['queue']
+            groups=[
+                {'name':'pay','statements':[{'sql':'INSERT INTO payment VALUES(?)','bind_count':1},
+                    {'sql':'INSERT INTO ledger VALUES(?)','bind_count':1},
+                    {'sql':'SELECT id FROM allowed','bind_count':0}]},
+                {'name':'renew','statements':[{'sql':'INSERT INTO queue VALUES(?)','bind_count':1},
+                    {'sql':'SELECT id FROM audit','bind_count':0}]},
+                {'name':'unresolved','statements':[{'sql':'SELECT ?','bind_count':0}]}]
+            result=assess(path,{'roles':roles},transaction_groups=groups)
+            review=result['dependency_review']['transaction_groups']
+            self.assertEqual(review['groups'][0]['roles'],['01','10'])
+            self.assertEqual(review['groups'][0]['write_tables'],['audit','ledger','payment'])
+            self.assertIn('pay_audit',review['groups'][0]['expanded_objects'])
+            self.assertEqual(review['candidate_atomic_components'],[['audit','ledger','payment','queue','staff']])
+            self.assertEqual(review['unresolved_groups'],1)
+            self.assertGreater(review['component_table_index_bytes'][0],0)
+            self.assertFalse(review['production_ready'])
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),before)
+
 if __name__=='__main__':
     unittest.main()

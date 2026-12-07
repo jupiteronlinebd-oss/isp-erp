@@ -13,7 +13,65 @@ ROLES = ('01', '02', '03', '04', '05', '06', '07', '08', '09', '10')
 def quote(value):
     return '"' + value.replace('"', '""') + '"'
 
-def dependency_review(db, schema, assignments):
+def transaction_groups_review(groups, compile_probe, assignments):
+    """Union exact statement dependencies across a reviewed application batch.
+
+    A cross-role read is included, not just writes: an authorization predicate
+    or changes() chain may require the same transaction snapshot. This is a
+    review report, not a runtime router or an allocation authorization.
+    """
+    if not isinstance(groups, list) or not groups:
+        raise ValueError('Expected nonempty transaction groups')
+    names, reports = set(), []
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {'name', 'statements'}:
+            raise ValueError('Invalid transaction group')
+        name, statements = group['name'], group['statements']
+        if (not isinstance(name, str) or not name or len(name) > 100 or name in names
+                or not all(c.isascii() and (c.isalnum() or c in '._-') for c in name)
+                or not isinstance(statements, list) or not statements):
+            raise ValueError('Invalid transaction group name or statements')
+        names.add(name)
+        reads, writes, expanded, failures = set(), set(), set(), []
+        for index, item in enumerate(statements):
+            if not isinstance(item, dict) or set(item) != {'sql', 'bind_count'}:
+                raise ValueError('Invalid transaction statement')
+            sql, count = item['sql'], item['bind_count']
+            if (not isinstance(sql, str) or not sql.strip() or len(sql) > 100000
+                    or sql.split()[0].upper() not in {'SELECT','INSERT','UPDATE','DELETE','REPLACE','WITH'}
+                    or type(count) is not int or not 0 <= count <= 1000):
+                raise ValueError('Invalid transaction statement or bind count')
+            probe = compile_probe(name, str(index), sql, (None,) * count)
+            reads.update(probe['read_tables'])
+            writes.update(probe['write_tables'])
+            expanded.update(probe['expanded_objects'])
+            if probe['compile_error'] or probe['unresolved_objects']:
+                failures.append(index)
+        tables = reads | writes
+        roles = sorted({assignments[t] for t in tables})
+        reports.append({'group':name, 'read_tables':sorted(reads), 'write_tables':sorted(writes),
+                        'expanded_objects':sorted(expanded), 'roles':roles,
+                        'unresolved_statement_indices':failures,
+                        'cross_role':len(roles)>1, 'contains_writes':bool(writes),
+                        'review_complete':False})
+    # Connected components only for batches which write. Unresolved groups are
+    # retained in the report but must not be treated as a closed allocation.
+    components = []
+    for report in reports:
+        if not report['contains_writes']:
+            continue
+        tables = set(report['read_tables']) | set(report['write_tables'])
+        overlaps = [c for c in components if c & tables]
+        for component in overlaps:
+            tables.update(component)
+            components.remove(component)
+        components.append(tables)
+    return {'groups':reports,
+            'candidate_atomic_components':sorted([sorted(c) for c in components]),
+            'unresolved_groups':sum(bool(r['unresolved_statement_indices']) for r in reports),
+            'production_ready':False}
+
+def dependency_review(db, schema, assignments, transaction_groups=None):
     """Compile (never execute) representative DML and view reads for review.
 
     The SQLite authorizer identifies actual resolved table references, including
@@ -28,7 +86,7 @@ def dependency_review(db, schema, assignments):
     access = {sqlite3.SQLITE_READ: 'read', sqlite3.SQLITE_INSERT: 'write',
               sqlite3.SQLITE_UPDATE: 'write', sqlite3.SQLITE_DELETE: 'write'}
 
-    def compile_probe(name, operation, statement):
+    def compile_probe(name, operation, statement, parameters=(), record=True):
         reads, writes, expanded, unresolved = set(), set(), set(), set()
 
         def authorize(action, arg1, arg2, database, origin):
@@ -52,21 +110,24 @@ def dependency_review(db, schema, assignments):
         try:
             # EXPLAIN returns bytecode, not the result of the underlying DML.
             # The connection is opened read-only with query_only enabled.
-            db.execute('EXPLAIN ' + statement).close()
+            db.execute('EXPLAIN ' + statement, parameters).close()
         except sqlite3.DatabaseError as exc:
             # Do not include SQL, schema literals, data or raw error messages.
             error = getattr(exc, 'sqlite_errorname', 'SQLITE_ERROR')
         finally:
             db.set_authorizer(None)
-        if error is None:
+        if error is None and record:
             reached.update(expanded & triggers)
         touched = reads | writes | ({name} if name in assignments else set())
         roles = sorted({assignments[t] for t in touched})
-        reviews.append({'object': name, 'operation': operation,
+        probe = {'object': name, 'operation': operation,
                         'read_tables': sorted(reads), 'write_tables': sorted(writes),
                         'expanded_objects': sorted(expanded), 'roles': roles,
                         'cross_role': len(roles) > 1,
-                        'unresolved_objects': sorted(unresolved), 'compile_error': error})
+                        'unresolved_objects': sorted(unresolved), 'compile_error': error}
+        if record:
+            reviews.append(probe)
+        return probe
 
     for name, kind in sorted(objects.items()):
         if kind == 'view':
@@ -83,12 +144,17 @@ def dependency_review(db, schema, assignments):
         if columns:
             compile_probe(name, 'update', 'UPDATE ' + target + ' SET ' + ', '.join(
                 quote(column) + '=' + quote(column) for column in columns))
-    return {'probes': reviews, 'unreached_triggers': sorted(triggers - reached),
+    report = {'probes': reviews, 'unreached_triggers': sorted(triggers - reached),
             'cross_role_probes': sum(r['cross_role'] for r in reviews),
             'unresolved_probes': sum(bool(r['compile_error'] or r['unresolved_objects']) for r in reviews),
             'production_ready': False}
+    if transaction_groups is not None:
+        report['transaction_groups'] = transaction_groups_review(transaction_groups,
+            lambda name, op, sql, params: compile_probe(name, op, sql, params, record=False), assignments)
+    return report
 
-def assess(source, manifest, include_dependencies=False):
+def assess(source, manifest, include_dependencies=False, transaction_groups=None):
+    include_dependencies = include_dependencies or transaction_groups is not None
     roles = manifest['roles']
     if set(roles) != set(ROLES):
         raise ValueError('Expected exactly ten module roles')
@@ -146,7 +212,11 @@ def assess(source, manifest, include_dependencies=False):
             totals[role] = {'label':roles[role]['label'],'tables':len(owned),'rows':sum(counts[t] for t in owned),'table_index_bytes':sum(usage[t] for t in owned)}
         result = {'schema_inventory_matches':not missing and not unknown,'missing_tables':missing,'unassigned_tables':unknown,'integrity_ok':integrity,'foreign_key_violations':fk_violations,'page_size':page_size,'allocated_bytes':page_size*page_count,'freelist_bytes':page_size*free_pages,'internal_bytes':internal,'module_totals':totals,'table_totals':[{'table':t,'role':assignments.get(t),'rows':counts[t],'table_index_bytes':usage[t]} for t in sorted(tables)],'cross_role_foreign_key_columns':edges,'views_needing_review':[n for k,n,t,s in schema if k=='view'],'triggers_needing_review':[n for k,n,t,s in schema if k=='trigger'],'production_ready':False}
         if include_dependencies:
-            result['dependency_review'] = dependency_review(db, schema, assignments)
+            result['dependency_review'] = dependency_review(db, schema, assignments, transaction_groups)
+            if transaction_groups is not None:
+                review = result['dependency_review']['transaction_groups']
+                review['component_table_index_bytes'] = [sum(usage[t] for t in component)
+                    for component in review['candidate_atomic_components']]
         return result
     finally:
         db.close()
@@ -156,9 +226,14 @@ def main():
     parser.add_argument('restored_sqlite',help='Existing private offline restored SQLite database')
     parser.add_argument('--manifest',type=pathlib.Path,default=pathlib.Path(__file__).with_name('module_roles.json'))
     parser.add_argument('--dependency-review',action='store_true',help='Compile representative DML and view reads without executing them')
+    parser.add_argument('--transaction-groups',type=pathlib.Path,help='Private reviewed exact SQL batch JSON: [{name, statements:[{sql, bind_count}]}]; compiled only')
     args=parser.parse_args()
+    groups = None
+    if args.transaction_groups is not None:
+        with args.transaction_groups.open(encoding='utf-8') as stream:
+            groups = json.load(stream)
     with args.manifest.open(encoding='utf-8') as stream:
-        result=assess(args.restored_sqlite,json.load(stream),include_dependencies=args.dependency_review)
+        result=assess(args.restored_sqlite,json.load(stream),include_dependencies=args.dependency_review,transaction_groups=groups)
     print(json.dumps(result,indent=2,sort_keys=True))
     if not result['schema_inventory_matches'] or not result['integrity_ok'] or result['foreign_key_violations']:
         raise SystemExit(2)
