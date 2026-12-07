@@ -262,8 +262,20 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
     // Legacy individual receipts may contain uppercase IDs. Match them too
     // rather than allowing a lowercase replay to create a second claim.
     const requestPath="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
-    const existing=await a.db.prepare(`SELECT entity_id,staff_id,message FROM system_logs WHERE category='sms' AND ${requestPath}=? LIMIT 1`).bind(requestId).first<{entity_id:number;staff_id:number;message:string}>();
-    if(existing){const state=JSON.parse(existing.message);if(existing.entity_id!==id||existing.staff_id!==a.actor.staffId||!smsReceiptMatches(state,hash))return json({success:false,error:"Message request has already been used. Check its original receipt before sending again."},409);return json({success:state.status==="accepted",customer_id:id,status:state.status,error:state.status==="accepted"?undefined:"This message was already submitted. Check its status before sending again."},state.status==="accepted"?200:409);}
+    // Duplicate historical receipts or an unsuccessful lookup are ambiguous.
+    // Never let LIMIT 1 select an arbitrary accepted receipt or authorize a new send.
+    const lookup=await a.db.prepare(`SELECT entity_id,staff_id,message FROM system_logs WHERE category='sms' AND ${requestPath}=? LIMIT 2`).bind(requestId).all<{entity_id:number;staff_id:number;message:string}>();
+    if(lookup?.success!==true||!Array.isArray(lookup.results)||lookup.results.length>1)
+      return json({success:false,status:"unknown",error:"SMS receipt lookup could not be confirmed. Check its original receipt before sending again."},503);
+    if(lookup.results.length===1){
+      const existing=lookup.results[0];
+      if(!existing||typeof existing.message!=="string")
+        return json({success:false,status:"unknown",error:"SMS receipt lookup could not be confirmed. Check its original receipt before sending again."},503);
+      let state;
+      try{state=JSON.parse(existing.message);}catch{return json({success:false,status:"unknown",error:"SMS receipt lookup could not be confirmed. Check its original receipt before sending again."},503);}
+      if(existing.entity_id!==id||existing.staff_id!==a.actor.staffId||!smsReceiptMatches(state,hash))return json({success:false,error:"Message request has already been used. Check its original receipt before sending again."},409);
+      return json({success:state.status==="accepted",customer_id:id,status:state.status,error:state.status==="accepted"?undefined:"This message was already submitted. Check its status before sending again."},state.status==="accepted"?200:409);
+    }
     const audit={action:"customer_sms",request_id:requestId,hash_version:2,message_hash:hash,phone:"***"+a.phone.slice(-4),status:"sending",...(retention?{purpose:"retention",tenant:retention.tenant}:{})};
     // The claim and scope/contact recheck are one SQLite statement. A repeated
     // browser request cannot submit the same message to the gateway twice.

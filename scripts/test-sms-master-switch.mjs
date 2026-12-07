@@ -1551,6 +1551,43 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 }
 
 
+// Ambiguous or unsuccessful historical receipt lookups must not replay or
+// acknowledge a new message. Exercise the actual route lookup with SQLite.
+{
+  const route=read("app/routes/api.sms-send.tsx");
+  const start=route.indexOf("    // Duplicate historical receipts");
+  const end=route.indexOf("    const audit=",start);
+  assert.ok(start>=0&&end>start);
+  const source=route.slice(route.indexOf("function smsReceiptMatches"),route.indexOf("\n\nasync function sendIndividual"));
+  const compiled=ts.transpileModule(source+"\nasync function run(a,id,requestId,requestPath,hash,json){"+route.slice(start,end)+";return {admitted:true};}\nexports.run=run;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  assert.deepEqual(compiled.diagnostics,[]);
+  const exports={};runInNewContext(compiled.outputText,{exports});
+  const requestId="a1b2c3d4-1234-5678-9abc-0123456789ab",hash="fixture-hash";
+  const requestPath="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
+  const row={entity_id:3,staff_id:7,message:JSON.stringify({request_id:requestId,hash_version:2,message_hash:hash,status:"accepted"})};
+  const sqlDb=new DatabaseSync(":memory:");
+  sqlDb.exec("CREATE TABLE system_logs(entity_id INTEGER,staff_id INTEGER,message TEXT,category TEXT)");
+  const insert=sqlDb.prepare("INSERT INTO system_logs VALUES(?,?,?,'sms')");
+  let override;
+  const a={actor:{staffId:7},db:{prepare(sql){return {bind(...args){return {async all(){return override===undefined?{success:true,results:sqlDb.prepare(sql).all(...args)}:override;}};}};}}};
+  const run=()=>exports.run(a,3,requestId,requestPath,hash,(body,status)=>({body,status}));
+  assert.equal((await run()).admitted,true);
+  insert.run(3,7,JSON.stringify({...JSON.parse(row.message),request_id:requestId.toUpperCase()}));
+  assert.equal((await run()).status,200);
+  insert.run(4,8,row.message);
+  assert.equal((await run()).status,503);
+  for(const value of [null,{}, {success:false,results:[]},{success:"true",results:[]},{success:true},{success:true,results:[null]},{success:true,results:[{...row,message:"invalid"}]},{success:true,results:[row,row]}]){
+    override=value;
+    const response=await run();assert.equal(response.status,503);assert.equal(response.body.status,"unknown");
+  }
+  for(const value of [{...row,staff_id:8},{...row,entity_id:4},{...row,message:JSON.stringify({status:"accepted"})}]){
+    override={success:true,results:[value]};assert.equal((await run()).status,409);
+  }
+  sqlDb.close();
+  console.log("PASS: SMS receipt lookup rejects duplicate and malformed results without new submission.");
+}
+
+
 // The onboarding OTP issuer must not use the stale staff authorization from
 // before its atomic quota reservation. Exercise the actual dispatch block
 // with synthetic identities and a stubbed gateway, without any external I/O.
