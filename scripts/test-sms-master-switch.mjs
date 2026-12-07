@@ -1046,7 +1046,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const end=route.indexOf('\n  }\n  // Tests use',start);
   assert.ok(start>=0&&end>start);
   const body=route.slice(start,end);
-  const fixture=ts.transpileModule('async function run(ids,body,env,input,selected,batchId,isSmsModuleEnabled,crypto,TextEncoder,sendIndividual,json,reviews){'+body+'}\nexports.run=run;', {reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const fixture=ts.transpileModule('async function run(ids,body,env,input,selected,batchId,isSmsModuleEnabled,crypto,TextEncoder,sendIndividual,json,reviews,childIds){'+body+'}\nexports.run=run;', {reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   assert.deepEqual(fixture.diagnostics,[]);
   const exports={};runInNewContext(fixture.outputText,{exports});
   async function run(failAt,offAt,ordinaryAt,receiptAt,receiptStatus,httpStatus,malformed=false){
@@ -1061,7 +1061,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
         return Response.json(receiptStatus===undefined?{}:{status:receiptStatus},{status:httpStatus});
       }
       return Response.json({status:b.customer_id===ordinaryAt?"conflict":"accepted"},{status:b.customer_id===ordinaryAt?409:200});
-    },x=>x,reviews);
+    },x=>x,reviews,new Map([1,2,3].map(id=>[id,'fixture-'+id])));
     return {calls,result:JSON.parse(JSON.stringify(result))};
   }
   let r=await run(2);
@@ -2769,4 +2769,51 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(response.status,503);assert.equal(response.headers.get("Cache-Control"),"no-store");assert.equal(writes,1);
   }
   console.log("PASS: mobile OTP issuance validates reservation and activation receipts, with exact challenge cleanup on ambiguity.");
+}
+
+// A durable bulk admission must be one-shot even when all individual child
+// IDs would be new, and must refuse overlapping historical child receipts.
+{
+  const route=read("app/routes/api.sms-send.tsx");
+  const pattern=route.match(/const smsRequestIdPattern=(\/[^\n]+\/);/);
+  const start=route.indexOf("async function bulkChildRequestId(");
+  const end=route.indexOf("\nasync function suiteAction(",start);
+  assert.ok(pattern&&start>=0&&end>start);
+  const out=ts.transpileModule("const smsRequestIdPattern="+pattern[1]+";\n"+route.slice(start,end)+"\nexports.claim=claimCustomerSmsBatch;exports.child=bulkChildRequestId;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  assert.deepEqual(out.diagnostics,[]);
+  const exports={};runInNewContext(out.outputText,{exports,crypto,TextEncoder});
+  const db=new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE system_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,level TEXT,category TEXT,message TEXT,staff_id INTEGER,created_at TEXT DEFAULT (datetime('now'))); INSERT INTO settings VALUES('sms_module_enabled','1')");
+  let envelope=null;
+  const adapter={prepare(q){const stmt=db.prepare(q);return {bind(...args){return {async run(){const meta=stmt.run(...args);return envelope??{success:true,meta:{changes:Number(meta.changes),last_row_id:Number(meta.lastInsertRowid)}};}};}};}};
+  const make=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+  const batch=make(1),child=await exports.child(batch,11),other=await exports.child(batch,12);
+  assert.match(child,/^[0-9a-f-]{36}$/);assert.notEqual(child,other);
+  assert.equal(await exports.child(batch,11),child);
+  assert.equal(await exports.claim(adapter,7,batch,[child]),"claimed");
+  assert.equal(await exports.claim(adapter,7,batch,[other]),"conflict");
+  assert.equal(await exports.claim(adapter,8,batch,[other]),"conflict");
+  const legacyBatch=make(2),legacyChild=await exports.child(legacyBatch,11);
+  db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms',?,7)").run(JSON.stringify({request_id:legacyChild.toUpperCase(),status:"accepted"}));
+  assert.equal(await exports.claim(adapter,7,legacyBatch,[legacyChild,await exports.child(legacyBatch,12)]),"conflict");
+  db.exec("UPDATE settings SET value='0'");
+  assert.equal(await exports.claim(adapter,7,make(3),[other]),"conflict");
+  db.exec("UPDATE settings SET value='1'");
+  assert.equal(await exports.claim(adapter,7,make(3),[other,other]),"unknown");
+  assert.equal(await exports.claim(adapter,0,make(3),[other]),"unknown");
+  envelope={success:false,meta:{changes:1,last_row_id:99}};
+  assert.equal(await exports.claim(adapter,7,make(4),[other]),"unknown");
+  envelope=null;
+  assert.equal(await exports.claim(adapter,7,make(4),[other]),"conflict","Ambiguous committed receipt must block replay");
+  for(let n=5;n<=32;n++)assert.equal(await exports.claim(adapter,7,make(n),[other]),"claimed");
+  assert.equal(await exports.claim(adapter,7,make(33),[other]),"conflict");
+  const rows=db.prepare("SELECT message FROM system_logs WHERE category='sms-bulk'").all();
+  assert.equal(rows.length,30);
+  assert.ok(rows.every(row=>Object.keys(JSON.parse(row.message)).sort().join(",")==="action,recipient_count,request_id,status"));
+  const bulk=route.slice(route.indexOf('if(mode==="bulk"){'),route.indexOf("async function sendIndividual"));
+  assert.ok(bulk.indexOf("await claimCustomerSmsBatch")<bulk.indexOf("await sendIndividual"));
+  assert.match(bulk,/if\(admission!=="claimed"\)/);
+  assert.match(bulk,/current\.staffId!==actor\.staffId/);
+  db.close();
+  console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
 }

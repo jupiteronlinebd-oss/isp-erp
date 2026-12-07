@@ -82,6 +82,35 @@ function providerSelection(env:SmsSuiteEnv,raw:unknown):SelectedVault{
   }
   return {ctx:{db:env.DB,tenantId:"owner_standalone",rootSecret:env.SMS_VAULT_ROOT_KEY!,approvedEndpoints},provider:raw as SmsGatewayProvider};
 }
+
+async function bulkChildRequestId(batchId:string,id:number):Promise<string>{
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(batchId+":"+id))),v=>v.toString(16).padStart(2,"0")).join("");
+  return digest.slice(0,8)+"-"+digest.slice(8,12)+"-"+digest.slice(12,16)+"-"+digest.slice(16,20)+"-"+digest.slice(20,32);
+}
+
+// A bulk request is a one-shot admission, not permission to resume a partially
+// dispatched batch. Use the existing durable audit store and never log message
+// text or recipient phone numbers. Each customer still requires its own claim.
+async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[]):Promise<"claimed"|"conflict"|"unknown">{
+  if(!Number.isSafeInteger(staffId)||staffId<1||!smsRequestIdPattern.test(batchId)||
+    childIds.length<1||childIds.length>5||new Set(childIds).size!==childIds.length||
+    childIds.some(id=>!smsRequestIdPattern.test(id)))return "unknown";
+  const path="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
+  const audit=JSON.stringify({action:"customer_sms_bulk",request_id:batchId,recipient_count:childIds.length,status:"claimed"});
+  try{
+    const receipt=await db.prepare(`INSERT INTO system_logs(level,category,message,staff_id)
+      SELECT 'info','sms-bulk',?,?
+      WHERE EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms-bulk' AND ${path}=?)
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms' AND ${path} IN (${childIds.map(()=>"?").join(",")}))
+      AND (SELECT COUNT(*) FROM system_logs WHERE category='sms-bulk' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
+      .bind(audit,staffId,batchId,...childIds,staffId).run();
+    if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
+    if(receipt.meta.changes===0)return "conflict";
+    return Number.isSafeInteger(receipt.meta.last_row_id)&&receipt.meta.last_row_id>0?"claimed":"unknown";
+  }catch{return "unknown";}
+}
+
 async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,mode:string):Promise<Response>{
   const env=input.context.cloudflare.env as SmsSuiteEnv;
   const actor=await getStaffSession(env,input.request);
@@ -192,13 +221,24 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
       if(!message)return json({success:false,error:"Invalid message or template for a selected customer."},400);
       reviews.set(id,{staffId:a.actor.staffId,phone:a.phone,storedPhone:a.storedPhone,message});
     }
+    // Resolve every child identity and claim the whole batch once before any
+    // provider I/O. Replaying a batch ID with new recipients must not send them.
+    const childIds=new Map<number,string>();
+    for(const id of ids)childIds.set(id,await bulkChildRequestId(batchId,id));
+    const current=await getStaffSession(env,input.request);
+    if(!current||current.staffId!==actor.staffId||!hasPermission(current,"customers.view")||
+      !hasPermission(current,"billing.create_invoice")||!allowsLegacySmsInstallation(env)||!await isSmsModuleEnabled(env.DB))
+      return json({success:false,error:"SMS batch authorization changed."},403);
+    const admission=await claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()]);
+    if(admission!=="claimed")
+      return json({success:false,status:admission==="unknown"?"unknown":"conflict",error:"SMS batch could not be admitted. Check the original request before submitting again."},admission==="unknown"?503:409);
     const results:Array<{customer_id:number;status:number;success:boolean;delivery_unknown?:boolean}>=[];
     for(const id of ids){
       if(!await isSmsModuleEnabled(env.DB))break;
       const review=reviews.get(id);
       if(!review)break;
-      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(batchId+":"+id))),v=>v.toString(16).padStart(2,"0")).join("");
-      const requestId=digest.slice(0,8)+"-"+digest.slice(8,12)+"-"+digest.slice(12,16)+"-"+digest.slice(16,20)+"-"+digest.slice(20,32);
+      const requestId=childIds.get(id);
+      if(!requestId)break;
       try{
         const response=await sendIndividual(input,{...body,customer_id:id,request_id:requestId},selected,review);
         const receipt=await response.json() as {status?:string};
