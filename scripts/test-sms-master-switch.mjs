@@ -1919,16 +1919,19 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 // malformed credential map. While pending, provider/tab/cancel controls are locked.
 {
  const route=read("app/routes/module-placeholder.tsx");
- const start=route.indexOf("function readSmsRevealResponse("),end=route.indexOf("\n\nfunction SmsMessagingPanel(",start);
+ // Compile only the pure reveal parser, not the later JSX credential editor.
+ const start=route.indexOf("function readSmsRevealResponse("),end=route.indexOf("\n\nfunction readSmsWriteResponse(",start);
+ const panelStart=route.indexOf("\n\nfunction SmsMessagingPanel(",end);
+ assert.ok(panelStart>end);
  assert.ok(start>=0&&end>start);
  const compiled=ts.transpileModule(route.slice(start,end)+"\nexports.read=readSmsRevealResponse;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
- assert.deepEqual(compiled.diagnostics,[]);
+ assert.deepEqual((compiled.diagnostics??[]).map(d=>ts.flattenDiagnosticMessageText(d.messageText,"\n")),[]);
  const fixtureExports={};runInNewContext(compiled.outputText,{exports:fixtureExports});
  const readReveal=fixtureExports.read;
  const fixture={success:true,provider:"twilio",credentials:{apiKey:"fixture",senderId:"Fixture"}};
  assert.equal(JSON.stringify(readReveal(fixture,"twilio")),JSON.stringify(fixture.credentials));
  for(const value of [null,[],{}, {...fixture,success:false},{...fixture,provider:"vonage"},{...fixture,credentials:null},{...fixture,credentials:[]},{...fixture,credentials:{}},{...fixture,credentials:{apiKey:7}},{...fixture,credentials:{"bad-key":"fixture"}},{...fixture,credentials:{apiKey:"x".repeat(2049)}},{...fixture,credentials:{apiKey:"bad\nvalue"}},{...fixture,credentials:Object.fromEntries(Array.from({length:21},(_,i)=>["k"+i,"v"]))}])assert.throws(()=>readReveal(value,"twilio"));
- const panel=route.slice(end,route.indexOf("\nexport default function ModulePlaceholder",end));
+ const panel=route.slice(panelStart,route.indexOf("\nexport default function ModulePlaceholder",panelStart));
  assert.ok(panel.includes('setRevealed(readSmsRevealResponse(result,provider))'));
  assert.ok(panel.includes('aria-pressed={tab===name} disabled={busy}'));
  assert.ok(panel.includes('aria-pressed={provider===key} disabled={busy}'));
