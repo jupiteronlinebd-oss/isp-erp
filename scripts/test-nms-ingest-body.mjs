@@ -462,6 +462,28 @@ console.log("PASS: duplicate generic samples in one event drive alerts only from
  assert.deepEqual(alertFailureReplay.receipt,alertFailureRows[0].result.receipt);
  console.log("PASS: atomic ONU session/association rechecks; committed receipts survive derived processing faults without replay or credential leakage");
 
+// Reused ifIndex and baseline corrections by another collector must not
+// produce bandwidth from counters belonging to a different observation.
+const portSample=(id,n,name,type,counter)=>({...event(id),timestamp:afterT4(n),metrics:[],interfaces:[{if_index:9,if_name:name,if_type:type,rx_octets:counter,tx_octets:counter,oper_status:1}]});
+const rateRows=n=>sqlite.prepare("SELECT entity_key,metric_key,metric_value FROM nms_metric_samples WHERE source_timestamp=? AND metric_key IN ('rx_bps','tx_bps') ORDER BY metric_key").all(afterT4(n));
+assert.equal((await sendBatch([portSample("port-original",20,"old-port",6,100)])).status,200);
+assert.equal((await sendBatch([portSample("port-reused",21,"new-port",6,10000)],tokenB)).status,200);
+assert.equal(rateRows(21).length,0,"a reused interface index cannot inherit the old port counter");
+assert.equal((await sendBatch([portSample("port-steady",22,"new-port",6,10120)],tokenB)).status,200);
+assert.deepEqual(rateRows(22).map(r=>[r.entity_key,r.metric_key,r.metric_value]),[["new-port","rx_bps",16],["new-port","tx_bps",16]]);
+assert.equal((await sendBatch([portSample("port-retyped",23,"new-port",24,20000)],tokenB)).status,200);
+assert.equal(rateRows(23).length,0,"a changed interface type establishes its own baseline");
+const racedPortDb={...actual,batch:async stmts=>{
+ // Simulate a same-timestamp counter correction after the prior read.
+ sqlite.exec("UPDATE nms_discovered_interfaces SET last_in_octets=20100 WHERE device_id=1 AND if_index=9");
+ return actual.batch(stmts);
+}};
+assert.equal((await sendBatch([portSample("port-raced",24,"new-port",24,20200)],tokenA,racedPortDb)).status,200);
+assert.equal(rateRows(24).length,0,"rates from a superseded baseline cannot commit");
+assert.equal((await sendBatch([portSample("port-recovery",25,"new-port",24,20320)],tokenA)).status,200);
+assert.deepEqual(rateRows(25).map(r=>r.metric_value),[16,16]);
+console.log("PASS: bandwidth derivation rejects reused interface identity and raced baseline; subsequent stable counter intervals recover");
+
 sqlite.close();
 console.log("PASS: bounded telemetry batches, per-event receipts, scope checks, retry after partial storage failure and collection pause");
 
