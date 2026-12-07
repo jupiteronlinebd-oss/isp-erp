@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
+import vm from "node:vm";
 
 const dashboard = readFileSync("app/routes/_index.tsx", "utf8");
 const routes = readFileSync("app/routes.ts", "utf8");
@@ -265,6 +266,107 @@ assert.ok(!dashboard.includes('aria-label={tr("Monthly client summary")}'), "Omi
 assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
 assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status=>') && dashboard.includes('statusesAvailable ? countLabel(customerStatusCount(status)) : "—"'), "Group the three current client statuses with the monthly registration count");
+
+// Execute the actual cosmetic account-bar effect in modern and legacy WebViews.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const rootAst=ts.createSourceFile("root.tsx",rootSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const effects=[];
+ visit(rootAst,node=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(rootAst)==="useEffect"&&
+     node.arguments[0]?.getText(rootAst).includes("new ResizeObserver(measure)"))effects.push(node.arguments[0]);
+ });
+ assert.equal(effects.length,1,"Expected one account-bar sizing effect");
+ const effectJs=ts.transpileModule("("+effects[0].getText(rootAst)+")()",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+ }).outputText;
+ function fixture({native=true,pathname="/",hasBar=true,hasShell=true}={}){
+  let width=240.4,observed=0,disconnected=0,queryCount=0,observerCallback;
+  const styles=new Map(),listeners=new Map();
+  const shell={style:{setProperty:(key,value)=>styles.set(key,value),removeProperty:key=>styles.delete(key)}};
+  const bar={closest:()=>hasShell?shell:null,getBoundingClientRect:()=>({width})};
+  const context={location:{pathname},document:{querySelector:()=>{queryCount++;return hasBar?bar:null;}},
+   window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{assert.equal(listeners.get(name),fn);listeners.delete(name);}}};
+  if(native)context.ResizeObserver=class{
+   constructor(fn){observerCallback=fn;}
+   observe(node){assert.equal(node,bar);observed++;}
+   disconnect(){disconnected++;}
+  };
+  const cleanup=vm.runInNewContext(effectJs,context);
+  return {styles,listeners,cleanup,counts:()=>[observed,disconnected,queryCount],
+   resize:n=>{width=n;observerCallback?.();listeners.get("resize")?.();}};
+ }
+ for(const native of [true,false]){
+  const f=fixture({native});
+  assert.equal(f.styles.get("--account-bar-width"),"241px");
+  assert.equal(f.listeners.size,native?0:1);
+  assert.deepEqual(f.counts(),[native?1:0,0,1]);
+  f.resize(319.2);
+  assert.equal(f.styles.get("--account-bar-width"),"320px");
+  f.cleanup();
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+  assert.deepEqual(f.counts(),[native?1:0,native?1:0,1]);
+ }
+ for(const options of [{pathname:"/customers"},{hasBar:false},{hasShell:false}]){
+  const f=fixture(options);
+  assert.equal(f.cleanup,undefined);
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+ }
+}
+
+// #510: older WebViews may expose legacy or incomplete MediaQueryList APIs.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const rootAst=ts.createSourceFile("root.tsx",rootSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const effects=[];
+ visit(rootAst,node=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(rootAst)==="useEffect"&&
+     node.arguments[0]?.getText(rootAst).includes("setDrawerLayout(media.matches)"))effects.push(node.arguments[0]);
+ });
+ assert.equal(effects.length,1,"Expected one shared drawer layout effect");
+ const effectJs=ts.transpileModule("("+effects[0].getText(rootAst)+")()",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+ }).outputText;
+ const runEffect=context=>vm.runInNewContext(effectJs,context);
+ function fixture(mode,initial){
+  const mediaListeners=new Set(),resizeListeners=new Set(),layouts=[],drawer=[];
+  const media={matches:initial};
+  const add=fn=>mediaListeners.add(fn);
+  const remove=fn=>{assert.equal(mediaListeners.delete(fn),true);};
+  if(mode==="modern"||mode==="add-only")media.addEventListener=(event,fn)=>{assert.equal(event,"change");add(fn);};
+  if(mode==="modern")media.removeEventListener=(event,fn)=>{assert.equal(event,"change");remove(fn);};
+  if(mode==="legacy"||mode==="legacy-add-only")media.addListener=add;
+  if(mode==="legacy")media.removeListener=remove;
+  const window={
+   matchMedia:()=>media,
+   addEventListener:(event,fn)=>{assert.equal(event,"resize");resizeListeners.add(fn);},
+   removeEventListener:(event,fn)=>{assert.equal(event,"resize");assert.equal(resizeListeners.delete(fn),true);},
+  };
+  const cleanup=runEffect({window,setDrawerLayout:value=>layouts.push(value),setDrawerOpen:value=>drawer.push(value)});
+  assert.deepEqual(layouts,[initial]);
+  assert.deepEqual(drawer,[false]);
+  assert.equal(mediaListeners.size+resizeListeners.size,1);
+  assert.equal(mediaListeners.size,mode==="modern"||mode==="legacy"?1:0);
+  for(const fn of resizeListeners)fn();
+  assert.deepEqual(drawer,[false],"Unchanged breakpoint must not close the drawer");
+  media.matches=!initial;
+  for(const fn of mediaListeners)fn();
+  for(const fn of resizeListeners)fn();
+  assert.deepEqual(layouts,[initial,!initial]);
+  assert.deepEqual(drawer,[false,false]);
+  cleanup();
+  assert.equal(mediaListeners.size+resizeListeners.size,0);
+  media.matches=initial;
+  for(const fn of mediaListeners)fn();
+  for(const fn of resizeListeners)fn();
+  assert.deepEqual(layouts,[initial,!initial],"No callback after unmount");
+ }
+ for(const mode of ["modern","legacy","none","add-only","legacy-add-only"]){
+  for(const initial of [false,true])fixture(mode,initial);
+ }
+}
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 
