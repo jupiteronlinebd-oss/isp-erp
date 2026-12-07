@@ -175,6 +175,25 @@ def prepare_router_ping_snapshot_window(db, *, tenant_id, source_db_id, router_i
                 or any(c[6] != 0 for c in columns)
                 or [(c[1], c[2].upper()) for c in columns if c[5]] != [("id", "INTEGER")]):
             raise ValueError("Unreconciled snapshot schema")
+        # Bound the source bytes before Python materializes any row. A row cap
+        # alone does not bound legacy TEXT/BLOB values. Count bytes (not text
+        # characters, which stop at embedded NUL) in the same read transaction.
+        # The identifiers below come only from the fixed reconciled schema.
+        byte_expr = " + ".join(
+            'COALESCE(length(CAST("' + name + '" AS BLOB)),0)'
+            for name in sorted(PING_ARCHIVE_COLUMNS)
+        )
+        count, source_bytes = cursor.execute(
+            f"""SELECT COUNT(*), COALESCE(SUM(source_bytes),0) FROM (
+                SELECT {byte_expr} AS source_bytes
+                FROM main.network_router_ping_samples
+                WHERE router_id=? AND id>? AND id<=? ORDER BY id LIMIT 513
+            )""", (router_id, after_id, through_id)
+        ).fetchone()
+        if count > 512:
+            raise ValueError("Split the snapshot ID window; row limit exceeded")
+        if source_bytes > 4 * 1024 * 1024:
+            raise ValueError("Split or reconcile the snapshot ID window; source byte budget exceeded")
         cursor.execute("SELECT * FROM main.network_router_ping_samples WHERE router_id=? AND id>? AND id<=? ORDER BY id LIMIT 513",
                        (router_id, after_id, through_id))
         names = [c[0] for c in cursor.description]

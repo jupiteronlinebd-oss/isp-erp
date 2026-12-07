@@ -265,6 +265,35 @@ class PingArchiveTests(unittest.TestCase):
                 read()
 
 
+    def test_offline_ping_snapshot_preflight_bounds_source_bytes(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE network_router_ping_samples (id INTEGER PRIMARY KEY,router_id INTEGER,event_id TEXT,target_key TEXT,target_label TEXT,target_address TEXT,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,received_at TEXT)")
+            stamp = "2026-12-07T00:00:00Z"
+            # Embedded NUL must not conceal the oversized suffix from length().
+            db.executemany("INSERT INTO network_router_ping_samples VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+                (1,7,"small","google","বাংলা",None,"online",0,None,stamp,stamp),
+                (2,8,"foreign","google",b"x"*(4*1024*1024+1),None,"online",0,None,stamp,stamp),
+                (3,7,"large","google","x\x00"+"y"*(4*1024*1024),None,"online",0,None,stamp,stamp),
+            ])
+            db.commit()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            scope={"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":3}
+            calls=[]
+            db.set_trace_callback(calls.append)
+            def read(**kw):
+                return receiver.prepare_router_ping_snapshot_window(db,**{**scope,**kw})
+            self.assertEqual(read(through_id=2)[0]["rows"],1)
+            self.assertEqual(read(after_id=3,through_id=4)[0]["rows"],0)
+            for changed in ({},{"router_id":8}):
+                calls.clear()
+                with self.assertRaisesRegex(ValueError,"source byte budget"):
+                    read(**changed)
+                self.assertFalse(any("SELECT * FROM main.network_router_ping_samples" in sql for sql in calls))
+            self.assertTrue(db.in_transaction)
+            db.set_trace_callback(None)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM network_router_ping_samples").fetchone()[0],3)
+
     def test_offline_ping_window_readback_reconciliation(self):
         scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":9}
         def row(id_, target):
