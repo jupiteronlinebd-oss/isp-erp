@@ -2817,3 +2817,75 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   db.close();
   console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
 }
+
+
+// Candidate scheduled custom SMS storage remains held: no provider call,
+// no invoice queue reuse, and no claim that a background dispatcher exists.
+{
+  const fixture=new DatabaseSync(":memory:");
+  fixture.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT,mobile_number TEXT,archived_at TEXT);
+    CREATE TABLE system_logs(category TEXT,message TEXT);
+    INSERT INTO settings VALUES('sms_module_enabled','1');
+    INSERT INTO staff VALUES(7,1),(8,1);
+    INSERT INTO customers VALUES(11,'01700000000',NULL,NULL),(12,'01900000000',NULL,NULL);`);
+  const migration=read("migrations/2026-12-08-scheduled-custom-sms.sql");
+  fixture.exec(migration);fixture.exec(migration);
+  const merchant=load("app/lib/payment-merchant-vault.server.ts",{crypto,TextEncoder,TextDecoder,btoa,atob});
+  const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,require(name){
+    if(name==="./sms")return shared;
+    if(name==="./payment-merchant-vault.server")return merchant;
+    throw Error(name);
+  },fetch(){throw Error("Held SMS must not dispatch");}});
+  let ambiguous=false,writes=0;
+  const DB={prepare(q){const stmt=fixture.prepare(q);return {bind(...args){return {
+    async first(){return stmt.get(...args)??null;},
+    async run(){writes++;const meta=stmt.run(...args);return {success:!ambiguous,meta:{changes:Number(meta.changes)}};}
+  };}};}};
+  const env={DB,PAYMENT_POLICY_MODE:"owner_standalone",SMS_VAULT_ROOT_KEY:"ab".repeat(32)};
+  const make=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+  const input={requestId:make(1),staffId:7,customerId:11,phone:"8801700000000",storedPhone:"01700000000",message:"Private fixture",dueAtMs:Date.now()+3600000};
+  const admit=(patch={},policy=env,authorize=async()=>true)=>vault.stageHeldCustomSms(policy,{...input,...patch},authorize);
+  const n=()=>fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms").get().n;
+  assert.equal(await admit({}, {...env,PAYMENT_POLICY_TENANT_ID:"another"}),"unavailable");
+  assert.equal(await admit({}, {...env,SMS_VAULT_ROOT_KEY:"bad"}),"unavailable");
+  for(const patch of [{dueAtMs:Date.now()},{dueAtMs:Date.now()+91*86400000},{phone:"01900000000"},{storedPhone:"01900000000"},{requestId:make(1)+"\n"},{provider:"unknown"},{message:""},{staffId:0}])
+    assert.equal(await admit(patch),"conflict");
+  assert.equal(writes,0);
+  assert.equal(await admit({},env,async()=>false),"unavailable");
+  let checks=0;
+  assert.equal(await admit({},env,async()=>++checks===1),"unavailable");
+  assert.equal(writes,0);
+  assert.equal(await admit(),"held");
+  assert.equal(await admit({staffId:8,customerId:12,phone:"8801900000000",storedPhone:"01900000000"}),"conflict");
+  const row=fixture.prepare("SELECT * FROM scheduled_custom_sms").get();
+  assert.equal(row.status,"held");
+  assert.ok(!JSON.stringify(row).includes(input.message)&&!JSON.stringify(row).includes(input.phone));
+  const envelope={provider:"sms:scheduled_payload",branch_id:0,pop_id:null,environment:"held",account_name:JSON.stringify([row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms]),encrypted_credentials:row.encrypted_credentials,encryption_iv:row.encryption_iv};
+  assert.equal((await merchant.decryptMerchant(envelope,env.SMS_VAULT_ROOT_KEY)).message,input.message);
+  await assert.rejects(()=>merchant.decryptMerchant({...envelope,account_name:JSON.stringify(["other",row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms])},env.SMS_VAULT_ROOT_KEY));
+  await assert.rejects(()=>merchant.decryptMerchant({...envelope,account_name:JSON.stringify([row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms+1,row.authorized_at_ms])},env.SMS_VAULT_ROOT_KEY));
+  checks=0;
+  assert.equal(await admit({requestId:make(2)},env,async()=>{if(++checks===2)fixture.exec("UPDATE settings SET value='0'");return true;}),"conflict");
+  fixture.exec("UPDATE settings SET value='1'");
+  fixture.exec("UPDATE staff SET is_active=0 WHERE id=7");
+  assert.equal(await admit({requestId:make(2)}),"conflict");
+  fixture.exec("UPDATE staff SET is_active=1 WHERE id=7; UPDATE customers SET phone='01900000000' WHERE id=11");
+  assert.equal(await admit({requestId:make(2)}),"conflict");
+  fixture.exec("UPDATE customers SET phone='01700000000' WHERE id=11");
+  fixture.prepare("INSERT INTO system_logs VALUES('sms',?)").run(JSON.stringify({request_id:make(2)}));
+  assert.equal(await admit({requestId:make(2)}),"conflict");
+  ambiguous=true;
+  assert.equal(await admit({requestId:make(3)}),"unavailable");
+  ambiguous=false;
+  assert.equal(await admit({requestId:make(3)}),"conflict");
+  assert.equal(n(),2);
+  for(let i=4;i<32;i++)assert.equal(await admit({requestId:make(i)}),"held");
+  assert.equal(n(),30);
+  assert.equal(await admit({requestId:make(32)}),"conflict");
+  assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status<>'held'").get().n,0);
+  assert.match(read("app/routes/api.sms-send.tsx"),/Scheduled custom SMS requires the durable background dispatcher/);
+  fixture.close();
+  console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
+}

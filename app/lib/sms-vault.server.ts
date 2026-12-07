@@ -1,4 +1,4 @@
-import { isValidSmsMessage, isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_MODULE_SETTING, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
+import { allowsLegacySmsInstallation, normalizeSmsBangladeshMobile, isValidSmsMessage, isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_MODULE_SETTING, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
 
 /** Outbound messaging only. MFS receipt listeners never use this vault.
@@ -294,3 +294,46 @@ export async function revealSmsGatewayCredentials(
   return credentials;
 }
 
+// Held storage is a development primitive, NOT a queued delivery. No HTTP or
+// cron caller is connected. Future admission must pass trusted current RBAC,
+// branch/POP, list permission and recipient review, and the consumer must
+// independently reauthorize at execution, including revocation and consent.
+// Never manufacture a staff session or store a session token for background use.
+type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
+type HeldSmsInput={
+  requestId:string;customerId:number;staffId:number;dueAtMs:number;
+  phone:string;storedPhone:string;message:string;provider?:SmsGatewayProvider;
+};
+export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,stillAuthorized:()=>Promise<boolean>):Promise<"held"|"conflict"|"unavailable">{
+  const tenant="owner_standalone",now=Date.now(),root=env.SMS_VAULT_ROOT_KEY;
+  if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||!/^[a-f0-9]{64}$/i.test(root)||root.length!==64)return "unavailable";
+  const {requestId,customerId,staffId,dueAtMs,phone,storedPhone,message,provider}=input;
+  if(typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)||
+    !Number.isSafeInteger(customerId)||customerId<1||!Number.isSafeInteger(staffId)||staffId<1||
+    !Number.isSafeInteger(dueAtMs)||dueAtMs-now<60000||dueAtMs-now>90*86400000||
+    typeof phone!=="string"||normalizeSmsBangladeshMobile(phone)!==phone||
+    typeof storedPhone!=="string"||normalizeSmsBangladeshMobile(storedPhone)!==phone||
+    !isValidSmsMessage(message)||(provider!==undefined&&!smsProvider(provider)))return "conflict";
+  try{
+    if(!await isSmsModuleEnabled(env.DB)||!await stillAuthorized())return "unavailable";
+    // Domain-separate from gateway credentials. Authenticate immutable row
+    // metadata with the existing AES-256-GCM/HKDF codec; no plaintext in logs.
+    const scope=["sms:scheduled_payload",0,null,"held",JSON.stringify([tenant,requestId,customerId,staffId,dueAtMs,now])];
+    const envelope=await encryptMerchant({phone,message,provider:provider??""},root,scope);
+    if(!allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root||!await stillAuthorized()||dueAtMs-Date.now()<60000)return "unavailable";
+    const receipt=await env.DB.prepare(`INSERT INTO scheduled_custom_sms
+      (tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status)
+      SELECT ?,?,c.id,?,?,?, ?,?,'held' FROM customers c
+      WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
+      AND EXISTS(SELECT 1 FROM staff WHERE id=? AND is_active=1)
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
+        AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
+      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
+      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status='held')<500`)
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
+    if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
+    return receipt.meta.changes===1?"held":"conflict";
+  }catch{return "unavailable";}
+}
