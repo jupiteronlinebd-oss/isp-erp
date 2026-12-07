@@ -217,12 +217,48 @@ const assert=require("node:assert/strict");
        const workspace=view==="billing"?"billing":"clients";
        const root=page.locator('[data-billing-reference-workspace="'+workspace+'"][data-billing-reference-master="billing"][data-billing-reference-status="'+status+'"]');
        await root.waitFor();
-       assert.equal(await root.locator('select[name="billing_status"]').first().inputValue(),status,"Selected Billing Status follows the route filter");
-       assert.equal(await root.locator("tbody>tr[data-client-id]").count(),1,"Render the corresponding scoped synthetic status row");
+       // Open the actual controls before inspecting the status field: Billing
+       // conditionally mounts its advanced form; Client uses a native details
+       // panel behind the Filter drawer. Never force these controls visible.
        const quick=root.locator(".billing-reference-quickbar").first();
        if(!(await quick.isVisible())){
         const toggle=root.locator(".ref-mobile-filter,.ref-client-filter").first();
         await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+       }
+       await quick.waitFor({state:"visible",timeout:5000});
+       const statusSelect=root.locator('select[name="billing_status"]');
+       if(view==="billing"){
+        const advanced=root.locator('.bl-advanced-toggle[aria-controls="billing-advanced-filters"]');
+        assert.equal(await advanced.getAttribute("aria-expanded"),"false","Billing advanced filters initially collapsed");
+        await advanced.click();
+        assert.equal(await advanced.getAttribute("aria-expanded"),"true","Open Billing advanced filters through the real button");
+       }else{
+        const drawer=root.locator(".ref-client-filter");
+        if(await drawer.getAttribute("aria-expanded")==="false")await drawer.click();
+        assert.equal(await drawer.getAttribute("aria-expanded"),"true","Open Client filter drawer through the real button");
+        const advanced=root.locator("#client-list-filters>.list-filters");
+        assert.equal(await advanced.getAttribute("open"),null,"Client advanced filters initially collapsed");
+        await advanced.locator(":scope>summary").click();
+        assert.notEqual(await advanced.getAttribute("open"),null,"Open Client advanced filters through its real summary");
+       }
+       await statusSelect.waitFor({state:"visible",timeout:5000});
+       assert.equal(await statusSelect.count(),1,"Exactly one real Billing Status selector");
+       assert.equal(await statusSelect.inputValue(),status,"Selected Billing Status follows the route filter");
+       assert.ok(!(await statusSelect.locator("option").evaluateAll(options=>options.map(o=>o.value.toLowerCase()))).includes("left"),"Left is excluded from ordinary status filters");
+       // The connection-status scenario intentionally seeds six customers:
+       // the sixth (ID 6) maps to Pending alongside ID 1. Assert exact IDs
+       // rather than a blanket row count or a non-empty result.
+       const expectedIds={pending:["1","6"],active:["2"],free:["3"],personal:["4"],inactive:["5"]}[status];
+       const renderedIds=await root.locator("tbody>tr[data-client-id]").evaluateAll(rows=>rows.map(row=>row.dataset.clientId).sort());
+       assert.deepEqual(renderedIds,expectedIds,"Render exactly the corresponding scoped synthetic status rows");
+       if(view==="billing"){
+        await root.locator(".bl-advanced-toggle").click();
+        assert.equal(await root.locator("#billing-advanced-filters").count(),0,"Billing advanced form closes");
+       }else{
+        const advanced=root.locator("#client-list-filters>.list-filters");
+        await advanced.locator(":scope>summary").click();
+        assert.equal(await advanced.getAttribute("open"),null,"Client advanced form closes");
        }
        await quick.waitFor({state:"visible",timeout:5000});
        const proof=await root.evaluate(el=>{
