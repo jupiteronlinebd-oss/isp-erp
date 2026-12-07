@@ -1,0 +1,143 @@
+[
+  {
+    "name": "settlement.approve",
+    "statements": [
+      {
+        "sql": "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) SELECT ?,?,?,?,?,?,?,'pending',?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='pending')",
+        "bind_count": 12
+      },
+      {
+        "sql": "UPDATE payments SET payment_status='completed',approved_by=?,approved_at=datetime('now') WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')",
+        "bind_count": 5
+      },
+      {
+        "sql": "UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 6
+      },
+      {
+        "sql": "INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?) AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries WHERE reference_type='payment' AND reference_id=? AND entry_type='customer_payment')",
+        "bind_count": 8
+      },
+      {
+        "sql": "UPDATE payment_settlements SET status=?,approved_by=?,approved_at=datetime('now'),updated_at=datetime('now') WHERE payment_id=? AND status='pending' AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 5
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'payment.settlement.'||?,'payments','payment',?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 6
+      }
+    ]
+  },
+  {
+    "name": "settlement.assigned_receipt_wallet_guard",
+    "statements": [
+      {
+        "sql": "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) SELECT ?,?,?,?,?,?,?,'pending',?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='pending')",
+        "bind_count": 12
+      },
+      {
+        "sql": "UPDATE payments SET payment_status='completed',approved_by=?,approved_at=datetime('now') WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')",
+        "bind_count": 5
+      },
+      {
+        "sql": "UPDATE customers SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),\n     '+'||(SELECT pkg.duration_days FROM invoices i JOIN packages pkg ON pkg.id=i.package_id WHERE i.id=?)||' days'),updated_at=datetime('now')\n     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0 AND changes()=1\n     AND NOT EXISTS(SELECT 1 FROM wallet_client_service_limits cap WHERE cap.id=customers.id AND cap.balance_minor<0 AND (cap.minus_renew=0 OR cap.balance_minor < -cap.limit_minor))\n     AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)\n     AND EXISTS(SELECT 1 FROM invoices i JOIN packages pkg ON pkg.id=i.package_id\n       WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')\n       AND i.package_id=customers.package_id AND typeof(pkg.duration_days)='integer' AND pkg.duration_days BETWEEN 1 AND 3650\n       AND ROUND((SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=i.id AND customer_id=i.customer_id AND payment_status='completed')*100)>=ROUND(i.amount*100))",
+        "bind_count": 3
+      },
+      {
+        "sql": "UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 6
+      },
+      {
+        "sql": "INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?) AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries WHERE reference_type='payment' AND reference_id=? AND entry_type='customer_payment')",
+        "bind_count": 8
+      },
+      {
+        "sql": "UPDATE payment_settlements SET status=?,approved_by=?,approved_at=datetime('now'),updated_at=datetime('now') WHERE payment_id=? AND status='pending' AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 5
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'payment.settlement.'||?,'payments','payment',?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)",
+        "bind_count": 6
+      },
+      {
+        "sql": "UPDATE unmatched_payments SET status='resolved',updated_at=datetime('now') WHERE id=? AND status='assigned_pending' AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='manual_settled')",
+        "bind_count": 2
+      }
+    ]
+  },
+  {
+    "name": "settlement.reject",
+    "statements": [
+      {
+        "sql": "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) SELECT ?,?,?,?,?,?,?,'pending',?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='pending')",
+        "bind_count": 12
+      },
+      {
+        "sql": "UPDATE payments SET payment_status='rejected',approved_by=?,approved_at=datetime('now') WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')",
+        "bind_count": 5
+      },
+      {
+        "sql": "UPDATE payment_settlements SET status='rejected',rejected_by=?,rejected_at=datetime('now'),reason=?,updated_at=datetime('now') WHERE payment_id=? AND status='pending' AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='rejected' AND approved_by IS ?)",
+        "bind_count": 5
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'payment.settlement.rejected','payments','payment',?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='rejected' AND approved_by IS ?)",
+        "bind_count": 5
+      }
+    ]
+  },
+  {
+    "name": "settlement.verified_renewal",
+    "statements": [
+      {
+        "sql": "UPDATE customer_connection_control SET desired_state='on',sync_state='pending',\n    version=version+1,requested_by_staff_id=NULL,requested_at=datetime('now'),\n    last_error=NULL,retry_count=0,next_retry_at=NULL\n    WHERE customer_id=? AND version=? AND desired_state='off' AND sync_state='synced'\n      AND last_synced_state='off' AND requested_by_staff_id IS NULL AND requested_pppoe_username=?\n      AND EXISTS(SELECT 1 FROM customer_connection_control_audit a\n        WHERE a.customer_id=customer_connection_control.customer_id AND a.version=customer_connection_control.version\n          AND a.action='requested' AND a.actor_staff_id IS NULL AND a.desired_state='off')\n      AND NOT EXISTS(SELECT 1 FROM customer_connection_control_audit a\n        WHERE a.customer_id=customer_connection_control.customer_id AND a.action='requested'\n          AND a.actor_staff_id IS NOT NULL AND a.desired_state='off')\n      AND EXISTS(SELECT 1 FROM customers c JOIN packages p ON p.id=c.package_id\n        JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id\n        JOIN customer_mikrotik_service_state s ON s.customer_id=c.id\n        JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)\n        JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1\n        WHERE c.id=customer_connection_control.customer_id AND c.archived_at IS NULL\n          AND lower(trim(c.status))='active' AND lower(trim(c.billing_status))='active'\n          AND lower(trim(c.protocol_type))='pppoe' AND date(c.expire_date)>date('now','+6 hours')\n          AND trim(c.username)=customer_connection_control.requested_pppoe_username\n          AND d.manual_override=0 AND d.desired_enabled=1 AND d.requested_by_staff_id IS NULL\n          AND s.service_enabled=0 AND s.router_id=r.id AND s.pppoe_username=trim(c.username)\n          AND r.id=? AND r.is_active=1 AND r.connection_mode='router_agent'\n          AND NOT EXISTS(SELECT 1 FROM customer_network_devices n WHERE n.customer_id=c.id AND n.status!='retired' AND n.router_id IS NOT NULL AND n.router_id<>r.id)\n          AND NOT EXISTS(SELECT 1 FROM customers o WHERE o.id<>c.id AND lower(trim(o.username))=lower(trim(c.username))))\n      AND EXISTS(SELECT 1 FROM invoices i JOIN payments p ON p.invoice_id=i.id AND p.customer_id=i.customer_id\n        WHERE i.id=? AND i.customer_id=customer_connection_control.customer_id AND i.status='paid'\n          AND i.archived_at IS NULL AND p.transaction_id=? AND p.payment_status='completed')\n      AND NOT EXISTS(SELECT 1 FROM invoices i WHERE i.customer_id=customer_connection_control.customer_id AND i.archived_at IS NULL\n        AND i.status IN ('unpaid','partial','overdue') AND (date(i.due_date) IS NULL OR date(i.due_date)<date('now','+6 hours')))\n      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=customer_connection_control.customer_id AND q.status='claimed')",
+        "bind_count": 6
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)\n    VALUES(NULL,CASE WHEN changes()=1 THEN 'payment.renewal.queued' ELSE 'SKIPPED_MANUAL_BLOCK' END,'payments','payment',?,?)",
+        "bind_count": 2
+      },
+      {
+        "sql": "INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)\n    SELECT ?,?,'sync',0,'pending'\n    WHERE EXISTS(SELECT 1 FROM erp_audit_logs WHERE entity_type='payment' AND entity_id=? AND action='payment.renewal.queued')\n      AND EXISTS(SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state='on' AND sync_state='pending')\n      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))",
+        "bind_count": 7
+      }
+    ]
+  },
+  {
+    "name": "settlement.verified_provider",
+    "statements": [
+      {
+        "sql": "INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)",
+        "bind_count": 2
+      },
+      {
+        "sql": "INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.id=? AND a.status='verified' AND a.provider_transaction_id=? AND m.status='verified' AND m.environment='live' AND m.activation_at_ms<=CAST(strftime('%s','now') AS INTEGER)*1000 AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000) AND m.id=? AND m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id IS ?) AND ((? IS NOT NULL AND m.branch_id=? AND NOT EXISTS(\n SELECT 1 FROM tariff_direct_pop_merchants x JOIN tariff_merchant_owners o ON o.merchant_id=x.merchant_id WHERE x.merchant_id=m.id AND o.owner='local'))\n OR (? IS NULL AND m.pop_id IS NULL AND EXISTS(SELECT 1 FROM tariff_direct_pop_merchants g JOIN pops h ON h.id=g.pop_id\n WHERE g.merchant_id=m.id AND h.id=? AND h.branch_id IS NULL AND h.status='active' AND h.archived_at IS NULL))) AND (\n ? IS NOT NULL\n AND NOT EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es WHERE es.merchant_account_id=m.id AND es.tenant_id<>?)\n AND (\n   (?='customer_portal' AND NOT EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es WHERE es.merchant_account_id=m.id))\n   OR EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es\n     WHERE es.merchant_account_id=m.id AND es.tenant_id=? AND es.portal_type=? AND es.pop_id IS ? AND es.reseller_id IS ? AND es.is_enabled=1\n     AND (es.portal_type='customer_portal'\n       OR (es.portal_type IN ('pop_portal','pop_client_portal') AND EXISTS(SELECT 1 FROM pops pp WHERE pp.id=es.pop_id AND pp.branch_id=m.branch_id AND pp.status='active' AND pp.archived_at IS NULL AND (m.pop_id IS NULL OR m.pop_id=pp.id)))\n       OR (es.portal_type='bw_reseller_portal' AND m.pop_id IS NULL AND EXISTS(SELECT 1 FROM bw_resellers rr WHERE rr.id=es.reseller_id AND rr.status='active'))))\n )\n) AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id IS ?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')",
+        "bind_count": 27
+      },
+      {
+        "sql": "INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at) VALUES((SELECT id FROM payments WHERE transaction_id=?),?,?,?,?,?,'auto','auto_settled',?,'BDT',?,?,datetime('now'),datetime('now'))",
+        "bind_count": 9
+      },
+      {
+        "sql": "UPDATE invoices SET status=CASE WHEN ROUND((SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')*100)>=ROUND(amount*100) THEN 'paid' ELSE 'partial' END, paid_date=CASE WHEN ROUND((SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')*100)>=ROUND(amount*100) THEN datetime('now') ELSE NULL END WHERE id=? AND customer_id=?",
+        "bind_count": 2
+      },
+      {
+        "sql": "UPDATE customers\n     SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),\n       '+' || (SELECT p.duration_days FROM invoices i JOIN packages p ON p.id=i.package_id WHERE i.id=? AND i.customer_id=customers.id) || ' days'),\n       updated_at=datetime('now')\n     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0\n       AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)\n       AND EXISTS(SELECT 1 FROM invoices i JOIN packages p ON p.id=i.package_id\n         WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status='paid'\n           AND i.package_id=customers.package_id AND typeof(p.duration_days)='integer' AND p.duration_days BETWEEN 1 AND 3650)\n       AND EXISTS(SELECT 1 FROM payments WHERE transaction_id=? AND customer_id=customers.id AND payment_status='completed')",
+        "bind_count": 4
+      },
+      {
+        "sql": "INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',CAST((SELECT id FROM payments WHERE transaction_id=?) AS TEXT),'Verified provider payment',NULL WHERE NOT EXISTS(SELECT 1 FROM invoice_tariff_settlements t WHERE t.payment_id=(SELECT id FROM payments WHERE transaction_id=?) AND t.flow='local')",
+        "bind_count": 4
+      },
+      {
+        "sql": "UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'",
+        "bind_count": 1
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST((SELECT id FROM payments WHERE transaction_id=?) AS TEXT),?)",
+        "bind_count": 2
+      }
+    ]
+  }
+]
