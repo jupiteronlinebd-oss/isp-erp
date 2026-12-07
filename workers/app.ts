@@ -1555,7 +1555,7 @@ function requiredPermission(path: string, method: string): string | null {
 
 type InvoiceNoticeRow = {
   id:number; invoice_id:number; channel:"sms"|"email"; attempts:number; status:string; updated_at:string;
-  customer_name:string; phone:string|null; email:string|null;
+  customer_id:number; customer_name:string; phone:string|null; email:string|null;
   invoice_number:string; amount:number; due_date:string|null;
 };
 
@@ -1566,8 +1566,8 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
   // Email retains its existing bounded retry behavior.
   // Preserve the SMS OFF pause and bound maintenance to the existing batch limit.
   await db.prepare(`UPDATE invoice_notification_queue SET status='failed',last_error=CASE WHEN channel='sms' THEN 'SMS delivery outcome unknown; automatic retry stopped' ELSE 'Notification attempt limit reached; delivery outcome unknown' END,next_attempt_at=NULL,updated_at=datetime('now') WHERE id IN (SELECT id FROM invoice_notification_queue WHERE status='sending' AND (channel='sms' OR attempts>=4) AND updated_at<datetime('now','-30 minutes') AND (channel<>'sms' OR (?=1 AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))) ORDER BY id LIMIT ?)`).bind(smsAllowed,limit).run();
-  const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.status,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
+  const selection=await db.prepare(`
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.status,q.updated_at,c.id customer_id,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
@@ -1578,10 +1578,14 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     ORDER BY q.id LIMIT ?
   `).bind(smsAllowed,limit).all<InvoiceNoticeRow>();
 
-  for(const row of results||[]) {
+  // Cached rows from an unsuccessful or malformed D1 read are not dispatch authority.
+  if(selection.success!==true||!Array.isArray(selection.results))return;
+  for(const row of selection.results) {
     const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND status=? AND attempts=? AND updated_at=? AND (channel<>'sms' OR (?=1 AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))) AND (((status='queued' OR (status='failed' AND channel<>'sms')) AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (channel<>'sms' AND status='sending' AND attempts<4 AND updated_at<datetime('now','-30 minutes')))`)
       .bind(row.id,row.status,row.attempts,row.updated_at,smsAllowed).run();
-    if(Number(claim.meta?.changes||0)!==1)continue;
+    // An ambiguous write receipt cannot authorize an external SMS submission.
+    // Preserve the existing email claim behavior.
+    if(row.channel==="sms"?(claim.success!==true||claim.meta?.changes!==1):Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
     let result:{success:boolean;skipped?:boolean;error?:string};
     // Never default a portable tenant's customer link to another ISP.
@@ -1593,7 +1597,20 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     try {
       if(row.channel==="sms") {
         const message=`Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}.${portalUrl?" Sign in: "+portalUrl:""}`;
-        result=!allowsLegacySmsInstallation(env)||!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message,"invoice:"+row.id):{success:false,error:"Customer phone missing"};
+        if(!allowsLegacySmsInstallation(env)||!await isSmsModuleEnabled(db)){
+          result={success:false,skipped:true};
+        }else{
+          // Recheck the admitted claim and exact recipient/invoice snapshot
+          // after claiming. A changed contact or invoice must be selected afresh,
+          // not sent to the stale recipient. An in-flight fetch cannot be recalled.
+          const current=await db.prepare(`SELECT 1 AS verified FROM invoice_notification_queue q
+            JOIN invoices i ON i.id=q.invoice_id JOIN customers c ON c.id=i.customer_id
+            WHERE q.id=? AND q.invoice_id=? AND q.channel='sms' AND q.status='sending' AND q.attempts=?
+            AND c.id=? AND COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) IS ?
+            AND i.invoice_number IS ? AND i.amount IS ? AND i.due_date IS ?`)
+            .bind(row.id,row.invoice_id,attempts,row.customer_id,row.phone,row.invoice_number,row.amount,row.due_date).first<{verified:number}>();
+          result=current?.verified!==1?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message,"invoice:"+row.id):{success:false,error:"Customer phone missing"};
+        }
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
       }

@@ -802,6 +802,64 @@ console.log("PASS: invoice notification retry backoff is a real SQLite timestamp
 }
 
  
+// Execute the actual cron dispatcher with a synthetic SQLite D1 adapter.
+// Stale snapshots or ambiguous SMS claim receipts never reach provider I/O.
+{
+  const from=dispatch.indexOf("async function dispatchInvoiceNotificationQueue(");
+  const to=dispatch.indexOf("export default {",from);
+  assert.ok(from>=0&&to>from);
+  const compiled=ts.transpileModule(dispatch.slice(from,to),{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022}});
+  assert.deepEqual(compiled.diagnostics,[]);
+  for(const mode of ["valid","selection-failed","selection-malformed","claim-failed","claim-coerced","phone-changed","customer-changed","invoice-changed","claim-lost","off"]){
+    const fixture=new DatabaseSync(":memory:");
+    fixture.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE invoice_notification_queue(id INTEGER PRIMARY KEY,invoice_id INTEGER,channel TEXT,status TEXT,attempts INTEGER,updated_at TEXT,next_attempt_at TEXT,last_error TEXT); CREATE TABLE invoice_notifications(invoice_id INTEGER,channel TEXT,recipient TEXT,status TEXT,detail TEXT); CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,invoice_number TEXT,amount REAL,due_date TEXT); CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,mobile_number TEXT,email TEXT); INSERT INTO settings VALUES('sms_module_enabled','1'); INSERT INTO invoices VALUES(1,1,'FIXTURE',50,NULL); INSERT INTO customers VALUES(1,'Fixture','01700000000',NULL,NULL),(2,'Other','01700000000',NULL,NULL); INSERT INTO invoice_notification_queue VALUES(1,1,'sms','queued',0,datetime('now'),NULL,NULL);");
+    let submissions=0;
+    const adapter={prepare(query){
+      const statement=fixture.prepare(query);let args=[];
+      return {bind(...values){args=values;return this;},async first(){return statement.get(...args)??null;},
+        async all(){
+          const results=statement.all(...args);
+          if(mode==="selection-failed")return {success:false,results};
+          if(mode==="selection-malformed")return {success:true,results:null};
+          return {success:true,results};
+        },
+        async run(){
+          const meta=statement.run(...args);
+          if(query.includes("SET status='sending',attempts=attempts+1")){
+            if(mode==="claim-failed")return {success:false,meta};
+            if(mode==="claim-coerced")return {success:true,meta:{...meta,changes:"1"}};
+            if(mode==="phone-changed")fixture.exec("UPDATE customers SET phone='01800000000' WHERE id=1");
+            if(mode==="customer-changed")fixture.exec("UPDATE invoices SET customer_id=2");
+            if(mode==="invoice-changed")fixture.exec("UPDATE invoices SET amount=75");
+            if(mode==="claim-lost")fixture.exec("UPDATE invoice_notification_queue SET status='failed'");
+            if(mode==="off")fixture.exec("UPDATE settings SET value='0'");
+          }
+          return {success:true,meta};
+        }};
+    },async batch(statements){
+      fixture.exec("BEGIN");
+      try{const results=[];for(const statement of statements)results.push(await statement.run());fixture.exec("COMMIT");return results;}
+      catch(error){fixture.exec("ROLLBACK");throw error;}
+    }};
+    const invoke=runInNewContext(compiled.outputText+"\ndispatchInvoiceNotificationQueue",{
+      URL,allowsLegacySmsInstallation:()=>true,isSmsModuleEnabled:async()=>fixture.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get().value==="1",
+      sendSms:async(_db,phone,message,identity)=>{submissions++;assert.equal(phone,"01700000000");assert.match(message,/FIXTURE.*50\.00/);assert.equal(identity,"invoice:1");return {success:true};},
+      sendMonthlyBillingEmail:async()=>{throw Error("Unexpected email");}
+    });
+    await invoke({DB:adapter},25);
+    assert.equal(submissions,mode==="valid"?1:0,mode);
+    const state=fixture.prepare("SELECT status,attempts FROM invoice_notification_queue").get();
+    const receipts=fixture.prepare("SELECT count(*) AS n FROM invoice_notifications").get().n;
+    assert.equal(receipts,mode==="valid"?1:0,mode);
+    if(mode==="valid"){assert.equal(state.status,"sent");assert.equal(state.attempts,1);}
+    if(["phone-changed","customer-changed","invoice-changed","off","selection-failed","selection-malformed"].includes(mode)){assert.equal(state.status,"queued",mode);assert.equal(state.attempts,0,mode);}
+    if(["claim-failed","claim-coerced"].includes(mode)){assert.equal(state.status,"sending",mode);assert.equal(state.attempts,1,mode);}
+    if(mode==="claim-lost")assert.equal(state.status,"failed");
+    fixture.close();
+  }
+  console.log("PASS: real invoice SMS dispatcher rejects ambiguous D1 receipts, stale contacts/invoices and lost claims without provider submission.");
+}
+
 // Completion must use the same installation fence as issuance, before any
 // staff/challenge lookup or rate-limit read/write. Email stays independent.
 {
