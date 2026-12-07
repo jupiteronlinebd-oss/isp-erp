@@ -13,3 +13,14 @@ From tools/disaster-recovery:
     python3 module_plan.py /path/to/verified-restored.sqlite > /private/path/module-report.json
 
 Nonzero exit for missing/unassigned tables, integrity failure or FK violations. Cross-role FK column lists and views/triggers are review inputs, not authorization to remove constraints. Separate SQL statement, route/trigger, transaction, permissions, tenant scope, archive and reconciliation review is still required. Allocations from the restored copy do not prove production capacity or exact split size. Keep original encrypted snapshot and independent recovery media; verify row/key/hash/financial equality on each isolated migration and final write quiescence/delta reconciliation before any approved production switch. No new database, live migration, build, or deployment is created by this tool.
+
+## Reuse the existing owner export without another provider export
+
+The offline-only `snapshot.py restore-offline` command (Python 3.11+) accepts a private JSON config containing `sql_source` (path to the previously verified plaintext SQL in the private Oracle recovery directory), `sql_sha256` (the already recorded SHA-256 of that SQL, not of the encrypted file), and `tenant` (verified installation identity). Keep this config private. The source file and destination directory must be owner-only. Use a new destination in that directory; no overwrite. The command checks the input hash before/after import, defers indexes/views/triggers until the rows are loaded, rejects WAL changes, external attachment, integrity/FK or tenant mismatch, and publishes the isolated file only after checks. It is intended for the original trusted export, not untrusted SQL. This does not check full business row/financial parity against the source or certify an off-host encrypted backup.
+
+    python3 -m unittest -v test_restore_offline
+    umask 077
+    python3 snapshot.py restore-offline /private/path/restore-config.json /private/path/restored.sqlite
+    python3 module_plan.py /private/path/restored.sqlite > /private/path/module-report.json
+
+Do not repeat the live export, and never publish any SQL, hash receipts with private paths, key, config, or unredacted report. Actual owner snapshot evidence and cross-role business transaction review are mandatory before any physical partition.
