@@ -1,5 +1,7 @@
 import os
 import gzip
+import io
+import zlib
 import hashlib
 import re
 import json
@@ -103,6 +105,45 @@ def verify_router_ping_archive_readback(manifest, downloaded):
     """Compare actual downloaded bytes with a locally prepared trusted manifest."""
     return (isinstance(downloaded, bytes) and len(downloaded) == manifest["stored_bytes"]
             and hmac.compare_digest(hashlib.sha256(downloaded).hexdigest(), manifest["stored_sha256"]))
+
+
+def read_verified_router_ping_archive(manifest, downloaded, *, tenant_id, source_db_id, router_id, target_key, utc_hour):
+    """Decode one offline archive against independently authorized scope and a trusted manifest.
+
+    Returns original rows only. This neither restores into a database nor proves
+    that the archive covers all source rows in the requested interval.
+    """
+    limit = 4 * 1024 * 1024
+    scope = {"format": "router-ping-v1", "tenant_id": tenant_id, "source_db_id": source_db_id,
+             "router_id": router_id, "target_key": target_key, "utc_hour": utc_hour}
+    try:
+        if (not isinstance(manifest, dict) or type(router_id) is not int or router_id < 1
+                or any(type(manifest.get(k)) is not type(v) or manifest.get(k) != v for k, v in scope.items())
+                or type(manifest.get("raw_bytes")) is not int or not 1 <= manifest["raw_bytes"] <= limit
+                or type(manifest.get("stored_bytes")) is not int or not 1 <= manifest["stored_bytes"] <= limit + 65536
+                or not verify_router_ping_archive_readback(manifest, downloaded)):
+            raise ValueError("Archive scope or stored bytes mismatch")
+        # Bound decompression before parsing, even if a manifest/hash is corrupt.
+        with gzip.GzipFile(fileobj=io.BytesIO(downloaded)) as compressed:
+            raw = compressed.read(manifest["raw_bytes"] + 1)
+        if (len(raw) != manifest["raw_bytes"]
+                or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), manifest["raw_sha256"])
+                or not raw.endswith(b"\n")):
+            raise ValueError("Archive raw bytes mismatch")
+        # At most 512 records plus the scope header; avoid unbounded record lists.
+        lines = raw[:-1].split(b"\n", 513)
+        if not 2 <= len(lines) <= 513 or parse_event(lines[0]) != scope:
+            raise ValueError("Archive header or record count mismatch")
+        rows = [parse_event(line) for line in lines[1:]]
+        # Reuse the canonical producer's schema, identity and partition checks.
+        # Compare raw content, not newly compressed bytes (gzip versions may differ).
+        checked, _ = prepare_router_ping_archive(tenant_id, source_db_id, router_id, rows)
+        for key in (*scope, "rows", "first_id", "last_id", "raw_bytes", "raw_sha256", "object_key"):
+            if type(manifest.get(key)) is not type(checked[key]) or manifest.get(key) != checked[key]:
+                raise ValueError("Archive manifest reconciliation failed")
+        return rows
+    except (KeyError, TypeError, UnicodeError, OverflowError, EOFError, OSError, RecursionError, zlib.error) as exc:
+        raise ValueError("Invalid archive data") from exc
 
 
 def connect():

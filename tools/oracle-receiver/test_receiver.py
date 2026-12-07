@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 import gzip
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -150,6 +151,44 @@ class PingArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receiver.prepare_router_ping_archive("../tenant","db-a",7,source)
             self.assertEqual([dict(r) for r in db.execute("SELECT * FROM network_router_ping_samples ORDER BY id DESC")],source)
+
+
+    def test_offline_verified_ping_archive_reader(self):
+        def row(id_, **kw):
+            return {"id":id_,"router_id":7,"event_id":f"event-{id_}","target_key":"google","target_label":"বাংলা","target_address":None,"status":"online","latency_ms":0.0,"packet_loss":None,"source_timestamp":"2026-12-06T23:10:00+06:00","received_at":"2026-12-06 17:10:03",**kw}
+        rows = [row(1,latency_ms=None),row(3,packet_loss=0)]
+        manifest, body = receiver.prepare_router_ping_archive("tenant-a","db-a",7,rows)
+        scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"target_key":"google","utc_hour":"2026/12/06/17"}
+        read = receiver.read_verified_router_ping_archive
+        self.assertEqual(read(manifest,body,**scope),rows)
+
+        def repack(raw):
+            stored = gzip.compress(raw,compresslevel=1,mtime=0)
+            return {**manifest,"raw_bytes":len(raw),"raw_sha256":hashlib.sha256(raw).hexdigest(),
+                    "stored_bytes":len(stored),"stored_sha256":hashlib.sha256(stored).hexdigest()},stored
+        raw = gzip.decompress(body)
+        alternate, alternate_body = repack(raw)
+        self.assertEqual(read(alternate,alternate_body,**scope),rows)
+        for key, value in [("tenant_id","tenant-b"),("source_db_id","db-b"),("router_id",8),("target_key","gateway"),("utc_hour","2026/12/06/18")]:
+            with self.subTest(scope=key), self.assertRaises(ValueError):
+                read(manifest,body,**{**scope,key:value})
+        for key, value in [("rows",3),("rows",True),("first_id",2),("last_id",4),("object_key","forged"),
+                           ("raw_sha256","0"*64),("stored_sha256","0"*64),("raw_bytes",1),("stored_bytes",10)]:
+            with self.subTest(manifest_field=key), self.assertRaises(ValueError):
+                read({**manifest,key:value},body,**scope)
+        lines = raw.splitlines()
+        for bad in [b"\n".join([lines[0],lines[2],lines[1]])+b"\n",
+                    b"\n".join([lines[0],lines[1],lines[1]])+b"\n",
+                    raw.replace(b'"router_id":7',b'"router_id":8'),raw[:-1],raw+b"\n",
+                    b"\n".join([lines[0],b"{}"])+b"\n",raw.replace(b'"id":1',b'"id":1,"id":1')]:
+            bad_manifest, bad_body = repack(bad)
+            with self.assertRaises(ValueError):
+                read(bad_manifest,bad_body,**scope)
+        # A small declared raw length cannot authorize unbounded decompression.
+        for bad_body in [gzip.compress(b"x"*(8*1024*1024),mtime=0),b"not gzip"]:
+            bad_manifest = {**manifest,"stored_bytes":len(bad_body),"stored_sha256":hashlib.sha256(bad_body).hexdigest()}
+            with self.assertRaises(ValueError):
+                read(bad_manifest,bad_body,**scope)
 
 
 if __name__ == "__main__":
