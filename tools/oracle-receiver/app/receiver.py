@@ -205,6 +205,63 @@ def prepare_router_ping_snapshot_window(db, *, tenant_id, source_db_id, router_i
     return coverage, archives
 
 
+def reconcile_router_ping_snapshot_window(coverage, downloaded_by_key, *, tenant_id, source_db_id, router_id, after_id, through_id):
+    """Verify the exact archive set for one trusted offline source window.
+
+    This is a bounded readback report, not a durable ACK or cursor update.
+    The caller must independently authenticate and retain the source coverage.
+    """
+    for scope in (tenant_id, source_db_id):
+        if not isinstance(scope, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", scope):
+            raise ValueError("Invalid trusted snapshot scope")
+    if (type(router_id) is not int or router_id < 1
+            or type(after_id) is not int or type(through_id) is not int
+            or not 0 <= after_id <= through_id <= 2**63-1):
+        raise ValueError("Invalid snapshot ID window")
+    expected = {"format":"router-ping-window-v1", "tenant_id":tenant_id,
+                "source_db_id":source_db_id, "router_id":router_id,
+                "after_id":after_id, "through_id":through_id}
+    if (not isinstance(coverage, dict) or set(coverage) != {*expected, "rows", "archives"}
+            or any(type(coverage[k]) is not type(v) or coverage[k] != v for k,v in expected.items())
+            or type(coverage["rows"]) is not int or not 0 <= coverage["rows"] <= 512
+            or not isinstance(coverage["archives"], list) or len(coverage["archives"]) > 512
+            or not isinstance(downloaded_by_key, dict) or len(downloaded_by_key) > 512):
+        raise ValueError("Invalid trusted window coverage")
+    keys, partitions = set(), set()
+    total = 0
+    for manifest in coverage["archives"]:
+        if not isinstance(manifest, dict):
+            raise ValueError("Invalid archive manifest")
+        key, target, hour, count = (manifest.get(k) for k in ("object_key", "target_key", "utc_hour", "rows"))
+        if (not isinstance(key, str) or not key or key in keys
+                or not isinstance(target, str) or not isinstance(hour, str) or (target, hour) in partitions
+                or type(count) is not int or not 1 <= count <= 512):
+            raise ValueError("Duplicate or invalid archive partition")
+        keys.add(key)
+        partitions.add((target, hour))
+        total += count
+        if total > coverage["rows"]:
+            raise ValueError("Archive count exceeds trusted coverage")
+    if total != coverage["rows"] or keys != set(downloaded_by_key):
+        raise ValueError("Incomplete or unexpected archive set")
+    seen = set()
+    for manifest in coverage["archives"]:
+        rows = read_verified_router_ping_archive(manifest, downloaded_by_key[manifest["object_key"]],
+            tenant_id=tenant_id, source_db_id=source_db_id, router_id=router_id,
+            target_key=manifest["target_key"], utc_hour=manifest["utc_hour"])
+        if len(rows) != manifest["rows"]:
+            raise ValueError("Archive count mismatch")
+        for row in rows:
+            row_id = row["id"]
+            if type(row_id) is not int or not after_id < row_id <= through_id or row_id in seen:
+                raise ValueError("Duplicate or out-of-window source ID")
+            seen.add(row_id)
+    if len(seen) != coverage["rows"]:
+        raise ValueError("Source ID count mismatch")
+    return {**expected, "rows":len(seen), "verified_archives":len(keys),
+            "coverage_sha256":hashlib.sha256(canonical_event(coverage).encode("utf-8")).hexdigest()}
+
+
 def connect():
     db = sqlite3.connect(DB, timeout=30)
     db.execute("PRAGMA journal_mode=WAL")

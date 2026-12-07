@@ -265,5 +265,59 @@ class PingArchiveTests(unittest.TestCase):
                 read()
 
 
+    def test_offline_ping_window_readback_reconciliation(self):
+        scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":9}
+        def row(id_, target):
+            return {"id":id_,"router_id":7,"event_id":f"event-{id_}","target_key":target,
+                    "target_label":"বাংলা","target_address":None,"status":"online",
+                    "latency_ms":0,"packet_loss":None,"source_timestamp":"2026-12-07T00:00:00Z",
+                    "received_at":"2026-12-07 00:00:03"}
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE network_router_ping_samples (id INTEGER PRIMARY KEY,router_id INTEGER,event_id TEXT,target_key TEXT,target_label TEXT,target_address TEXT,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,received_at TEXT)")
+            db.executemany("INSERT INTO network_router_ping_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                           [tuple(row(i,t).values()) for i,t in [(1,"google"),(5,"google"),(7,"gateway")]])
+            db.commit()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            coverage, archives = receiver.prepare_router_ping_snapshot_window(db, **scope)
+            bodies = {m["object_key"]:b for m,b in archives}
+            verify = receiver.reconcile_router_ping_snapshot_window
+            result = verify(coverage,bodies,**scope)
+            self.assertEqual((result["rows"],result["verified_archives"]),(3,2))
+            self.assertEqual(len(result["coverage_sha256"]),64)
+            self.assertEqual(result,verify(coverage,dict(reversed(list(bodies.items()))),**scope))
+            first,second = coverage["archives"]
+            first_key,second_key = first["object_key"],second["object_key"]
+            for bad in [{first_key:bodies[first_key]}, {**bodies,"extra":b"unknown"},
+                        {**bodies,first_key:bodies[first_key][:-1]},
+                        {first_key:bodies[second_key],second_key:bodies[first_key]}]:
+                with self.assertRaises(ValueError):
+                    verify(coverage,bad,**scope)
+            for changed in [{"tenant_id":"tenant-b"},{"source_db_id":"db-b"},{"router_id":8},
+                            {"after_id":1},{"through_id":10},{"router_id":True}]:
+                with self.assertRaises(ValueError):
+                    verify(coverage,bodies,**{**scope,**changed})
+            for bad in [{**coverage,"rows":True},{**coverage,"rows":4},{**coverage,"rows":2},
+                        {**coverage,"archives":[first,first]},
+                        {**coverage,"archives":[first,{**second,"object_key":"different",
+                                                        "target_key":first["target_key"]}]}]:
+                with self.assertRaises(ValueError):
+                    verify(bad,bodies,**scope)
+            # Both objects can be independently valid, yet share a source ID
+            # or include an ID outside the approved source window.
+            for id_ in (7,10):
+                bad_manifest,bad_body=receiver.prepare_router_ping_archive(
+                    scope["tenant_id"],scope["source_db_id"],7,[row(id_,"google")])
+                bad_coverage={**coverage,"rows":2,"archives":[first,bad_manifest]}
+                with self.assertRaises(ValueError):
+                    verify(bad_coverage,{first_key:bodies[first_key],bad_manifest["object_key"]:bad_body},**scope)
+            empty_scope={**scope,"after_id":9,"through_id":10}
+            empty_coverage,empty_archives=receiver.prepare_router_ping_snapshot_window(db,**empty_scope)
+            self.assertEqual(empty_archives,[])
+            self.assertEqual(verify(empty_coverage,{},**empty_scope)["rows"],0)
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM network_router_ping_samples").fetchone()[0],3)
+
+
 if __name__ == "__main__":
     unittest.main()
