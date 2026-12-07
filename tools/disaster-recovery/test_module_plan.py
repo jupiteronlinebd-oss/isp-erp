@@ -38,5 +38,42 @@ class ModulePlanTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assess(path,manifest)
 
+    def test_dependency_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=pathlib.Path(root)/'test.sqlite'
+            db=sqlite3.connect(path)
+            db.executescript('''CREATE TABLE staff(id INTEGER PRIMARY KEY);
+                CREATE TABLE customers(id INTEGER PRIMARY KEY, staff_id INTEGER REFERENCES staff(id) ON DELETE CASCADE);
+                CREATE TABLE ledger(id INTEGER PRIMARY KEY);
+                CREATE VIEW staff_view AS SELECT id FROM staff;
+                CREATE VIEW customer_view AS SELECT customers.id FROM customers JOIN staff_view ON staff_view.id=customers.staff_id;
+                CREATE TRIGGER cust_audit AFTER UPDATE OF staff_id ON customers BEGIN INSERT INTO ledger VALUES(new.id); END;
+                CREATE TRIGGER cust_guard BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT,'blocked'); END;
+                CREATE VIEW bad_view AS SELECT id FROM missing_table;
+                CREATE TRIGGER hidden_event AFTER UPDATE OF absent_column ON customers BEGIN INSERT INTO ledger VALUES(NEW.id); END;
+                INSERT INTO staff VALUES(1); INSERT INTO customers VALUES(1,1);''')
+            db.close()
+            before=hashlib.sha256(path.read_bytes()).hexdigest()
+            roles={r:{'label':r,'tables':[]} for r in ROLES}
+            roles['10']['tables']=['staff']
+            roles['01']['tables']=['customers']
+            roles['09']['tables']=['ledger']
+            report=assess(path,{'roles':roles},include_dependencies=True)['dependency_review']
+            probes={(p['object'],p['operation']):p for p in report['probes']}
+            self.assertEqual(probes['customer_view','select']['roles'],['01','10'])
+            self.assertIn('staff_view',probes['customer_view','select']['expanded_objects'])
+            self.assertEqual(probes['customers','update']['roles'],['01','09','10'])
+            self.assertIn('ledger',probes['customers','update']['write_tables'])
+            self.assertIn('cust_audit',probes['customers','update']['expanded_objects'])
+            self.assertIn('cust_guard',probes['customers','delete']['expanded_objects'])
+            self.assertIn('customers',probes['staff','delete']['write_tables'])
+            self.assertIsNotNone(probes['bad_view','select']['compile_error'])
+            self.assertIn('hidden_event',report['unreached_triggers'])
+            self.assertFalse(report['production_ready'])
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),before)
+            db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ledger').fetchone()[0],0)
+            db.close()
+
 if __name__=='__main__':
     unittest.main()
