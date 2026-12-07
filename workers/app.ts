@@ -12,6 +12,7 @@ import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
+import { readPacketLossHistory } from "./lib/packet-loss-history";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
 import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
@@ -490,32 +491,18 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  const ids:number[]=accessible.filter(r=>!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter).map(r=>Number(r.id));
  const emptyMeta={records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0};
  if(!ids.length)return Response.json({success:true,rows:[],summary:[],total:0,limit,offset,hourly:[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:emptyMeta},{headers:{"Cache-Control":"no-store"}});
- const where=["p.router_id IN ("+ids.map(()=>"?").join(",")+")","p.packet_loss>=1"],params:any[]=[...ids];
- if(routerFilter){if(!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});where.push("p.router_id=?");params.push(routerFilter);}
- if(target){where.push("p.target_key=?");params.push(target);}
+ if(routerFilter&&!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});
+ if(!Number.isSafeInteger(limit)||!Number.isSafeInteger(offset))return Response.json({success:false,error:"Invalid report pagination"},{status:400});
  // Date controls use Bangladesh calendar dates; SQLite julianday normalizes stored ISO offsets.
  const bdtStart=(day:string)=>Date.parse(day+"T00:00:00+06:00");
  const fromMs=from?bdtStart(from):null,toMs=to?bdtStart(to):null;
  if((fromMs!==null&&!Number.isFinite(fromMs))||(toMs!==null&&!Number.isFinite(toMs)))return Response.json({success:false,error:"Invalid date"},{status:400});
  if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
- if(fromMs!==null){where.push("julianday(p.source_timestamp)>=julianday(?)");params.push(new Date(fromMs).toISOString());}
- if(toMs!==null){where.push("julianday(p.source_timestamp)<julianday(?)");params.push(new Date(toMs+86400000).toISOString());}
- const clause=where.join(" AND ");
- // The legacy CHECK constraint permits only seven built-ins; custom ping rows remain isolated.
- const pingRows="(SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples)";
- const hourlyWhere=where.filter(x=>x!=="p.packet_loss>=1");
- hourlyWhere.push("p.packet_loss IS NOT NULL");
- // All dates: limit the default 24-hour-of-day analysis to recent seven days for bounded D1 queries.
- // Explicit From/To filters use the exact chosen Bangladesh calendar days.
- if(!from&&!to)hourlyWhere.push("julianday(p.source_timestamp)>=julianday('now','-7 days')");
- const hourlyClause=hourlyWhere.join(" AND ");
- const [records,stats,coverage,hourly]=await Promise.all([
-  env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM "+pingRows+" p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY julianday(p.source_timestamp) DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
-  env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM "+pingRows+" p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
-  env.DB.prepare("SELECT COUNT(*) AS records,SUM(CASE WHEN NULLIF(TRIM(p.source_ip),'') IS NOT NULL THEN 1 ELSE 0 END) AS source_ips,SUM(CASE WHEN NULLIF(TRIM(p.gateway_ip),'') IS NOT NULL THEN 1 ELSE 0 END) AS gateway_ips,SUM(CASE WHEN NULLIF(TRIM(p.destination_ip),'') IS NOT NULL OR (p.target_address GLOB '[0-9]*.[0-9]*.[0-9]*.[0-9]*' AND p.target_address NOT GLOB '*[^0-9.]*') THEN 1 ELSE 0 END) AS destination_ips,SUM(CASE WHEN NULLIF(TRIM(p.wan_interface),'') IS NOT NULL THEN 1 ELSE 0 END) AS wan_interfaces FROM "+pingRows+" p WHERE "+clause).bind(...params).first<any>(),
-  env.DB.prepare("SELECT CAST(strftime('%H',p.source_timestamp,'+6 hours') AS INTEGER) AS hour,COUNT(*) AS samples,SUM(CASE WHEN p.packet_loss>=1 THEN 1 ELSE 0 END) AS loss_events,ROUND(AVG(p.packet_loss),2) AS average_loss,ROUND(MAX(p.packet_loss),2) AS peak_loss FROM "+pingRows+" p WHERE "+hourlyClause+" GROUP BY hour ORDER BY hour").bind(...params).all<any>()
- ]);
- return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(coverage?.records||0),limit,offset,hourly:hourly.results||[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:{records:Number(coverage?.records||0),source_ips:Number(coverage?.source_ips||0),gateway_ips:Number(coverage?.gateway_ips||0),destination_ips:Number(coverage?.destination_ips||0),wan_interfaces:Number(coverage?.wan_interfaces||0)}},{headers:{"Cache-Control":"no-store"}});
+ // The report consumes only current server-authorized router IDs/names.
+ // Keep the existing binding until the separate Monitoring role is qualified.
+ const authorized=accessible.filter(r=>ids.includes(Number(r.id))).map(r=>({id:Number(r.id),name:r.name}));
+ const report=await readPacketLossHistory(env.DB,authorized,{routerId:routerFilter,target,fromMs,toMs,limit,offset});
+ return Response.json(report,{headers:{"Cache-Control":"no-store"}});
 }
 
 
