@@ -293,8 +293,17 @@ export default function App() {
       setDrawerOpen(false);
     };
     syncLayout();
-    media.addEventListener("change", syncLayout);
-    return () => media.removeEventListener("change", syncLayout);
+    if(typeof media.addEventListener==="function" && typeof media.removeEventListener==="function"){
+      media.addEventListener("change", syncLayout);
+      return () => media.removeEventListener("change", syncLayout);
+    }
+    // Older WebViews expose the deprecated MediaQueryList listener pair.
+    if(typeof media.addListener==="function" && typeof media.removeListener==="function"){
+      media.addListener(syncLayout);
+      return () => media.removeListener(syncLayout);
+    }
+    window.addEventListener("resize", syncLayout);
+    return () => window.removeEventListener("resize", syncLayout);
   }, []);
   useEffect(() => {
     if (!drawerLayout || !drawerOpen) return;
@@ -381,6 +390,12 @@ export default function App() {
     if(!bar||!shell)return;
     const measure=()=>shell.style.setProperty("--account-bar-width",Math.ceil(bar.getBoundingClientRect().width)+"px");
     measure();
+    // Older embedded browsers may not expose ResizeObserver. Keep layout
+    // measurement optional instead of crashing the dashboard on mount.
+    if(typeof ResizeObserver!=="function"){
+      window.addEventListener("resize",measure);
+      return ()=>{window.removeEventListener("resize",measure);shell.style.removeProperty("--account-bar-width");};
+    }
     const observer=new ResizeObserver(measure);
     observer.observe(bar);
     return ()=>{observer.disconnect();shell.style.removeProperty("--account-bar-width");};
