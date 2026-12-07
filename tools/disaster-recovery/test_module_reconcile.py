@@ -3,7 +3,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from module_reconcile import reconcile
+from module_reconcile import reconcile, strict_reconcile
 
 
 class ReconciliationTest(unittest.TestCase):
@@ -59,6 +59,72 @@ class ReconciliationTest(unittest.TestCase):
 
     def test_same_file_rejected(self):
         with self.assertRaises(ValueError): reconcile(self.a,self.a,self.roles,'05')
+
+
+class StrictStagedReconciliationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.a=pathlib.Path(self.tmp.name)/'a'
+        self.b=pathlib.Path(self.tmp.name)/'b'
+        self.m={'roles':{f'{i:02}':{'tables':[]} for i in range(1,11)}}
+        self.m['roles']['01']['tables']=['customers','tenant']
+        self.m['roles']['05']['tables']=['samples','audit']
+        with sqlite3.connect(self.a) as db:
+            db.executescript("CREATE TABLE customers(id INTEGER PRIMARY KEY); INSERT INTO customers VALUES(7),(8); CREATE TABLE tenant(tenant_id TEXT PRIMARY KEY); INSERT INTO tenant VALUES('t'); CREATE TABLE samples(id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id REFERENCES customers(id), tenant_id REFERENCES tenant(tenant_id), value BLOB); CREATE INDEX samples_ix ON samples(customer_id); INSERT INTO samples VALUES(5,7,'t',X'FF'); UPDATE sqlite_sequence SET seq=9 WHERE name='samples'; CREATE TABLE audit(value); INSERT INTO audit(rowid,value) VALUES(9,'x'),(17,'x');")
+        with sqlite3.connect(self.b) as db:
+            db.executescript("CREATE TABLE module_ref_01_customers (id INTEGER PRIMARY KEY); INSERT INTO module_ref_01_customers VALUES(7),(8); CREATE TABLE module_ref_01_tenant (tenant_id TEXT NOT NULL PRIMARY KEY); INSERT INTO module_ref_01_tenant VALUES('t'); CREATE TABLE samples(id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id REFERENCES module_ref_01_customers(id), tenant_id REFERENCES module_ref_01_tenant(tenant_id), value BLOB); CREATE INDEX samples_ix ON samples(customer_id); INSERT INTO samples VALUES(5,7,'t',X'FF'); UPDATE sqlite_sequence SET seq=9 WHERE name='samples'; CREATE TABLE audit(value); INSERT INTO audit(rowid,value) VALUES(9,'x'),(17,'x');")
+        self.a.chmod(0o600)
+        self.b.chmod(0o600)
+
+    def verify(self):
+        return strict_reconcile(self.a,self.b,self.m,'05')
+
+    def change(self,sql):
+        with sqlite3.connect(self.b) as db:
+            db.executescript(sql)
+
+    def test_good(self):
+        self.assertTrue(self.verify()['row_parity'])
+        self.assertFalse(self.verify()['production_ready'])
+
+    def test_rowid(self):
+        self.change('UPDATE audit SET rowid=19 WHERE rowid=17')
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_seq(self):
+        self.change("UPDATE sqlite_sequence SET seq=10 WHERE name='samples'")
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_value(self):
+        self.change("UPDATE samples SET value=X'AA'")
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_ref(self):
+        self.change('DELETE FROM module_ref_01_customers WHERE id=8')
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_text_ref(self):
+        self.change("INSERT INTO module_ref_01_tenant VALUES('u')")
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_index(self):
+        self.change('DROP INDEX samples_ix')
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_extra(self):
+        self.change('CREATE TABLE extra(id)')
+        self.assertFalse(self.verify()['row_parity'])
+
+    def test_private(self):
+        self.b.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_unchanged(self):
+        before=[p.read_bytes() for p in (self.a,self.b)]
+        self.verify()
+        self.assertEqual(before,[p.read_bytes() for p in (self.a,self.b)])
 
 
 if __name__ == '__main__':
