@@ -550,5 +550,84 @@ class PingArchiveTests(unittest.TestCase):
                     pending()
 
 
+
+class PingArchiveR2TransportTests(unittest.TestCase):
+    def test_conditional_scope_and_bounded_readback(self):
+        import io
+
+        class FakeError(Exception):
+            def __init__(self, status, code):
+                self.response = {"ResponseMetadata": {"HTTPStatusCode": status},
+                                 "Error": {"Code": code}}
+
+        class FakeClient:
+            def __init__(self):
+                self.data = {}
+                self.calls = []
+                self.fail = None
+                self.last_stream = None
+                self.declared_length = None
+
+            def put_object(self, **kw):
+                self.calls.append(("put", kw))
+                if self.fail:
+                    raise self.fail
+                if kw["Key"] in self.data:
+                    raise FakeError(412, "PreconditionFailed")
+                self.data[kw["Key"]] = kw["Body"]
+                return {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+            def get_object(self, **kw):
+                self.calls.append(("get", kw))
+                if self.fail:
+                    raise self.fail
+                data = self.data[kw["Key"]]
+                self.last_stream = io.BytesIO(data)
+                return {"ResponseMetadata": {"HTTPStatusCode": 200},
+                        "ContentLength": len(data) if self.declared_length is None else self.declared_length,
+                        "Body": self.last_stream}
+
+        client = FakeClient()
+        granted = True
+        checks = []
+
+        def authorize(binding, operation, key):
+            checks.append((binding, operation, key))
+            return granted
+
+        adapter = receiver.PingArchiveR2Transport(client, bucket="archive-test",
+            destination_id="dest", tenant_id="tenant", source_db_id="source",
+            router_id=7, authorize=authorize)
+        key = "telemetry/private/v1/tenant/source/router/7/ping/google/2026/12/07/01/" + "a"*64 + ".jsonl.gz"
+        for foreign in (key.replace("/tenant/", "/other/"), key.replace("/router/7/", "/router/8/"),
+                        key.replace("/google/", "/../"), key+"?x"):
+            with self.assertRaises(ValueError):
+                adapter.create_if_absent(foreign, b"abc")
+        self.assertFalse(client.calls)
+        self.assertTrue(adapter.create_if_absent(key, b"abc"))
+        self.assertFalse(adapter.create_if_absent(key, b"different"))
+        self.assertEqual(client.calls[0][1]["IfNoneMatch"], "*")
+        self.assertEqual(checks[0][0], ("dest", "tenant", "source", 7, "archive-test"))
+        self.assertEqual(adapter.read_bounded(key, 4), b"abc")
+        self.assertTrue(client.last_stream.closed)
+        for length in (5, 2, 4, -1, True):
+            client.declared_length = length
+            with self.assertRaises(RuntimeError):
+                adapter.read_bounded(key, 4)
+            self.assertTrue(client.last_stream.closed)
+        for error in (FakeError(403, "AccessDenied"), FakeError(409, "ObjectLockedByBucketPolicy"),
+                      FakeError(412, "Other"), TimeoutError()):
+            client.fail = error
+            with self.assertRaises(RuntimeError):
+                adapter.create_if_absent(key, b"abc")
+        count = len(client.calls)
+        granted = False
+        with self.assertRaises(PermissionError):
+            adapter.read_bounded(key, 4)
+        with self.assertRaises(PermissionError):
+            adapter.create_if_absent(key, b"abc")
+        self.assertEqual(len(client.calls), count)
+
+
 if __name__ == "__main__":
     unittest.main()

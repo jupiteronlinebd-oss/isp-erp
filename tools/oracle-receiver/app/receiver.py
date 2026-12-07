@@ -313,6 +313,79 @@ def transfer_verified_router_ping_window(coverage, prepared_by_key, *, create_if
     return {**report, "verified_remote_archives": len(plan)}
 
 
+
+class PingArchiveR2Transport:
+    """Offline wiring for an independently enrolled, TLS-verified S3 client.
+
+    Client creation, endpoint/credential pinning and durable grant authorization
+    remain the responsibility of the existing central host controller.
+    No automatic configuration or network activity occurs at construction.
+    """
+    def __init__(self, client, *, bucket, destination_id, tenant_id, source_db_id,
+                 router_id, authorize):
+        for value in (destination_id, tenant_id, source_db_id):
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+                raise ValueError("Invalid trusted archive destination scope")
+        if (not isinstance(bucket, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)
+                or type(router_id) is not int or not 1 <= router_id <= 2**63-1 or not callable(authorize)):
+            raise ValueError("Invalid trusted archive transport configuration")
+        self._client = client
+        self._bucket = bucket
+        self._authorize = authorize
+        self._binding = (destination_id, tenant_id, source_db_id, router_id, bucket)
+        self._prefix = f"telemetry/private/v1/{tenant_id}/{source_db_id}/router/{router_id}/ping/"
+
+    def _check(self, key, operation):
+        if not isinstance(key, str) or not key.startswith(self._prefix):
+            raise ValueError("Archive object outside authorized scope")
+        suffix = key[len(self._prefix):]
+        match = re.fullmatch(r"([a-z]+)/[0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]{2}/[a-f0-9]{64}\.jsonl\.gz", suffix)
+        if not match or match[1] not in PING_ARCHIVE_TARGETS:
+            raise ValueError("Invalid archive object key")
+        if self._authorize(self._binding, operation, key) is not True:
+            raise PermissionError("Archive destination grant unavailable")
+
+    def create_if_absent(self, key, body):
+        if not isinstance(body, bytes) or not 1 <= len(body) <= 4 * 1024 * 1024 + 65536:
+            raise ValueError("Invalid bounded archive payload")
+        self._check(key, "create")
+        try:
+            result = self._client.put_object(Bucket=self._bucket, Key=key, Body=body,
+                ContentType="application/gzip", IfNoneMatch="*")
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            if (isinstance(response, dict)
+                    and response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
+                    and response.get("Error", {}).get("Code") == "PreconditionFailed"):
+                return False
+            raise RuntimeError("Archive conditional upload unconfirmed") from None
+        if result.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200:
+            raise RuntimeError("Archive conditional upload unconfirmed")
+        return True
+
+    def read_bounded(self, key, limit):
+        if type(limit) is not int or not 1 <= limit <= 4 * 1024 * 1024 + 65537:
+            raise ValueError("Invalid archive read budget")
+        self._check(key, "read")
+        stream = None
+        try:
+            result = self._client.get_object(Bucket=self._bucket, Key=key)
+            stream = result["Body"]
+            length = result.get("ContentLength")
+            if (result.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+                    or type(length) is not int or not 0 <= length <= limit):
+                raise ValueError("Invalid archive read response")
+            data = stream.read(limit)
+            if not isinstance(data, bytes) or len(data) != length or stream.read(1) != b"":
+                raise ValueError("Incomplete or oversized archive read")
+            return data
+        except Exception:
+            raise RuntimeError("Archive exact readback unconfirmed") from None
+        finally:
+            if stream is not None:
+                stream.close()
+
+
 def _ping_spool_ready(db):
     if db.in_transaction or db.execute("PRAGMA synchronous").fetchone()[0] < 2:
         raise ValueError("Archive spool requires an idle FULL-synchronous connection")
