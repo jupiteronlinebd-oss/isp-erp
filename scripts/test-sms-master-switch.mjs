@@ -432,8 +432,11 @@ assert.equal((await otpPost(recoveryModule,standaloneOtp,recoveryBody)).status,5
 assert.equal(recoveryReads,1);assert.equal(recoverySends,0);
 // Use real SQLite challenge statements; switch OFF after token reservation.
 const resetSql=new DatabaseSync(":memory:");
-resetSql.exec("CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,email TEXT,phone TEXT,is_active INTEGER); CREATE TABLE staff_password_resets(id INTEGER PRIMARY KEY,staff_id INTEGER,channel TEXT,token_hash TEXT,expires_at TEXT,used_at TEXT); INSERT INTO staff VALUES(1,'Fixture','fixture@example.invalid','01700000000',1);");
-resetSql.exec(read("migrations/0022_staff_password_recovery.sql")); // existing attempt table/index; token fixture retained
+resetSql.exec("CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,email TEXT,phone TEXT,is_active INTEGER); INSERT INTO staff VALUES(1,'Fixture','fixture@example.invalid','01700000000',1);");
+// Use the canonical challenge schema, including created_at and its index.
+resetSql.exec(read("migrations/0022_staff_password_recovery.sql"));
+assert.ok(resetSql.prepare("PRAGMA table_info(staff_password_resets)").all().some(column=>column.name==="created_at"&&column.notnull===1));
+assert.ok(resetSql.prepare("PRAGMA index_list(staff_password_resets)").all().some(index=>index.name==="idx_staff_password_resets_staff"));
 resetSql.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); INSERT INTO settings VALUES('sms_module_enabled','1');");
 let flipRecovery=false;
 const resetDB={
