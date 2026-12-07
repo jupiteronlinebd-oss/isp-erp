@@ -385,6 +385,17 @@ class PingArchiveR2Transport:
             if stream is not None:
                 stream.close()
 
+    def deliver_staged_window(self, db, *, after_id, through_id, authorize_window):
+        """Bind delivery to this enrolled destination; separately authorize the exact window."""
+        if not callable(authorize_window):
+            raise PermissionError("Archive window grant unavailable")
+        destination_id, tenant_id, source_db_id, router_id, _ = self._binding
+        return deliver_staged_ping_archive_window(db, destination_id=destination_id,
+            tenant_id=tenant_id, source_db_id=source_db_id, router_id=router_id,
+            after_id=after_id, through_id=through_id,
+            create_if_absent=self.create_if_absent, read_bounded=self.read_bounded,
+            authorize_window=lambda key: authorize_window(self._binding, key))
+
 
 def _ping_spool_ready(db):
     if db.in_transaction or db.execute("PRAGMA synchronous").fetchone()[0] < 2:
@@ -487,10 +498,20 @@ def stage_ping_archive_window(db, coverage, prepared_by_key, *, destination_id, 
     return True
 
 
-def deliver_staged_ping_archive_window(db, *, destination_id, create_if_absent, read_bounded, **scope):
+def deliver_staged_ping_archive_window(db, *, destination_id, create_if_absent, read_bounded, authorize_window, **scope):
     """Revalidate retained bytes, transfer and durably commit the exact window receipt."""
     _ping_spool_ready(db)
     key = _ping_window_key(scope, destination_id)
+    def require_grant():
+        if not callable(authorize_window) or authorize_window(key) is not True:
+            raise PermissionError("Archive window grant unavailable")
+    def authorized_create(object_key, body):
+        require_grant()
+        return create_if_absent(object_key, body)
+    def authorized_read(object_key, limit):
+        require_grant()
+        return read_bounded(object_key, limit)
+    require_grant()
     row = db.execute("SELECT coverage, prepared, receipt FROM main.ping_archive_windows WHERE scope_key=? AND length(CAST(coverage AS BLOB))<=1048576 AND length(prepared)<=? AND (receipt IS NULL OR length(CAST(receipt AS BLOB))<=4096)", (key, PING_WINDOW_TRANSFER_MAX_BYTES)).fetchone()
     if row is None:
         raise ValueError("No bounded staged window for this scope")
@@ -517,13 +538,17 @@ def deliver_staged_ping_archive_window(db, *, destination_id, create_if_absent, 
     if saved_receipt is not None:
         if saved_receipt != receipt:
             raise ValueError("Stored archive receipt mismatch")
+        require_grant()
         return parse_event(receipt)
     # No network operation under a database transaction. A crash/lost response
     # leaves the same immutable bytes pending; the transport never overwrites.
     report = transfer_verified_router_ping_window(coverage, prepared,
-        create_if_absent=create_if_absent, read_bounded=read_bounded, **scope)
+        create_if_absent=authorized_create, read_bounded=authorized_read, **scope)
     if canonical_event(report) != canonical_event(expected_report):
         raise ValueError("Archive transfer receipt mismatch")
+    # Recheck outside the transaction; the external grant and SQLite cannot be
+    # committed atomically. A later revocation must withhold receipt delivery.
+    require_grant()
     db.execute("BEGIN IMMEDIATE")
     try:
         changed = db.execute("UPDATE main.ping_archive_windows SET receipt=? WHERE scope_key=? AND coverage=? AND prepared=? AND receipt IS NULL", (receipt, key, manifest, packed)).rowcount
@@ -536,6 +561,7 @@ def deliver_staged_ping_archive_window(db, *, destination_id, create_if_absent, 
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+    require_grant()
     return parse_event(receipt)
 
 

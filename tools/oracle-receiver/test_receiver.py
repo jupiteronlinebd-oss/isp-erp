@@ -446,7 +446,8 @@ class PingArchiveTests(unittest.TestCase):
                 **{"destination_id":"private-r2-a","max_windows":2,"max_bytes":1048576,**kw})
         def deliver(db, **kw):
             return receiver.deliver_staged_ping_archive_window(db,**{
-                **scope,"destination_id":"private-r2-a","create_if_absent":put,"read_bounded":get,**kw})
+                **scope,"destination_id":"private-r2-a","create_if_absent":put,"read_bounded":get,
+                "authorize_window":lambda key: True,**kw})
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"receiver.db"
             def open_db():
@@ -467,6 +468,11 @@ class PingArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     deliver(db,tenant_id="tenant-b")
                 self.assertEqual(calls,[])
+                with self.assertRaises(PermissionError):
+                    deliver(db,authorize_window=lambda key: False)
+                with self.assertRaises(PermissionError):
+                    deliver(db,authorize_window=lambda key: 1)
+                self.assertEqual(calls,[])
                 with self.assertRaises(TimeoutError):
                     deliver(db,create_if_absent=lost)
                 self.assertIsNone(db.execute("SELECT receipt FROM ping_archive_windows").fetchone()[0])
@@ -481,6 +487,16 @@ class PingArchiveTests(unittest.TestCase):
                 self.assertFalse(db.in_transaction)
                 db.execute("DROP TRIGGER fixture_fail_receipt")
                 db.commit()
+                granted = True
+                def revoke_after_last_read(key, maximum):
+                    nonlocal granted
+                    data = get(key, maximum)
+                    if key == coverage["archives"][-1]["object_key"]:
+                        granted = False
+                    return data
+                with self.assertRaises(PermissionError):
+                    deliver(db,authorize_window=lambda key: granted,read_bounded=revoke_after_last_read)
+                self.assertIsNone(db.execute("SELECT receipt FROM ping_archive_windows").fetchone()[0])
             with closing(open_db()) as db:
                 receipt=deliver(db)
                 self.assertEqual(receipt["destination_id"],"private-r2-a")
@@ -489,6 +505,8 @@ class PingArchiveTests(unittest.TestCase):
             with closing(open_db()) as db:
                 count=len(calls)
                 self.assertEqual(deliver(db),receipt)
+                with self.assertRaises(PermissionError):
+                    deliver(db,authorize_window=lambda key: False)
                 self.assertEqual(len(calls),count)
                 db.execute("UPDATE ping_archive_windows SET receipt='{}'")
                 db.commit()
@@ -525,8 +543,13 @@ class PingArchiveTests(unittest.TestCase):
                         scope(0,5,router_id=8)):
                     self.assertTrue(stage(db,window))
                 self.assertTrue(stage(db,scope(0,5),"private-r2-b"))
+                with self.assertRaises(PermissionError):
+                    receiver.deliver_staged_ping_archive_window(db,**scope(0,1),
+                        destination_id=destination,create_if_absent=no_io,read_bounded=no_io,
+                        authorize_window=lambda key: False)
                 receiver.deliver_staged_ping_archive_window(db,**scope(0,1),
-                    destination_id=destination,create_if_absent=no_io,read_bounded=no_io)
+                    destination_id=destination,create_if_absent=no_io,read_bounded=no_io,
+                    authorize_window=lambda key: True)
             with closing(open_db()) as db:
                 def pending(**kw):
                     return receiver.list_pending_ping_archive_windows(db,**{
@@ -627,6 +650,31 @@ class PingArchiveR2TransportTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             adapter.create_if_absent(key, b"abc")
         self.assertEqual(len(client.calls), count)
+        # Empty windows and saved receipts must also require the exact grant.
+        scope = {"tenant_id":"tenant","source_db_id":"source","router_id":7,
+                 "after_id":0,"through_id":1}
+        coverage = {**scope,"format":"router-ping-window-v1","rows":0,"archives":[]}
+        with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(Path(tmp)/"bound.db")) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            receiver.initialize_ping_archive_spool(db)
+            receiver.stage_ping_archive_window(db,coverage,{},destination_id="dest",
+                max_windows=10,max_bytes=1048576,**scope)
+            grants = []
+            def allow(binding, key):
+                grants.append((binding, key))
+                return True
+            with self.assertRaises(PermissionError):
+                adapter.deliver_staged_window(db,after_id=0,through_id=1,
+                    authorize_window=lambda *_:False)
+            receipt = adapter.deliver_staged_window(db,after_id=0,through_id=1,authorize_window=allow)
+            self.assertEqual(receipt["destination_id"],"dest")
+            self.assertTrue(grants)
+            self.assertTrue(all(binding == ("dest","tenant","source",7,"archive-test")
+                and receiver.parse_event(key) == {**scope,"destination_id":"dest"} for binding,key in grants))
+            with self.assertRaises(PermissionError):
+                adapter.deliver_staged_window(db,after_id=0,through_id=1,
+                    authorize_window=lambda *_:False)
+            self.assertEqual(len(client.calls),count)
 
 
 if __name__ == "__main__":
