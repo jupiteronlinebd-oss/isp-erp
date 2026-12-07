@@ -3,7 +3,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from module_plan import assess, ROLES
+from module_plan import assess, dependency_review, view_trigger_operation, ROLES
 
 class ModulePlanTest(unittest.TestCase):
     def test_read_only_report(self):
@@ -110,5 +110,227 @@ class ModulePlanTest(unittest.TestCase):
             self.assertFalse(review['production_ready'])
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),before)
 
+    def memory_review(self, sql, assignments, groups=None, rewrite_schema=None):
+        """Compile isolated schema fixtures with the same connection safeguards."""
+        db = sqlite3.connect(':memory:', cached_statements=0)
+        try:
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA recursive_triggers=ON')
+            db.executescript(sql)
+            schema = list(db.execute(
+                'SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name'))
+            if rewrite_schema is not None:
+                schema = rewrite_schema(schema)
+            before = db.total_changes
+            db.execute('PRAGMA query_only=ON')
+            db.execute('PRAGMA trusted_schema=OFF')
+            report = dependency_review(db, schema, assignments, groups)
+            self.assertEqual(db.total_changes, before)
+            self.assertFalse(report['production_ready'])
+            return report
+        finally:
+            db.close()
+
+    def test_json_table_functions_preserve_transaction_dependencies(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root)/'json.sqlite'
+            db = sqlite3.connect(path)
+            db.executescript('''CREATE TABLE payments(id INTEGER PRIMARY KEY, payload TEXT);
+                CREATE TABLE audit(payment_id INTEGER, item TEXT);
+                INSERT INTO payments VALUES(1,'[1,2]');
+                CREATE TRIGGER payment_audit AFTER UPDATE OF payload ON payments BEGIN
+                  INSERT INTO audit SELECT NEW.id, value FROM json_each(NEW.payload);
+                  INSERT INTO audit SELECT NEW.id, atom FROM json_tree(NEW.payload)
+                    WHERE type='integer';
+                END;''')
+            db.close()
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+            roles = {r: {'label': r, 'tables': []} for r in ROLES}
+            roles['01']['tables'] = ['payments']
+            roles['10']['tables'] = ['audit']
+            groups = [{'name': 'payment.update', 'statements': [
+                {'sql': 'UPDATE payments SET payload=? WHERE id=?', 'bind_count': 2}]}]
+            report = assess(path, {'roles': roles}, transaction_groups=groups)['dependency_review']
+            probe = next(p for p in report['probes']
+                         if (p['object'], p['operation']) == ('payments', 'update'))
+            self.assertEqual(probe['table_functions'], ['json_each', 'json_tree'])
+            self.assertEqual(probe['unresolved_objects'], [])
+            self.assertIsNone(probe['compile_error'])
+            self.assertEqual(probe['roles'], ['01', '10'])
+            self.assertEqual(probe['write_tables'], ['audit', 'payments'])
+            group = report['transaction_groups']['groups'][0]
+            self.assertEqual(group['table_functions'], ['json_each', 'json_tree'])
+            self.assertEqual(group['write_tables'], ['audit', 'payments'])
+            self.assertEqual(group['roles'], ['01', '10'])
+            self.assertTrue(group['cross_role'])
+            self.assertFalse(group['review_complete'])
+            self.assertEqual(report['unresolved_probes'], 0)
+            self.assertEqual(report['transaction_groups']['unresolved_groups'], 0)
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+            db = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)
+            try:
+                self.assertEqual(db.execute('SELECT payload FROM payments').fetchall(), [('[1,2]',)])
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM audit').fetchone()[0], 0)
+            finally:
+                db.close()
+
+    def test_case_variant_json_table_shadow_is_never_exempted(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY);
+            CREATE TABLE "Json_Each"(value INTEGER);
+            CREATE VIEW shadow_read AS SELECT r.id,j.value FROM records r,"Json_Each" j;'''
+        for assigned in (False, True):
+            with self.subTest(assigned=assigned):
+                assignments = {'records': '01'}
+                if assigned:
+                    assignments['Json_Each'] = '10'
+                report = self.memory_review(sql, assignments)
+                probe = next(p for p in report['probes'] if p['object'] == 'shadow_read')
+                self.assertEqual(probe['table_functions'], [])
+                self.assertIsNone(probe['compile_error'])
+                if assigned:
+                    self.assertEqual(probe['read_tables'], ['Json_Each', 'records'])
+                    self.assertEqual(probe['roles'], ['01', '10'])
+                    self.assertEqual(probe['unresolved_objects'], [])
+                else:
+                    self.assertEqual(probe['unresolved_objects'], ['Json_Each'])
+
+    def test_case_variant_json_view_shadow_expands_real_dependencies(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY);
+            CREATE TABLE hidden_values(value INTEGER);
+            CREATE VIEW "JSON_TREE" AS SELECT value FROM hidden_values;
+            CREATE VIEW shadow_read AS SELECT r.id,j.value FROM records r,"JSON_TREE" j;'''
+        for assigned in (False, True):
+            with self.subTest(assigned=assigned):
+                assignments = {'records': '01'}
+                if assigned:
+                    assignments['hidden_values'] = '10'
+                report = self.memory_review(sql, assignments)
+                probe = next(p for p in report['probes'] if p['object'] == 'shadow_read')
+                self.assertEqual(probe['table_functions'], [])
+                self.assertIn('JSON_TREE', probe['expanded_objects'])
+                self.assertIsNone(probe['compile_error'])
+                if assigned:
+                    self.assertEqual(probe['read_tables'], ['hidden_values', 'records'])
+                    self.assertEqual(probe['roles'], ['01', '10'])
+                    self.assertEqual(probe['unresolved_objects'], [])
+                else:
+                    self.assertEqual(probe['unresolved_objects'], ['hidden_values'])
+
+    def test_unknown_modules_foreign_namespaces_and_json_writes_stay_unresolved(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY);
+            ATTACH ':memory:' AS outside;
+            CREATE TABLE outside.json_each(value INTEGER);
+            CREATE TEMP TABLE json_tree(value INTEGER);'''
+        statements = [
+            "SELECT name FROM pragma_table_info('records')",
+            'SELECT value FROM outside.json_each',
+            'SELECT value FROM temp.json_tree',
+            'UPDATE main.json_each SET value=1',
+            'SELECT value FROM missing_table',
+        ]
+        groups = [{'name': 'unresolved.'+str(i),
+                   'statements': [{'sql': sql, 'bind_count': 0}]}
+                  for i, sql in enumerate(statements)]
+        report = self.memory_review(sql, {'records': '01'}, groups)
+        review = report['transaction_groups']
+        self.assertEqual(review['unresolved_groups'], len(groups))
+        for group in review['groups']:
+            self.assertEqual(group['unresolved_statement_indices'], [0])
+            self.assertEqual(group['table_functions'], [])
+
+    def test_view_probes_follow_events_and_explicit_unsupported_writes_still_fail(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY, value TEXT);
+            CREATE VIEW insert_only AS SELECT id,value FROM records;
+            CREATE TRIGGER "misleading INSTEAD OF DELETE" /* INSTEAD OF UPDATE */
+              INSTEAD /* header comment */ OF INSERT ON insert_only BEGIN
+                INSERT INTO records VALUES(NEW.id,'INSTEAD OF DELETE');
+              END;
+            CREATE VIEW all_events AS SELECT id,value FROM records;
+            CREATE TRIGGER all_insert INSTEAD OF INSERT ON all_events BEGIN
+                INSERT INTO records VALUES(NEW.id,NEW.value); END;
+            CREATE TRIGGER all_update INSTEAD OF UPDATE OF value ON all_events BEGIN
+                UPDATE records SET value=NEW.value WHERE id=OLD.id; END;
+            CREATE TRIGGER all_delete INSTEAD OF DELETE ON all_events BEGIN
+                DELETE FROM records WHERE id=OLD.id; END;'''
+        groups = [{'name': 'unsupported.view.writes', 'statements': [
+            {'sql': 'DELETE FROM insert_only', 'bind_count': 0},
+            {'sql': 'UPDATE insert_only SET value=?', 'bind_count': 1}]}]
+        report = self.memory_review(sql, {'records': '01'}, groups)
+        for name, expected in [('insert_only', {'select', 'insert'}),
+                               ('all_events', {'select', 'insert', 'delete', 'update'})]:
+            self.assertEqual({p['operation'] for p in report['probes'] if p['object'] == name}, expected)
+        self.assertIn({'view': 'insert_only', 'operations': ['delete', 'update']},
+                      report['skipped_view_operations'])
+        self.assertNotIn('all_events', {x['view'] for x in report['skipped_view_operations']})
+        self.assertEqual(report['unresolved_probes'], 0)
+        self.assertEqual(report['unresolved_view_triggers'], [])
+        self.assertEqual(report['unreached_triggers'], [])
+        self.assertEqual(report['transaction_groups']['groups'][0]['unresolved_statement_indices'], [0, 1])
+
+    def test_broken_supported_view_trigger_is_not_hidden(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY);
+            CREATE VIEW guarded_view AS SELECT id FROM records;
+            CREATE TRIGGER guarded_insert INSTEAD OF INSERT ON guarded_view BEGIN
+                INSERT INTO missing_table VALUES(NEW.id); END;'''
+        report = self.memory_review(sql, {'records': '01'})
+        probe = next(p for p in report['probes']
+                     if (p['object'], p['operation']) == ('guarded_view', 'insert'))
+        self.assertIsNotNone(probe['compile_error'])
+        self.assertEqual(report['unresolved_probes'], 1)
+        self.assertIn('guarded_insert', report['unreached_triggers'])
+
+    def test_update_of_unknown_column_remains_unreached(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY, value TEXT);
+            CREATE VIEW column_view AS SELECT id,value FROM records;
+            CREATE TRIGGER absent_update INSTEAD OF UPDATE OF absent_column ON column_view BEGIN
+                UPDATE records SET value=NEW.value WHERE id=OLD.id; END;'''
+        report = self.memory_review(sql, {'records': '01'})
+        self.assertIn('absent_update', report['unreached_triggers'])
+        self.assertIn(('column_view', 'update'),
+                      {(p['object'], p['operation']) for p in report['probes']})
+
+    def test_unrecognized_view_trigger_header_keeps_full_probes_and_explicit_finding(self):
+        sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY, value TEXT);
+            CREATE VIEW all_events AS SELECT id,value FROM records;
+            CREATE TRIGGER all_insert INSTEAD OF INSERT ON all_events BEGIN
+                INSERT INTO records VALUES(NEW.id,NEW.value); END;
+            CREATE TRIGGER all_update INSTEAD OF UPDATE ON all_events BEGIN
+                UPDATE records SET value=NEW.value WHERE id=OLD.id; END;
+            CREATE TRIGGER all_delete INSTEAD OF DELETE ON all_events BEGIN
+                DELETE FROM records WHERE id=OLD.id; END;'''
+        def hide_header(schema):
+            # Only the supplied review metadata is altered; SQLite's actual
+            # valid trigger remains present and all compilation still occurs.
+            return [(kind, name, table, 'unrecognized header' if name == 'all_insert' else ddl)
+                    for kind, name, table, ddl in schema]
+        report = self.memory_review(sql, {'records': '01'}, rewrite_schema=hide_header)
+        self.assertEqual({p['operation'] for p in report['probes'] if p['object'] == 'all_events'},
+                         {'select', 'insert', 'delete', 'update'})
+        self.assertEqual(report['unresolved_probes'], 0)
+        self.assertEqual(report['unresolved_view_triggers'], ['all_insert'])
+        self.assertNotIn('all_events', {x['view'] for x in report['skipped_view_operations']})
+
+    def test_trigger_header_parser_respects_comments_quotes_and_operation_boundaries(self):
+        examples = [
+            ('CREATE TRIGGER t INSTEAD OF INSERT ON v BEGIN SELECT 1; END', 'insert'),
+            ('-- INSTEAD OF DELETE\nCREATE /* gap */ TRIGGER "INSTEAD OF UPDATE" '
+             'INSTEAD OF INSERT ON v BEGIN SELECT \'INSTEAD OF DELETE\'; END', 'insert'),
+            ('CREATE TEMP TRIGGER IF NOT EXISTS main.`odd``name` '
+             'INSTEAD OF DELETE ON v BEGIN SELECT 1; END', 'delete'),
+            ("CREATE TEMPORARY TRIGGER 'quoted''name' INSTEAD OF UPDATE OF value ON v "
+             "BEGIN SELECT 1; END", 'update'),
+            ('CREATE TRIGGER [quoted name] INSTEAD\n-- skip\nOF UPDATE ON v BEGIN SELECT 1; END', 'update'),
+            ('CREATE TRIGGER t AFTER INSERT ON v BEGIN SELECT \'INSTEAD OF DELETE\'; END', None),
+            ('CREATE TRIGGER "INSTEAD OF INSERT" AFTER UPDATE ON v BEGIN SELECT 1; END', None),
+            ('CREATE TRIGGER t INSTEAD OF INSERTED ON v BEGIN SELECT 1; END', None),
+            ('CREATE TRIGGER t INSTEAD OF INSERT OF value ON v BEGIN SELECT 1; END', None),
+            ('/* unclosed comment INSTEAD OF DELETE', None),
+            (None, None),
+        ]
+        for sql, operation in examples:
+            with self.subTest(sql=sql):
+                self.assertEqual(view_trigger_operation(sql), operation)
+
 if __name__=='__main__':
     unittest.main()
+
