@@ -38,26 +38,53 @@ const assert=require("node:assert/strict");
   // The sidebar is intentionally hidden on phone/tablet widths.
   // Open it with the real menu button, verify it and close it before
   // screenshotting; compare actual shown chrome with Configuration.
-  const visibleChrome=async(page,width)=>{
+  const assertClosedDrawer=async(page,phase)=>{
+   const result=await page.evaluate(()=>{
+    const roots=[document.querySelector(".j-sidebar"),document.querySelector(".j-sidebar-backdrop")].filter(Boolean);
+    const paint=roots.flatMap(root=>[root,...root.querySelectorAll("*")]).filter(el=>{
+     const r=el.getBoundingClientRect(),css=getComputedStyle(el);
+     return css.display!=="none"&&css.visibility==="visible"&&Number(css.opacity)>0&&r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight;
+    }).map(el=>el.tagName+"."+String(el.getAttribute("class")||""));
+    const hits=[];
+    for(const x of [8,Math.floor(innerWidth/2),innerWidth-8])for(const y of [8,Math.floor(innerHeight/2),innerHeight-8]){
+     const hit=document.elementFromPoint(x,y);
+     if(roots.some(root=>hit&&root.contains(hit)))hits.push([x,y]);
+    }
+    return {paint,hits};
+   });
+   assert.deepEqual(result,{paint:[],hits:[]},phase+" closed drawer descendants and backdrop must not paint or intercept the page");
+  };
+  const assertLeftCurrent=async(sidebar,view)=>{
+   if(view!=="left")return;
+   const links=sidebar.locator('a[href="/customers"],a[href="/customers/left"]');
+   assert.equal(await links.count(),2,"Both permitted Client and Left list destinations remain available");
+   const states=await links.evaluateAll(nodes=>nodes.map(a=>({path:new URL(a.href).pathname,current:a.getAttribute("aria-current")==="page",active:a.classList.contains("active")})));
+   assert.deepEqual(states.filter(s=>s.current||s.active).map(s=>s.path),["/customers/left"],"Left roster must not also highlight ordinary Client List");
+  };
+  const visibleChrome=async(page,width,view)=>{
    const sidebar=page.locator(".j-sidebar").first();
    await sidebar.waitFor({state:"attached"});
    if(width>=1101){
     await sidebar.waitFor({state:"visible"});
+    await assertLeftCurrent(sidebar,view);
     return chrome(page);
    }
    const toggle=page.locator(".j-menu-toggle").first();
    await toggle.waitFor({state:"visible"});
    assert.equal(await toggle.getAttribute("aria-expanded"),"false","narrow sidebar begins closed");
    assert.equal(await sidebar.isVisible(),false,"closed sidebar is hidden");
+   await assertClosedDrawer(page,"before open");
    await toggle.click();
    await sidebar.waitFor({state:"visible",timeout:6000});
    assert.equal(await toggle.getAttribute("aria-expanded"),"true","menu toggles open");
+   await assertLeftCurrent(sidebar,view);
    const measured=await chrome(page);
    const backdrop=page.locator(".j-sidebar-backdrop.j-backdrop-open").first();
    if(await backdrop.count())await backdrop.click({position:{x:width-8,y:400}});
    else await toggle.click();
    await sidebar.waitFor({state:"hidden",timeout:6000});
    assert.equal(await toggle.getAttribute("aria-expanded"),"false","menu closes");
+   await assertClosedDrawer(page,"after close");
    return measured;
   };
   const nonListChrome=new Map(),shellBaseline=new Map(),billingRowHeight=new Map(),billingKpiGeometry=new Map();
@@ -142,7 +169,7 @@ const assert=require("node:assert/strict");
       assert.ok(result.bodyOverflow<=2,view+" horizontal scroll belongs inside list, not document "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.isRealLeft&&!result.badPage,view+" genuine Left route, not Client fallback");
       assert.deepEqual(errors,[],view+" runtime errors "+width+" "+theme);
-      const shell=await visibleChrome(page,width);
+      const shell=await visibleChrome(page,width,view);
       const shellKey=width+"-"+theme;
       assert.deepEqual(shell,nonListChrome.get(shellKey),view+" sidebar/top-header palette must match Configuration (not merely other list routes) "+shellKey);
       if(view==="billing"){
@@ -181,6 +208,42 @@ const assert=require("node:assert/strict");
           ": got "+JSON.stringify(card)+", Billing "+JSON.stringify(reference));
         }
        }
+      }
+      // Test rendered ink against the composited actual cell surface, not a
+      // hardcoded light palette. Canvas normalizes CSS Color 4 color-mix results.
+      if(width>=801){
+       const contrast=await page.evaluate(view=>{
+        const table=document.querySelector(view==="left"?"table.left-card-table":view==="billing"?"#billing-list-table":view==="customers"?"#customer-list-table":"#monitoring-list-table");
+        const canvas=document.createElement("canvas");canvas.width=canvas.height=1;const ctx=canvas.getContext("2d",{willReadFrequently:true});
+        const rgba=value=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data];};
+        const blend=(fg,bg)=>fg.slice(0,3).map((n,i)=>n*(fg[3]/255)+bg[i]*(1-fg[3]/255)).concat(255);
+        const luminance=rgb=>rgb.slice(0,3).map(n=>{const v=n/255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;}).reduce((sum,n,i)=>sum+n*[0.2126,0.7152,0.0722][i],0);
+        const background=el=>{const stack=[];for(let n=el;n;n=n.parentElement)stack.unshift(n);return stack.reduce((bg,n)=>blend(rgba(getComputedStyle(n).backgroundColor),bg),[255,255,255,255]);};
+        const visible=el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return r.width>0&&r.height>0&&s.visibility==="visible"&&s.display!=="none";};
+        let checked=0;const failures=[];
+        const inspect=(el,style,label,min)=>{const bg=background(el),fg=blend(rgba(style.color),bg),a=luminance(fg),b=luminance(bg),ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);checked++;if(ratio<min)failures.push({label,ratio:Number(ratio.toFixed(2)),color:style.color,background:bg});};
+        for(const th of table?.querySelectorAll("thead th")||[]){
+         if(!visible(th))continue;
+         const style=getComputedStyle(th),label=th.textContent.trim();
+         if(label&&parseFloat(style.fontSize)>0)inspect(th,style,label,4.5);
+         const pseudo=getComputedStyle(th,"::before");
+         if(pseudo.display!=="none"&&!["none","normal",'""',"''"].includes(pseudo.content)&&parseFloat(pseudo.fontSize)>0)inspect(th,pseudo,pseudo.content,4.5);
+         for(const sort of th.querySelectorAll(".staff-sort"))if(visible(sort))inspect(sort,getComputedStyle(sort),"sort "+label,3);
+        }
+        return {checked,failures};
+       },view);
+       if(width>=1000)assert.ok(contrast.checked>0,view+" visible desktop header labels");
+       assert.deepEqual(contrast.failures,[],view+" readable header and sort contrast "+width+" "+theme+" "+JSON.stringify(contrast));
+      }
+      if(view==="monitoring"&&width<=412){
+       const lines=await page.locator("#monitoring-list-table .connection-status-line:visible").evaluateAll(nodes=>nodes.map(el=>{
+        const b=el.getBoundingClientRect(),label=el.querySelector("span:last-child"),range=document.createRange();range.selectNodeContents(label);
+        const glyphs=[...range.getClientRects()].filter(r=>r.width>0);
+        const cell=el.closest('td[data-roster-group="control"]').getBoundingClientRect();
+        return {text:label.textContent,font:parseFloat(getComputedStyle(el).fontSize),oneLine:glyphs.length===1,fits:glyphs.every(r=>r.left>=b.left-1&&r.right<=b.right+1)&&el.scrollWidth<=el.clientWidth+1&&b.left>=cell.left-1&&b.right<=cell.right+1};
+       }));
+       assert.ok(lines.length>0,"Monitoring renders its existing independent connection observations");
+       assert.ok(lines.every(l=>l.oneLine&&l.fits&&l.font>=10&&l.font<=11),"Monitoring status must fit on one readable compact line "+width+" "+theme+" "+JSON.stringify(lines));
       }
       await page.screenshot({path:path.join(evidence,view+"-"+width+"-"+theme+".png"),fullPage:false});
       // Enforce the existing release-build Monitoring 360px limit here too.

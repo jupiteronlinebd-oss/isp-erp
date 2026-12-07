@@ -7,6 +7,8 @@
  --billing-reference-action-radius:7px;
  --billing-reference-action-gap:6px;
  --billing-reference-pill-radius:20px;
+ --billing-reference-header-ink:var(--color-text-main,var(--jos-ink,#1e293b));
+ --billing-reference-header-paper:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--ref-white,#fff));
 }
 /* Preserve Billing's existing 8px phone/tablet and 20px desktop quick-filter corners.
  * Apply the same responsive token to every master-list subscriber at every width. */
@@ -401,6 +403,7 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>:is(thead,tbody)>tr>:is(th,td){box-sizing:border-box;border:0!important;border-inline-end:1px solid var(--roster-rule)!important;border-bottom:1px solid var(--roster-rule)!important;align-self:stretch;align-content:center;vertical-align:middle}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr{border:0!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>thead>tr>th{background:color-mix(in srgb,var(--color-primary) 7%,var(--ref-white))!important;font-weight:650}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-master="billing"] :is(.client-roster-table,.left-card-table)>thead>tr>th{color:var(--billing-reference-header-ink)!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr:is(:hover,:focus-within)>td{background:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table,.ocm-page table) .billing-status-button{min-height:24px!important;max-width:100%;padding:1px 5px!important;font-size:10px!important}
 }
@@ -441,16 +444,10 @@
 }
 
 
-/* Preserve the independent observed-status width in Monitoring. */
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill){
- --connection-pill-width:40px;
-}
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line{
- box-sizing:border-box;width:var(--connection-pill-width);align-self:center;padding-inline:1px;gap:1px;border-radius:6px;
-}
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line>span:last-child{
- flex:0 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;
-}
+/* Monitoring uses the canonical connection control and its independent,
+   non-wrapping observed-status line. Do not replace the shared 88/98px
+   status width with a narrow route-specific override. The existing layout
+   reserves space for this control; switch appearance settings remain intact. */
 /* Extend the touch target vertically without adding horizontal scroll to the switch. */
 @media(pointer:coarse){.ocm-page .connection-list-control button.connection-pill::after{content:"";position:absolute;inset:min(0px,calc((var(--connection-pill-height) - 44px) / 2)) 0;border-radius:inherit}}
 

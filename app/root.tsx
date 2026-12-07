@@ -505,7 +505,7 @@ export default function App() {
                       <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"||(child.to==="/customers"&&/^\/customers\/left(?:\/|$)/.test(location.pathname))}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}
                     {item.to==="/support" && showNocLink &&
                       <NavLink data-menu-key="smart-noc" to="/support/noc">{t("Smart NOC & Live Chat")}</NavLink>}
                   </div>
