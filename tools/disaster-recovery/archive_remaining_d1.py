@@ -11,6 +11,7 @@ import pathlib
 import re
 import sqlite3
 import stat
+import struct
 import tempfile
 from contextlib import closing
 
@@ -26,8 +27,18 @@ SOURCES = [
 KEY = pathlib.Path.home() / "jupiter-retired-archive.key"
 
 
-def fingerprint(db):
+def fingerprint(db, binary_real=False):
     qi, lit = legacy.ident, legacy.literal
+    def typed(c):
+        sql = legacy.typed(c)
+        if binary_real:
+            old = "'R'||printf('%!.26g'," + qi(c) + ")"
+            if sql.count(old) != 1:
+                raise ValueError("REAL encoding contract")
+            sql = sql.replace(old, "fp64(" + qi(c) + ")")
+        return sql
+    if binary_real:
+        db.create_function("fp64", 1, lambda v: "F" + struct.pack(">d", float(v)).hex())
     objects = [list(x) for x in db.execute(
         "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL "
         "AND substr(name,1,7)!='sqlite_' AND substr(name,1,4)!='_cf_' "
@@ -50,7 +61,7 @@ def fingerprint(db):
         if not order or any(not x for x in order):
             raise ValueError("rowid shape")
         fields = ([] if mode[0] else [rid])+names
-        rows = [list(r) for r in db.execute("SELECT "+",".join(legacy.typed(c) for c in fields)+" FROM "+qi(t)+" ORDER BY "+",".join(map(qi,order)))]
+        rows = [list(r) for r in db.execute("SELECT "+",".join(typed(c) for c in fields)+" FROM "+qi(t)+" ORDER BY "+",".join(map(qi,order)))]
         if len(rows)!=n or any(v=="?" or not isinstance(v,str) for r in rows for v in r):
             raise ValueError("typed rows")
         data.append([t,fields,rows])
@@ -101,19 +112,32 @@ def payload(source,aid,cipher,path):
             f.write("INSERT INTO "+legacy.TABLE+" (archive_id,source_uuid,source_name,format,cipher_sha256,cipher_bytes,chunk_count,chunk_index,payload,created_at) VALUES ("+",".join(values)+");\n")
 
 
-def verify_dump(dump,db,expected):
+def trigger_order_fingerprint(db):
+    names = [r[0] for r in db.execute(
+        "SELECT name FROM sqlite_schema WHERE type='trigger' AND sql IS NOT NULL "
+        "AND substr(name,1,7)!='sqlite_' AND substr(name,1,4)!='_cf_' ORDER BY rowid")]
+    return hashlib.sha256(json.dumps(names,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+
+def verify_dump(dump,db,expected,*,binary_real=False,trigger_order=None):
     if not 0<dump.stat().st_size<=2000000:
         raise ValueError("dump size")
     legacy.restore(dump,db)
     with closing(sqlite3.connect(db)) as d:
         d.execute("PRAGMA query_only=ON")
-        actual,tables,rows=fingerprint(d)
+        actual,tables,rows=fingerprint(d,binary_real=binary_real)
+        if trigger_order is not None and trigger_order_fingerprint(d)!=trigger_order:
+            raise ValueError("provider trigger order mismatch")
     if actual!=expected:
         raise ValueError("provider snapshot fingerprint mismatch")
     return tables,rows
 
 
-def run(root,expected):
+def run(root,expected,*,verify_only=False,preview_binary=None,preview_trigger_order=None):
+    if (preview_binary is None) != (preview_trigger_order is None):
+        raise ValueError("paired preview binary and trigger order pins required")
+    if preview_binary is not None and not verify_only:
+        raise ValueError("binary verification only applies to existing archives")
     legacy.SOURCES=[(s,DEST) for s in SOURCES]
     cli=legacy.Wrangler(root)
     CLI.guard(cli)
@@ -124,6 +148,7 @@ def run(root,expected):
         raise ValueError("archive DDL mismatch")
     for i in (1,2,0):
         source,want=SOURCES[i],expected[i]
+        use_binary = i == 0 and preview_binary is not None
         CLI.guard(cli)
         p=root/str(i);p.mkdir(mode=0o700)
         existing=cli.query(DEST,["SELECT DISTINCT archive_id FROM "+legacy.TABLE+" WHERE source_uuid="+legacy.literal(source[1])+" LIMIT 2"])[0]
@@ -132,6 +157,8 @@ def run(root,expected):
         if existing:
             aid=existing[0]["archive_id"]
         else:
+            if verify_only:
+                raise ValueError("required existing archive absent")
             dump=p/"source.sql";cli.export(source,dump)
             verify_dump(dump,p/"source.sqlite",want)
             aid=legacy.archive_id(source,dump.read_bytes())
@@ -151,10 +178,14 @@ def run(root,expected):
         restored=p/"remote.sql";restored.write_bytes(legacy.gpg(home,key,encrypted,True))
         if legacy.archive_id(source,restored.read_bytes())!=aid:
             raise ValueError("archive identity mismatch")
-        tables,rows=verify_dump(restored,p/"remote.sqlite",want)
+        tables,rows=verify_dump(
+            restored,p/"remote.sqlite",preview_binary if use_binary else want,
+            binary_real=use_binary,trigger_order=preview_trigger_order if use_binary else None)
         print(f"{source[0]}: {tables} tables, {rows} rows, {len(remote)} encrypted bytes - ARCHIVE VERIFIED",flush=True)
     CLI.guard(cli)
     print("ALL THREE REMAINING ARCHIVES VERIFIED AGAINST PINNED SOURCE FINGERPRINTS; NO SOURCE DELETION",flush=True)
+    if verify_only:
+        print("READBACK ONLY; NO ARCHIVE UPLOAD OR SOURCE EXPORT",flush=True)
 
 
 def self_test():
@@ -180,6 +211,38 @@ def self_test():
                 pass
             else:
                 raise AssertionError("missing archive chunk accepted")
+    # Synthetic exact-schema and binary64 recovery regression.
+    with tempfile.TemporaryDirectory() as work:
+        root=pathlib.Path(work)
+        table="CREATE TABLE t(\r\n id INTEGER PRIMARY KEY AUTOINCREMENT,v REAL,x TEXT\r\n)"
+        index="CREATE INDEX t_v\r\n ON t(v)"
+        view="CREATE VIEW t_view AS SELECT v FROM t"
+        first="CREATE TRIGGER z_after AFTER INSERT ON t BEGIN\r\n SELECT 1;\r\nEND"
+        second="CREATE TRIGGER a_after AFTER INSERT ON t BEGIN SELECT 2; END"
+        dump=root/"fixture.sql"
+        dump.write_bytes((table+";\n"+
+            "INSERT INTO t VALUES(7,CAST(4503599627370497 AS REAL)/4503599627370496,'a;b');\n"+
+            "UPDATE sqlite_sequence SET seq=19 WHERE name='t';\n"+
+            ";\n".join((index,view,first,second))+";\n").encode())
+        with closing(sqlite3.connect(":memory:")) as reference:
+            reference.execute(table)
+            reference.execute("INSERT INTO t VALUES(7,?,?)",(1.0000000000000002,"a;b"))
+            reference.execute("UPDATE sqlite_sequence SET seq=19 WHERE name='t'")
+            for sql in (index,view,first,second):
+                reference.execute(sql)
+            exact=fingerprint(reference,binary_real=True)[0]
+            order=trigger_order_fingerprint(reference)
+        assert verify_dump(dump,root/"restored.sqlite",exact,binary_real=True,trigger_order=order)==(1,1)
+        with closing(sqlite3.connect(root/"restored.sqlite")) as db:
+            assert db.execute("SELECT sql FROM sqlite_schema WHERE name='t'").fetchone()[0]==table
+            assert db.execute("SELECT v FROM t").fetchone()[0].hex()=="0x1.0000000000001p+0"
+        for name,digest,order_pin in (("bad-data","0"*64,order),("bad-order",exact,"0"*64)):
+            try:
+                verify_dump(dump,root/(name+".sqlite"),digest,binary_real=True,trigger_order=order_pin)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("archive verification accepted incorrect pin")
     print("LOCAL REMAINING ARCHIVE TESTS PASS",flush=True)
 
 
@@ -188,16 +251,24 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test",action="store_true")
     p.add_argument("--expected",nargs=3)
+    p.add_argument("--verify-only",action="store_true",help="verify existing stored archives without export or upload")
+    p.add_argument("--preview-binary",help="independently pinned binary64 preview fingerprint; verify-only")
+    p.add_argument("--preview-trigger-order",help="independently pinned preview trigger order; verify-only")
     args=p.parse_args()
     try:
         self_test()
         if args.self_test:
-            if args.expected: raise ValueError("self-test only")
+            if args.expected or args.verify_only or args.preview_binary or args.preview_trigger_order:
+                raise ValueError("self-test only")
         else:
             if not args.expected or any(not re.fullmatch("[0-9a-f]{64}",x) for x in args.expected):
                 raise ValueError("three pinned provider fingerprints required")
             with tempfile.TemporaryDirectory(prefix="jupiter-remaining-archive-") as work:
-                run(pathlib.Path(work),args.expected)
+                for pin in (args.preview_binary,args.preview_trigger_order):
+                    if pin is not None and not re.fullmatch("[0-9a-f]{64}",pin):
+                        raise ValueError("invalid preview pin")
+                run(pathlib.Path(work),args.expected,verify_only=args.verify_only,
+                    preview_binary=args.preview_binary,preview_trigger_order=args.preview_trigger_order)
     except (Exception,KeyboardInterrupt) as e:
         print("ARCHIVE STOPPED SAFELY:",type(e).__name__,flush=True)
         raise SystemExit(2)

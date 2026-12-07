@@ -53,7 +53,8 @@ def import_dump(source, dest, defer_schema=False):
                 db.execute(statement)
         # complete_statement respects semicolons in strings and trigger bodies.
         buffer=""
-        with source.open(encoding="utf-8-sig") as stream:
+        # Preserve original schema text, including CRLF; fingerprints hash exact DDL.
+        with source.open(encoding="utf-8-sig", newline="") as stream:
             for line in stream:
                 for part in line.splitlines(keepends=True):
                     cursor=0
