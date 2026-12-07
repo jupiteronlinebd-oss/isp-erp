@@ -318,25 +318,41 @@ def read_btrc_daily_partitions(archive, tail, *, archive_sha256, tail_sha256,
         raise ValueError('Graph partition pin mismatch')
     table = 'network_traffic_samples'
     with closing(open_snapshot(archive)) as db, closing(open_snapshot(tail)) as hot:
-        manifest = db.execute('SELECT table_name,through_id,row_count,source_sha256,source_sequence '
+        manifest = db.execute('SELECT table_name,through_id,row_count,source_sha256,source_sequence,row_sha256 '
                               'FROM graph_history_archive_manifest').fetchall()
         if (len(manifest) != 1 or manifest[0][0:2] != (table, through_id)
                 or type(manifest[0][2]) is not int or manifest[0][2] < 1
                 or manifest[0][3] != archive_source_sha256
-                or type(manifest[0][4]) is not int or manifest[0][4] < through_id):
+                or type(manifest[0][4]) is not int or manifest[0][4] < through_id
+                or not isinstance(manifest[0][5], str)
+                or not re.fullmatch('[0-9a-f]{64}', manifest[0][5])):
             raise ValueError('Graph archive coverage mismatch')
-        if dict(sequences(db)).get(table) != manifest[0][4]:
+        archive_sequences = [seq for name, seq in sequences(db) if name == table]
+        if (len(archive_sequences) != 1 or type(archive_sequences[0]) is not int
+                or archive_sequences[0] != manifest[0][4]):
             raise ValueError('Graph archive sequence mismatch')
-        if signature(db, table) != signature(hot, table):
+        columns = signature(db, table)
+        if columns != signature(hot, table):
             raise ValueError('Graph partition schema mismatch')
+        if (not columns or columns[0][0:2] != ('id', 'INTEGER') or columns[0][3] != 1
+                or any(c[4] for c in columns)):
+            raise ValueError('Graph partition ID column mismatch')
+        for partition in (db, hot):
+            if (rowid_name(partition, table, columns) != '_rowid_'
+                    or partition.execute('SELECT 1 FROM network_traffic_samples WHERE id IS NOT _rowid_ LIMIT 1').fetchone()):
+                raise ValueError('Graph partition rowid mismatch')
         if db.execute('SELECT 1 FROM network_traffic_samples WHERE id<=0 OR id>? LIMIT 1', (through_id,)).fetchone():
             raise ValueError('Graph archive cutoff mismatch')
+        count, row_hash = digest(db, table, [('_rowid_', '', 0, 0, 0)] + columns, through_id=through_id)
+        if count != manifest[0][2] or row_hash.hex() != manifest[0][5]:
+            raise ValueError('Graph archive typed row or count mismatch')
         n, low, high = hot.execute('SELECT COUNT(*),MIN(id),MAX(id) FROM network_traffic_samples').fetchone()
         if (n != tail_rows or (n and (low <= through_id or high != tail_through_id))
                 or (not n and tail_through_id != through_id)):
             raise ValueError('Graph tail coverage mismatch')
-        tail_sequence = dict(sequences(hot)).get(table)
-        if type(tail_sequence) is not int or tail_sequence < max(manifest[0][4], tail_through_id):
+        tail_sequences = [seq for name, seq in sequences(hot) if name == table]
+        if (len(tail_sequences) != 1 or type(tail_sequences[0]) is not int
+                or tail_sequences[0] < max(manifest[0][4], tail_through_id)):
             raise ValueError('Graph tail sequence mismatch')
         db.execute('ATTACH DATABASE ? AS tail', (tail.as_uri() + '?mode=ro',))
         # IDs are disjoint by cutoff; reject a replay with a new ID across the boundary.

@@ -5,6 +5,7 @@ Never opens a Cloudflare connection or changes the input database.
 import argparse
 import json
 import pathlib
+import re
 import sqlite3
 from collections import Counter
 
@@ -12,6 +13,52 @@ ROLES = ('01', '02', '03', '04', '05', '06', '07', '08', '09', '10')
 
 def quote(value):
     return '"' + value.replace('"', '""') + '"'
+
+_TRIGGER_TOKEN = re.compile(r'''(?P<space>\s+|--[^\r\n]*|/\*.*?\*/)
+    |(?P<quoted>"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\])
+    |(?P<word>[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_$\x80-\U0010ffff]*)
+    |(?P<other>.)''', re.VERBOSE | re.DOTALL)
+
+def view_trigger_operation(sql):
+    """Read only the CREATE TRIGGER header; never search a name or its body.
+
+    Schema DDL has already been parsed by SQLite. An unfamiliar header stays
+    unresolved instead of allowing the reviewer to omit a possible operation.
+    Quoted identifiers are distinct from keywords, and comments are skipped.
+    """
+    if not isinstance(sql, str):
+        return None
+    tokens = ((match.lastgroup, match.group().upper())
+              for match in _TRIGGER_TOKEN.finditer(sql) if match.lastgroup != 'space')
+    if next(tokens, None) != ('word', 'CREATE'):
+        return None
+    token = next(tokens, None)
+    if token in (('word', 'TEMP'), ('word', 'TEMPORARY')):
+        token = next(tokens, None)
+    if token != ('word', 'TRIGGER'):
+        return None
+    token = next(tokens, None)
+    if token == ('word', 'IF'):
+        if next(tokens, None) != ('word', 'NOT') or next(tokens, None) != ('word', 'EXISTS'):
+            return None
+        token = next(tokens, None)
+    if token is None or token[0] not in ('word', 'quoted'):
+        return None
+    token = next(tokens, None)
+    if token == ('other', '.'):
+        token = next(tokens, None)
+        if token is None or token[0] not in ('word', 'quoted'):
+            return None
+        token = next(tokens, None)
+    if token != ('word', 'INSTEAD') or next(tokens, None) != ('word', 'OF'):
+        return None
+    token = next(tokens, None)
+    if token not in (('word', 'INSERT'), ('word', 'DELETE'), ('word', 'UPDATE')):
+        return None
+    following = next(tokens, None)
+    if following != ('word', 'ON') and not (token == ('word', 'UPDATE') and following == ('word', 'OF')):
+        return None
+    return token[1].lower()
 
 def transaction_groups_review(groups, compile_probe, assignments):
     """Union exact statement dependencies across a reviewed application batch.
@@ -32,7 +79,7 @@ def transaction_groups_review(groups, compile_probe, assignments):
                 or not isinstance(statements, list) or not statements):
             raise ValueError('Invalid transaction group name or statements')
         names.add(name)
-        reads, writes, expanded, failures = set(), set(), set(), []
+        reads, writes, expanded, table_functions, failures = set(), set(), set(), set(), []
         for index, item in enumerate(statements):
             if not isinstance(item, dict) or set(item) != {'sql', 'bind_count'}:
                 raise ValueError('Invalid transaction statement')
@@ -45,12 +92,17 @@ def transaction_groups_review(groups, compile_probe, assignments):
             reads.update(probe['read_tables'])
             writes.update(probe['write_tables'])
             expanded.update(probe['expanded_objects'])
+            table_functions.update(probe.get('table_functions', ()))
             if probe['compile_error'] or probe['unresolved_objects']:
                 failures.append(index)
         tables = reads | writes
         roles = sorted({assignments[t] for t in tables})
+        read_roles = sorted({assignments[t] for t in reads})
+        write_roles = sorted({assignments[t] for t in writes})
         reports.append({'group':name, 'read_tables':sorted(reads), 'write_tables':sorted(writes),
-                        'expanded_objects':sorted(expanded), 'roles':roles,
+                        'expanded_objects':sorted(expanded), 'table_functions':sorted(table_functions), 'roles':roles,
+                        'read_roles':read_roles, 'write_roles':write_roles,
+                        'cross_role_writes':len(write_roles)>1,
                         'unresolved_statement_indices':failures,
                         'cross_role':len(roles)>1, 'contains_writes':bool(writes),
                         'review_complete':False})
@@ -81,13 +133,32 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
     objects = {name: kind for kind, name, _, _ in schema}
     triggers = {name for kind, name, _, _ in schema if kind == 'trigger'}
     views = {name for kind, name, _, _ in schema if kind == 'view'}
+    # Eponymous JSON modules have no persisted schema table. Do not exempt a
+    # real table/view with the same name, another module, or a foreign schema.
+    relations = {name.casefold() for kind, name, _, _ in schema if kind in ('table', 'view')}
+    json_candidates = {'json_each', 'json_tree'} - relations
+    # Some SQLite builds register JSON modules lazily. Prepare only these exact,
+    # unshadowed helpers before reading module_list or installing an authorizer.
+    # EXPLAIN does not execute the underlying SELECT or any application DML.
+    available_json = set()
+    for name in sorted(json_candidates):
+        try:
+            db.execute('EXPLAIN SELECT value FROM main.' + quote(name) + '(NULL)').close()
+        except sqlite3.DatabaseError:
+            continue
+        available_json.add(name)
+    modules = {row[0].casefold() for row in db.execute('PRAGMA module_list')}
+    json_table_functions = available_json & modules
     reached = set()
     reviews = []
+    skipped_view_operations = []
+    unresolved_view_triggers = []
+    write_operations = {'insert', 'delete', 'update'}
     access = {sqlite3.SQLITE_READ: 'read', sqlite3.SQLITE_INSERT: 'write',
               sqlite3.SQLITE_UPDATE: 'write', sqlite3.SQLITE_DELETE: 'write'}
 
     def compile_probe(name, operation, statement, parameters=(), record=True):
-        reads, writes, expanded, unresolved = set(), set(), set(), set()
+        reads, writes, expanded, unresolved, table_functions = set(), set(), set(), set(), set()
 
         def authorize(action, arg1, arg2, database, origin):
             if origin in triggers or origin in views:
@@ -101,6 +172,8 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
                     (reads if access[action] == 'read' else writes).add(arg1)
                 elif arg1 in views:
                     expanded.add(arg1)
+                elif action == sqlite3.SQLITE_READ and arg1.casefold() in json_table_functions:
+                    table_functions.add(arg1.casefold())
                 elif arg1 != 'sqlite_sequence':
                     unresolved.add(arg1)
             return sqlite3.SQLITE_OK
@@ -120,32 +193,53 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
             reached.update(expanded & triggers)
         touched = reads | writes | ({name} if name in assignments else set())
         roles = sorted({assignments[t] for t in touched})
+        read_roles = sorted({assignments[t] for t in reads})
+        write_roles = sorted({assignments[t] for t in writes})
         probe = {'object': name, 'operation': operation,
                         'read_tables': sorted(reads), 'write_tables': sorted(writes),
-                        'expanded_objects': sorted(expanded), 'roles': roles,
+                        'expanded_objects': sorted(expanded), 'table_functions': sorted(table_functions), 'roles': roles,
                         'cross_role': len(roles) > 1,
+                        'read_roles': read_roles, 'write_roles': write_roles,
+                        'cross_role_writes': len(write_roles) > 1,
                         'unresolved_objects': sorted(unresolved), 'compile_error': error}
         if record:
             reviews.append(probe)
         return probe
 
     for name, kind in sorted(objects.items()):
+        operations = write_operations
         if kind == 'view':
             compile_probe(name, 'select', 'SELECT * FROM ' + quote(name))
-            # Only attempt view writes if an INSTEAD OF trigger may exist.
-            if not any(k == 'trigger' and table == name for k, _, table, _ in schema):
-                continue
+            operations = set()
+            for trigger_kind, trigger_name, table, sql in schema:
+                if trigger_kind != 'trigger' or table != name:
+                    continue
+                operation = view_trigger_operation(sql)
+                if operation is None:
+                    unresolved_view_triggers.append(trigger_name)
+                    operations.update(write_operations)
+                else:
+                    operations.add(operation)
+            skipped = sorted(write_operations - operations)
+            if skipped:
+                skipped_view_operations.append({'view': name, 'operations': skipped})
         elif kind != 'table' or name not in assignments:
             continue
         target = quote(name)
-        compile_probe(name, 'insert', 'INSERT INTO ' + target + ' DEFAULT VALUES')
-        compile_probe(name, 'delete', 'DELETE FROM ' + target)
-        columns = [row[1] for row in db.execute('PRAGMA table_xinfo(' + target + ')') if row[6] == 0]
-        if columns:
-            compile_probe(name, 'update', 'UPDATE ' + target + ' SET ' + ', '.join(
-                quote(column) + '=' + quote(column) for column in columns))
+        if 'insert' in operations:
+            compile_probe(name, 'insert', 'INSERT INTO ' + target + ' DEFAULT VALUES')
+        if 'delete' in operations:
+            compile_probe(name, 'delete', 'DELETE FROM ' + target)
+        if 'update' in operations:
+            columns = [row[1] for row in db.execute('PRAGMA table_xinfo(' + target + ')') if row[6] == 0]
+            if columns:
+                compile_probe(name, 'update', 'UPDATE ' + target + ' SET ' + ', '.join(
+                    quote(column) + '=' + quote(column) for column in columns))
     report = {'probes': reviews, 'unreached_triggers': sorted(triggers - reached),
+            'skipped_view_operations': skipped_view_operations,
+            'unresolved_view_triggers': sorted(unresolved_view_triggers),
             'cross_role_probes': sum(r['cross_role'] for r in reviews),
+            'cross_role_write_probes': sum(r['cross_role_writes'] for r in reviews),
             'unresolved_probes': sum(bool(r['compile_error'] or r['unresolved_objects']) for r in reviews),
             'production_ready': False}
     if transaction_groups is not None:
@@ -242,3 +336,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

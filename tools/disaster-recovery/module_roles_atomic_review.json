@@ -12,7 +12,7 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Conservative trigger/view identifier token closure with outgoing FK parent closure from every original D1-01 table and verified payment-batch dependency seeds. Existing source data and runtime untouched.",
+  "analysis": "Original conservative trigger/view and outgoing-FK core closure, augmented by three narrowly verified canonical placements: ONU transition state beside its source trigger in Networking, and the coupled HR onboarding/profile-import tables in Business. Seven exact existing application batches compile in Business on an empty reconstruction of the unchanged source schema. This remains a review-only proposal, not complete application transaction closure.",
   "proposed_moves": [
     {
       "table": "config_options",
@@ -62,6 +62,16 @@
     {
       "table": "erp_ui_revisions",
       "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "hrm_legacy_employee_imports",
+      "from": "02",
+      "to": "01"
+    },
+    {
+      "table": "hrm_staff_profiles",
+      "from": "02",
       "to": "01"
     },
     {
@@ -135,6 +145,11 @@
       "to": "01"
     },
     {
+      "table": "support_onu_transitions",
+      "from": "09",
+      "to": "04"
+    },
+    {
       "table": "tenant_installation_state",
       "from": "10",
       "to": "01"
@@ -152,15 +167,15 @@
   ],
   "proposed_counts": {
     "10": 39,
-    "01": 163,
-    "02": 29,
+    "01": 165,
+    "02": 27,
     "03": 15,
-    "04": 110,
+    "04": 111,
     "05": 17,
     "06": 8,
     "07": 12,
     "08": 6,
-    "09": 12
+    "09": 11
   },
   "proposed_role_tables_for_review_only": {
     "10": [
@@ -298,6 +313,8 @@
       "finance_ledger_entries",
       "gateway_transactions",
       "hourly_usage",
+      "hrm_legacy_employee_imports",
+      "hrm_staff_profiles",
       "invoice_generation_runs",
       "invoice_tariff_settlements",
       "invoice_whatsapp_delivery",
@@ -385,7 +402,6 @@
       "hrm_field_task_verifications",
       "hrm_final_settlements",
       "hrm_leave_policies",
-      "hrm_legacy_employee_imports",
       "hrm_payroll_disbursements",
       "hrm_payroll_rules",
       "hrm_security_archive_manifests",
@@ -395,7 +411,6 @@
       "hrm_staff_documents",
       "hrm_staff_lifecycle_events",
       "hrm_staff_permission_overrides",
-      "hrm_staff_profiles",
       "hrm_weekly_off_roster",
       "leave_requests",
       "payroll"
@@ -517,6 +532,7 @@
       "scope_hardware_permissions",
       "splitter_port_customers",
       "splitters",
+      "support_onu_transitions",
       "switch_snmp_ports_latest",
       "upstream_failover_receipts",
       "upstream_failover_rules",
@@ -591,24 +607,178 @@
       "support_assistant_conversations",
       "support_assistant_messages",
       "support_assistant_revisions",
-      "support_onu_transitions",
       "support_pon_incidents"
     ]
   },
   "observed": {
-    "core_tables": 163,
+    "core_tables": 165,
     "core_touching_cross_role_trigger_view_edges": 0,
-    "remaining_cross_role_trigger_view_edges": 1,
+    "remaining_cross_role_trigger_view_edges": 0,
     "current_cross_role_fk_columns": 231,
-    "proposed_cross_role_fk_columns": 199,
-    "remaining_cross_role_cascade_set_action_columns": 69,
-    "participating_current_role_allocation_bytes": 27111424
+    "proposed_cross_role_fk_columns": 194,
+    "remaining_cross_role_cascade_set_action_columns": 67,
+    "core_outgoing_cross_role_fk_columns": 0,
+    "core_touching_cross_role_probes": 384,
+    "core_touching_single_role_write_probes": 370,
+    "core_touching_multi_role_write_probes": 14,
+    "global_multi_role_write_probes_before_three_moves": 15,
+    "global_multi_role_write_probes": 14,
+    "global_non_delete_multi_role_write_probes": 0,
+    "proposed_business_table_index_bytes": null
   },
   "limitations": [
-    "Not a parsed/complete application dependency closure; token scan can over-include or miss dynamic references.",
-    "The 27.11 MB sum is existing allocation of five whole participating databases, not measured new Business DB bytes.",
+    "Representative EXPLAIN and seven exact batches are not complete application transaction, authorization or runtime coverage; the original lexical closure can over-include or miss dynamic references.",
+    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal. The revised 165-table Business footprint is unmeasured; the prior 27111424-byte whole-role allocation sum is not Business capacity.",
     "Existing canonical parent-key references must be regenerated and requalified, never used as authorization substitutes.",
     "Remaining foreign keys, reverse cascades, other application batches, runtime routing, archive recovery, capacity, stable data sync and rollback require qualification.",
     "Do not apply this file or change live bindings, protected code or database allocation from this review."
+  ],
+  "prior_measurements": {
+    "owner_snapshot_business": {
+      "proposal_blob": "556b62832681cc310b32fbdad71bd63cb78c530d",
+      "core_tables": 163,
+      "table_index_bytes": 4562944,
+      "scope": "PRIOR owner measurement for the original 163-table proposal only; not the size of this 165-table proposal."
+    },
+    "staged_whole_role_allocations": {
+      "roles": [
+        "01",
+        "04",
+        "08",
+        "09",
+        "10"
+      ],
+      "total_bytes": 27111424,
+      "scope": "PRIOR whole-database allocation sum from the original review; not a measured Business database footprint."
+    }
+  },
+  "additional_review_evidence": [
+    {
+      "change": "support_onu_transitions: 09 -> 04",
+      "reason": "The original support_onu_went_offline trigger writes transition state during nms_olt_onus status updates. Its only outgoing FK is to nms_olt_onus, with no incoming FK. Co-location removes the sole non-DELETE cross-role write in the representative schema probes.",
+      "source_pins": {
+        "app/routes/api.nms.ingest.tsx": "f8573415c15f9c2db7459332bd597a57b37308e4",
+        "app/lib/smart-noc.server.ts": "aee4531ea66e73930f826b20d5b0289e2ba8f4c1"
+      }
+    },
+    {
+      "change": "hrm_staff_profiles and hrm_legacy_employee_imports: 02 -> 01",
+      "reason": "The existing onboarding batch couples profile, canonical Branch/POP scope and audit writes. Its legacy importer separately batches profile insertion with import-state update, so moving the profile alone would split that batch. Both tables have only staff FKs, no incoming FKs and no source trigger/view dependencies.",
+      "source_pins": {
+        "app/routes/api.hrm.staff-onboarding.tsx": "942a8f67f4f9c3976cb7cea479e895b736e8630f",
+        "app/routes/api.hrm.legacy-employee-imports.tsx": "05431e0b2f5cf8257a6ab0d80cc9da981e74ed45"
+      },
+      "exact_groups": [
+        "hrm.staff.onboarding.profile",
+        "hrm.legacy_employee.link_profile"
+      ]
+    }
+  ],
+  "schema_only_validation": {
+    "source_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+    "sqlite_version": "3.53.1",
+    "source_inventory": {
+      "index": 343,
+      "table": 411,
+      "trigger": 166,
+      "view": 6
+    },
+    "source_application_rows_loaded": 0,
+    "underlying_application_dml_executed": false,
+    "representative_probes": 1240,
+    "unresolved_probes": 0,
+    "unresolved_view_triggers": [],
+    "unreached_triggers": [],
+    "payment_group_input_blob": "996d7796663ed7b6a13f5f62973a1eb682a06b73",
+    "groups": [
+      {
+        "name": "settlement.approve",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "settlement.assigned_receipt_wallet_guard",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "settlement.reject",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "settlement.verified_renewal",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "settlement.verified_provider",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "hrm.staff.onboarding.profile",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      },
+      {
+        "name": "hrm.legacy_employee.link_profile",
+        "roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "errors": []
+      }
+    ],
+    "scope": "EXPLAIN/authorizer compilation on an empty SQLite reconstruction, foreign_keys and recursive_triggers enabled, query_only enabled and trusted_schema disabled. This is source-schema evidence, not execution of payments, HR onboarding, Oracle owner data or target D1 migration."
+  },
+  "known_remaining_gaps": [
+    {
+      "operation": "HRM permission override and module-level permission batches",
+      "source": "app/routes/api.hrm.staff-permissions.tsx",
+      "source_blob": "96ced3fd76f3f0f034bd5a77f0ca171edd83d2ba",
+      "write_roles": [
+        "01",
+        "02"
+      ],
+      "canonical_permission_role": "10",
+      "detail": "Existing batches still couple hrm_staff_permission_overrides with erp_audit_logs and use canonical permissions. This proposal does not close those batches or authorize stale permission projections."
+    },
+    {
+      "operation": "Parent DELETE and FK enforcement",
+      "detail": "Fourteen representative DELETE probes still have possible multi-role writes. Sixty-seven cross-role ON DELETE CASCADE/SET columns remain. Real onboarding rollback and splitter-delete callers exist; do not waive these as unused, drop FK actions or infer transaction safety from single-role writes with cross-role reads."
+    }
   ]
 }

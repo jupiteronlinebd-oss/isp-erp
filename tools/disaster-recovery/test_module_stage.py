@@ -3,6 +3,8 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from module_reconcile import digest, signature
 from module_stage import stage, stage_ping_history, stage_graph_history, PING_TABLES, file_hash, read_btrc_daily_partitions
 
 
@@ -215,6 +217,52 @@ class GraphHistoryArchiveTest(unittest.TestCase):
             self.assertEqual(len(b.execute('PRAGMA table_info(network_ingest_routers)').fetchall()),1)
             self.assertEqual(b.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('customers','network_ping_targets')").fetchall(),[])
 
+    def test_btrc_reader_accepts_produced_archive_and_original_tail(self):
+        # Put the post-cutoff sample in the same Bangladesh day as the prefix,
+        # then compare the real archive producer/reader with the unsplit source.
+        with closing(sqlite3.connect(self.src)) as source:
+            with source:
+                source.execute("UPDATE network_traffic_samples SET source_timestamp=? WHERE id=11",
+                               ('2026-11-02T19:00:00+06:00',))
+        source_pin = file_hash(self.src)
+        receipt = self.archive(pin=source_pin)
+        tail = self.root/'tail.sqlite'
+        with closing(sqlite3.connect(self.src)) as source, closing(sqlite3.connect(tail)) as hot:
+            hot.execute('PRAGMA foreign_keys=ON')
+            with hot:
+                hot.execute('CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY)')
+                hot.executemany('INSERT INTO network_ingest_routers VALUES(?)', source.execute(
+                    'SELECT DISTINCT router_id FROM network_traffic_samples WHERE id>7'))
+                for (ddl,) in source.execute(
+                        "SELECT sql FROM sqlite_schema WHERE tbl_name='network_traffic_samples' "
+                        "AND type IN ('table','index') AND sql IS NOT NULL "
+                        "ORDER BY CASE WHEN type='table' THEN 0 ELSE 1 END,name"):
+                    hot.execute(ddl)
+                suffix = source.execute('SELECT * FROM network_traffic_samples WHERE id>7 ORDER BY id').fetchall()
+                hot.executemany('INSERT INTO network_traffic_samples VALUES(?,?,?,?,?,?,?,?)', suffix)
+                sequence = source.execute("SELECT seq FROM sqlite_sequence WHERE name='network_traffic_samples'").fetchone()[0]
+                hot.execute("UPDATE sqlite_sequence SET seq=? WHERE name='network_traffic_samples'", (sequence,))
+            # Exact daily SQL contract from the original BTRC loader.
+            cursor = source.execute(
+                "SELECT strftime('%Y-%m-%d',datetime(source_timestamp,'+6 hours')) AS period, COUNT(*) AS samples, "
+                "AVG(rx_bps) AS average_rx_bps,AVG(tx_bps) AS average_tx_bps,MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps, "
+                "MIN(source_timestamp) AS first_sample,MAX(source_timestamp) AS last_sample "
+                "FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND "
+                "datetime(source_timestamp)>=datetime(?,'-6 hours') AND datetime(source_timestamp)<datetime(?,'+1 day','-6 hours') "
+                "GROUP BY period ORDER BY period LIMIT 366", (1, 'aggregate', '2026-11-02', '2026-11-02'))
+            expected = [dict(zip((d[0] for d in cursor.description), row)) for row in cursor]
+        tail.chmod(0o600)
+        tail_pin = file_hash(tail)
+        actual = read_btrc_daily_partitions(
+            self.dst, tail, archive_sha256=receipt['archive_sha256'], tail_sha256=tail_pin,
+            archive_source_sha256=source_pin, through_id=7, tail_through_id=suffix[-1][0],
+            tail_rows=len(suffix), router_id=1, interface='aggregate',
+            from_date='2026-11-02', to_date='2026-11-02')
+        self.assertEqual(actual, expected)
+        self.assertEqual((actual[0]['samples'], actual[0]['average_rx_bps']), (2, 62.25))
+        self.assertEqual((file_hash(self.src), file_hash(self.dst), file_hash(tail)),
+                         (source_pin, receipt['archive_sha256'], tail_pin))
+
     def test_split_parent(self):
         self.src.unlink();self.fixture('module_ref_04_network_ingest_routers');self.archive()
         with sqlite3.connect(self.dst) as db:
@@ -285,7 +333,10 @@ class BtrcDailyPartitionTest(unittest.TestCase):
                 if path == self.archive:
                     db.execute("UPDATE sqlite_sequence SET seq=8 WHERE name='network_traffic_samples'")
                     db.execute('CREATE TABLE graph_history_archive_manifest(table_name TEXT PRIMARY KEY,through_id INTEGER,row_count INTEGER,row_sha256 TEXT,source_sha256 TEXT,source_sequence INTEGER)')
-                    db.execute('INSERT INTO graph_history_archive_manifest VALUES(?,?,?,?,?,?)',('network_traffic_samples',4,4,'2'*64,self.source_pin,8))
+                    fields = [('_rowid_', '', 0, 0, 0)] + signature(db, 'network_traffic_samples')
+                    count, row_hash = digest(db, 'network_traffic_samples', fields, through_id=4)
+                    db.execute('INSERT INTO graph_history_archive_manifest VALUES(?,?,?,?,?,?)',
+                               ('network_traffic_samples',4,count,row_hash.hex(),self.source_pin,8))
             path.chmod(0o600)
 
     def read(self, **overrides):
@@ -327,6 +378,62 @@ class BtrcDailyPartitionTest(unittest.TestCase):
     def test_archive_sequence_regression_refused(self):
         with sqlite3.connect(self.archive) as db:db.execute("UPDATE sqlite_sequence SET seq=7 WHERE name='network_traffic_samples'")
         with self.assertRaises(ValueError):self.read()
+
+    def test_repin_does_not_hide_stale_archive_count(self):
+        with closing(sqlite3.connect(self.archive)) as db:
+            with db:
+                db.execute('DELETE FROM network_traffic_samples WHERE id=1')
+        # read() deliberately recalculates the whole-file pin, but the producer's
+        # retained count and typed digest must still reject the missing row.
+        with self.assertRaisesRegex(ValueError, 'Graph archive typed row or count mismatch'):
+            self.read()
+
+    def test_repin_does_not_hide_same_count_changed_value(self):
+        with closing(sqlite3.connect(self.archive)) as db:
+            with db:
+                db.execute('UPDATE network_traffic_samples SET rx_bps=11 WHERE id=1')
+        with self.assertRaisesRegex(ValueError, 'Graph archive typed row or count mismatch'):
+            self.read()
+
+    def test_malformed_manifest_digest_refused(self):
+        for value in (None, '0'*63, 'G'*64, 'not-a-digest'):
+            with self.subTest(value=value):
+                with closing(sqlite3.connect(self.archive)) as db:
+                    with db:
+                        db.execute('UPDATE graph_history_archive_manifest SET row_sha256=?', (value,))
+                with self.assertRaisesRegex(ValueError, 'Graph archive coverage mismatch'):
+                    self.read()
+
+    def test_duplicate_archive_sequence_refused(self):
+        with closing(sqlite3.connect(self.archive)) as db:
+            with db:
+                db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('network_traffic_samples',8)")
+        with self.assertRaisesRegex(ValueError, 'Graph archive sequence mismatch'):
+            self.read()
+
+    def test_duplicate_tail_sequence_refused(self):
+        with closing(sqlite3.connect(self.tail)) as db:
+            with db:
+                db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('network_traffic_samples',8)")
+        with self.assertRaisesRegex(ValueError, 'Graph tail sequence mismatch'):
+            self.read()
+
+    def test_matching_rowid_shadows_refused(self):
+        for path in (self.archive, self.tail):
+            with closing(sqlite3.connect(path)) as db:
+                with db:
+                    db.execute('ALTER TABLE network_traffic_samples ADD COLUMN _rowid_ INTEGER')
+        with self.assertRaisesRegex(ValueError, 'Graph partition rowid mismatch'):
+            self.read()
+
+    def test_matching_non_primary_id_columns_refused(self):
+        for path in (self.archive, self.tail):
+            with closing(sqlite3.connect(path)) as db:
+                with db:
+                    db.execute('ALTER TABLE network_traffic_samples RENAME COLUMN id TO legacy_id')
+                    db.execute('ALTER TABLE network_traffic_samples ADD COLUMN id INTEGER')
+        with self.assertRaisesRegex(ValueError, 'Graph partition ID column mismatch'):
+            self.read()
 
     def test_empty_tail_retains_archive(self):
         with sqlite3.connect(self.tail) as db:db.execute('DELETE FROM network_traffic_samples')
