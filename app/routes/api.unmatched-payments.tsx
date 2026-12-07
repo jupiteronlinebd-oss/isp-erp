@@ -1,5 +1,6 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
+import {boundedStatementRequest,previewPaymentStatement} from "../lib/payment-statement.server";
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const s=await getStaffSession(env,request);
  if(!s||!hasPermission(s,"payments.unmatched.view"))return Response.json({success:false,error:"Unmatched payment view permission required"},{status:403});
@@ -10,9 +11,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
 export async function action({context,request}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
  const env=context.cloudflare.env as AuthEnv;const s=await getStaffSession(env,request);
- if(!s||!hasPermission(s,"payments.unmatched.assign"))return Response.json({success:false,error:"Unmatched payment assignment permission required"},{status:403});
+ if(!s||!hasPermission(s,"payments.unmatched.assign")&&!(hasPermission(s,"payments.unmatched.view")&&hasPermission(s,"payments.create")))return Response.json({success:false,error:"Unmatched payment assignment permission required"},{status:403});
  if(!request.headers.get("Content-Type")?.toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON request body required"},{status:415});
- let b:any;try{b=await request.json()}catch{return Response.json({success:false,error:"Malformed JSON"},{status:400})}
+ const b=await boundedStatementRequest(request);
+ if(!b)return Response.json({success:false,error:"Invalid or oversized JSON"},{status:400});
+ if(b.intent==="preview_statement")return previewPaymentStatement(env,s,request,b);
+ if(!hasPermission(s,"payments.unmatched.assign"))return Response.json({success:false,error:"Unmatched payment assignment permission required"},{status:403});
  const id=Number(b?.unmatched_payment_id),invoiceId=Number(b?.invoice_id);
  if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(invoiceId)||invoiceId<=0)return Response.json({success:false,error:"Valid unmatched payment and invoice are required"},{status:400});
  const row=await env.DB.prepare("SELECT * FROM unmatched_payments WHERE id=? AND status='unmatched'").bind(id).first<any>();

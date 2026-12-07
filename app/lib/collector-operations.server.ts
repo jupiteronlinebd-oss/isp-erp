@@ -9,7 +9,7 @@ import {
   type AssertionWire,
 } from "./staff-webauthn.server";
 import { readNmsIngestBody } from "./nms-ingest-body.server.mjs";
-import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, validAction } from "./collector-operations";
+import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, validAction, readHostOperations, hostServiceActionError } from "./collector-operations";
 import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import {
@@ -90,10 +90,10 @@ async function allowed(env: Env, tenant: string, a: Intent) {
     return;
   }
   const node = await env.DB.prepare(
-    "SELECT pop_id,capabilities,targets,last_seen_at>=datetime('now','-3 minutes') AS fresh FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1",
+    "SELECT pop_id,capabilities,targets,metrics,last_seen_at>=datetime('now','-3 minutes') AS fresh FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1",
   )
     .bind(tenant, a.node)
-    .first<{ pop_id: number; capabilities: string; targets: string; fresh: number }>();
+    .first<{ pop_id: number; capabilities: string; targets: string; metrics: string | null; fresh: number }>();
   if (!node) return fail(404, "Node unavailable");
   if (a.op === "revoke") return;
   if (!node.fresh || !JSON.parse(node.capabilities).includes(a.op))
@@ -103,6 +103,10 @@ async function allowed(env: Env, tenant: string, a: Intent) {
     !JSON.parse(node.targets).includes(a.target)
   )
     return fail(409, "Service or container template unavailable on this host");
+  let operations: unknown;
+  try { operations = JSON.parse(node.metrics ?? "null")?.operations; } catch { /* deny unavailable managed service evidence */ }
+  const serviceError = hostServiceActionError(a.target, a.op, operations);
+  if (serviceError) return fail(409, serviceError);
   if (a.op === "deploy-now" && tenant !== "owner_standalone") return fail(403, "Installation owner required");
   if (["ping", "traceroute", "port-check"].includes(a.op)) {
     const device = await env.DB.prepare(
@@ -467,7 +471,13 @@ export async function hostAdmin(request: Request, env: Env) {
     health: { enrollment_required: enrolled === 0, enrolled, online: nodes.results.filter(node => node.enabled === 1 && node.enrolled === 1 && node.online === 1).length },
     reports: { btrc_href: "/reports/btrc-ip-log", dis_href: "/reports/btrc-dis" },
     settings_links: { alerts: "/network/nms?tab=alerts", retention: "/btrc/log-control", backup: "/backup-settings", notifications: "/settings/sms-management" },
-    nodes: nodes.results,
+    nodes: nodes.results.map(node => {
+      if (typeof node.metrics !== "string") return node;
+      try {
+        const saved = JSON.parse(node.metrics);
+        return {...node, metrics:JSON.stringify(nodeMetrics(saved, saved?.agent_version, saved?.operations))};
+      } catch { return {...node, metrics:null}; }
+    }),
     actions: jobs.results,
     releases: releases.results,
     pops: pops.results,
@@ -605,9 +615,10 @@ export function hostInstaller() {
     },
   });
 }
-function nodeMetrics(metrics:unknown,version:unknown){
+function nodeMetrics(metrics:unknown,version:unknown,operations?:unknown){
   const sensors=readMetrics(metrics);
-  return typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{...sensors,agent_version:version}:sensors;
+  const observed=readHostOperations(operations);
+  return {...sensors,...(typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{agent_version:version}:{}),...(observed?{operations:observed}:{})};
 }
 export async function hostMachine(request: Request, env: Env) {
   const tenant = await installationTenant(env),
@@ -674,7 +685,7 @@ export async function hostMachine(request: Request, env: Env) {
       WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1
       AND (last_seen_at IS NULL OR last_seen_at<=datetime('now','-1 minute'))`,
       )
-      .bind(JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest)
+      .bind(JSON.stringify(nodeMetrics(b.metrics,b.version,b.operations)), tenant, b.node, digest)
       .run();
     return reply({ accepted: true });
   }
@@ -732,7 +743,7 @@ export async function hostMachine(request: Request, env: Env) {
       .prepare(
         "UPDATE collector_hosts SET capabilities=?,targets=?,metrics=?,last_seen_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id=? AND enabled=1 AND token_hash=? AND (last_seen_at IS NULL OR last_seen_at<datetime('now','-1 minute') OR capabilities<>? OR targets<>?)",
       )
-      .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest, caps, targets),
+      .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version,b.operations)), tenant, b.node, digest, caps, targets),
     db
       .prepare(
         "UPDATE collector_host_actions SET status='expired' WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms<=?",

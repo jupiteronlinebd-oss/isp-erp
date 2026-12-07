@@ -79,10 +79,12 @@ import CollectorHosts,{collectorEvidenceRows,collectorView} from "./app/componen
 import NetworkConfigBackups from "./app/components/NetworkConfigBackups";
 const query=new URLSearchParams(location.search),empty=query.has("empty");
 window.requests=[];
+window.runnerFixture="busy";
+const operations=()=>({observed_at_ms:Date.now(),services:[{target:"collector",state:"active"},{target:"github-runner",state:"active"},{target:"payment-relay",state:"active"}],runner:{configured:true,source:"github",repository:"example/fixture",name:"Fixture Ubuntu runner",status:window.runnerFixture==="unknown"?"unknown":"online",busy:window.runnerFixture==="unknown"?null:window.runnerFixture==="busy",unit_state:"active",checked_at_ms:window.runnerFixture==="unknown"?null:Date.now(),error:window.runnerFixture==="unknown"?"api_unavailable":undefined,jobs:[{id:123,run_id:456,workflow:"Validate",name:"Build and payment tests",head_sha:"a".repeat(40),status:"in_progress",conclusion:null,started_at:"2026-12-01T12:00:00Z",completed_at:null,steps:[{number:1,name:"Check out source",status:"completed",conclusion:"success"},{number:2,name:"Run payment tests",status:"in_progress",conclusion:null}]}],truncated:true},relay:{configured:true,fixed_ip_required:true,state:"active",ready:false,reason:"merchant_verification_required"}});
 const control={enabled:true,version:"v1",primary_node_id:"node-a",backup_node_id:"node-b",failover_enabled:true,offline_after_seconds:180,selected_node_id:"node-a",selection_only:true,automatic_handover_available:false,valid:true};
 const nodes=empty?[]:[{id:"node-a",name:"Primary fixture",pop_id:1,enabled:1,enrolled:1,online:1,last_seen_at:"2026-12-02 02:03:00",version:"abc123",capabilities:JSON.stringify(["inspector-snmp-read","start","stop","restart","ping","vault-sync","vault-restore-drill","rotate-logs","clean-cache","instance-create"]),targets:JSON.stringify(["collector","messaging-bridge","radius"]),metrics:JSON.stringify({cpu_percent:12.5,ram_percent:33,disk_percent:21,uptime_seconds:300})},{id:"node-b",name:"Backup fixture",pop_id:1,enabled:1,enrolled:1,online:0,last_seen_at:null,version:null,capabilities:JSON.stringify(["inspector-snmp-read"]),targets:"[]",metrics:"{"}];
 let profiles=empty?[]:[{id:7,kind:"router",name:"Fixture router",identity_key:"mikrotik:4",control_kind:"inventory",control_id:4,configured_enabled:true,control_version:null,can_toggle:true,enabled:1,collection_active:true,last_ingest_at:"2026-12-02 02:02:00",edit_href:"/modules/mikrotik?router_id=4",policy:{discovery:false,ping:true,graph:false,monitoring:true}}];
-const board=()=>({nodes,actions:[],releases:[],pops:[{id:1,name:"Fixture POP"}],devices:[{id:4,name:"Fixture router",pop_id:1}],vaultDownloads:false,scope:{selected:"fixture-a",options:[{id:"fixture-a",label:"Fixture ISP"}],multiTenant:false},control,health:{enrollment_required:empty,enrolled:nodes.length,online:nodes.filter(n=>n.online).length},reports:{btrc_href:"/btrc",dis_href:"/api/v1/billing/export-btrc-csv?month=2026-12&vat_mode=without_vat"}});
+const board=()=>({nodes:nodes.map(node=>node.id==="node-a"?{...node,targets:JSON.stringify(["collector","messaging-bridge","radius","github-runner","payment-relay"]),metrics:JSON.stringify({...JSON.parse(node.metrics),operations:operations()})}:node),actions:[],releases:[],pops:[{id:1,name:"Fixture POP"}],devices:[{id:4,name:"Fixture router",pop_id:1}],vaultDownloads:false,scope:{selected:"fixture-a",options:[{id:"fixture-a",label:"Fixture ISP"}],multiTenant:false},control,health:{enrollment_required:empty,enrolled:nodes.length,online:nodes.filter(n=>n.online).length},reports:{btrc_href:"/btrc",dis_href:"/api/v1/billing/export-btrc-csv?month=2026-12&vat_mode=without_vat"}});
 const disk={log_module_enabled:1,local_btrc_disk_log_enabled:1,max_local_log_gb:20,retention_days:1095,retention_mode:"preset",disk_threshold_percent:80,auto_purge_enabled:1,alert_on_server_offline:1};
 const alertEvents=[];
 const backupBoard={routerHistory:[],available:true,enabled:true,storageReady:true,canProfiles:false,budget:null,vendors:[{key:"fixture_olt",label:"Fixture vendor",family:"olt"}],profiles:[{vendor_key:"fixture_olt",enabled:1,source_kind:"collector",file_format:"text",max_bytes:1048576,adapter_key:"fixture_export",revision:1}],devices:[{id:9,name:"Fixture OLT",vendor:"Fixture vendor",vendor_key:"fixture_olt",canCapture:true}],history:[]};
@@ -190,6 +192,20 @@ try{
    check(all('.cw-table-scroll tbody tr').length===2,"Node list missing");
    one('[data-field-key="collector-selected-node"] select').value="node-a";one('[data-field-key="collector-selected-node"] select').dispatchEvent(new Event("change",{bubbles:true}));
    await wait(()=>one(".cw-health dd"),"Host metrics missing");check(one(".cw-health dd").textContent==="12.5%","Host metric was fabricated or lost");
+   const runnerControls=()=>all('[data-service-target="github-runner"] button');
+   check(one('[data-section-key="collector-runner-summary"]').textContent.includes("Busy"),"Actual runner busy state is missing");
+   check(runnerControls().filter(b=>["Stop","Restart"].includes(b.textContent)).every(b=>b.disabled),"Busy runner can be stopped");
+   check(one('[data-runner-job="123"]').textContent.includes("Run payment tests"),"Actual job step observation is missing");
+   check(one('[data-menu-key="collector-runner-job-log"]').href==="https://github.com/example/fixture/actions/runs/456/job/123","Job link did not use the validated repository and IDs");
+   check(one('[data-section-key="collector-runner-summary"]').textContent.includes("Not verified"),"Active relay falsely became merchant ready");
+   check(document.documentElement.scrollWidth<=window.innerWidth+1,"Overflow in runner details");
+   window.runnerFixture="unknown";one('[data-menu-key="collector-refresh"]').click();
+   await wait(()=>one('[data-section-key="collector-runner-unavailable"]'),"API failure observation missing");
+   check(!one('[data-section-key="collector-runner-summary"]').textContent.includes("Idle"),"Unavailable runner became Idle");
+   check(runnerControls().every(b=>b.disabled),"Unavailable runner controls remained enabled");
+   check(!one('[data-runner-job]'),"Stale job survived an unavailable observation");
+   window.runnerFixture="idle";one('[data-menu-key="collector-refresh"]').click();
+   await wait(()=>one('[data-section-key="collector-runner-summary"]').textContent.includes("Idle")&&runnerControls().every(b=>!b.disabled),"Fresh idle runner did not allow guarded controls");
    all(".cw-service button").find(b=>b.textContent==="Restart").click();await wait(()=>window.requests.some(r=>r.body?.op==="restart"&&r.body.phase==="confirm"),"Existing passkey host action did not run");
    globalThis.__collectorFixturePhase="onboarding";
    one('[data-menu-key="collector-view-onboarding"]').click();await wait(()=>one('[data-section-key="collector-enrollment"]'),"Onboarding tab failed");
@@ -218,7 +234,11 @@ try{
   },{width,theme});
   reportCollectorCheck("passed",activeCase+"-scenario");cases++;
   activePhase="capture";
-  if(process.env.COLLECTOR_PREVIEW_DIR){fs.mkdirSync(process.env.COLLECTOR_PREVIEW_DIR,{recursive:true});const screenshot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});fs.writeFileSync(path.join(process.env.COLLECTOR_PREVIEW_DIR,`collector-${width}-${theme}.png`),Buffer.from(screenshot.data,"base64"))}
+  if(process.env.COLLECTOR_PREVIEW_DIR){
+   fs.mkdirSync(process.env.COLLECTOR_PREVIEW_DIR,{recursive:true});const screenshot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});fs.writeFileSync(path.join(process.env.COLLECTOR_PREVIEW_DIR,`collector-${width}-${theme}.png`),Buffer.from(screenshot.data,"base64"));
+   await evaluate(async()=>{window.runnerFixture="busy";document.querySelector('[data-menu-key="collector-view-nodes"]').click();document.querySelector('[data-menu-key="collector-refresh"]').click();for(let i=0;i<100;i++){if(document.querySelector('[data-section-key="collector-runner-summary"]')?.textContent.includes("Busy"))return;await new Promise(r=>setTimeout(r,25))}throw Error("Runner preview did not render")});
+   const operationsScreenshot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});fs.writeFileSync(path.join(process.env.COLLECTOR_PREVIEW_DIR,`collector-operations-${width}-${theme}.png`),Buffer.from(operationsScreenshot.data,"base64"));
+  }
  }
  for(const [query,label] of [["?empty=1&view=nodes","empty"],["?isp=foreign","foreign"]]){
   activeCase=label;activePhase="navigation";reportCollectorCheck("started",activeCase+"-navigation");
@@ -230,7 +250,7 @@ try{
    else{await wait(()=>document.querySelector('[role="alert"]'));if(document.querySelector('[data-device-key]')||document.querySelector('[data-menu-key="collector-master-polling"]'))throw Error("Foreign ISP exposed controls");if(!document.querySelector('[role="alert"]').textContent.includes("outside"))throw Error("Wrong foreign-scope error")}
   },label);reportCollectorCheck("passed",activeCase+"-scenario");cases++;
  }
- console.log(`PASS Collector browser: ${cases} scenarios; desktop/mobile Normal/Dark, 220px rail, seven tabs, scoped totals, identity dedup, CAS master/device toggles, passkey service action, automation OFF defaults/scope, pending enrollment, empty/foreign scope and exports.`);
+ console.log(`PASS Collector browser: ${cases} scenarios; desktop/mobile Normal/Dark, runner job/step display, busy/unavailable guards, unverified relay readiness, safe job links, 220px rail, seven tabs, scoped totals, identity dedup, CAS master/device toggles, passkey service action, automation OFF defaults/scope, pending enrollment, empty/foreign scope and exports.`);
  console.log("Synthetic preview: "+origin+"/network/collector/ubuntu");
  }catch(error){
   if(activePhase==="scenario"){

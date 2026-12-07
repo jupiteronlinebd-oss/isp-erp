@@ -93,6 +93,48 @@ Expose the loopback service through the installation's authorized HTTPS reverse 
 
 The companion polls `POST /device/poll` with its channel bearer and JSON `{"provider":"android_sim_gateway"}` or the WhatsApp provider. On receipt of a job it delivers at most once and posts `id`, `lease`, `provider`, and `status` (`accepted`, `failed`, or `unknown`) to `/device/ack`. Each channel credential is isolated. No paid messaging API is called by the bridge. Carrier charges and host storage depend on the operator's arrangement.
 
+## Runner activity and optional fixed-IP payment relay
+
+The node heartbeat includes separate systemd service observations and GitHub Actions observations. The collector worker, CHR, notification bridge, GitHub runner and payment relay retain separate identities. `jupiterbd-oracle-runner.service` does not identify a GitHub Actions runner. The GitHub integration requires the actual registered runner ID, name and installed `actions.runner.*.service` unit to be verified by the host administrator.
+
+Merge an optional `runner` object into the root-owned `/etc/jupiter-collector-node/policy.json`, retaining its existing network and slot settings. Replace every example identifier with the verified values for this host:
+
+```json
+{
+  "runner": {
+    "repository": "OWNER/REPOSITORY",
+    "name": "HOST-RUNNER",
+    "id": 123,
+    "unit": "actions.runner.OWNER-REPOSITORY.HOST-RUNNER.service",
+    "control_enabled": false
+  }
+}
+```
+
+Observation uses GET requests to `api.github.com` for that repository and runner only. Provision a dedicated, repository-scoped read credential as root in `/etc/jupiter-collector-node/runner-observer.json` with mode 0600 and the shape `{"token":"PRIVATE_READ_TOKEN"}`. GitHub documents **Administration: read** for [repository runner identity](https://docs.github.com/en/rest/actions/self-hosted-runners#get-a-self-hosted-runner-for-a-repository) and **Actions: read** for [workflow job metadata](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run). Give this credential no write permissions. The existing node installer conditionally adds a systemd `LoadCredential` entry when this private file already exists. Run the verified node installer with the existing enrollment to apply that unit and its exact local service allowlist. Credentials never enter the ordinary policy, ERP settings, heartbeat or workflow metadata.
+
+The observer runs in a separate thread on a 60-second cycle, with bounded retries after API failures. The ordinary management loop keeps its existing cadence. A successful observation reports online/offline, the API's actual busy flag, the observation timestamp, and up to three jobs belonging to the exact runner, with four steps per job. In-progress runs are queried separately from recent history. Running or failed steps take priority when the display must truncate. Job/run IDs, commit SHA, workflow and job names, statuses, conclusions and timestamps are bounded structured metadata. Token-like values, authorization headers and URLs are redacted before transmission. Raw job logs and shell output are not downloaded. The existing immutable Oracle QA/publish receipts continue to show local build/test/deployment stages separately.
+
+An absent credential, permission failure, runner identity mismatch or stale observation reports unknown; it never means idle or successful. Observations older than two minutes cannot authorize a runner action. The capped history is explicitly marked when truncated and is not a complete archive. Empty job history does not prove that no work is running; the independently verified runner busy flag controls availability.
+
+Runner service controls default to disabled. The host administrator can set `control_enabled: true` and rerun the verified node installer to grant only the exact installed runner unit. ERP service actions use the existing Super Admin/passkey approval and immutable request/claim/acknowledgment flow. The node rechecks runner identity and busy status directly with GitHub immediately before executing a control. Busy, unreadable or identity-mismatched state denies the action; stop/restart also require the runner to be online. The node exposes no force, job cancellation, shell or arbitrary unit operation. GitHub can dispatch a job after the busy check and before systemd executes; this check is not an atomic GitHub drain. Schedule runner maintenance during a controlled dispatch window.
+
+The payment relay is optional and applies only to provider operations whose merchant agreement actually requires an approved fixed egress IP. Incoming Pay Bill notifications and webhooks keep their existing ERP handling. The canonical relay unit is `jupiter-payment-relay.service`; neither the node observer nor the ERP service control installs it, configures provider credentials or turns it on implicitly. Provision it separately using the reviewed [payment relay instructions](../tools/payment-relay/README.md) after confirming the provider's API specification and IP requirement.
+
+The node's separate public control policy can then include this optional object. The example domain is a placeholder; use exact provider-approved HTTPS endpoints without embedded credentials, query strings or fragments:
+
+```json
+{
+  "payment_relay": {
+    "fixed_ip_required": true,
+    "control_enabled": false,
+    "approved_endpoints": ["https://merchant.example/exact-operation"]
+  }
+}
+```
+
+Relay Start/Stop/Restart is advertised only when the exact unit is installed and this policy explicitly enables controls with a nonempty approved endpoint list. Reapplying the verified node installer updates the scoped polkit allowlist. The relay runtime independently enforces its own private merchant policy; the node never reads that secret file. A running unit reports service state only. The ERP continues to show merchant verification required until provider connectivity, fixed egress approval, merchant authentication and payment receipt behavior have been validated through the provider's approved test procedure. A local service status or synthetic test cannot establish merchant readiness.
+
 ## Production release checks
 
 1. Verify `main`, the candidate SHA, frozen script hashes, local build, typecheck and regression results. Run the six Oracle/CHR tests on the same candidate. Use a disposable VM and isolated node to exercise systemd/polkit controls, Docker, the vault timer/restore and the paired test gateway.

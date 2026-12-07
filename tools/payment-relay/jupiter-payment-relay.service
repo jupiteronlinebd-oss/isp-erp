@@ -1,0 +1,31 @@
+[Unit]
+Description=Optional ERP payment fixed-IP transport
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/jupiter-payment-relay/policy.json
+
+[Service]
+DynamicUser=yes
+LoadCredential=policy.json:/etc/jupiter-payment-relay/policy.json
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/jupiter-payment-relay/relay.py
+StateDirectory=jupiter-payment-relay
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=15
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=96M
+TasksMax=16
+LimitNOFILE=128
+
+# Deliberately no Install section: trusted provisioning and ERP-authorized
+# service control are required. This file never auto-enables a public listener.

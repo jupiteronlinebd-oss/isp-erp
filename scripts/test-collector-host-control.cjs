@@ -130,6 +130,50 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   mocks["./mikrotik-credentials.server"] = compile("mikrotik-credentials.server");
   mocks["./nms-snmp-secret.server"] = compile("nms-snmp-secret.server");
   const { hostAdmin, hostMachine, collectionEvidence } = compile("collector-operations.server");
+  const { readHostOperations, hostServiceActionError, validAction } = mocks["./collector-operations"];
+  const observation = (busy = false) => ({
+    observed_at_ms: Date.now(),
+    services: [{ target: "github-runner", state: "active" }, { target: "untrusted-unit", state: "active" }],
+    runner: {
+      configured: true, source: "github", status: "online", busy,
+      repository: "example/fixture", name: "Fixture runner", unit_state: "active", checked_at_ms: Date.now(),
+      jobs: Array.from({length: 5}, (_, index) => ({
+        id: index + 1, run_id: 10, workflow: "Fixture checks", name: "token=never-store-this",
+        head_sha: "a".repeat(40), status: "completed", conclusion: "success", started_at: "2026-12-01T12:00:00Z",
+        completed_at: "2026-12-01T12:01:00Z", raw_log: "private command output",
+        steps: Array.from({length: 7}, (_, number) => ({number: number + 1, name: "Check", status: "completed", conclusion: "success"})),
+      })), truncated: true, credentials: "never-copy-credentials",
+    },
+    relay: {configured: true, fixed_ip_required: true, state: "active", ready: true, secret: "never-copy-relay-secret"},
+  });
+  const observed = observation(), sanitized = readHostOperations(observed);
+  assert.equal(sanitized.runner.jobs.length, 3);
+  assert.equal(sanitized.runner.jobs[0].steps.length, 4);
+  assert.equal(sanitized.relay.ready, false, "An active service cannot prove merchant readiness");
+  assert.equal(sanitized.services.length, 1);
+  assert.ok(!/never-|private command|raw_log|credentials/.test(JSON.stringify(sanitized)));
+  const sensitiveLabel = {...observed, runner: {...observed.runner, name: 'Authorization: Basic privateValue\npassword="two words"'}};
+  assert.ok(!/privateValue|two words|Basic/.test(readHostOperations(sensitiveLabel).runner.name));
+  assert.equal(readHostOperations({...observed, observed_at_ms: Date.now() - 181000}), null);
+  assert.equal(readHostOperations({...observed, observed_at_ms: Date.now() + 60000}), null);
+  assert.equal(readHostOperations([]), null);
+  const staleRunner = readHostOperations({...observed, runner: {...observed.runner, checked_at_ms: Date.now() - 181000}});
+  assert.equal(staleRunner.runner.status, "unknown");
+  assert.equal(staleRunner.runner.busy, null);
+  assert.deepEqual(staleRunner.runner.jobs, []);
+  assert.equal(readHostOperations({...observed, runner: {...observed.runner, source: "systemd"}}).runner.configured, false);
+  assert.equal(readHostOperations({...observed, runner: {...observed.runner, repository: "https://attacker.invalid/"}}).runner.repository, undefined);
+  assert.equal(hostServiceActionError("github-runner", "restart", observed), null);
+  assert.match(hostServiceActionError("github-runner", "restart", observation(true)), /idle/);
+  assert.match(hostServiceActionError("github-runner", "stop", staleRunner), /idle/);
+  assert.match(hostServiceActionError("github-runner", "stop", null), /Fresh/);
+  assert.equal(hostServiceActionError("github-runner", "start", {...observed, runner: {...observed.runner, status: "offline", busy: false, unit_state: "inactive"}}), null);
+  assert.match(hostServiceActionError("github-runner", "start", {...observed, runner: {...observed.runner, status: "offline", busy: null, unit_state: "inactive"}}), /idle/);
+  assert.match(hostServiceActionError("payment-relay", "start", {...observed, relay: {...observed.relay, fixed_ip_required: false}}), /fixed-IP/);
+  assert.equal(hostServiceActionError("payment-relay", "restart", observed), null);
+  assert.equal(validAction("restart", "github-runner"), true);
+  assert.equal(validAction("restart", "payment-relay"), true);
+  assert.equal(validAction("restart", "arbitrary.service"), false);
   const admin = (b, h) => call(hostAdmin, b, null, h);
   const begin = async (i) => {
     const r = await admin({ ...i, phase: "challenge" });
@@ -199,6 +243,35 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine({ ...ack, ok: false })).status, 409);
+  // Exercise both challenge and confirm with real host observations. A busy or
+  // stale runner cannot be stopped merely because its systemd unit is active.
+  const services = {capabilities: ["start", "stop", "restart"], targets: ["github-runner", "payment-relay"]};
+  assert.equal((await machine({op: "poll", ...services, operations: observation(true)})).status, 200);
+  const restartRunner = {op: "restart", node: id, target: "github-runner"};
+  assert.equal((await admin({...restartRunner, phase: "challenge"})).status, 409);
+  async function heartbeatOperations(value) {
+    sql.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-2 minutes') WHERE id=?").run(id);
+    assert.equal((await machine({op: "heartbeat", operations: value, metrics: {cpu_percent: 15}})).status, 200);
+  }
+  await heartbeatOperations(observation());
+  const storedOperations = JSON.parse(sql.prepare("SELECT metrics FROM collector_hosts WHERE id=?").get(id).metrics).operations;
+  assert.equal(storedOperations.relay.ready, false);
+  assert.equal(storedOperations.runner.jobs.length, 3);
+  assert.ok(!JSON.stringify(storedOperations).includes("never-"));
+  const runnerChallenge = await begin(restartRunner);
+  await heartbeatOperations(observation(true));
+  assert.equal((await confirm(restartRunner, runnerChallenge)).status, 409, "Recheck idle state at confirmation");
+  await heartbeatOperations(observation());
+  assert.equal((await confirm(restartRunner, runnerChallenge)).status, 200);
+  const runnerJob = (await (await machine({op: "poll", ...services, operations: observation()})).json()).job;
+  assert.equal(runnerJob.operation, "restart");
+  assert.equal(runnerJob.target, "github-runner");
+  assert.equal((await machine({op: "ack", id: runnerJob.id, lease: runnerJob.lease, ok: false, result: "Runner became busy; no service action performed"})).status, 200);
+  const noFixedIp = observation(); noFixedIp.relay.fixed_ip_required = false;
+  await heartbeatOperations(noFixedIp);
+  assert.equal((await admin({op: "restart", target: "payment-relay", node: id, phase: "challenge"})).status, 409);
+  await heartbeatOperations({...observation(), observed_at_ms: Date.now() - 181000});
+  assert.equal((await admin({...restartRunner, phase: "challenge"})).status, 409);
   const revoke = { op: "revoke", node: id, target: "host" };
   assert.equal((await confirm(revoke, await begin(revoke))).status, 200);
   assert.equal((await machine({ op: "identify" })).status, 401);
@@ -428,7 +501,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   objects.set(folder + "verified.sha256", "0".repeat(64));
   assert.equal((await download()).status, 409);
   console.log(
-    "PASS renewable enrollment, tenant/POP isolation, session/action-bound UV, busy heartbeat, single claim, ACK replay, revocation, immutable audit, one-time verified vault downloads and ingest evidence.",
+    "PASS renewable enrollment, tenant/POP isolation, session/action-bound UV, bounded runner metadata, stale/busy/fixed-IP guards, confirmation recheck, busy heartbeat, single claim, ACK replay, revocation, immutable audit, one-time verified vault downloads and ingest evidence.",
   );
 })().catch((e) => {
   console.error(e);

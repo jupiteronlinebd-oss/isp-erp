@@ -3,7 +3,8 @@ import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Link,useSearchParams} from "react-router";
 import {authenticateBrowserPasskey} from "../lib/passkey-browser";
-import {hostOperations,instanceProfiles,nodeServices,validAction} from "../lib/collector-operations";
+import {hostOperations,instanceProfiles,nodeServices,nodeServiceLabels,validAction,readHostOperations,hostServiceActionError} from "../lib/collector-operations";
+import CollectorOperationsStatus from "./CollectorOperationsStatus";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {ArchiveRetentionFields} from "./ArchiveRetentionFields";
 import CollectorHostAlerts from "./CollectorHostAlerts";
@@ -109,6 +110,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   useEffect(()=>{if(!install)return;const timer=window.setTimeout(()=>setInstall(null),600000);return()=>window.clearTimeout(timer)},[install]);
   useEffect(()=>{setNode("");setOp("");setTarget("");setInstall(null);setMessage("")},[scopeQuery]);
   const selected=board.data?.nodes.find(n=>n.id===node),metrics=parsed<Record<string,number>|null>(selected?.metrics,null);
+  const hostOperationsStatus=readHostOperations(parsed<{operations?:unknown}|null>(selected?.metrics,null)?.operations);
   const caps=array(selected?.capabilities),installed=array(selected?.targets),control=board.data?.control;
   const scope=board.data?.scope,rows=collectorEvidenceRows(profiles.data?.profiles??[]),enabledNodes=board.data?.nodes.filter(n=>n.enabled)??[];
   const assignableNodes=enabledNodes.filter(n=>!!n.enrolled&&array(n.capabilities).includes("inspector-snmp-read"));
@@ -246,7 +248,8 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
           </form></section>}
         {board.data&&<section className="cw-panel" data-section-key="collector-node-services"><h3>{t("Host health & services")}</h3>{hostSelector}
           {selected&&<><p className="cw-note">{t(selected.online?"Online":selected.last_seen_at?"Offline":"Awaiting heartbeat")} · {stamp(selected.last_seen_at)}</p><dl className="cw-health">{[["CPU","cpu_percent"],["RAM","ram_percent"],["Root disk","disk_percent"],["Uptime (seconds)","uptime_seconds"]].map(([label,key])=><div key={key}><dt>{t(label)}</dt><dd>{metrics&&Number.isFinite(metrics[key])?metrics[key].toLocaleString()+(key.endsWith("percent")?"%":""):t("Unavailable")}</dd></div>)}</dl>
-            {!!selected.online&&serviceActions.length>0&&nodeServices.filter(service=>installed.includes(service)).map(service=><fieldset className="cw-service" key={service}><legend>{t({chr:"MikroTik CHR",collector:"Ubuntu collector service","messaging-bridge":"WhatsApp / SMS bridge"}[service])}</legend>{serviceActions.map(action=><button type="button" key={action} disabled={busy} onClick={()=>void perform(action,node,service)}>{t(action[0].toUpperCase()+action.slice(1))}</button>)}</fieldset>)}
+            <CollectorOperationsStatus operations={hostOperationsStatus} online={!!selected.online}/>
+            {!!selected.online&&serviceActions.length>0&&nodeServices.filter(service=>installed.includes(service)).map(service=><fieldset className="cw-service" key={service} data-service-target={service}><legend>{t(nodeServiceLabels[service])}</legend>{serviceActions.map(action=>{const blocked=hostServiceActionError(service,action,hostOperationsStatus);return <button type="button" key={action} disabled={busy||!!blocked} title={blocked?t(blocked):undefined} onClick={()=>void perform(action,node,service)}>{t(action[0].toUpperCase()+action.slice(1))}</button>})}{service==="github-runner"&&<small className="cw-service-note">{t("Stop and restart require a fresh idle check and passkey confirmation. The host checks again before execution.")}</small>}</fieldset>)}
             {maintenance}<details className="cw-advanced"><summary>{t("Node access")}</summary><p>{t("Revoking this node prevents further authenticated host operations.")}</p><button type="button" disabled={busy} onClick={()=>void perform("revoke",node,"host")}>{t("Revoke node access")}</button></details>
           </>}
         </section>}
