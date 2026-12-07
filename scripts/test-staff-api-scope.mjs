@@ -22,6 +22,7 @@ const auth = {
   isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
   currentStaffPermissions: async () => principal?.permissions || [],
   verifyPassword: async () => {throw new Error('Unexpected SMS password re-authentication in legacy staff scope fixture');},
+  readSessionToken: () => {throw new Error('Unexpected authoritative session access in legacy staff scope fixture');},
   digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
 // Keep the actual canonical recipient parser while stubbing provider I/O.
@@ -34,7 +35,7 @@ const mocks = {
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
   'sms.ts': {allowsLegacySmsInstallation:smsSource.namespace.allowsLegacySmsInstallation,normalizeSmsBangladeshMobile:smsSource.namespace.normalizeSmsBangladeshMobile,resolveCustomerSmsMessage:smsSource.namespace.resolveCustomerSmsMessage,SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message,notificationId) => {notificationCalls++; sentMessages.push({phone,message,notificationId}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'customer-retention.server.ts': {retentionAccess:async()=>{throw Error('Unexpected retention action in legacy SMS fixture')},retentionPreview:async()=>{throw Error('Unexpected retention preview in legacy SMS fixture')}},
-  'sms-vault.server.ts': {revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
+  'sms-vault.server.ts': {readSmsGatewayRevision: async () => {throw new Error('Unexpected vault revision read');}, saveSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential write');}, replaceSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential replacement');}, revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original) {
@@ -342,10 +343,21 @@ const smsArgs=(...values)=>{const input=args(...values);input.context.cloudflare
 let composer;
 const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
 const callsBefore=notificationCalls;
+// Legacy staff scope tests must never cross into privileged vault operations.
+for (const action of ['reveal','save','revision','replace']) {
+  const response=await smsApi.action(smsArgs('/api/sms-send','POST',message({action,provider:'twilio',password:'fixture-only'})));
+  assert.equal(response.status,403,'Master OFF denies vault '+action);
+}
 assert.equal((await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,403,'Master OFF denies send');
 assert.equal(notificationCalls,callsBefore);
 sqlite.prepare("INSERT INTO settings VALUES('sms_module_enabled','1')").run();
+for (const action of ['reveal','save','revision','replace']) {
+  const response=await smsApi.action(smsArgs('/api/sms-send','POST',message({action,provider:'twilio',password:'fixture-only'})));
+  assert.equal(response.status,403,'Ordinary staff cannot access vault '+action);
+  assert.equal((await response.json()).error,'Administrator permission required.');
+}
+assert.equal(notificationCalls,callsBefore);
 // Neither the legacy composer nor its send route may access installation-scoped
 // customer contacts or audit claims under managed/ambiguous bindings.
 for(const role of ["manager","admin"])for(const binding of [{},{PAYMENT_POLICY_MODE:"managed"},{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_TENANT_ID:"fixture"},{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_DB:{}}]){
