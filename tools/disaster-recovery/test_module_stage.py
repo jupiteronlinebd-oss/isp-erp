@@ -3,7 +3,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from module_stage import stage, stage_ping_history, PING_TABLES, file_hash
+from module_stage import stage, stage_ping_history, stage_graph_history, PING_TABLES, file_hash
 
 
 class ModuleStageTest(unittest.TestCase):
@@ -161,6 +161,105 @@ class PingHistoryArchiveTest(unittest.TestCase):
         self.assertEqual(file_hash(self.source),before)
         with sqlite3.connect(self.source) as db:
             self.assertEqual(db.execute('SELECT raw_payload FROM network_router_ping_samples WHERE id=11').fetchone(),('hot suffix',))
+
+class GraphHistoryArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=pathlib.Path(self.tmp.name)
+        self.src=self.root/'source.sqlite'
+        self.dst=self.root/'archive.sqlite'
+        self.fixture('network_ingest_routers')
+
+    def fixture(self,parent):
+        with sqlite3.connect(self.src) as db:
+            db.executescript(f"""CREATE TABLE {parent}(id INTEGER PRIMARY KEY, secret TEXT);
+            INSERT INTO {parent} VALUES(1,'synthetic secret');
+            CREATE TABLE customers(id INTEGER PRIMARY KEY, billing_history TEXT);
+            INSERT INTO customers VALUES(1,'retain');
+            CREATE TABLE network_traffic_samples (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              router_id INTEGER NOT NULL REFERENCES {parent}(id) ON DELETE CASCADE,
+              event_id TEXT NOT NULL,
+              interface_name TEXT NOT NULL,
+              rx_bps REAL NOT NULL CHECK (rx_bps >= 0),
+              tx_bps REAL NOT NULL CHECK (tx_bps >= 0),
+              source_timestamp TEXT NOT NULL,
+              received_at TEXT NOT NULL DEFAULT (datetime('now')),
+              UNIQUE(router_id,event_id)
+            );
+            CREATE INDEX collector_traffic_ingest ON network_traffic_samples(router_id,received_at DESC);
+            INSERT INTO network_traffic_samples(id,router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp,received_at) VALUES
+              (1,1,'e1','বাংলা',1.0000000000000002,0,'2026-11-01','2026-11-01'),
+              (7,1,'e7','aggregate',123.5,987.25,'2026-11-02','2026-11-02'),
+              (11,1,'e11','aggregate',1,2,'2026-11-03','2026-11-03');
+            UPDATE sqlite_sequence SET seq=19 WHERE name='network_traffic_samples';
+            """)
+        self.src.chmod(0o600)
+
+    def archive(self,**kw):
+        return stage_graph_history(self.src,self.dst,kw.get('limits',{'network_traffic_samples':7}),kw.get('pin',file_hash(self.src)))
+
+    def test_exact_prefix(self):
+        before=file_hash(self.src);r=self.archive()
+        self.assertEqual(file_hash(self.src),before)
+        self.assertEqual(self.dst.stat().st_mode&0o777,0o600)
+        self.assertFalse(r['production_ready']);self.assertFalse(r['deletion_authorized'])
+        self.assertEqual(r['archive_sha256'],file_hash(self.dst))
+        with sqlite3.connect(self.src) as a,sqlite3.connect(self.dst) as b:
+            self.assertEqual(a.execute('SELECT _rowid_,* FROM network_traffic_samples WHERE id<=7 ORDER BY id').fetchall(),b.execute('SELECT _rowid_,* FROM network_traffic_samples ORDER BY id').fetchall())
+            self.assertEqual(a.execute("SELECT sql FROM sqlite_schema WHERE tbl_name='network_traffic_samples' AND sql IS NOT NULL ORDER BY type,name").fetchall(),b.execute("SELECT sql FROM sqlite_schema WHERE tbl_name='network_traffic_samples' AND sql IS NOT NULL ORDER BY type,name").fetchall())
+            self.assertEqual(b.execute("SELECT seq FROM sqlite_sequence WHERE name='network_traffic_samples'").fetchone(),(19,))
+            self.assertEqual(b.execute('SELECT through_id,row_count,source_sha256 FROM graph_history_archive_manifest').fetchone(),(7,2,before))
+            self.assertEqual(b.execute('PRAGMA foreign_key_check').fetchall(),[])
+            self.assertEqual(len(b.execute('PRAGMA table_info(network_ingest_routers)').fetchall()),1)
+            self.assertEqual(b.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('customers','network_ping_targets')").fetchall(),[])
+
+    def test_split_parent(self):
+        self.src.unlink();self.fixture('module_ref_04_network_ingest_routers');self.archive()
+        with sqlite3.connect(self.dst) as db:
+            self.assertEqual(db.execute('SELECT id FROM module_ref_04_network_ingest_routers').fetchall(),[(1,)])
+
+    def test_no_overwrite(self):
+        self.archive();before=file_hash(self.dst)
+        with self.assertRaises(FileExistsError):self.archive()
+        self.assertEqual(file_hash(self.dst),before)
+
+    def test_bad_pin(self):
+        with self.assertRaises(ValueError):self.archive(pin='0'*64)
+        self.assertFalse(self.dst.exists())
+
+    def test_bad_cutoff(self):
+        with self.assertRaises(ValueError):self.archive(limits={'network_traffic_samples':999})
+        self.assertFalse(self.dst.exists())
+
+    def test_non_telemetry_rejected(self):
+        with self.assertRaises(ValueError):self.archive(limits={'customers':1})
+        self.assertFalse(self.dst.exists())
+
+    def test_bad_fk(self):
+        with sqlite3.connect(self.src) as db:db.execute('UPDATE network_traffic_samples SET router_id=999 WHERE id=1')
+        with self.assertRaises(ValueError):self.archive()
+        self.assertFalse(self.dst.exists())
+
+    def test_trigger_rejected(self):
+        with sqlite3.connect(self.src) as db:db.execute('CREATE TRIGGER unexpected AFTER INSERT ON network_traffic_samples BEGIN SELECT 1; END')
+        with self.assertRaises(ValueError):self.archive()
+        self.assertFalse(self.dst.exists())
+
+    def test_ping_compatibility(self):
+        with sqlite3.connect(self.src) as db:
+            db.execute('CREATE TABLE network_ping_targets(target_key TEXT PRIMARY KEY)')
+            db.execute("INSERT INTO network_ping_targets VALUES('custom')")
+            for table in PING_TABLES:
+                ref='REFERENCES network_ping_targets(target_key)' if table=='network_custom_ping_samples' else ''
+                db.execute(f'CREATE TABLE {table}(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER NOT NULL REFERENCES network_ingest_routers(id),event_id TEXT,target_key TEXT {ref},received_at TEXT,source_timestamp TEXT,raw_payload TEXT)')
+                db.execute(f"INSERT INTO {table} VALUES(1,1,'x','custom','a','a','raw')")
+        stage_ping_history(self.src,self.dst,{t:1 for t in PING_TABLES},file_hash(self.src))
+        with sqlite3.connect(self.dst) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ping_history_archive_manifest').fetchone(),(2,))
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name='network_traffic_samples'").fetchall(),[])
+
 
 if __name__=='__main__':
     unittest.main()
