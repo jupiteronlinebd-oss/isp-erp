@@ -24,3 +24,13 @@ The offline-only `snapshot.py restore-offline` command (Python 3.11+) accepts a 
     python3 module_plan.py /private/path/restored.sqlite > /private/path/module-report.json
 
 Do not repeat the live export, and never publish any SQL, hash receipts with private paths, key, config, or unredacted report. Actual owner snapshot evidence and cross-role business transaction review are mandatory before any physical partition.
+
+## Offline staged row parity
+
+After constructing a reviewed isolated module copy (never the live binding), use:
+
+    python3 -m unittest -v test_module_reconcile
+    umask 077
+    python3 module_reconcile.py /private/source.sqlite /private/staged-monitor.sqlite 05
+
+The helper checks the complete source manifest, exact staged table inventory, column signatures (name, declared type, not-null, PK ordinal, generated-column kind), and a type-tagged deterministic multiset digest of all application-column values, including duplicates, NULLs and BLOBs. Only row counts and equality are reported; row digests and values are not printed. Both files must be private, distinct and quiescent. Run on private recovery media with sufficient local scratch disk: full-table sorting can be expensive, particularly on the actual ping history. It is a read-only offline comparison, not a replication or cutover tool. It does not prove implicit rowid identity, sqlite_sequence high watermarks, defaults, constraints/indexes/triggers/views, foreign-key semantics across roles, current source deltas, authorization or transaction equivalence. Reconcile all of those separately, including financial totals and BTRC retention. A passing result never authorizes physical split or production changes. No live export is needed for this step.
