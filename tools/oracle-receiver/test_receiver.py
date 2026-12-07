@@ -319,5 +319,71 @@ class PingArchiveTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM network_router_ping_samples").fetchone()[0],3)
 
 
+    def test_offline_ping_window_conditional_transfer(self):
+        scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":3}
+        def row(id_, target):
+            return {"id":id_,"router_id":7,"event_id":f"event-{id_}","target_key":target,
+                    "target_label":"বাংলা","target_address":None,"status":"online",
+                    "latency_ms":0,"packet_loss":None,"source_timestamp":"2026-12-07T00:00:00Z",
+                    "received_at":"2026-12-07 00:00:03"}
+        archives = [receiver.prepare_router_ping_archive("tenant-a","db-a",7,[row(i,t)])
+                    for i,t in [(1,"gateway"),(3,"google")]]
+        coverage = {**scope,"format":"router-ping-window-v1","rows":2,
+                    "archives":[m for m,_ in archives]}
+        prepared = {m["object_key"]:b for m,b in archives}
+        first, second = prepared
+        remote, calls = {}, []
+        def put(key, body):
+            calls.append(("put",key))
+            if key in remote:
+                return False
+            remote[key] = body
+            return True
+        def get(key, maximum):
+            calls.append(("get",key,maximum))
+            self.assertEqual(maximum,len(prepared[key])+1)
+            return remote[key][:maximum]
+        def transfer(c=coverage,p=prepared,*,writer=put,reader=get,authorized=scope):
+            return receiver.transfer_verified_router_ping_window(
+                c,p,create_if_absent=writer,read_bounded=reader,**authorized)
+        for bad in [{first:prepared[first]}, {**prepared,second:prepared[second][:-1]},
+                    {**prepared,"extra":b"x"}]:
+            with self.assertRaises(ValueError):
+                transfer(p=bad)
+        with self.assertRaises(ValueError):
+            transfer(authorized={**scope,"router_id":8})
+        self.assertEqual(calls,[])
+        self.assertEqual(remote,{})
+        def lost(key, body):
+            put(key,body)
+            raise TimeoutError("fixture response lost after create")
+        with self.assertRaises(TimeoutError):
+            transfer(writer=lost)
+        self.assertEqual(remote,{first:prepared[first]})
+        self.assertEqual(transfer()["verified_remote_archives"],2)
+        self.assertEqual(remote,prepared)
+        self.assertEqual(transfer()["verified_remote_archives"],2)
+        self.assertEqual(remote,prepared)
+        remote[first] = b"conflict"
+        before = dict(remote)
+        with self.assertRaises(ValueError):
+            transfer()
+        self.assertEqual(remote,before)
+        remote[first] = prepared[first]
+        with self.assertRaises(ValueError):
+            transfer(writer=lambda *_:None)
+        def unavailable(*_):
+            raise OSError("fixture readback unavailable")
+        with self.assertRaises(OSError):
+            transfer(reader=unavailable)
+        self.assertEqual(remote,prepared)
+        calls.clear()
+        with self.assertRaises(ValueError):
+            transfer(p={first:b"x"*(receiver.PING_WINDOW_TRANSFER_MAX_BYTES+1)})
+        self.assertEqual(calls,[])
+        self.assertEqual(transfer(c={**coverage,"rows":0,"archives":[]},p={})["verified_remote_archives"],0)
+        self.assertEqual(calls,[])
+
+
 if __name__ == "__main__":
     unittest.main()

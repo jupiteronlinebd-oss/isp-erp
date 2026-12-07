@@ -262,6 +262,38 @@ def reconcile_router_ping_snapshot_window(coverage, downloaded_by_key, *, tenant
             "coverage_sha256":hashlib.sha256(canonical_event(coverage).encode("utf-8")).hexdigest()}
 
 
+PING_WINDOW_TRANSFER_MAX_BYTES = 16 * 1024 * 1024
+
+
+def transfer_verified_router_ping_window(coverage, prepared_by_key, *, create_if_absent, read_bounded, **scope):
+    """Coordinate a private conditional-create transport; never ACK or advance a cursor.
+
+    The independently authorized adapter must atomically create only if absent,
+    return True (created) or False (already exists), and enforce the read byte
+    limit before allocation. It must not treat auth or network failure as absence.
+    On uncertainty propagate failure; retry with the exact retained prepared bytes.
+    """
+    if (not isinstance(prepared_by_key, dict) or len(prepared_by_key) > 512
+            or any(not isinstance(body, bytes) for body in prepared_by_key.values())
+            or sum(len(body) for body in prepared_by_key.values()) > PING_WINDOW_TRANSFER_MAX_BYTES):
+        raise ValueError("Split the snapshot window; transfer byte budget exceeded")
+    # Validate the entire prepared set and independent scope before any remote IO.
+    report = reconcile_router_ping_snapshot_window(coverage, prepared_by_key, **scope)
+    plan = [(manifest["object_key"], prepared_by_key[manifest["object_key"]])
+            for manifest in coverage["archives"]]
+    for key, body in plan:
+        created = create_if_absent(key, body)
+        if type(created) is not bool:
+            raise ValueError("Unconfirmed conditional archive create")
+        # Both a new object and an existing object require actual exact readback.
+        # Read at most one extra byte to detect an oversized response. No metadata
+        # match or conditional-create response alone proves the stored bytes.
+        downloaded = read_bounded(key, len(body) + 1)
+        if not isinstance(downloaded, bytes) or downloaded != body:
+            raise ValueError("Archive remote readback mismatch")
+    return {**report, "verified_remote_archives": len(plan)}
+
+
 def connect():
     db = sqlite3.connect(DB, timeout=30)
     db.execute("PRAGMA journal_mode=WAL")
