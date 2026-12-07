@@ -548,6 +548,10 @@ assert.equal(activeResetCount(),1);
 assert.equal(resetSql.prepare("SELECT id FROM staff_password_resets WHERE channel='mobile' AND used_at IS NULL").get().id,mobileBeforeFailedReservation);
 assert.equal(activeEmailReset(),emailBeforeMobile);
 assert.equal(recoverySends,beforeDuplicateSends);
+// Scope the injected failure to its rollback test; subsequent positive cases must
+// exercise the real reservation path with the canonical schema restored.
+resetSql.exec("DROP TRIGGER reject_mobile_fixture");
+assert.equal(resetSql.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name='reject_mobile_fixture'").get().n,0);
 // Lookup may match a malformed stored phone after stripping punctuation;
 // the outbound fence must return the generic response without reservation or I/O.
 resetSql.exec("DELETE FROM staff_password_reset_attempts");
