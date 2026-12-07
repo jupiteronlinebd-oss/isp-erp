@@ -88,7 +88,7 @@ export async function action({request,context}:ActionFunctionArgs){
   try{
    if(allowsLegacySmsInstallation(env)&&mobileIdentity){
     const currentStaff=await findUniqueLegacySmsStaff(env.DB,identity);
-    if(currentStaff?.id===staff.id&&legacySmsRecoveryRecipient(currentStaff.phone)===recipient&&await isSmsModuleEnabled(env.DB)&&allowsLegacySmsInstallation(env)){
+    if(currentStaff&&currentStaff.id===staff.id&&legacySmsRecoveryRecipient(currentStaff.phone)===recipient&&await isSmsModuleEnabled(env.DB)&&allowsLegacySmsInstallation(env)){
      const {digits,local,intl,dial}=mobileIdentity;
      const active=await env.DB.prepare(`SELECT id FROM staff_password_resets WHERE id=? AND staff_id=? AND channel='mobile' AND token_hash=? AND used_at IS NULL AND expires_at>datetime('now') AND EXISTS (SELECT 1 FROM staff WHERE id=? AND is_active=1 AND phone=?) AND (SELECT COUNT(*) FROM staff WHERE ${LEGACY_SMS_STAFF_PHONE_MATCH})=1 AND EXISTS (SELECT 1 FROM settings WHERE key=? AND value='1')`).bind(resetId,staff.id,pendingHash,staff.id,currentStaff.phone,digits,local,intl,dial,SMS_MODULE_SETTING).first();
      reservationCurrent=!!active&&allowsLegacySmsInstallation(env);
@@ -112,7 +112,7 @@ export async function action({request,context}:ActionFunctionArgs){
   try{
    if(allowsLegacySmsInstallation(env)&&mobileIdentity){
     const currentStaff=await findUniqueLegacySmsStaff(env.DB,identity);
-    if(currentStaff?.id===staff.id&&legacySmsRecoveryRecipient(currentStaff.phone)===recipient&&await isSmsModuleEnabled(env.DB)&&allowsLegacySmsInstallation(env)){
+    if(currentStaff&&currentStaff.id===staff.id&&legacySmsRecoveryRecipient(currentStaff.phone)===recipient&&await isSmsModuleEnabled(env.DB)&&allowsLegacySmsInstallation(env)){
      const {digits,local,intl,dial}=mobileIdentity;
      const result=await env.DB.prepare(`UPDATE staff_password_resets SET token_hash=? WHERE id=? AND staff_id=? AND channel='mobile' AND token_hash=? AND used_at IS NULL AND expires_at>datetime('now') AND EXISTS (SELECT 1 FROM staff WHERE id=? AND is_active=1 AND phone=?) AND (SELECT COUNT(*) FROM staff WHERE ${LEGACY_SMS_STAFF_PHONE_MATCH})=1 AND EXISTS (SELECT 1 FROM settings WHERE key=? AND value='1')`)
       .bind(otpHash,resetId,staff.id,pendingHash,staff.id,currentStaff.phone,digits,local,intl,dial,SMS_MODULE_SETTING).run();
