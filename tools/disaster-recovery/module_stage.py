@@ -136,19 +136,165 @@ def stage(source, output, manifest):
         return result
 
 
+PING_TABLES = ('network_router_ping_samples', 'network_custom_ping_samples')
+
+
+def stage_ping_history(source, output, limits, expected_source_sha256):
+    """Archive a pinned offline ping-history prefix; never modify or prune a source."""
+    import os
+    import re
+    import stat
+    import tempfile
+    source = pathlib.Path(source).resolve(strict=True)
+    output = pathlib.Path(output).absolute()
+    parent = output.parent
+    if parent.resolve(strict=True) != parent:
+        raise ValueError('Expected a canonical archive directory')
+    info = parent.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError('Expected a private owner archive directory')
+    if output.exists() or output.is_symlink():
+        raise FileExistsError('Archive destination already exists')
+    if set(limits) != set(PING_TABLES) or any(type(v) is not int or v < 1 for v in limits.values()):
+        raise ValueError('Explicit positive ping ID cutoffs required')
+    if not re.fullmatch('[0-9a-f]{64}', expected_source_sha256) or file_hash(source) != expected_source_sha256:
+        raise ValueError('Pinned offline source hash mismatch')
+    with closing(open_snapshot(source)) as src:
+        if src.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+            raise ValueError('Offline source integrity failed')
+        schema = list(src.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name"))
+        definitions, columns, refs = {}, {}, {}
+        parent_names = set()
+        source_sequences = dict(sequences(src))
+        for table in PING_TABLES:
+            owned = [r for r in schema if r[2] == table]
+            table_defs = [r for r in owned if r[0] == 'table' and r[1] == table]
+            if len(table_defs) != 1 or any(r[0] == 'trigger' for r in owned):
+                raise ValueError('Unexpected ping schema or trigger')
+            definitions[table] = table_defs + [r for r in owned if r[0] == 'index']
+            cols = signature(src, table)
+            if not cols or cols[0][0:2] != ('id', 'INTEGER') or cols[0][3] != 1 or any(c[4] for c in cols):
+                raise ValueError('Expected writable ping columns and integer ID')
+            if rowid_name(src, table, cols) != '_rowid_':
+                raise ValueError('Unexpected ping rowid contract')
+            if not {'router_id', 'event_id', 'received_at', 'source_timestamp', 'raw_payload', 'target_key'} <= {c[0] for c in cols}:
+                raise ValueError('Incomplete ping history schema')
+            columns[table] = cols
+            if src.execute('SELECT 1 FROM '+quote(table)+' WHERE id IS NOT _rowid_ LIMIT 1').fetchone():
+                raise ValueError('Ping ID is not its original rowid')
+            last = src.execute('SELECT MAX(id) FROM '+quote(table)).fetchone()[0]
+            if last is None or limits[table] > last or source_sequences.get(table, -1) < last:
+                raise ValueError('Ping cutoff or source sequence mismatch')
+            if src.execute('PRAGMA foreign_key_check('+quote(table)+')').fetchone():
+                raise ValueError('Source ping reference mismatch')
+            fks = list(src.execute('PRAGMA foreign_key_list('+quote(table)+')'))
+            router = [r for r in fks if r[2] in ('network_ingest_routers', 'module_ref_04_network_ingest_routers') and r[3:5] == ('router_id','id') and r[1] == 0]
+            target = [r for r in fks if r[2] == 'network_ping_targets' and r[3:5] == ('target_key','target_key') and r[1] == 0]
+            custom = table == 'network_custom_ping_samples'
+            if len(router) != 1 or len(target) != int(custom) or len(fks) != 1+int(custom):
+                raise ValueError('Unexpected ping reference layout')
+            refs[table] = [(r[2], r[3], r[4]) for r in fks]
+            parent_names.add(router[0][2])
+        if len(parent_names) != 1:
+            raise ValueError('Inconsistent router identity projection')
+        with tempfile.TemporaryDirectory(prefix='.ping-archive-', dir=parent) as work:
+            dest = pathlib.Path(work)/'history.sqlite'
+            dest.touch(mode=0o600, exist_ok=False)
+            with closing(sqlite3.connect(dest)) as db:
+                db.execute('PRAGMA trusted_schema=OFF')
+                db.execute('PRAGMA foreign_keys=ON')
+                db.execute('BEGIN')
+                for name in sorted(parent_names):
+                    db.execute('CREATE TABLE '+quote(name)+' (id INTEGER PRIMARY KEY)')
+                db.execute('CREATE TABLE network_ping_targets (target_key TEXT PRIMARY KEY NOT NULL)')
+                # Key-only references for archive FK validation, never authorization or credentials.
+                for table in PING_TABLES:
+                    for ref, child, key in refs[table]:
+                        sql = 'SELECT DISTINCT '+quote(child)+' FROM '+quote(table)+' WHERE id<=?'
+                        cursor = src.execute(sql, (limits[table],))
+                        insert = 'INSERT OR IGNORE INTO '+quote(ref)+'('+quote(key)+') VALUES(?)'
+                        while batch := cursor.fetchmany(256):
+                            db.executemany(insert, batch)
+                db.execute('CREATE TABLE ping_history_archive_manifest (table_name TEXT PRIMARY KEY, through_id INTEGER NOT NULL, row_count INTEGER NOT NULL, row_sha256 TEXT NOT NULL, source_sha256 TEXT NOT NULL, source_sequence INTEGER NOT NULL)')
+                report = {'production_ready':False,'source_sha256':expected_source_sha256,'tables':{},'source_modified':False,'deletion_authorized':False}
+                for table in PING_TABLES:
+                    defs = definitions[table]
+                    db.execute(defs[0][3])
+                    cols = columns[table]
+                    if signature(db, table) != cols or rowid_name(db,table,cols) != '_rowid_':
+                        raise ValueError('Archive column or rowid mismatch')
+                    names = ','.join(quote(c[0]) for c in cols)
+                    insert = 'INSERT INTO '+quote(table)+'('+names+') VALUES('+','.join('?' for _ in cols)+')'
+                    cursor = src.execute('SELECT '+names+' FROM '+quote(table)+' WHERE id<=? ORDER BY id', (limits[table],))
+                    while batch := cursor.fetchmany(256):
+                        db.executemany(insert,batch)
+                    for row in defs[1:]:
+                        db.execute(row[3])
+                    seq = source_sequences[table]
+                    changed = db.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?',(seq,table)).rowcount
+                    if changed == 0:
+                        db.execute('INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)',(table,seq))
+                    elif changed != 1:
+                        raise ValueError('Archive sequence inventory mismatch')
+                    if dict(sequences(db)).get(table) != seq:
+                        raise ValueError('Archive sequence mismatch')
+                    ddl = list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name=? AND sql IS NOT NULL ORDER BY type,name",(table,)))
+                    if ddl != sorted(defs, key=lambda r:(r[0],r[1])):
+                        raise ValueError('Archive DDL mismatch')
+                    fields = [('_rowid_','',0,0,0)]+cols
+                    ar = digest(src,table,fields,through_id=limits[table])
+                    br = digest(db,table,fields,through_id=limits[table])
+                    if not ar[0] or ar != br or db.execute('SELECT COUNT(*) FROM '+quote(table)).fetchone()[0] != ar[0]:
+                        raise ValueError('Archive typed row or ID parity failed')
+                    if db.execute('PRAGMA foreign_key_check('+quote(table)+')').fetchone():
+                        raise ValueError('Archive reference mismatch')
+                    db.execute('INSERT INTO ping_history_archive_manifest VALUES(?,?,?,?,?,?)',(table,limits[table],ar[0],ar[1].hex(),expected_source_sha256,seq))
+                    report['tables'][table] = {'through_id':limits[table],'rows':ar[0],'row_parity':True,'original_sequence':seq}
+                db.commit()
+                if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or db.execute('PRAGMA foreign_key_check').fetchone():
+                    raise ValueError('Archive integrity failed')
+            if file_hash(source) != expected_source_sha256:
+                raise ValueError('Source snapshot changed')
+            with dest.open('rb') as stream:
+                os.fsync(stream.fileno())
+            report['archive_bytes'] = dest.stat().st_size
+            report['archive_sha256'] = file_hash(dest)
+            os.link(dest, output, follow_symlinks=False)
+            fd = os.open(parent,os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source')
     parser.add_argument('output')
     parser.add_argument('--manifest',type=pathlib.Path,default=pathlib.Path(__file__).with_name('module_roles.json'))
+    parser.add_argument('--ping-history-archive',action='store_true',help='Archive only two ping tables from a pinned offline copy')
+    parser.add_argument('--source-sha256')
+    parser.add_argument('--router-max-id',type=int)
+    parser.add_argument('--custom-max-id',type=int)
     args = parser.parse_args()
     import os
     os.umask(0o077)
     try:
-        with args.manifest.open(encoding='utf-8') as f:
-            result = stage(args.source,args.output,json.load(f))
-        print(json.dumps(result,indent=2))
-        print('OFFLINE REHEARSAL VERIFIED — NOT PRODUCTION READY')
+        if args.ping_history_archive:
+            if not args.source_sha256 or args.router_max_id is None or args.custom_max_id is None:
+                raise ValueError('Pinned source and two explicit cutoffs required')
+            result = stage_ping_history(args.source,args.output,
+                dict(zip(PING_TABLES,(args.router_max_id,args.custom_max_id))),args.source_sha256)
+            print(json.dumps(result,indent=2))
+            print('OFFLINE PING HISTORY ARCHIVE VERIFIED — NO SOURCE DELETION')
+        else:
+            if any(v is not None for v in (args.source_sha256,args.router_max_id,args.custom_max_id)):
+                raise ValueError('Ping archive arguments require --ping-history-archive')
+            with args.manifest.open(encoding='utf-8') as f:
+                result = stage(args.source,args.output,json.load(f))
+            print(json.dumps(result,indent=2))
+            print('OFFLINE REHEARSAL VERIFIED — NOT PRODUCTION READY')
     except Exception as exc:
         print('REHEARSAL FAILED:',type(exc).__name__,getattr(exc,'sqlite_errorname',''))
         raise SystemExit(2)

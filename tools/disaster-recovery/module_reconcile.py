@@ -49,13 +49,19 @@ def signature(db, table):
     return [(c[1], c[2], c[3], c[5], c[6]) for c in columns]
 
 
-def digest(db, table, columns):
+def digest(db, table, columns, *, through_id=None):
     # Type + byte length + exact value avoids text/blob, numeric and delimiter ambiguity.
     names = [quote(c[0]) for c in columns]
     ordering = ','.join('typeof(' + n + '),' + n + ' COLLATE BINARY' for n in names)
+    where, params = '', ()
+    if through_id is not None:
+        if type(through_id) is not int or through_id < 1 or '"id"' not in names:
+            raise ValueError('Invalid bounded digest')
+        where, params = ' WHERE "id"<=?', (through_id,)
+        ordering = '"id"'
     h = hashlib.sha256(b'jupiter-module-rows-v1\x00')
     count = 0
-    for row in db.execute('SELECT ' + ','.join(names) + ' FROM ' + quote(table) + ' ORDER BY ' + ordering):
+    for row in db.execute('SELECT ' + ','.join(names) + ' FROM ' + quote(table) + where + ' ORDER BY ' + ordering, params):
         count += 1
         for value in row:
             if value is None:
