@@ -501,5 +501,54 @@ class PingArchiveTests(unittest.TestCase):
                 receiver.initialize_ping_archive_spool(db)
 
 
+    def test_offline_pending_ping_archive_windows_restart_scope(self):
+        base = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7}
+        destination = "private-r2-a"
+        def scope(after_id, through_id, **kw):
+            return {**base,"after_id":after_id,"through_id":through_id,**kw}
+        def stage(db, window, target=destination):
+            coverage = {**window,"format":"router-ping-window-v1","rows":0,"archives":[]}
+            return receiver.stage_ping_archive_window(db,coverage,{},destination_id=target,
+                max_windows=10,max_bytes=1048576,**window)
+        def no_io(*_):
+            self.fail("Empty window must not perform remote IO")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"pending.db"
+            def open_db():
+                db = sqlite3.connect(path)
+                db.execute("PRAGMA synchronous=FULL")
+                return db
+            with closing(open_db()) as db:
+                receiver.initialize_ping_archive_spool(db)
+                for window in (scope(10,20),scope(2,9),scope(0,1),
+                        scope(0,5,tenant_id="tenant-b"),scope(0,5,source_db_id="db-b"),
+                        scope(0,5,router_id=8)):
+                    self.assertTrue(stage(db,window))
+                self.assertTrue(stage(db,scope(0,5),"private-r2-b"))
+                receiver.deliver_staged_ping_archive_window(db,**scope(0,1),
+                    destination_id=destination,create_if_absent=no_io,read_bounded=no_io)
+            with closing(open_db()) as db:
+                def pending(**kw):
+                    return receiver.list_pending_ping_archive_windows(db,**{
+                        **base,"destination_id":destination,"limit":100,**kw})
+                before = db.total_changes
+                self.assertEqual(pending(),[scope(2,9),scope(10,20)])
+                self.assertEqual(pending(limit=1),[scope(2,9)])
+                self.assertEqual(pending(tenant_id="tenant-b"),[scope(0,5,tenant_id="tenant-b")])
+                self.assertEqual(pending(source_db_id="db-b"),[scope(0,5,source_db_id="db-b")])
+                self.assertEqual(pending(router_id=8),[scope(0,5,router_id=8)])
+                self.assertEqual(pending(destination_id="private-r2-b"),[scope(0,5)])
+                self.assertEqual(pending(router_id=99),[])
+                for invalid in (0,101,True):
+                    with self.assertRaises(ValueError):
+                        pending(limit=invalid)
+                self.assertEqual(db.total_changes,before)
+                self.assertFalse(db.in_transaction)
+                db.execute("INSERT INTO ping_archive_windows VALUES('bad','{}',X'01',NULL)")
+                db.commit()
+                with self.assertRaises(ValueError):
+                    pending()
+
+
 if __name__ == "__main__":
     unittest.main()

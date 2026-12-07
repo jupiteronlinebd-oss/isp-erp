@@ -347,6 +347,37 @@ def _ping_window_key(scope, destination_id):
     return canonical_event({**scope, "destination_id": destination_id})
 
 
+def list_pending_ping_archive_windows(db, *, tenant_id, source_db_id, router_id, destination_id, limit):
+    """Discover retained pending windows after restart; never authorize or advance them."""
+    _ping_spool_ready(db)
+    scope = {"tenant_id": tenant_id, "source_db_id": source_db_id, "router_id": router_id}
+    _ping_window_key({**scope, "after_id": 0, "through_id": 0}, destination_id)
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("Bounded archive retry limit required")
+    # The existing spool admits at most 10,000 windows. Read only bounded keys,
+    # never compressed payloads, and reject corruption instead of silently losing
+    # a pending window. The caller still independently authorizes each delivery.
+    rows = db.execute("""SELECT CASE WHEN length(CAST(scope_key AS BLOB))<=1024
+        THEN scope_key END FROM main.ping_archive_windows
+        WHERE receipt IS NULL LIMIT 10001""").fetchall()
+    if len(rows) > 10000:
+        raise ValueError("Archive spool window budget exceeded")
+    pending = []
+    for (key,) in rows:
+        if not isinstance(key, str):
+            raise ValueError("Invalid pending archive scope key")
+        value = parse_event(key)
+        if not isinstance(value, dict):
+            raise ValueError("Invalid pending archive scope key")
+        stored_destination = value.pop("destination_id", None)
+        if _ping_window_key(value, stored_destination) != key:
+            raise ValueError("Invalid pending archive scope key")
+        if stored_destination == destination_id and all(value[k] == v for k, v in scope.items()):
+            pending.append(value)
+    pending.sort(key=lambda window: (window["after_id"], window["through_id"]))
+    return pending[:limit]
+
+
 def stage_ping_archive_window(db, coverage, prepared_by_key, *, destination_id, max_windows, max_bytes, **scope):
     """Persist exact retry bytes in the existing receiver's private DB, with explicit budgets."""
     _ping_spool_ready(db)
