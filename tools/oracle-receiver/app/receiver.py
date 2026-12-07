@@ -146,6 +146,65 @@ def read_verified_router_ping_archive(manifest, downloaded, *, tenant_id, source
         raise ValueError("Invalid archive data") from exc
 
 
+
+def prepare_router_ping_snapshot_window(db, *, tenant_id, source_db_id, router_id, after_id, through_id):
+    """Read one bounded ID window of an independently authorized offline snapshot.
+
+    The caller owns the immutable source copy and its read-only transaction.
+    A successful result covers only existing rows for this router and window;
+    gaps in global IDs are not proof of lost measurements. No cursor advances.
+    """
+    for scope in (tenant_id, source_db_id):
+        if not isinstance(scope, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", scope):
+            raise ValueError("Invalid trusted snapshot scope")
+    if (type(router_id) is not int or router_id < 1
+            or type(after_id) is not int or type(through_id) is not int
+            or not 0 <= after_id <= through_id <= 2**63-1):
+        raise ValueError("Invalid snapshot ID window")
+    if not db.in_transaction:
+        raise ValueError("An explicit offline read transaction is required")
+    cursor = db.cursor()
+    cursor.row_factory = None
+    try:
+        if cursor.execute("PRAGMA query_only").fetchone() != (1,):
+            raise ValueError("Snapshot connection must be query-only")
+        table = cursor.execute("SELECT type FROM main.sqlite_schema WHERE name=?", ("network_router_ping_samples",)).fetchone()
+        columns = cursor.execute("PRAGMA main.table_xinfo(network_router_ping_samples)").fetchall()
+        if (table != ("table",) or {c[1] for c in columns} != PING_ARCHIVE_COLUMNS
+                or len(columns) != len(PING_ARCHIVE_COLUMNS)
+                or any(c[6] != 0 for c in columns)
+                or [(c[1], c[2].upper()) for c in columns if c[5]] != [("id", "INTEGER")]):
+            raise ValueError("Unreconciled snapshot schema")
+        cursor.execute("SELECT * FROM main.network_router_ping_samples WHERE router_id=? AND id>? AND id<=? ORDER BY id LIMIT 513",
+                       (router_id, after_id, through_id))
+        names = [c[0] for c in cursor.description]
+        rows = [dict(zip(names, values)) for values in cursor.fetchall()]
+    finally:
+        cursor.close()
+    if len(rows) > 512:
+        raise ValueError("Split the snapshot ID window; row limit exceeded")
+    partitions = {}
+    for row in rows:
+        # Reject malformed timestamps instead of filtering them out in SQL.
+        stamp = row["source_timestamp"]
+        if not isinstance(stamp, str):
+            raise ValueError("Invalid source timestamp")
+        parsed = datetime.fromisoformat(stamp)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("Source timezone must be reconciled")
+        hour = parsed.astimezone(timezone.utc).strftime("%Y/%m/%d/%H")
+        if not isinstance(row["target_key"], str) or row["target_key"] not in PING_ARCHIVE_TARGETS:
+            raise ValueError("Invalid source target")
+        partitions.setdefault((row["target_key"], hour), []).append(row)
+    archives = [prepare_router_ping_archive(tenant_id, source_db_id, router_id, partitions[k])
+                for k in sorted(partitions)]
+    coverage = {"format": "router-ping-window-v1", "tenant_id": tenant_id,
+                "source_db_id": source_db_id, "router_id": router_id,
+                "after_id": after_id, "through_id": through_id, "rows": len(rows),
+                "archives": [manifest for manifest, _ in archives]}
+    return coverage, archives
+
+
 def connect():
     db = sqlite3.connect(DB, timeout=30)
     db.execute("PRAGMA journal_mode=WAL")

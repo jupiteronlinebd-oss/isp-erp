@@ -191,5 +191,79 @@ class PingArchiveTests(unittest.TestCase):
                 read(bad_manifest,bad_body,**scope)
 
 
+
+    def test_offline_ping_snapshot_window(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE network_router_ping_samples (id INTEGER PRIMARY KEY,router_id INTEGER,event_id TEXT,target_key TEXT,target_label TEXT,target_address TEXT,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,received_at TEXT)")
+            db.executemany("INSERT INTO network_router_ping_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                [(i,r,f"e{i}",t,"বাংলা",None,"online",0,None,s,"2026-12-07 00:00:00")
+                 for i,r,t,s in [(1,7,"google","2026-12-07T06:15:00+06:00"),
+                                 (2,8,"google","2026-12-07T00:10:00Z"),
+                                 (3,7,"gateway","2026-12-07T00:15:00Z"),
+                                 (4,7,"google","2026-12-07T01:00:00Z"),
+                                 (5,7,"google","2026-12-07T00:20:00Z")]])
+            db.commit()
+            db.row_factory = sqlite3.Row
+            scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":5}
+            def read(**kw):
+                return receiver.prepare_router_ping_snapshot_window(db, **{**scope, **kw})
+            with self.assertRaises(ValueError):
+                read()
+            db.execute("BEGIN")
+            with self.assertRaises(ValueError):
+                read()
+            db.rollback()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            coverage, archives = read()
+            self.assertEqual(coverage["rows"],4)
+            self.assertEqual(coverage["archives"],[m for m,_ in archives])
+            restored = []
+            for manifest, body in archives:
+                restored.extend(receiver.read_verified_router_ping_archive(manifest, body,
+                    tenant_id=scope["tenant_id"], source_db_id=scope["source_db_id"], router_id=scope["router_id"],
+                    target_key=manifest["target_key"], utc_hour=manifest["utc_hour"]))
+            self.assertEqual(sorted(restored,key=lambda row:row["id"]),
+                [dict(row) for row in db.execute("SELECT * FROM network_router_ping_samples WHERE router_id=7 ORDER BY id")])
+            self.assertEqual([(m["target_key"],m["utc_hour"],m["rows"]) for m,_ in archives],
+                [("gateway","2026/12/07/00",1),("google","2026/12/07/00",2),("google","2026/12/07/01",1)])
+            self.assertEqual(read(),(coverage,archives))
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(read(after_id=1,through_id=3)[0]["rows"],1)
+            self.assertEqual(read(after_id=5,through_id=9)[0]["rows"],0)
+            self.assertEqual(read(router_id=8)[0]["rows"],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM network_router_ping_samples").fetchone()[0],5)
+            for bad in [{"tenant_id":"../x"},{"source_db_id":None},{"router_id":True},{"after_id":-1},{"through_id":2**63},{"after_id":6}]:
+                with self.subTest(scope=bad), self.assertRaises(ValueError):
+                    read(**bad)
+            db.rollback()
+            db.execute("PRAGMA query_only=OFF")
+            db.executemany("INSERT INTO network_router_ping_samples VALUES(?,7,?,'google','x',NULL,'online',0,0,'2026-12-07T00:00:00Z','2026-12-07 00:00:00')",
+                [(i,f"e{i}") for i in range(6,515)])
+            db.commit()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            self.assertEqual(read(through_id=513)[0]["rows"],512)
+            with self.assertRaises(ValueError):
+                read(through_id=514)
+            db.rollback()
+            db.execute("PRAGMA query_only=OFF")
+            db.execute("UPDATE network_router_ping_samples SET source_timestamp='2026-12-07 00:00:00' WHERE id=1")
+            db.commit()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            with self.assertRaises(ValueError):
+                read()
+            db.rollback()
+            db.execute("PRAGMA query_only=OFF")
+            db.execute("UPDATE network_router_ping_samples SET source_timestamp='2026-12-07T00:15:00Z' WHERE id=1")
+            db.execute("ALTER TABLE network_router_ping_samples ADD COLUMN extra TEXT")
+            db.commit()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            with self.assertRaises(ValueError):
+                read()
+
+
 if __name__ == "__main__":
     unittest.main()
