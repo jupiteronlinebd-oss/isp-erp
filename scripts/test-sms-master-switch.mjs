@@ -878,8 +878,12 @@ console.log("PASS: invoice notification retry backoff is a real SQLite timestamp
     raceMode=mode;
     completionSql.exec("DELETE FROM staff WHERE id=2; UPDATE staff SET is_active=1,phone='01700000000' WHERE id=1; DELETE FROM staff_password_reset_attempts; DELETE FROM staff_password_resets;");
     completionSql.prepare("INSERT INTO staff_password_resets(id,staff_id,channel,token_hash,expires_at) VALUES(7,1,'mobile',?,datetime('now','+5 minutes'))").run("fixture:mobile-reset|1|123456");
+    let claimPreparations=0;
     const racingEnv={...completionEnv,DB:{prepare(query){
-      if(query.startsWith("UPDATE staff_password_resets SET used_at")&&query.includes("EXISTS (SELECT 1 FROM staff")){
+      // Match only the account-fenced claim, not the later reset cleanup
+      // whose EXISTS subquery reads staff_password_resets.
+      if(query.startsWith("UPDATE staff_password_resets SET used_at")&&query.includes("EXISTS (SELECT 1 FROM staff WHERE id=? AND is_active=1 AND phone=?)")){
+        claimPreparations++;
         if(mode==="claim-race")completionSql.exec("UPDATE staff SET is_active=0 WHERE id=1");
         const duplicates={"claim-duplicate-local":"01700000000","claim-duplicate-intl":"+8801700000000","claim-duplicate-dial":"008801700000000","claim-duplicate-formatted":"+880 (1700) 000000"};
         if(duplicates[mode])completionSql.prepare("INSERT INTO staff VALUES(2,'Other',NULL,?,1)").run(duplicates[mode]);
@@ -891,6 +895,7 @@ console.log("PASS: invoice notification retry backoff is a real SQLite timestamp
       catch(error){completionSql.exec("ROLLBACK");throw error;}
     }}};
     assert.equal((await otpPost(racingCompletion,racingEnv,body)).status,400,mode);
+    assert.equal(claimPreparations,mode.startsWith("claim-")?1:0,`${mode}: exact claim injection count`);
     assert.equal(completionSql.prepare("SELECT password_hash FROM staff_auth WHERE staff_id=1").get().password_hash,"original",mode);
     assert.equal(completionSql.prepare("SELECT count(*) AS n FROM hrm_staff_account_controls").get().n,0,mode);
     assert.equal(completionSql.prepare("SELECT used_at FROM staff_password_resets WHERE id=7").get().used_at,null,mode);
