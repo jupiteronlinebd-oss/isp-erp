@@ -34,3 +34,14 @@ After constructing a reviewed isolated module copy (never the live binding), use
     python3 module_reconcile.py /private/source.sqlite /private/staged-monitor.sqlite 05
 
 The helper checks the complete source manifest, exact staged table inventory, column signatures (name, declared type, not-null, PK ordinal, generated-column kind), and a type-tagged deterministic multiset digest of all application-column values, including duplicates, NULLs and BLOBs. Only row counts and equality are reported; row digests and values are not printed. Both files must be private, distinct and quiescent. Run on private recovery media with sufficient local scratch disk: full-table sorting can be expensive, particularly on the actual ping history. It is a read-only offline comparison, not a replication or cutover tool. It does not prove implicit rowid identity, sqlite_sequence high watermarks, defaults, constraints/indexes/triggers/views, foreign-key semantics across roles, current source deltas, authorization or transaction equivalence. Reconcile all of those separately, including financial totals and BTRC retention. A passing result never authorizes physical split or production changes. No live export is needed for this step.
+
+
+## Materialize the ten offline rehearsal databases
+
+After a verified isolated restore, `module_stage.py` can construct ten new private local files with the exact draft table inventory, original table/index definitions, stored and generated values, implicit rowid and AUTOINCREMENT sequence continuity. It compares typed row digests and DDL, verifies each file's SQLite integrity, checks local FKs for tables without cross-role parents and verifies the original source hash is unchanged. A pre-existing output directory is refused. Source and destination must be private and the source must be quiescent. Python 3.11+ and sufficient free disk are required. Use only the trusted existing owner restore, never a live application database.
+
+    umask 077
+    python3 -m unittest -v test_module_stage
+    python3 module_stage.py /private/path/restored.sqlite /private/path/new-rehearsal-directory
+
+The output is deliberately **not runnable or importable into live D1**. Foreign keys to other roles remain in their original table DDL. They are counted, not silently removed or treated as validated. The full original view and trigger definitions are retained in a private schema-review.json instead of executed; their runtime semantics are not yet adapted. Only a fully verified rehearsal receives REHEARSAL_ONLY.json. Never reuse partial output. No provider API calls, live binding changes, production deletion, credentials, or service operations occur. Report only the aggregate rehearsal result, not local database files or schema metadata. This is a physical offline row-copy and parity exercise, not a production cutover or proof of cross-module transaction, financial, regulatory, tenant or delta parity.
