@@ -10,6 +10,7 @@ import {exposedModes,modesFor,routerFor,withRest,type Rest,type CascadeEnv} from
 import {routerMaintenance} from "./router-maintenance.server";
 import {routerCollection,parseCollection,effectiveInventoryCollectionSql} from "./mikrotik-collection.server";
 import {mikrotikOperationSchema} from "./mikrotik-agent-operations-schema.server";
+import {readWorkspaceQueue} from "./mikrotik-queue-read.server";
 
 export const unavailable=(status:number,message:string):never=>{throw Response.json({error:message},{status,headers:{"Cache-Control":"private, no-store"}})};
 export async function tenantForWorkspace(env: AuthEnv) {
@@ -239,9 +240,7 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
   if(!Number.isSafeInteger(page)||page<0||page>1000000)return unavailable(400,"Invalid page.");
   const owners="JOIN erp_mikrotik_routers r ON r.id=? JOIN reseller_wallet_installation i ON i.tenant_id=?";
   const scoped="(?=1 OR (c.branch_id IS r.branch_id AND (r.pop_id IS NULL OR c.pop_id IS r.pop_id)))";
-  if(tab==="queue")return (await db.prepare(`SELECT q.id,q.operation AS name,q.status,q.attempt_count,q.requested_at,q.last_error
-    FROM mikrotik_task_queue q JOIN customers c ON c.id=q.customer_id ${owners}
-    WHERE q.tenant_id=i.tenant_id AND q.router_id=r.id AND ${scoped} ORDER BY q.id DESC LIMIT 251 OFFSET ?`).bind(id,tenant,Number(head),page*250).all()).results;
+  if(tab==="queue")return readWorkspaceQueue(db,tenant,id,head,page);
   if(tab==="clients"){
     const operations=await mikrotikOperationSchema(db);
     const session=`FROM customer_connection_state observed JOIN mikrotik_agent_session_observations session ON session.customer_id=observed.customer_id
