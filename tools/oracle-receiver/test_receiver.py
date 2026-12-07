@@ -3,6 +3,7 @@ import concurrent.futures
 import http.client
 import importlib.util
 import json
+import gzip
 import os
 from pathlib import Path
 import sqlite3
@@ -117,6 +118,38 @@ class ReceiverTests(unittest.TestCase):
         status, body = self.post({"event_id": "record-1", "source": "lan-a"})
         self.assertEqual(status, 503)
         self.assertFalse(body.get("ack", False))
+
+
+
+class PingArchiveTests(unittest.TestCase):
+    def test_offline_ping_archive(self):
+        def row(id_, **kw):
+            return {"id":id_,"router_id":7,"event_id":f"event-{id_}","target_key":"google","target_label":"বাংলা","target_address":None,"status":"online","latency_ms":0.0,"packet_loss":None,"source_timestamp":"2026-12-06T23:10:00+06:00","received_at":"2026-12-06 17:10:03",**kw}
+        rows=[row(3),row(1,latency_ms=None,packet_loss=0,source_timestamp="2026-12-06T17:05:00Z")]
+        # Exercise lossless roundtrip against a synthetic SQLite source.
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE network_router_ping_samples (id INTEGER PRIMARY KEY,router_id INTEGER,event_id TEXT,target_key TEXT,target_label TEXT,target_address TEXT,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,received_at TEXT)")
+            db.executemany("INSERT INTO network_router_ping_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",[tuple(r.values()) for r in rows])
+            source=[dict(r) for r in db.execute("SELECT * FROM network_router_ping_samples ORDER BY id DESC")]
+            manifest,body=receiver.prepare_router_ping_archive("tenant-a","db-a",7,source)
+            records=[json.loads(line) for line in gzip.decompress(body).splitlines()]
+            self.assertEqual(records[1:],sorted(source,key=lambda r:r["id"]))
+            self.assertEqual(records[0]["utc_hour"],"2026/12/06/17")
+            self.assertEqual((manifest["first_id"],manifest["last_id"],manifest["rows"]),(1,3,2))
+            self.assertEqual(receiver.prepare_router_ping_archive("tenant-a","db-a",7,source[::-1]),(manifest,body))
+            self.assertNotEqual(receiver.prepare_router_ping_archive("tenant-b","db-a",7,source)[0]["object_key"],manifest["object_key"])
+            self.assertNotEqual(receiver.prepare_router_ping_archive("tenant-a","db-b",7,source)[0]["object_key"],manifest["object_key"])
+            self.assertTrue(receiver.verify_router_ping_archive_readback(manifest,body))
+            self.assertFalse(receiver.verify_router_ping_archive_readback(manifest,body[:-1]))
+            self.assertFalse(receiver.verify_router_ping_archive_readback(manifest,body[:-1]+bytes([body[-1]^1])))
+            for invalid in ([row(1,router_id=8)],[row(1),row(1)],[row(1),row(2,event_id="event-1")],[row(1),row(2,target_key="gateway")],[row(1),row(2,source_timestamp="2026-12-06T18:01:00Z")],[row(1,source_timestamp="2026-12-06 17:01:00")],[row(1,extra="unreviewed column")],[row(1,latency_ms=float("nan"))],[row(i) for i in range(1,514)],[row(1,target_label="a"*(4*1024*1024))]):
+                with self.subTest(case=str(invalid[0].get("id"))):
+                    with self.assertRaises(ValueError):
+                        receiver.prepare_router_ping_archive("tenant-a","db-a",7,invalid)
+            with self.assertRaises(ValueError):
+                receiver.prepare_router_ping_archive("../tenant","db-a",7,source)
+            self.assertEqual([dict(r) for r in db.execute("SELECT * FROM network_router_ping_samples ORDER BY id DESC")],source)
 
 
 if __name__ == "__main__":

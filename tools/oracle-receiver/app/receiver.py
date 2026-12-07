@@ -1,4 +1,7 @@
 import os
+import gzip
+import hashlib
+import re
 import json
 import hmac
 import sqlite3
@@ -31,6 +34,76 @@ def parse_event(raw):
 
 def canonical_event(event):
     return json.dumps(event, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+# Offline archive preparation only. Scope must be supplied from an independently
+# authorized, immutable source snapshot, never the generic /ingest envelope.
+PING_ARCHIVE_COLUMNS = frozenset((
+    "id", "router_id", "event_id", "target_key", "target_label", "target_address",
+    "status", "latency_ms", "packet_loss", "source_timestamp", "received_at",
+))
+PING_ARCHIVE_TARGETS = frozenset(("google", "facebook", "youtube", "whatsapp", "imo", "cloudflare", "gateway"))
+
+def prepare_router_ping_archive(tenant_id, source_db_id, router_id, rows):
+    """Prepare one bounded tenant/router/target/hour batch; no IO or cursor advance."""
+    for scope in (tenant_id, source_db_id):
+        if not isinstance(scope, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", scope):
+            raise ValueError("Invalid trusted archive scope")
+    if type(router_id) is not int or router_id < 1 or not isinstance(rows, (list, tuple)) or not 1 <= len(rows) <= 512:
+        raise ValueError("Invalid archive batch")
+    ordered = []
+    ids = set()
+    event_ids = set()
+    partition = None
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != PING_ARCHIVE_COLUMNS:
+            raise ValueError("Unreconciled source schema")
+        if type(row["router_id"]) is not int or row["router_id"] != router_id:
+            raise ValueError("Archive device mismatch")
+        row_id, event_id, target = row["id"], row["event_id"], row["target_key"]
+        if type(row_id) is not int or row_id < 1 or row_id in ids or not isinstance(event_id, str) or not event_id or event_id in event_ids:
+            raise ValueError("Invalid or duplicate archive identity")
+        if target not in PING_ARCHIVE_TARGETS or row["status"] not in ("online", "offline"):
+            raise ValueError("Invalid source measurement")
+        if not isinstance(row["source_timestamp"], str) or not isinstance(row["received_at"], str):
+            raise ValueError("Invalid source timestamp")
+        stamp = datetime.fromisoformat(row["source_timestamp"])
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            raise ValueError("Source timezone must be reconciled")
+        hour = stamp.astimezone(timezone.utc).strftime("%Y/%m/%d/%H")
+        if partition is not None and partition != (target, hour):
+            raise ValueError("Mixed archive partitions")
+        partition = (target, hour)
+        ids.add(row_id)
+        event_ids.add(event_id)
+        ordered.append(row)
+    ordered.sort(key=lambda row: row["id"])
+    # Never rewrite raw timestamps, nulls, zero values or legacy identifiers.
+    # Include the source scope in the checksummed bytes, not just object metadata.
+    header = {"format": "router-ping-v1", "tenant_id": tenant_id, "source_db_id": source_db_id,
+              "router_id": router_id, "target_key": partition[0], "utc_hour": partition[1]}
+    pieces = [canonical_event(header).encode("utf-8") + b"\n"]
+    total = len(pieces[0])
+    for row in ordered:
+        encoded = canonical_event(row).encode("utf-8") + b"\n"
+        total += len(encoded)
+        if total > 4 * 1024 * 1024:
+            raise ValueError("Archive batch exceeds byte budget")
+        pieces.append(encoded)
+    raw = b"".join(pieces)
+    content_sha = hashlib.sha256(raw).hexdigest()
+    body = gzip.compress(raw, mtime=0)
+    manifest = {**header, "rows": len(ordered), "first_id": ordered[0]["id"], "last_id": ordered[-1]["id"],
+                "raw_bytes": len(raw), "raw_sha256": content_sha, "stored_bytes": len(body),
+                "stored_sha256": hashlib.sha256(body).hexdigest(),
+                "object_key": f"telemetry/private/v1/{tenant_id}/{source_db_id}/router/{router_id}/ping/{partition[0]}/{partition[1]}/{content_sha}.jsonl.gz"}
+    return manifest, body
+
+def verify_router_ping_archive_readback(manifest, downloaded):
+    """Compare actual downloaded bytes with a locally prepared trusted manifest."""
+    return (isinstance(downloaded, bytes) and len(downloaded) == manifest["stored_bytes"]
+            and hmac.compare_digest(hashlib.sha256(downloaded).hexdigest(), manifest["stored_sha256"]))
+
 
 def connect():
     db = sqlite3.connect(DB, timeout=30)
