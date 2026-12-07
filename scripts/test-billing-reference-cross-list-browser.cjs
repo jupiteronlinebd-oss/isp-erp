@@ -112,7 +112,7 @@ const assert=require("node:assert/strict");
         if(previous)el.style.setProperty(token,previous,priority);else el.style.removeProperty(token);
        }
       });
-      assert.equal(tokenProof.before,"20px",view+" uses Billing's canonical default quick-pill radius");
+      assert.equal(tokenProof.before,width<=800?"8px":"20px",view+" preserves Billing's canonical responsive quick-pill radius at "+width+" "+theme);
       assert.equal(tokenProof.after,"23px",view+" must automatically inherit a shared Billing-reference design token change");
       const result=await page.evaluate(view=>{
        const root=view==="left"?document.querySelector("[data-billing-reference-list=left]"):document.querySelector("[data-staff-list-root]");
@@ -228,10 +228,11 @@ const assert=require("node:assert/strict");
        const proof=await root.evaluate(el=>{
         const pill=el.querySelector(".billing-reference-pills>a"),token="--billing-reference-pill-radius";
         if(!pill)throw Error("Missing shared quick filter");
-        const value=el.style.getPropertyValue(token),priority=el.style.getPropertyPriority(token);
-        try{el.style.setProperty(token,"23px");return {radius:getComputedStyle(pill).borderTopLeftRadius,overflow:document.documentElement.scrollWidth-innerWidth};}
+        const value=el.style.getPropertyValue(token),priority=el.style.getPropertyPriority(token),before=getComputedStyle(pill).borderTopLeftRadius;
+        try{el.style.setProperty(token,"23px");return {before,radius:getComputedStyle(pill).borderTopLeftRadius,overflow:document.documentElement.scrollWidth-innerWidth};}
         finally{if(value)el.style.setProperty(token,value,priority);else el.style.removeProperty(token);}
        });
+       assert.equal(proof.before,width<=800?"8px":"20px",status+" "+view+" preserves Billing's responsive quick-pill radius");
        assert.equal(proof.radius,"23px",status+" "+view+" inherits the Billing master design");
        assert.ok(proof.overflow<=2,status+" "+view+" must not overflow the page");
        assert.deepEqual(errors,[],status+" "+view+" browser errors");

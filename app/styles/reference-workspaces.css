@@ -8,6 +8,12 @@
  --billing-reference-action-gap:6px;
  --billing-reference-pill-radius:20px;
 }
+/* Preserve Billing's existing 8px phone/tablet and 20px desktop quick-filter corners.
+ * Apply the same responsive token to every master-list subscriber at every width. */
+@media screen and (max-width:800px){
+ :where([data-billing-reference-workspace]){--billing-reference-pill-radius:8px;}
+}
+[data-billing-reference-workspace][data-billing-reference-master="billing"] .billing-reference-pills>a{border-radius:var(--billing-reference-pill-radius)!important}
 
 /* The reference screens use one staff shell. Tenant tokens still determine the palette. */
 @media screen {
