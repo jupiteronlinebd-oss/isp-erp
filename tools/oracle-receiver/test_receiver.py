@@ -385,5 +385,92 @@ class PingArchiveTests(unittest.TestCase):
         self.assertEqual(calls,[])
 
 
+
+    def test_offline_ping_archive_spool_restart_and_receipt(self):
+        scope = {"tenant_id":"tenant-a","source_db_id":"db-a","router_id":7,"after_id":0,"through_id":3}
+        def row(id_, target, latency=0):
+            return {"id":id_,"router_id":7,"event_id":f"event-{id_}","target_key":target,
+                    "target_label":"বাংলা","target_address":None,"status":"online",
+                    "latency_ms":latency,"packet_loss":None,"source_timestamp":"2026-12-07T00:00:00Z",
+                    "received_at":"2026-12-07 00:00:03"}
+        def fixture(latency=0):
+            archives = [receiver.prepare_router_ping_archive("tenant-a","db-a",7,[row(i,t,latency)])
+                        for i,t in [(1,"gateway"),(3,"google")]]
+            return ({**scope,"format":"router-ping-window-v1","rows":2,
+                     "archives":[m for m,_ in archives]},
+                    {m["object_key"]:b for m,b in archives})
+        coverage, prepared = fixture()
+        remote, calls = {}, []
+        def put(key, body):
+            calls.append(("put",key))
+            exists = key in remote
+            remote.setdefault(key,body)
+            return not exists
+        def get(key, maximum):
+            calls.append(("get",key))
+            return remote[key][:maximum]
+        def lost(key, body):
+            put(key,body)
+            raise TimeoutError("fixture lost response after conditional create")
+        def stage(db, c=coverage, p=prepared, **kw):
+            return receiver.stage_ping_archive_window(db,c,p,**scope,
+                **{"destination_id":"private-r2-a","max_windows":2,"max_bytes":1048576,**kw})
+        def deliver(db, **kw):
+            return receiver.deliver_staged_ping_archive_window(db,**{
+                **scope,"destination_id":"private-r2-a","create_if_absent":put,"read_bounded":get,**kw})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"receiver.db"
+            def open_db():
+                db = sqlite3.connect(path)
+                db.execute("PRAGMA synchronous=FULL")
+                return db
+            with closing(open_db()) as db:
+                receiver.initialize_ping_archive_spool(db)
+                with self.assertRaises(ValueError):
+                    stage(db,max_bytes=1)
+                self.assertEqual(db.execute("SELECT count(*) FROM ping_archive_windows").fetchone()[0],0)
+                self.assertTrue(stage(db))
+                self.assertFalse(stage(db))
+                with self.assertRaises(receiver.EventConflict):
+                    stage(db,*fixture(99))
+                with self.assertRaises(ValueError):
+                    deliver(db,destination_id="private-r2-b")
+                with self.assertRaises(ValueError):
+                    deliver(db,tenant_id="tenant-b")
+                self.assertEqual(calls,[])
+                with self.assertRaises(TimeoutError):
+                    deliver(db,create_if_absent=lost)
+                self.assertIsNone(db.execute("SELECT receipt FROM ping_archive_windows").fetchone()[0])
+                self.assertFalse(db.in_transaction)
+            with closing(open_db()) as db:
+                db.execute("CREATE TRIGGER fixture_fail_receipt BEFORE UPDATE ON ping_archive_windows BEGIN SELECT RAISE(ABORT,'fixture'); END")
+                db.commit()
+                with self.assertRaises(sqlite3.Error):
+                    deliver(db)
+                self.assertEqual(remote,prepared)
+                self.assertIsNone(db.execute("SELECT receipt FROM ping_archive_windows").fetchone()[0])
+                self.assertFalse(db.in_transaction)
+                db.execute("DROP TRIGGER fixture_fail_receipt")
+                db.commit()
+            with closing(open_db()) as db:
+                receipt=deliver(db)
+                self.assertEqual(receipt["destination_id"],"private-r2-a")
+                self.assertEqual(receipt["verified_remote_archives"],2)
+                self.assertEqual(remote,prepared)
+            with closing(open_db()) as db:
+                count=len(calls)
+                self.assertEqual(deliver(db),receipt)
+                self.assertEqual(len(calls),count)
+                db.execute("UPDATE ping_archive_windows SET receipt='{}'")
+                db.commit()
+                with self.assertRaises(ValueError):
+                    deliver(db)
+                self.assertEqual(len(calls),count)
+                self.assertEqual(db.execute("SELECT count(*) FROM ping_archive_windows").fetchone()[0],1)
+        with closing(sqlite3.connect(":memory:")) as db:
+            with self.assertRaises(ValueError):
+                receiver.initialize_ping_archive_spool(db)
+
+
 if __name__ == "__main__":
     unittest.main()

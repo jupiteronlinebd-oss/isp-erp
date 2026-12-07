@@ -294,6 +294,128 @@ def transfer_verified_router_ping_window(coverage, prepared_by_key, *, create_if
     return {**report, "verified_remote_archives": len(plan)}
 
 
+def _ping_spool_ready(db):
+    if db.in_transaction or db.execute("PRAGMA synchronous").fetchone()[0] < 2:
+        raise ValueError("Archive spool requires an idle FULL-synchronous connection")
+    if db.execute("PRAGMA journal_mode").fetchone()[0].lower() in ("off", "memory"):
+        raise ValueError("Archive spool requires a durable journal")
+    if not db.execute("PRAGMA database_list").fetchone()[2]:
+        raise ValueError("Archive spool requires a persistent private database")
+
+
+def initialize_ping_archive_spool(db):
+    """Explicit offline schema preparation only; never called by connect or /ingest."""
+    _ping_spool_ready(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS main.ping_archive_windows (
+        scope_key TEXT PRIMARY KEY, coverage TEXT NOT NULL, prepared BLOB NOT NULL,
+        receipt TEXT
+    )""")
+    db.commit()
+
+
+def _ping_window_key(scope, destination_id):
+    if not isinstance(destination_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", destination_id):
+        raise ValueError("Independently authorized destination identity required")
+    if set(scope) != {"tenant_id", "source_db_id", "router_id", "after_id", "through_id"}:
+        raise ValueError("Exact archive window scope required")
+    for name in ("tenant_id", "source_db_id"):
+        if not isinstance(scope[name], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", scope[name]):
+            raise ValueError("Invalid archive window scope")
+    if (type(scope["router_id"]) is not int or scope["router_id"] < 1
+            or type(scope["after_id"]) is not int or type(scope["through_id"]) is not int
+            or not 0 <= scope["after_id"] <= scope["through_id"] <= 2**63-1):
+        raise ValueError("Invalid archive window scope")
+    return canonical_event({**scope, "destination_id": destination_id})
+
+
+def stage_ping_archive_window(db, coverage, prepared_by_key, *, destination_id, max_windows, max_bytes, **scope):
+    """Persist exact retry bytes in the existing receiver's private DB, with explicit budgets."""
+    _ping_spool_ready(db)
+    key = _ping_window_key(scope, destination_id)
+    if (type(max_windows) is not int or not 1 <= max_windows <= 10000
+            or type(max_bytes) is not int or not 1 <= max_bytes <= 2**63-1):
+        raise ValueError("Explicit archive spool capacity required")
+    if (not isinstance(prepared_by_key, dict) or len(prepared_by_key) > 512
+            or any(not isinstance(body, bytes) for body in prepared_by_key.values())
+            or sum(len(body) for body in prepared_by_key.values()) > PING_WINDOW_TRANSFER_MAX_BYTES):
+        raise ValueError("Split the snapshot window; transfer byte budget exceeded")
+    reconcile_router_ping_snapshot_window(coverage, prepared_by_key, **scope)
+    manifest = canonical_event(coverage)
+    if len(manifest.encode("utf-8")) > 1024 * 1024:
+        raise ValueError("Archive coverage exceeds spool budget")
+    packed = b"".join(prepared_by_key[m["object_key"]] for m in coverage["archives"])
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        prior = db.execute("SELECT coverage, prepared FROM main.ping_archive_windows WHERE scope_key=?", (key,)).fetchone()
+        if prior is not None:
+            if tuple(prior) != (manifest, packed):
+                raise EventConflict("Archive window reused with different bytes")
+            db.execute("COMMIT")
+            return False
+        count, used = db.execute("SELECT COUNT(*), COALESCE(SUM(length(CAST(coverage AS BLOB))+length(prepared)),0) FROM main.ping_archive_windows").fetchone()
+        if count >= max_windows or used + len(manifest.encode("utf-8")) + len(packed) > max_bytes:
+            raise ValueError("Archive spool capacity reached; retain source window")
+        db.execute("INSERT INTO main.ping_archive_windows(scope_key, coverage, prepared) VALUES(?,?,?)", (key, manifest, packed))
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    return True
+
+
+def deliver_staged_ping_archive_window(db, *, destination_id, create_if_absent, read_bounded, **scope):
+    """Revalidate retained bytes, transfer and durably commit the exact window receipt."""
+    _ping_spool_ready(db)
+    key = _ping_window_key(scope, destination_id)
+    row = db.execute("SELECT coverage, prepared, receipt FROM main.ping_archive_windows WHERE scope_key=? AND length(CAST(coverage AS BLOB))<=1048576 AND length(prepared)<=? AND (receipt IS NULL OR length(CAST(receipt AS BLOB))<=4096)", (key, PING_WINDOW_TRANSFER_MAX_BYTES)).fetchone()
+    if row is None:
+        raise ValueError("No bounded staged window for this scope")
+    manifest, packed, saved_receipt = row
+    coverage = parse_event(manifest)
+    if (not isinstance(coverage, dict) or not isinstance(coverage.get("archives"), list)
+            or len(coverage["archives"]) > 512 or not isinstance(packed, bytes)):
+        raise ValueError("Invalid retained archive window")
+    prepared, offset = {}, 0
+    for m in coverage["archives"]:
+        if (not isinstance(m, dict) or not isinstance(m.get("object_key"), str)
+                or m["object_key"] in prepared or type(m.get("stored_bytes")) is not int
+                or not 1 <= m["stored_bytes"] <= 4 * 1024 * 1024 + 65536
+                or offset + m["stored_bytes"] > len(packed)):
+            raise ValueError("Invalid retained archive object")
+        end = offset + m["stored_bytes"]
+        prepared[m["object_key"]] = packed[offset:end]
+        offset = end
+    if offset != len(packed):
+        raise ValueError("Invalid retained archive length")
+    expected = reconcile_router_ping_snapshot_window(coverage, prepared, **scope)
+    expected_report = {**expected, "verified_remote_archives": len(prepared)}
+    receipt = canonical_event({**expected_report, "destination_id": destination_id})
+    if saved_receipt is not None:
+        if saved_receipt != receipt:
+            raise ValueError("Stored archive receipt mismatch")
+        return parse_event(receipt)
+    # No network operation under a database transaction. A crash/lost response
+    # leaves the same immutable bytes pending; the transport never overwrites.
+    report = transfer_verified_router_ping_window(coverage, prepared,
+        create_if_absent=create_if_absent, read_bounded=read_bounded, **scope)
+    if canonical_event(report) != canonical_event(expected_report):
+        raise ValueError("Archive transfer receipt mismatch")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        changed = db.execute("UPDATE main.ping_archive_windows SET receipt=? WHERE scope_key=? AND coverage=? AND prepared=? AND receipt IS NULL", (receipt, key, manifest, packed)).rowcount
+        if changed != 1:
+            current = db.execute("SELECT coverage, prepared, receipt FROM main.ping_archive_windows WHERE scope_key=?", (key,)).fetchone()
+            if current is None or tuple(current) != (manifest, packed, receipt):
+                raise EventConflict("Staged archive changed before receipt commit")
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    return parse_event(receipt)
+
+
 def connect():
     db = sqlite3.connect(DB, timeout=30)
     db.execute("PRAGMA journal_mode=WAL")
