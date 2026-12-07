@@ -148,7 +148,8 @@ let writes=0;
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
     async first(){return sqlite.prepare(sql).get(...args) ?? null;},
-    async all(){return {results:sqlite.prepare(sql).all(...args)};},
+    // D1 .all() returns a successful envelope only after the SQLite query succeeds.
+    async all(){return {success:true,results:sqlite.prepare(sql).all(...args)};},
     async run(){const result=sqlite.prepare(sql).run(...args);writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
   };
 }
