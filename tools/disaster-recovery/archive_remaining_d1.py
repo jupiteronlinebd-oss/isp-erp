@@ -25,6 +25,8 @@ SOURCES = [
     ("stage-jupiterbd-recovery-probe-db", "116331bd-531a-4c01-976d-0d2c93bef087"),
 ]
 KEY = pathlib.Path.home() / "jupiter-retired-archive.key"
+# Capture the existing allowlist before self_test/run temporarily select D1-10.
+EARLIER_SOURCES = tuple(legacy.SOURCES)
 
 
 def fingerprint(db, binary_real=False):
@@ -188,6 +190,91 @@ def run(root,expected,*,verify_only=False,preview_binary=None,preview_trigger_or
         print("READBACK ONLY; NO ARCHIVE UPLOAD OR SOURCE EXPORT",flush=True)
 
 
+def restore_existing_offline(source_name, receipt_path, destination, expected_id,
+                             expected_cipher, key, fingerprint_pin=None,
+                             trigger_order_pin=None):
+    """Recover a pinned archive from private Wrangler JSON; no provider calls."""
+    sources = {s[0]: s for s in SOURCES}
+    sources.update({s[0]: s for s, _ in EARLIER_SOURCES})
+    if source_name not in sources:
+        raise ValueError("archive source not allowlisted")
+    source = sources[source_name]
+    preview = source == SOURCES[0]
+    remaining = source in SOURCES
+    for pin in (expected_id, expected_cipher):
+        if not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin):
+            raise ValueError("invalid archive identity or cipher pin")
+    if remaining:
+        if not isinstance(fingerprint_pin, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint_pin):
+            raise ValueError("independent recovery fingerprint required")
+    elif fingerprint_pin is not None:
+        raise ValueError("earlier archive uses pinned plaintext identity and inventory")
+    if preview:
+        if not isinstance(trigger_order_pin, str) or not re.fullmatch("[0-9a-f]{64}", trigger_order_pin):
+            raise ValueError("independent preview trigger order required")
+    elif trigger_order_pin is not None:
+        raise ValueError("preview order pin only applies to preview")
+    receipt_path = pathlib.Path(receipt_path)
+    destination = pathlib.Path(destination).absolute()
+    parent = destination.parent
+    if parent.resolve(strict=True) != parent:
+        raise ValueError("destination directory must be canonical")
+    parent_stat = parent.stat()
+    if not stat.S_ISDIR(parent_stat.st_mode) or parent_stat.st_uid != os.geteuid() or parent_stat.st_mode & 0o077:
+        raise ValueError("private owner recovery directory required")
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("restore destination already exists")
+    # Bound the hex-encoded ciphertext plus Wrangler envelope, without following symlinks.
+    limit = 18 * 1024 * 1024
+    fd = os.open(receipt_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or not 0 < info.st_size <= limit:
+            raise ValueError("private bounded archive receipt required")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("archive receipt too large")
+    reply = json.loads(raw)
+    if not isinstance(reply, list) or len(reply) != 1 or not isinstance(reply[0], dict) or reply[0].get("success") is not True or not isinstance(reply[0].get("results"), list):
+        raise ValueError("invalid archive readback receipt")
+    rows = reply[0]["results"]
+    cipher = legacy.decode_rows(source, expected_id, rows)
+    if legacy.sha(cipher) != expected_cipher:
+        raise ValueError("independent ciphertext pin mismatch")
+    with tempfile.TemporaryDirectory(prefix=".archive-restore-", dir=parent) as work:
+        root = pathlib.Path(work)
+        home = root / "gnupg"
+        home.mkdir(mode=0o700)
+        encrypted = root / "archive.gpg"
+        encrypted.write_bytes(cipher)
+        plaintext = legacy.gpg(home, key, encrypted, True)
+        if not 0 < len(plaintext) <= 2000000 or legacy.archive_id(source, plaintext) != expected_id:
+            raise ValueError("independent plaintext archive identity mismatch")
+        dump = root / "archive.sql"
+        dump.write_bytes(plaintext)
+        staged = root / "restored.sqlite"
+        if remaining:
+            tables, count = verify_dump(dump, staged, fingerprint_pin,
+                                        binary_real=preview, trigger_order=trigger_order_pin)
+            if (tables, count) != ((367, 35) if preview else (1, 1)):
+                raise ValueError("remaining archive inventory mismatch")
+        else:
+            expected_tables = legacy.CONTROL_TABLES if (source, legacy.BANDWIDTH) in EARLIER_SOURCES else legacy.STAGE_TABLES
+            legacy.restore(dump, staged)
+            _, _, tables, count = legacy.local_checks(staged, expected_tables)
+        staged.chmod(0o600)
+        with staged.open("rb") as stream:
+            os.fsync(stream.fileno())
+        # Atomic no-replace publication; ciphertext and all original sources untouched.
+        os.link(staged, destination, follow_symlinks=False)
+        dirfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    return tables, count
+
+
 def self_test():
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript("CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT,x TEXT,b BLOB); INSERT INTO t VALUES(7,'x',X'00FF'); UPDATE sqlite_sequence SET seq=19 WHERE name='t';")
@@ -243,6 +330,58 @@ def self_test():
                 pass
             else:
                 raise AssertionError("archive verification accepted incorrect pin")
+    # Synthetic encrypted probe recovery, independent of any provider/source DB.
+    with tempfile.TemporaryDirectory() as work:
+        root = pathlib.Path(work)
+        source = SOURCES[1]
+        dump = root / "fixture.sql"
+        dump.write_text("CREATE TABLE recovery_fixture(id INTEGER PRIMARY KEY,value TEXT);\nINSERT INTO recovery_fixture VALUES(7,'fixture');\n", encoding="utf-8")
+        legacy.restore(dump, root / "reference.sqlite")
+        with closing(sqlite3.connect(root / "reference.sqlite")) as reference:
+            pin = fingerprint(reference)[0]
+        key = "Synthetic offline recovery test passphrase"
+        home = root / "gnupg"
+        home.mkdir(mode=0o700)
+        cipher = legacy.gpg(home, key, dump)
+        aid = legacy.archive_id(source, dump.read_bytes())
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute(legacy.archive_ddl(DEST))
+            sql = root / "payload.sql"
+            payload(source, aid, cipher, sql)
+            db.executescript(sql.read_text())
+            rows = [dict(r) for r in db.execute(legacy.read_sql(aid))]
+        receipt_path = root / "receipt.json"
+        receipt_path.write_text(json.dumps([{"success":True,"results":rows}]))
+        receipt_path.chmod(0o600)
+        output = root / "recovered.sqlite"
+        assert restore_existing_offline(source[0], receipt_path, output, aid,
+                                        legacy.sha(cipher), key, pin) == (1, 1)
+        before = legacy.sha(output.read_bytes())
+        for case, dest, bad_id, bad_cipher, bad_key, bad_pin in (
+            ("no replace", output, aid, legacy.sha(cipher), key, pin),
+            ("wrong id", root/"bad-id.sqlite", "0"*64, legacy.sha(cipher), key, pin),
+            ("wrong cipher", root/"bad-cipher.sqlite", aid, "0"*64, key, pin),
+            ("wrong key", root/"bad-key.sqlite", aid, legacy.sha(cipher), "incorrect fixture key", pin),
+            ("wrong fingerprint", root/"bad-pin.sqlite", aid, legacy.sha(cipher), key, "0"*64),
+        ):
+            try:
+                restore_existing_offline(source[0], receipt_path, dest, bad_id, bad_cipher, bad_key, bad_pin)
+            except (ValueError, RuntimeError):
+                pass
+            else:
+                raise AssertionError("offline recovery accepted " + case)
+            if dest != output:
+                assert not dest.exists()
+        assert legacy.sha(output.read_bytes()) == before
+        receipt_path.chmod(0o644)
+        try:
+            restore_existing_offline(source[0], receipt_path, root/"public-receipt.sqlite", aid,
+                                     legacy.sha(cipher), key, pin)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("offline recovery accepted non-private receipt")
     print("LOCAL REMAINING ARCHIVE TESTS PASS",flush=True)
 
 
@@ -254,13 +393,29 @@ if __name__=="__main__":
     p.add_argument("--verify-only",action="store_true",help="verify existing stored archives without export or upload")
     p.add_argument("--preview-binary",help="independently pinned binary64 preview fingerprint; verify-only")
     p.add_argument("--preview-trigger-order",help="independently pinned preview trigger order; verify-only")
+    p.add_argument("--offline-source",help="recover an allowlisted archived database without provider access")
+    p.add_argument("--offline-receipt",type=pathlib.Path,help="private Wrangler JSON ciphertext readback")
+    p.add_argument("--restore-to",type=pathlib.Path,help="new SQLite file in a private owner directory")
+    p.add_argument("--archive-id",help="independently recorded archive identity")
+    p.add_argument("--cipher-sha256",help="independently recorded ciphertext SHA-256")
+    p.add_argument("--offline-fingerprint",help="independent preview binary64 or recovery-probe fingerprint")
     args=p.parse_args()
     try:
         self_test()
+        offline_args = (args.offline_source,args.offline_receipt,args.restore_to,args.archive_id,args.cipher_sha256,args.offline_fingerprint)
         if args.self_test:
-            if args.expected or args.verify_only or args.preview_binary or args.preview_trigger_order:
+            if args.expected or args.verify_only or args.preview_binary or args.preview_trigger_order or any(v is not None for v in offline_args):
                 raise ValueError("self-test only")
+        elif args.offline_source is not None:
+            if args.expected or args.verify_only or args.preview_binary or not all(offline_args[:5]):
+                raise ValueError("offline recovery requires only its pinned receipt and destination")
+            tables,rows = restore_existing_offline(
+                args.offline_source,args.offline_receipt,args.restore_to,args.archive_id,
+                args.cipher_sha256,keyfile(),args.offline_fingerprint,args.preview_trigger_order)
+            print(f"OFFLINE ARCHIVE RESTORE VERIFIED: {tables} tables, {rows} rows; NO PROVIDER WRITES",flush=True)
         else:
+            if any(v is not None for v in offline_args):
+                raise ValueError("offline recovery arguments require --offline-source")
             if not args.expected or any(not re.fullmatch("[0-9a-f]{64}",x) for x in args.expected):
                 raise ValueError("three pinned provider fingerprints required")
             with tempfile.TemporaryDirectory(prefix="jupiter-remaining-archive-") as work:
