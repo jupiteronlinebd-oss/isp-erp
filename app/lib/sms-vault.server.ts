@@ -301,8 +301,10 @@ export async function revealSmsGatewayCredentials(
 // Never manufacture a staff session or store a session token for background use.
 // Match the existing staff account control semantics at admission, review and
 // CAS: disabled login or revocation at/after authorization denies the item.
-// Missing account-control schema fails closed. Re-enabling login does not
-// override an existing revocation timestamp; RBAC/consent checks remain required.
+// Missing account-control or notification-consent schema fails closed. Re-enabling
+// login does not override an existing revocation timestamp. Custom scheduled SMS
+// requires an explicit current opt-in in the canonical customer consent table;
+// this is not a substitute for current RBAC or a later dispatch-time check.
 type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
 // Bind every dormant operation to its original isolated installation. An async
 // authorization callback, lookup or receipt must not redirect work to another DB
@@ -335,6 +337,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       (tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status)
       SELECT ?,?,c.id,?,?,?, ?,?,'held' FROM customers c
       WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
+      AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
@@ -365,6 +368,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
       AND c.archived_at IS NULL AND s.is_active=1
+      AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
@@ -430,6 +434,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM customers c WHERE c.id=scheduled_custom_sms.customer_id
         AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?)
+      AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=scheduled_custom_sms.customer_id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1
         AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
