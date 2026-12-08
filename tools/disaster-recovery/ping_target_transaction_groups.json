@@ -3,8 +3,8 @@
     "name": "ping_target.patch.atomic",
     "statements": [
       {
-        "sql": "UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=? AND name=? AND address=? AND target_key=? AND is_enabled=? AND updated_at=?",
-        "bind_count": 8
+        "sql": "UPDATE network_ping_targets AS t SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE t.id=? AND t.name=? AND t.address=? AND t.target_key=? AND t.is_enabled=? AND t.updated_at=? AND (SELECT MAX(e.id) FROM erp_audit_logs e WHERE e.module='network' AND e.entity_type='ping_target' AND ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT)))) IS ?",
+        "bind_count": 9
       },
       {
         "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,json_object('id',t.id,'name',t.name,'address',t.address,'target_key',t.target_key,'is_enabled',t.is_enabled,'sync_status',t.sync_status,'updated_at',t.updated_at,'observation_receipt',json(?)) FROM network_ping_targets t WHERE t.id=? AND changes()=1",

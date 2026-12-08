@@ -532,17 +532,20 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  if(request.method==="PATCH"){
   const id=Number(body?.id);
   if(!Number.isSafeInteger(id)||id<=0)return Response.json({success:false,error:"Valid site ID required"},{status:400});
-  const before=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,updated_at FROM network_ping_targets WHERE id=?").bind(id).first<any>();
-  if(!before)return Response.json({success:false,error:"Saved site not found"},{status:404});
+  const snapshot=await env.DB.prepare("SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,t.sync_status,t.updated_at,(SELECT MAX(e.id) FROM erp_audit_logs e WHERE e.module='network' AND e.entity_type='ping_target' AND ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT)))) AS audit_revision FROM network_ping_targets t WHERE t.id=?").bind(id).first<any>();
+  if(!snapshot)return Response.json({success:false,error:"Saved site not found"},{status:404});
+  const {audit_revision:auditRevision,...before}=snapshot;
+  if(auditRevision!==null&&(!Number.isSafeInteger(auditRevision)||auditRevision<=0))return unavailable();
   if(before.name!==name||before.address!==address){
    const duplicate=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=? AND id<>?").bind(address,id).first<any>();
    if(duplicate)return Response.json({success:false,error:"Another site already uses that address"},{status:409});
    let recorded:string;try{recorded=await fence();}catch{return unavailable();}
-   // Stable target_key preserves every earlier sample and event ID. The audit
-   // ID distinguishes even same-second A -> B -> A and name-only edits.
+   // Stable target_key preserves every earlier sample and event ID. Compare
+   // the audit revision read with this request's before-image as well as row
+   // fields, so a same-second A -> B -> A cannot revive a stale source fence.
    try{await env.DB.batch([
-    env.DB.prepare("UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=? AND name=? AND address=? AND target_key=? AND is_enabled=? AND updated_at=?")
-     .bind(name,address,id,before.name,before.address,before.target_key,before.is_enabled,before.updated_at),
+    env.DB.prepare("UPDATE network_ping_targets AS t SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE t.id=? AND t.name=? AND t.address=? AND t.target_key=? AND t.is_enabled=? AND t.updated_at=? AND (SELECT MAX(e.id) FROM erp_audit_logs e WHERE e.module='network' AND e.entity_type='ping_target' AND ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT)))) IS ?")
+     .bind(name,address,id,before.name,before.address,before.target_key,before.is_enabled,before.updated_at,auditRevision),
     env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,"+afterJson+" FROM network_ping_targets t WHERE t.id=? AND changes()=1")
      .bind(session.staffId,"network_ping_target_updated","network","ping_target",String(id),JSON.stringify(before),recorded,id),
     auditReceipt()

@@ -310,7 +310,15 @@ is the server revision. Creation receipts use the target key; edit receipts use
 the numeric target ID. The snapshot includes canonical name, address, target key,
 enabled state and timestamp, plus the logical source identity and the maximum of
 the observed raw ID and AUTOINCREMENT sequence. Missing, malformed or mismatched
-latest receipts cannot reuse an earlier qualified revision. The `legacy-d1`
+latest receipts cannot reuse an earlier qualified revision. PATCH reads the latest
+scoped audit ID together with its target before-image and compares that same ID
+inside the configuration UPDATE using NULL-safe equality. A same-second
+A-to-B-to-A edit that restores every target field still advances the audit and
+therefore rejects a suspended older write and its stale observation fence. A
+legacy target with no audit uses the explicit NULL case; unrelated audit rows do
+not create a conflict. This guards changes between server preflight and commit.
+It does not detect an older client draft submitted in a later independent HTTP
+request, because the UI does not supply an expected revision. The `legacy-d1`
 fallback identity is valid only while both external raw-source and Oracle read
 modes are disabled.
 

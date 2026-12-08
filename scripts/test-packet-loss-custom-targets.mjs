@@ -99,16 +99,17 @@ function fixture(){
   db.prepare("INSERT INTO network_ping_targets(id,name,address,target_key,updated_at) VALUES(1,'Primary','example.com',?,'2026-12-07 18:00:00')").run(targetKey);
   db.prepare("INSERT INTO network_ping_targets(id,name,address,target_key,is_enabled,sync_status,updated_at) VALUES(2,'Disabled','disabled.example.com',?,0,'failed','2026-12-07 18:00:00')").run("custom_"+"b".repeat(24));
   const reads=[],writes=[];
-  let beforeBatch=null;
+  let beforeBatch=null,auditReadOverride=null;
   const DB={prepare(sql){let values=[];return{
     sql,bind(...input){values=input;return this;},
     execute(){const q=db.prepare(sql);if(q.columns().length)return{success:true,results:q.all(...values),meta:{changes:0}};
       const r=q.run(...values);return{success:true,results:[],meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}};},
-    async all(){reads.push(sql);return this.execute();},async first(){reads.push(sql);return db.prepare(sql).get(...values)||null;}
-  };},async batch(statements){if(beforeBatch){const callback=beforeBatch;beforeBatch=null;callback();}db.exec("BEGIN");try{
+    async all(){reads.push(sql);return this.execute();},async first(){reads.push(sql);const row=db.prepare(sql).get(...values)||null;
+      if(row&&Object.hasOwn(row,"audit_revision")&&auditReadOverride)row.audit_revision=auditReadOverride.value;return row;}
+  };},async batch(statements){if(beforeBatch){const callback=beforeBatch;beforeBatch=null;await callback();}db.exec("BEGIN");try{
     const results=statements.map(statement=>{writes.push(statement.sql);return statement.execute();});db.exec("COMMIT");return results;
   }catch(error){db.exec("ROLLBACK");throw error;}}};
-  return{db,reads,writes,DB,setBeforeBatch(callback){beforeBatch=callback;},close:()=>db.close()};
+  return{db,reads,writes,DB,setBeforeBatch(callback){beforeBatch=callback;},overrideAuditRead(value){auditReadOverride={value};},close:()=>db.close()};
 }
 const invoke=(f,method="GET",body,session=reader,extra={},origin)=>{currentTargetSession=session;return runtime.handleNetworkPingTargets(request(method,body,origin),{DB:f.DB,...extra},session);};
 const targetRow=async(f,extra={})=>{const response=await invoke(f,"GET",undefined,reader,extra);assert.equal(response.status,200);return(await response.json()).targets.find(row=>row.id===1);};
@@ -189,6 +190,88 @@ for(const trigger of ["SELECT RAISE(IGNORE)","SELECT RAISE(ABORT,'fixture audit 
   assert.equal((await invoke(f,"PATCH",{id:1,name:"Next",address:"example.com"},admin)).status,200);
   const receipt=JSON.parse(f.db.prepare("SELECT after_json FROM erp_audit_logs").get().after_json);
   assert.equal(receipt.observation_receipt.sample_after_id,50);
+ }finally{f.close();}
+}
+// Suspend the actual PATCH after its before-image/source fence, then complete
+// actual A -> B -> A edits inside the same second. Equal row fields must not
+// let the suspended request overwrite the later audit revision/fence.
+{
+ const f=fixture();try{
+  f.db.function("current_timestamp",()=>"2026-12-07 18:00:00");
+  audit(f);for(let i=1;i<=5;i++)add(f,i%2+1,"before-aba-"+i);
+  const original=f.db.prepare("SELECT * FROM network_ping_targets WHERE id=1").get();
+  let concurrentAudit,concurrentRows;
+  f.setBeforeBatch(async()=>{
+    for(let i=6;i<=20;i++)add(f,i%2+1,"during-aba-"+i);
+    for(const address of ["b.example.com","example.com"]){
+      assert.equal((await invoke(f,"PATCH",{id:1,name:"Primary",address},admin)).status,200);
+    }
+    assert.deepEqual(f.db.prepare("SELECT * FROM network_ping_targets WHERE id=1").get(),original,
+      "The concurrent ABA returns every canonical target field, including the second timestamp, to its old value");
+    concurrentAudit=f.db.prepare("SELECT * FROM erp_audit_logs ORDER BY id DESC LIMIT 1").get();
+    assert.equal(concurrentAudit.id,3);assert.equal(JSON.parse(concurrentAudit.after_json).observation_receipt.sample_after_id,20);
+    concurrentRows=f.db.prepare("SELECT * FROM network_custom_ping_samples ORDER BY id").all();
+  });
+  const stale=await invoke(f,"PATCH",{id:1,name:"Primary",address:"c.example.com"},admin);
+  const latest=f.db.prepare("SELECT * FROM erp_audit_logs ORDER BY id DESC LIMIT 1").get();
+  assert.equal(stale.status,409,"A stale PATCH must not replace the concurrent revision/fence: "+JSON.stringify({
+    latest_audit_id:latest.id,latest_fence:JSON.parse(latest.after_json).observation_receipt.sample_after_id,
+    concurrent_audit_id:concurrentAudit.id,concurrent_fence:20}));
+  assert.deepEqual(latest,concurrentAudit,"Rejected stale PATCH appends no audit receipt");
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM erp_audit_logs").get().n,3);
+  assert.deepEqual(f.db.prepare("SELECT * FROM network_ping_targets WHERE id=1").get(),original);
+  assert.deepEqual(f.db.prepare("SELECT * FROM network_custom_ping_samples ORDER BY id").all(),concurrentRows);
+  assert.equal((await invoke(f,"PATCH",{id:1,name:"Primary",address:"c.example.com"},admin)).status,200,
+    "A fresh request may edit the now-current revision");
+  const fresh=f.db.prepare("SELECT * FROM erp_audit_logs ORDER BY id DESC LIMIT 1").get();
+  assert.equal(fresh.id,4);assert.equal(JSON.parse(fresh.after_json).observation_receipt.sample_after_id,20);
+  const {created_at,created_by,...originalBefore}=original;
+  assert.deepEqual(JSON.parse(fresh.before_json),originalBefore,"Audit CAS metadata does not change the saved before-image shape");
+ }finally{f.close();}
+}
+// The CAS scopes the latest audit exactly like GET: another entity/action,
+// module, target, or the opposite create/edit identity convention cannot fence
+// this target. A missing legacy revision must compare NULL safely.
+for(const hasReceipt of [false,true]){
+ const f=fixture();try{
+  if(hasReceipt)audit(f);
+  f.setBeforeBatch(()=>{
+    const insert=f.db.prepare("INSERT INTO erp_audit_logs(action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?, '{}')");
+    for(const values of [
+      ["network_ping_target_updated","billing","ping_target","1"],
+      ["network_ping_target_updated","network","customer","1"],
+      ["network_ping_target_viewed","network","ping_target","1"],
+      ["network_ping_target_created","network","ping_target","1"],
+      ["network_ping_target_updated","network","ping_target",targetKey],
+      ["network_ping_target_updated","network","ping_target","2"],
+      ["network_ping_target_created","network","ping_target","custom_"+"b".repeat(24)]
+    ])insert.run(...values);
+  });
+  assert.equal((await invoke(f,"PATCH",{id:1,name:"Scoped edit",address:"example.com"},admin)).status,200,
+    "Unrelated audit growth must not conflict with "+(hasReceipt?"the current target revision":"a NULL legacy revision"));
+  const saved=f.db.prepare("SELECT * FROM erp_audit_logs ORDER BY id DESC LIMIT 1").get();
+  assert.equal(Object.hasOwn(JSON.parse(saved.before_json),"audit_revision"),false,"Server CAS revision is not added to before_json");
+ }finally{f.close();}
+}
+{
+ const f=fixture();try{
+  f.setBeforeBatch(()=>audit(f));
+  assert.equal((await invoke(f,"PATCH",{id:1,name:"Stale legacy edit",address:"example.com"},admin)).status,409,
+    "A newly recorded creation revision also invalidates a previously NULL before-image");
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM erp_audit_logs").get().n,1);
+  assert.equal(f.db.prepare("SELECT name FROM network_ping_targets WHERE id=1").get().name,"Primary");
+ }finally{f.close();}
+}
+// D1 JSON numbers outside the safe integer range can round distinct audit IDs
+// to one value. Reject that read before binding; no source fence or write runs.
+for(const revision of [0,-1,1.5,Number.MAX_SAFE_INTEGER+1,"1",undefined]){
+ const f=fixture();try{
+  audit(f);const before=f.db.prepare("SELECT * FROM network_ping_targets WHERE id=1").get();
+  f.overrideAuditRead(revision);
+  assert.equal((await invoke(f,"PATCH",{id:1,name:"Unsafe revision",address:"example.com"},admin)).status,503);
+  assert.equal(f.writes.length,0);assert.equal(f.reads.some(sql=>sql.includes("AS sample_after_id")),false);
+  assert.deepEqual(f.db.prepare("SELECT * FROM network_ping_targets WHERE id=1").get(),before);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM erp_audit_logs").get().n,1);
  }finally{f.close();}
 }
 // Creation uses target_key in the audit entity; edits use the numeric target ID.
@@ -275,4 +358,4 @@ for(const trigger of ["SELECT RAISE(IGNORE)","SELECT RAISE(ABORT,'fixture audit 
     "Deprecated ACK transport never issues a false acknowledgement");
  }finally{globalThis.fetch=originalFetch;f.close();}
 }
-console.log("PASS ping targets: actual audited writes, two-router same-second ABA, rename, duplicate replay, delayed observations, disabled/malformed receipts, rollback, signed transport, revocation/policy races and no config ACK");
+console.log("PASS ping targets: actual audited writes, stale-writer audit-revision CAS, two-router same-second ABA, rename, duplicate replay, delayed observations, disabled/malformed receipts, rollback, signed transport, revocation/policy races and no config ACK");

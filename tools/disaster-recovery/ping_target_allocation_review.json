@@ -920,6 +920,7 @@
     {
       "group": "ping_target.patch.atomic",
       "read_tables": [
+        "erp_audit_logs",
         "network_ping_targets",
         "staff"
       ],
@@ -946,9 +947,9 @@
       "review_complete": false,
       "statement_details": [
         {
-          "sql_sha256": "ab97b320606b50794c06617a553392e43f7c906567d6c8fb4876e6e6088d4eff",
-          "bind_count": 8,
-          "opcode_count": 88
+          "sql_sha256": "22b083e2ff7f509d1491f87d66c39923222b4f34db09a95b199bb01c4e3df590",
+          "bind_count": 9,
+          "opcode_count": 124
         },
         {
           "sql_sha256": "eab3d0b5eeab8748402c4f402b5c1af6824707b6d3df6fbb9491d7e7e52d97f2",
@@ -961,7 +962,7 @@
           "opcode_count": 14
         }
       ],
-      "opcode_count": 205
+      "opcode_count": 241
     },
     {
       "group": "ping_target.post.atomic",
@@ -1013,9 +1014,9 @@
   "group_count": 2,
   "statement_instances": 6,
   "input_file": "tools/disaster-recovery/ping_target_transaction_groups.json",
-  "input_sha256": "e356ca19d17e4046fd6931ed132336e9793af67ee185961a4e20649e4d6062b5",
+  "input_sha256": "dd46cb0ad37cb29193b7cd9f4d30de647a54183d17425ee483716b89f723d72d",
   "capture_receipt_file": "tools/disaster-recovery/ping_target_transaction_groups_source_receipt.json",
-  "capture_receipt_sha256": "4daa03c4ed419358a7bf058041d863ef2c86cdb95b7feff944aa9e4b14c7e4bc",
+  "capture_receipt_sha256": "c0faec6658732fc01d26f885e569738100bc7bac9eda9d5f7eb3242a28420a7c",
   "reproducer_file": "tools/disaster-recovery/review_ping_target_allocation.py",
   "reproducer_sha256": "0b95b6fdecfb13ae3a0a69b4dab0927c7f776f418747eaa243d4eb904458a1d8",
   "source_application_rows_loaded": 0,
