@@ -28,6 +28,7 @@ MAX_BODY = 1024 * 1024
 MAX_REPLY = 1024 * 1024
 MAX_ROWS = 512
 MAX_NONCES = 4096
+REQUEST_SECONDS = 8.0
 SAFE_INTEGER = 2**53 - 1
 FAMILIES = {
     "traffic": ("network_traffic_samples", "graph"),
@@ -168,6 +169,7 @@ class HistoryStore:
     def __init__(self, config_file, clock=time.time, *, configuration=None):
         self.clock, self.lock, self.owner = clock, threading.RLock(), None
         self._state_cache = None
+        self._deadline = None
         config, self.key = load_configuration(config_file) if configuration is None else configuration
         self.stage, self.reconcile = helpers()
         self.config = config
@@ -202,12 +204,28 @@ class HistoryStore:
             self.owner.close()
             self.owner = None
 
+    def _remaining(self):
+        if self._deadline is None:
+            return 10.0  # Private startup/recovery, outside an admitted request.
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            fail(408, "history_request_timeout")
+        return remaining
+
+    def _limit_sqlite(self, db):
+        remaining = self._remaining()
+        db.execute("PRAGMA busy_timeout=" + str(max(1, int(remaining * 1000))))
+        if self._deadline is not None:
+            db.set_progress_handler(lambda: int(time.monotonic() >= self._deadline), 1000)
+
     def _archive_pins(self):
         for kind, path in self.archives.items():
+            self._remaining()
             identity = file_identity(path)
             if self.stage.file_hash(path) != self.config[kind + "_archive_sha256"]:
                 fail(503, "history_archive_mismatch")
             same_file_identities({path: identity}, "history_archive_mismatch")
+            self._remaining()
 
     def _prefixes(self):
         identities = {path: file_identity(path) for path in self.archives.values()}
@@ -263,8 +281,9 @@ class HistoryStore:
         same_file_identities(identities, "history_archive_mismatch")
 
     def _tail_connection(self):
-        db = sqlite3.connect(self.tail.as_uri() + "?mode=rw", uri=True, timeout=10)
+        db = sqlite3.connect(self.tail.as_uri() + "?mode=rw", uri=True, timeout=self._remaining())
         try:
+            self._limit_sqlite(db)
             if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
                 fail(503, "history_tail_mismatch")
             db.execute("PRAGMA synchronous=FULL")
@@ -324,6 +343,7 @@ class HistoryStore:
                  "source_sha256": self.config["source_sha256"],
                  "prefix_pins": {kind: self.config[kind + "_archive_sha256"] for kind in self.archives}, "tables": {}}
         for table, spec in self.info.items():
+            self._remaining()
             count, digest = self.reconcile.digest(db, table, [("_rowid_", "", 0, 0, 0)] + spec["columns"],
                                                   through_id=cutoffs[table])
             seqs = [seq for name, seq in self.stage.sequences(db) if name == table]
@@ -378,12 +398,14 @@ class HistoryStore:
                 db.execute("BEGIN")
                 db.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
                 before = self.stage.file_hash(self.tail)
+                self._remaining()
                 if self._state_cache is not None and self._state_cache[0] == before:
                     state = strict_json(self._state_cache[1])
                 else:
                     state = self._state(db)
                 if self.stage.file_hash(self.tail) != before:
                     fail(503, "history_tail_mismatch")
+                self._remaining()
                 # SQLite locks do not prevent replacement/renaming of its open
                 # file. Never cache a state read from A under a hash of B.
                 same_file_identities({self.tail: identity}, "history_tail_mismatch")
@@ -406,7 +428,8 @@ class HistoryStore:
 
     def _authenticate(self, raw, timestamp, nonce, signature):
         now = verify_signature(self.key, raw, timestamp, nonce, signature, self.clock)
-        with closing(sqlite3.connect(self.auth, timeout=10)) as db:
+        with closing(sqlite3.connect(self.auth, timeout=self._remaining())) as db:
+            self._limit_sqlite(db)
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM history_nonces WHERE expires<?", (now,))
@@ -415,6 +438,7 @@ class HistoryStore:
             if db.execute("SELECT COUNT(*) FROM history_nonces").fetchone()[0] >= MAX_NONCES:
                 fail(503, "history_request_capacity")
             db.execute("INSERT INTO history_nonces VALUES(?,?)", (nonce, int(timestamp) + 60))
+            self._remaining()
             db.commit()
 
     def _coverage(self, state, tables):
@@ -422,10 +446,22 @@ class HistoryStore:
                 {"row_count": values["row_count"] + self.info[table]["prefix_rows"]}
                 for table in tables for values in (state["tables"][table],)}
 
-    def execute(self, raw, timestamp, nonce, signature):
+    def execute(self, raw, timestamp, nonce, signature, *, deadline=None):
         if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_BODY:
             fail(413, "history_request_too_large")
-        with self.lock:
+        now = time.monotonic()
+        deadline = now + REQUEST_SECONDS if deadline is None else min(deadline, now + REQUEST_SECONDS)
+        if deadline <= now:
+            fail(408, "history_request_timeout")
+        # Reject invalid signatures before waiting on serialized history IO.
+        # The durable replay check still runs after acquiring the lock.
+        verify_signature(self.key, raw, timestamp, nonce, signature, self.clock)
+        if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            fail(408, "history_request_timeout")
+        previous_deadline = self._deadline
+        self._deadline = deadline
+        try:
+            self._remaining()
             self._authenticate(raw, timestamp, nonce, signature)
             try:
                 request = strict_json(raw)
@@ -437,6 +473,7 @@ class HistoryStore:
                 identities = {path: file_identity(path) for path in (*self.archives.values(), self.tail)}
                 self._archive_pins()
                 state = self._validated_state()
+                self._remaining()
                 tail_sha256 = self._state_cache[0]
                 operation = request["operation"]
                 if operation == "publish_window":
@@ -447,6 +484,10 @@ class HistoryStore:
                     response = self._btrc(request, state, tail_sha256)
                 elif operation == "packet_loss":
                     response = self._packet_loss(request, state, tail_sha256)
+                elif operation == "gateway_sla":
+                    response = self._gateway_sla(request, state, tail_sha256)
+                elif operation == "ping_target_acks":
+                    response = self._ping_target_acks(request, state, tail_sha256)
                 elif operation == "traffic_series":
                     response = self._traffic_series(request, state, tail_sha256)
                 else:
@@ -463,10 +504,19 @@ class HistoryStore:
                     # SQLite write transaction still performs full validation.
                     identities.pop(self.tail)
                 same_file_identities(identities, "history_snapshot_changed")
+                # A commit begun before its deadline can still lose its HTTP
+                # response. The publisher must reconcile persisted coverage;
+                # an unavailable/timeout response never proves rollback.
+                self._remaining()
                 return response
-            except BaseException:
+            except BaseException as exc:
                 self._state_cache = None
+                if isinstance(exc, sqlite3.OperationalError) and time.monotonic() >= deadline:
+                    fail(408, "history_request_timeout")
                 raise
+        finally:
+            self._deadline = previous_deadline
+            self.lock.release()
 
     def _traffic_series(self, request, state, tail_sha256):
         # Resolve only the adjacent deployed code after authentication and state
@@ -551,6 +601,7 @@ class HistoryStore:
         names = ",".join(self.reconcile.quote(column[0]) for column in spec["columns"])
         with closing(self._tail_connection()) as db:
             try:
+                self._remaining()
                 db.execute("BEGIN IMMEDIATE")
                 if self._state(db) != state:
                     fail(409, "history_window_conflict")
@@ -561,11 +612,14 @@ class HistoryStore:
                         fail(409, "history_window_conflict")
                 else:
                     with closing(self.reconcile.open_snapshot(self.archives[kind])) as prefix:
+                        self._limit_sqlite(prefix)
                         for row in rows:
+                            self._remaining()
                             if prefix.execute("SELECT 1 FROM " + table + " WHERE router_id=? AND event_id=? LIMIT 1",
                                               (row["router_id"], row["event_id"])).fetchone():
                                 fail(409, "history_event_conflict")
                     for row in rows:
+                        self._remaining()
                         for reference in spec["references"]:
                             parent, child, key = reference[2:5]
                             db.execute("INSERT OR IGNORE INTO " + self.reconcile.quote(parent) + "(" +
@@ -579,11 +633,14 @@ class HistoryStore:
                     state = self._make_state(db, cutoffs)
                     self._save_state(db, state)
                     self._state(db)
+                self._remaining()
                 db.commit()
             except sqlite3.IntegrityError:
+                db.set_progress_handler(None, 0)
                 db.rollback()
                 fail(409, "history_event_conflict")
             except BaseException:
+                db.set_progress_handler(None, 0)
                 db.rollback()
                 raise
         return {key: value for key, value in request.items() if key != "rows"} | {
@@ -618,6 +675,102 @@ class HistoryStore:
             tail_through_id=current["through_id"], tail_rows=current["row_count"],
             router_id=request["router_id"], interface=request["interface"],
             from_date=request["from_date"], to_date=request["to_date"])
+        return request | {"success": True, "coverage": self._coverage(state, [table])[table], "rows": rows}
+
+    def _ping_target_acks(self, request, state, tail_sha256):
+        if set(request) != COMMON | {"router_ids", "targets", "minimum_through_id"}:
+            fail(400, "invalid_history_request")
+        ids, targets, minimum = request["router_ids"], request["targets"], request["minimum_through_id"]
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 5000 or any(not integer(value, 1) for value in ids)
+                or len(set(ids)) != len(ids) or not isinstance(targets, list) or not 1 <= len(targets) <= 256
+                or len(ids)*len(targets) > 50000 or not integer(minimum)):
+            fail(400, "invalid_history_query")
+        target_ids, target_keys = set(), set()
+        for target in targets:
+            if (not isinstance(target, dict) or set(target) != {"id", "target_key", "address", "is_enabled", "updated_at"}
+                    or not integer(target["id"], 1) or target["id"] in target_ids
+                    or not isinstance(target["target_key"], str) or not re.fullmatch(r"custom_[0-9a-f]{24}", target["target_key"])
+                    or target["target_key"] in target_keys or not isinstance(target["address"], str)
+                    or not 1 <= len(target["address"]) <= 253 or re.search(r"[\x00-\x20\x7f]", target["address"])
+                    or type(target["is_enabled"]) is not int or target["is_enabled"] not in (0, 1)
+                    or not isinstance(target["updated_at"], str) or not 1 <= len(target["updated_at"]) <= 64):
+                fail(400, "invalid_history_query")
+            target_ids.add(target["id"])
+            target_keys.add(target["target_key"])
+        table = "network_custom_ping_samples"
+        current, cutoff = state["tables"][table], self.info[table]["cutoff"]
+        if current["through_id"] < minimum:
+            fail(409, "history_not_caught_up")
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
+        with closing(self.reconcile.open_snapshot(self.tail)) as db:
+            self._limit_sqlite(db)
+            db.execute("ATTACH DATABASE ? AS archive", (self.archives["ping"].as_uri() + "?mode=ro",))
+            if any(db.execute("SELECT datetime(?)", (target["updated_at"],)).fetchone()[0] is None for target in targets):
+                fail(400, "invalid_history_query")
+            # Match allRouterPingConfigAcked exactly: a fallback target_address
+            # column is not an ACK, configured_address wins even when stale,
+            # and every currently active router must have its own fresh proof.
+            cursor = db.execute("""WITH targets AS (
+              SELECT CAST(key AS INTEGER) ordinal,json_extract(value,'$.id') id,
+                json_extract(value,'$.target_key') target_key,json_extract(value,'$.address') address,
+                json_extract(value,'$.is_enabled') is_enabled,json_extract(value,'$.updated_at') updated_at
+              FROM json_each(?)), routers AS (SELECT CAST(value AS INTEGER) id FROM json_each(?)), samples AS (
+              SELECT router_id,target_key,received_at,raw_payload FROM archive.network_custom_ping_samples WHERE id<=?
+              UNION ALL SELECT router_id,target_key,received_at,raw_payload FROM main.network_custom_ping_samples WHERE id>? AND id<=?)
+              SELECT t.id AS target_id,CASE WHEN t.is_enabled=1 AND NOT EXISTS(
+                SELECT 1 FROM routers router WHERE NOT EXISTS(
+                  SELECT 1 FROM samples sample WHERE sample.router_id=router.id AND sample.target_key=t.target_key
+                    AND datetime(sample.received_at)>=datetime(t.updated_at)
+                    AND lower(trim(coalesce(nullif(json_extract(sample.raw_payload,'$.configured_address'),''),
+                      json_extract(sample.raw_payload,'$.target_address'),'')))=lower(t.address)
+                )) THEN 1 ELSE 0 END AS synced FROM targets t ORDER BY t.ordinal""",
+                (json.dumps(targets), json.dumps(ids), cutoff, cutoff, current["through_id"]))
+            rows = [{"target_id": row[0], "synced": bool(row[1])} for row in cursor]
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
+        self._archive_pins()
+        return request | {"success": True, "coverage": self._coverage(state, [table])[table], "acknowledgements": rows}
+
+    def _gateway_sla(self, request, state, tail_sha256):
+        if set(request) != COMMON | {"router_ids", "minimum_through_id", "as_of_ms"}:
+            fail(400, "invalid_history_request")
+        ids, minimum, as_of = request["router_ids"], request["minimum_through_id"], request["as_of_ms"]
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 5000 or any(not integer(value, 1) for value in ids)
+                or len(set(ids)) != len(ids) or not integer(minimum) or not integer(as_of)
+                or as_of > 8_000_000_000_000_000):
+            fail(400, "invalid_history_query")
+        table = "network_router_ping_samples"
+        current = state["tables"][table]
+        if current["through_id"] < minimum:
+            fail(409, "history_not_caught_up")
+        columns = "router_id,target_key,target_label,status,latency_ms,packet_loss,source_timestamp"
+        union = ("SELECT " + columns + " FROM archive." + table + " WHERE id<=? UNION ALL SELECT " +
+                 columns + " FROM main." + table + " WHERE id>? AND id<=?")
+        cutoff = self.info[table]["cutoff"]
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
+        with closing(self.reconcile.open_snapshot(self.tail)) as db:
+            db.execute("ATTACH DATABASE ? AS archive", (self.archives["ping"].as_uri() + "?mode=ro",))
+            self._limit_sqlite(db)
+            # Preserve the original 24-hour gateway aggregation over the raw
+            # disjoint union; never average partition averages or infer gaps.
+            cursor = db.execute("SELECT s.router_id,s.target_label,COUNT(*) samples,"
+                "ROUND(100.0*SUM(s.status='online')/COUNT(*),2) availability,"
+                "ROUND(AVG(CASE WHEN s.status='online' THEN s.latency_ms END),2) latency,"
+                "ROUND(AVG(s.packet_loss),2) loss,MAX(s.source_timestamp) last_seen FROM (" + union + ") s "
+                "WHERE s.router_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) AND s.target_key='gateway' "
+                "AND datetime(s.source_timestamp) BETWEEN datetime(?,'unixepoch','-1 day') AND datetime(?,'unixepoch') "
+                "GROUP BY s.router_id,s.target_label ORDER BY s.router_id LIMIT 4097",
+                (cutoff, cutoff, current["through_id"], json.dumps(ids), as_of // 1000, as_of // 1000))
+            names = [column[0] for column in cursor.description]
+            rows = [dict(zip(names, row)) for row in cursor]
+        if len(rows) > 4096 or any(row["target_label"] is not None and
+                                 len(row["target_label"].encode()) > 8192 for row in rows):
+            fail(413, "history_response_too_large")
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
+        self._archive_pins()
         return request | {"success": True, "coverage": self._coverage(state, [table])[table], "rows": rows}
 
     def _packet_loss(self, request, state, tail_sha256):
@@ -673,8 +826,7 @@ class HistoryStore:
             fail(503, "history_tail_mismatch")
         with closing(self.reconcile.open_snapshot(self.tail)) as db:
             db.execute("ATTACH DATABASE ? AS archive", (self.archives["ping"].as_uri() + "?mode=ro",))
-            deadline = time.monotonic() + 10
-            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+            self._limit_sqlite(db)
             # Reject excessive strings/cardinality instead of returning a partial report.
             for column in ("target_key", "target_label", "target_address", "source_ip", "destination_ip",
                            "wan_interface", "gateway_ip", "source_timestamp", "received_at", "event_id"):

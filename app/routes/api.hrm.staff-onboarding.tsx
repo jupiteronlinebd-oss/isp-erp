@@ -47,9 +47,10 @@ export async function action({request,context}:ActionFunctionArgs){
    // attempt's staff ID even after profile/scope/audit inserts change row IDs.
    // D1 commits this complete batch together; no committed parent is deleted
    // to compensate for a later profile, scope or audit failure.
-   const result=await env.DB.batch<{receipt:string}>([
+   const result=await env.DB.batch<{receipt?:string;created_staff_id?:number;created_staff_rows?:number}>([
     env.DB.prepare("INSERT INTO staff(name,email,phone,role,department,salary,is_active,hire_date) VALUES(?,?,?,'staff',?,NULL,0,NULL)")
      .bind(name,placeholder,mobile||null,department),
+    env.DB.prepare("SELECT changes() AS created_staff_rows,last_insert_rowid() AS created_staff_id"),
     env.DB.prepare("INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) SELECT id,COALESCE(NULLIF(?,''),'STF-'||id),?,?,?,?,? FROM staff WHERE email=?")
      .bind(requestedCode,office||null,designation||null,position||null,remarks||null,s.staffId,placeholder),
     env.DB.prepare("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) SELECT id,?,?,? FROM staff WHERE email=?")
@@ -62,12 +63,17 @@ export async function action({request,context}:ActionFunctionArgs){
     env.DB.prepare("SELECT json(CASE WHEN COUNT(*)=1 THEN json_object('staff_id',MIN(s.id),'employee_code',MIN(p.employee_code)) ELSE '' END) AS receipt FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id AND p.updated_by=? JOIN staff_branch_scopes sc ON sc.staff_id=s.id AND sc.branch_id=? AND sc.pop_id IS ? AND sc.assigned_by=? JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='hrm.staff.profile.create' AND a.module='hrm' AND a.entity_type='staff' AND a.entity_id=CAST(s.id AS TEXT) AND a.after_json=json_set(?,'$.employee_code',p.employee_code) WHERE s.email=? AND s.role='staff' AND s.is_active=0 AND s.salary IS NULL AND s.hire_date IS NULL AND p.employee_code=COALESCE(NULLIF(?,''),'STF-'||s.id) COLLATE BINARY")
      .bind(s.staffId,branch,pop,s.staffId,s.staffId,after,placeholder,requestedCode)
    ]);
-   if(!Array.isArray(result)||result.length!==5||!result.every(r=>r.success)||
-      result.slice(0,4).some(r=>Number(r.meta?.changes)!==1)||result[4].results?.length!==1||
-      typeof result[4].results[0].receipt!=="string")throw Error("Staff creation not confirmed");
-   const created=JSON.parse(result[4].results[0].receipt) as {staff_id?:unknown;employee_code?:unknown};
+   // Trigger writes are included in provider metadata. The exact direct
+   // INSERT receipt and complete in-transaction receipt establish creation.
+   // SELECT preserves changes()/last_insert_rowid() for the remaining batch.
+   if(!Array.isArray(result)||result.length!==6||!result.every(r=>r.success)||
+      !Number.isSafeInteger(result[0].meta?.changes)||result[0].meta.changes<1||
+      result[1].results?.length!==1||result[1].results[0].created_staff_rows!==1||
+      result.slice(2,5).some(r=>Number(r.meta?.changes)!==1)||result[5].results?.length!==1||
+      typeof result[5].results[0].receipt!=="string")throw Error("Staff creation not confirmed");
+   const created=JSON.parse(result[5].results[0].receipt) as {staff_id?:unknown;employee_code?:unknown};
    const staffId=created.staff_id,employeeCode=created.employee_code;
-   if(typeof staffId!=="number"||!Number.isSafeInteger(staffId)||staffId<=0||
+   if(typeof staffId!=="number"||!Number.isSafeInteger(staffId)||staffId<=0||result[1].results[0].created_staff_id!==staffId||
       employeeCode!==(requestedCode||"STF-"+staffId))throw Error("Staff creation not confirmed");
    return json({success:true,staff_id:staffId,employee_code:employeeCode,message:"Employee created as inactive HR profile and assigned to Branch/POP. Account activation and roles require separate authorization."},201);
   }catch{

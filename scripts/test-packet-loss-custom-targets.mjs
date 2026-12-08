@@ -4,7 +4,9 @@ import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
 import {stripTypeScriptTypes} from "node:module";
 import {runInNewContext} from "node:vm";
+import {createHmac} from "node:crypto";
 import {normalizePingTargetAddress} from "../app/lib/network-ping-target-address.ts";
+import {oracleHistoryEnabled,readOraclePingTargetAcks} from "../app/lib/oracle-history.server.ts";
 
 const normalize=normalizePingTargetAddress;
 assert.equal(normalize(" EXAMPLE.COM "),"example.com");
@@ -105,8 +107,12 @@ const helperLines=[
 ];
 assert.ok(helperLines.every(Boolean),"Authorization helpers must be loaded from real source");
 const source=helperLines.join("\n")+"\n"+route.slice(handlerStart,handlerEnd)+"\n"+route.slice(permissionsStart,permissionsEnd)+"\n({handleNetworkPingTargets,requiredPermission})";
+let historyTenant="fixture-tenant",currentTargetSession=null;
+const currentRequests=[];
 const runtime=runInNewContext(stripTypeScriptTypes(source),{
-  Request,Response,URL,TextEncoder,crypto,normalizePingTargetAddress,allRouterPingConfigAcked:ackPredicate
+  Request,Response,URL,TextEncoder,crypto,normalizePingTargetAddress,allRouterPingConfigAcked:ackPredicate,
+  oracleHistoryEnabled,readOraclePingTargetAcks,tenantForWorkspace:async()=>historyTenant,
+  getStaffSession:async(_env,req)=>{currentRequests.push(req);return currentTargetSession;}
 });
 const targetFixture={id:1,name:"Test site",address:"example.com",target_key:"custom_aaaaaaaaaaaaaaaaaaaaaaaa",is_enabled:1,sync_status:"pending"};
 function storage(){
@@ -159,3 +165,107 @@ for(const method of ["POST","PATCH","PUT","DELETE"])assert.equal(runtime.require
 assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket read exception must not expand to other routes");
 
 console.log("Packet loss target normalization, ACK, administrator mutation, read access and ticket boundary regressions passed");
+
+// Execute the actual GET/HEAD handler with its real signed transport. Current
+// metadata and ownership queries use SQLite; only the private HTTP peer is mocked.
+const canonical=new DatabaseSync(":memory:");
+canonical.exec(`
+ CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,is_active INTEGER,mikrotik_router_id INTEGER);
+ CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+ CREATE TABLE network_ping_targets(id INTEGER PRIMARY KEY,name TEXT,address TEXT,target_key TEXT,is_enabled INTEGER,
+   sync_status TEXT,created_at TEXT,updated_at TEXT);
+ CREATE TABLE network_custom_ping_samples(id INTEGER PRIMARY KEY,router_id INTEGER,target_key TEXT,received_at TEXT,raw_payload TEXT);
+ INSERT INTO network_ingest_routers VALUES(1,1,10),(2,1,20),(3,0,30);
+ INSERT INTO mikrotik_managed_routers VALUES(10,'fixture-tenant'),(20,'fixture-tenant'),(30,'fixture-tenant');
+ INSERT INTO network_ping_targets VALUES
+   (1,'Primary','example.com','custom_aaaaaaaaaaaaaaaaaaaaaaaa',1,'pending','2026-12-07 00:00:00','2026-12-07 18:00:00'),
+   (2,'Disabled','disabled.example.com','custom_bbbbbbbbbbbbbbbbbbbbbbbb',0,'failed','2026-12-07 00:00:00','2026-12-07 18:00:00');
+ INSERT INTO network_custom_ping_samples VALUES(4,1,'custom_aaaaaaaaaaaaaaaaaaaaaaaa','2026-12-07 18:00:00','{"target_address":"example.com"}');
+`);
+const oracleQueries=[];
+const canonicalD1={prepare(sql){const q=canonical.prepare(sql);let values=[];return{
+  bind(...input){values=input;return this;},async all(){oracleQueries.push(sql);return{success:true,results:q.all(...values)};},
+  async first(){oracleQueries.push(sql);return q.get(...values)||null;}
+};}};
+const oracleEnv={DB:canonicalD1,ORACLE_HISTORY_MODE:"pinned-v1",ORACLE_HISTORY_URL:"https://history.example.test/history/v1",
+  ORACLE_HISTORY_SOURCE_ID:"fixture-source",ORACLE_HISTORY_HMAC_KEY:"fixture-only-ack-secret-"+"x".repeat(40)};
+const reader=actor("staff",["network.mikrotik.view"]);
+currentTargetSession=reader;
+let calls=0,changeReply=null,afterReply=null;
+const originalFetch=globalThis.fetch;
+function ackReply(body){return{...body,success:true,coverage:{through_id:4,row_count:5,source_sequence:4},
+  acknowledgements:body.targets.map(target=>({target_id:target.id,synced:target.is_enabled===1,raw_payload:"never expose"}))};}
+globalThis.fetch=async(url,options)=>{
+  calls++;assert.equal(url,oracleEnv.ORACLE_HISTORY_URL);assert.equal(options.redirect,"error");
+  const headers=options.headers;
+  const signed=headers["X-Jupiter-History-Timestamp"]+"\n"+headers["X-Jupiter-History-Nonce"]+"\nPOST\n/history/v1\n"+options.body;
+  assert.equal(headers["X-Jupiter-History-Signature"],createHmac("sha256",oracleEnv.ORACLE_HISTORY_HMAC_KEY).update(signed).digest("hex"));
+  const body=JSON.parse(options.body);
+  assert.equal(body.operation,"ping_target_acks");assert.equal(body.tenant_id,"fixture-tenant");
+  assert.deepEqual(body.router_ids,[1,2]);assert.equal(body.minimum_through_id,4);
+  let result=ackReply(body);if(changeReply)result=changeReply(result);if(afterReply)afterReply();
+  return Response.json(result);
+};
+const invoke=(method="GET",selected=oracleEnv,session=reader)=>runtime.handleNetworkPingTargets(request(method),selected,session);
+try{
+  for(const method of ["GET","HEAD"]){
+    const response=await invoke(method);assert.equal(response.status,200);
+    const payload=await response.json();
+    assert.equal(payload.targets[0].sync_status,"failed","Disabled failed target preserves the existing CASE fallback");
+    assert.equal(payload.targets[1].sync_status,"synced");
+    assert.equal(JSON.stringify(payload).includes("raw_payload"),false);
+  }
+  assert.equal(oracleQueries.some(sql=>sql.includes("json_extract(sample.raw_payload")),false,
+    "Oracle mode never computes incomplete ACKs from the D1 tail");
+  assert.equal(currentRequests.length,2,"Each remote read rechecks the current staff session");
+  for(const change of [
+    result=>({...result,tenant_id:"foreign"}),
+    result=>({...result,coverage:{...result.coverage,through_id:3}}),
+    result=>({...result,coverage:{...result.coverage,row_count:1}}),
+    result=>({...result,acknowledgements:result.acknowledgements.slice(1)}),
+    result=>({...result,acknowledgements:[...result.acknowledgements].reverse()}),
+    result=>({...result,acknowledgements:result.acknowledgements.map(row=>({...row,synced:true}))}),
+    result=>({...result,acknowledgements:result.acknowledgements.map(row=>({...row,synced:"yes"}))})
+  ]){
+    changeReply=change;assert.equal((await invoke()).status,503,"Malformed or incomplete ACK response fails closed");
+  }
+  changeReply=null;
+  for(const [mutate,status] of [
+    [()=>{currentTargetSession=null;},403],
+    [()=>{currentTargetSession={...reader,staffId:102};},403],
+    [()=>{currentTargetSession={...reader,permissions:[]};},403],
+    [()=>{historyTenant="another-tenant";},403],
+    [()=>{canonical.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=2");},409],
+    [()=>{canonical.exec("UPDATE network_ping_targets SET address='changed.example.com' WHERE id=1");},409],
+    [()=>{canonical.exec("UPDATE network_ping_targets SET updated_at='2026-12-07 19:00:00' WHERE id=1");},409],
+    [()=>{canonical.exec("UPDATE mikrotik_managed_routers SET tenant_id='foreign' WHERE router_id=20");},503]
+  ]){
+    afterReply=mutate;assert.equal((await invoke()).status,status,"Current actor, router set and target version are revalidated");
+    currentTargetSession=reader;historyTenant="fixture-tenant";
+    canonical.exec("UPDATE network_ingest_routers SET is_active=1 WHERE id=2;UPDATE network_ping_targets SET address='example.com',updated_at='2026-12-07 18:00:00' WHERE id=1;UPDATE mikrotik_managed_routers SET tenant_id='fixture-tenant' WHERE router_id=20");
+  }
+  afterReply=null;
+  let beforeCalls=calls;
+  assert.equal((await invoke("GET",oracleEnv,actor("staff",[]))).status,403);
+  assert.equal(calls,beforeCalls,"Denied read permission makes no remote request");
+  assert.equal((await invoke("GET",{...oracleEnv,ORACLE_HISTORY_MODE:"typo"})).status,503);
+  assert.equal(calls,beforeCalls,"Invalid activation mode cannot use the source tail");
+  canonical.exec("UPDATE network_ingest_routers SET is_active=0");
+  const none=await (await invoke()).json();
+  assert.equal(none.targets[1].sync_status,"pending");
+  assert.equal(calls,beforeCalls,"No active routers cannot produce a synced claim or a remote query");
+  canonical.exec("UPDATE network_ingest_routers SET is_active=1 WHERE id IN(1,2)");
+  for(let id=3;id<=257;id++)canonical.prepare("INSERT INTO network_ping_targets VALUES(?,?,?,?,1,'pending',?,?)").run(
+    id,"Bound "+id,"bound"+id+".example.com","custom_"+id.toString(16).padStart(24,"0"),"2026-12-07 00:00:00","2026-12-07 18:00:00");
+  assert.equal((await invoke()).status,503);
+  assert.equal(calls,beforeCalls,"A target set above the full-scope bound must not be silently truncated");
+  canonical.exec("DELETE FROM network_ping_targets WHERE id>2");
+  globalThis.fetch=async()=>{calls++;throw Error("fixture outage");};
+  assert.equal((await invoke()).status,503);
+  assert.equal(oracleQueries.some(sql=>sql.includes("json_extract(sample.raw_payload")),false);
+  const legacy=await invoke("GET",{DB:canonicalD1});
+  assert.equal(legacy.status,200);assert.equal((await legacy.json()).targets[1].sync_status,"pending");
+  assert.equal(oracleQueries.some(sql=>sql.includes("json_extract(sample.raw_payload")),true,
+    "Disabled mode preserves the exact original all-router D1 predicate");
+}finally{globalThis.fetch=originalFetch;canonical.close();}
+console.log("PASS Oracle ping-target ACKs: actual GET/HEAD, HMAC, all-router target versions, current authorization, complete scope, outage and unchanged writes/default");

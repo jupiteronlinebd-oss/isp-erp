@@ -137,7 +137,82 @@ export async function readOracleBtrcDaily(env: OracleHistoryEnv, input: {
   return {rows, coverage:receipt};
 }
 
+export type OracleGatewaySlaSample = {
+  router_id:number; target_label:string|null; samples:number; availability:number|null;
+  latency:number|null; loss:number|null; last_seen:string;
+};
+
+/** The caller supplies current installation-admin scope and active router IDs,
+ * then rechecks them after remote IO. The signed time anchors one 24-hour view. */
+export async function readOracleGatewaySla(env: OracleHistoryEnv, input: {
+  tenant:string; routerIds:readonly number[]; minimumThroughId:number; asOfMs:number;
+}): Promise<OracleGatewaySlaSample[]> {
+  const ids = new Set(input.routerIds);
+  if (!Array.isArray(input.routerIds) || !ids.size || ids.size > 5000 || ids.size !== input.routerIds.length ||
+      input.routerIds.some(id=>!integer(id,1)) || !integer(input.minimumThroughId) ||
+      !integer(input.asOfMs) || input.asOfMs > 8_000_000_000_000_000) return unavailable();
+  const result = await requestHistory(env,input.tenant,"gateway_sla",{router_ids:input.routerIds,
+    minimum_through_id:input.minimumThroughId,as_of_ms:input.asOfMs});
+  const receipt = coverage(result.coverage,input.minimumThroughId);
+  if (!Array.isArray(result.rows) || result.rows.length > 4096) return unavailable();
+  const groups = new Set<string>();
+  const lastSecond = Math.floor(input.asOfMs/1000);
+  let previousRouter = 0, sampleCount = 0;
+  const rows:OracleGatewaySlaSample[] = [];
+  for (const row of result.rows) {
+    if (!object(row) || !integer(row.router_id,1) || !ids.has(row.router_id) || row.router_id < previousRouter ||
+        !(row.target_label === null || typeof row.target_label === "string" && encoder.encode(row.target_label).length <= 8192) ||
+        !integer(row.samples,1) || !(row.availability === null || finite(row.availability) && row.availability <= 100) ||
+        !(row.latency === null || finite(row.latency)) || !(row.loss === null || finite(row.loss) && row.loss <= 100) ||
+        typeof row.last_seen !== "string" || !Number.isFinite(Date.parse(row.last_seen))) return unavailable();
+    const group = JSON.stringify([row.router_id,row.target_label]);
+    const lastSeenSecond = Math.floor(Date.parse(row.last_seen)/1000);
+    if (groups.has(group) || lastSeenSecond < lastSecond-86400 || lastSeenSecond > lastSecond) return unavailable();
+    groups.add(group);
+    previousRouter = row.router_id;
+    sampleCount += row.samples;
+    if (!Number.isSafeInteger(sampleCount) || sampleCount > receipt.row_count) return unavailable();
+    rows.push({router_id:row.router_id,target_label:row.target_label,samples:row.samples,
+      availability:row.availability,latency:row.latency,loss:row.loss,last_seen:row.last_seen});
+  }
+  return rows;
+}
+
 export type OraclePacketFilters = {routerId:number; target:string; fromMs:number|null; toMs:number|null; limit:number; offset:number};
+export type OraclePingTargetVersion = {id:number;target_key:string;address:string;is_enabled:number;updated_at:string};
+/** Global target ACKs are computed only for the complete current active router
+ * set and exact canonical target versions supplied by the authenticated ERP. */
+export async function readOraclePingTargetAcks(env:OracleHistoryEnv,input:{
+  tenant:string;routerIds:readonly number[];targets:readonly OraclePingTargetVersion[];minimumThroughId:number;
+}):Promise<{target_id:number;synced:boolean}[]> {
+  if(!Array.isArray(input.routerIds)||!input.routerIds.length||input.routerIds.length>5000||
+     input.routerIds.some(id=>!integer(id,1))||new Set(input.routerIds).size!==input.routerIds.length||
+     !Array.isArray(input.targets)||!input.targets.length||input.targets.length>256||
+     input.targets.length*input.routerIds.length>50000||!integer(input.minimumThroughId))return unavailable();
+  const ids=new Set<number>(),keys=new Set<string>();
+  for(const target of input.targets){
+    if(!object(target)||!integer(target.id,1)||ids.has(target.id)||typeof target.target_key!=="string"||
+       !/^custom_[0-9a-f]{24}$/.test(target.target_key)||keys.has(target.target_key)||
+       typeof target.address!=="string"||!target.address.length||target.address.length>253||/[\u0000-\u0020\u007f]/.test(target.address)||
+       (target.is_enabled!==0&&target.is_enabled!==1)||typeof target.updated_at!=="string"||target.updated_at.length>64||
+       !Number.isFinite(Date.parse(target.updated_at)))return unavailable();
+    ids.add(target.id);keys.add(target.target_key);
+  }
+  const result=await requestHistory(env,input.tenant,"ping_target_acks",{router_ids:input.routerIds,
+    targets:input.targets,minimum_through_id:input.minimumThroughId});
+  const receipt=coverage(result.coverage,input.minimumThroughId);
+  if(!Array.isArray(result.acknowledgements)||result.acknowledgements.length!==input.targets.length)return unavailable();
+  let synced=0;
+  const rows=result.acknowledgements.map((row,index)=>{
+    const target=input.targets[index];
+    if(!object(row)||row.target_id!==target.id||typeof row.synced!=="boolean"||row.synced&&target.is_enabled!==1)return unavailable();
+    if(row.synced)synced++;
+    return {target_id:target.id,synced:row.synced};
+  });
+  if(synced*input.routerIds.length>receipt.row_count)return unavailable();
+  return rows;
+}
+
 export async function readOraclePacketLoss(env: OracleHistoryEnv, tenant: string,
   authorized: readonly {id:number;name:string}[], filters: OraclePacketFilters,
   minimum: {network_router_ping_samples:number;network_custom_ping_samples:number}) {

@@ -13,7 +13,7 @@ import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import { readPacketLossHistory } from "./lib/packet-loss-history";
-import { oracleHistoryEnabled, readOraclePacketLoss, type OracleHistoryEnv } from "../app/lib/oracle-history.server";
+import { oracleHistoryEnabled, readOraclePacketLoss, readOraclePingTargetAcks, type OracleHistoryEnv } from "../app/lib/oracle-history.server";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
 import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
@@ -423,6 +423,38 @@ const allRouterPingConfigAcked = `
 async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
  if(request.method==="GET"||request.method==="HEAD"){
+  const historyEnv=env as Env & OracleHistoryEnv;
+  if(historyEnv.ORACLE_HISTORY_MODE&&historyEnv.ORACLE_HISTORY_MODE!=="disabled"){
+   const unavailable=()=>Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
+   try{oracleHistoryEnabled(historyEnv);}catch{return unavailable();}
+   const tenant=await tenantForWorkspace(env);
+   const scope=async()=>{
+    const [routers,targets]=await Promise.all([
+     env.DB.prepare("SELECT r.id,EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?) AS foreign_owner FROM network_ingest_routers r WHERE r.is_active=1 ORDER BY r.id LIMIT 5001").bind(tenant).all<{id:number;foreign_owner:number}>(),
+     env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets ORDER BY id DESC LIMIT 257").all<any>()
+    ]);
+    if(!Array.isArray(routers.results)||routers.results.length>5000||routers.results.some(r=>!Number.isSafeInteger(r.id)||r.id<=0||r.foreign_owner!==0)||
+       !Array.isArray(targets.results)||targets.results.length>256||routers.results.length*targets.results.length>50000)throw Error("Invalid history scope");
+    return {routerIds:routers.results.map(r=>r.id),targets:targets.results};
+   };
+   let before:Awaited<ReturnType<typeof scope>>,acknowledgements:{target_id:number;synced:boolean}[]=[];
+   try{
+    before=await scope();
+    if(before.routerIds.length&&before.targets.length){
+     const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_custom_ping_samples").first<{through_id:number}>();
+     if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)return unavailable();
+     acknowledgements=await readOraclePingTargetAcks(historyEnv,{tenant,routerIds:before.routerIds,minimumThroughId:latest.through_id,
+      targets:before.targets.map(({id,target_key,address,is_enabled,updated_at})=>({id,target_key,address,is_enabled,updated_at}))});
+    }
+   }catch{return unavailable();}
+   const current=await getStaffSession(env,new Request(request));
+   if(!current||current.staffId!==session.staffId||(!networkIsAdmin(current)&&!hasPermission(current,"network.mikrotik.view"))||
+      await tenantForWorkspace(env)!==tenant)return Response.json({success:false,error:"Ping target access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   try{if(JSON.stringify(await scope())!==JSON.stringify(before))return Response.json({success:false,error:"Ping target configuration changed; reload"},{status:409,headers:{"Cache-Control":"no-store"}});}catch{return unavailable();}
+   const synced=new Map(acknowledgements.map(row=>[row.target_id,row.synced]));
+   return Response.json({success:true,targets:before.targets.map(target=>({...target,
+    sync_status:target.is_enabled===1&&synced.get(target.id)?"synced":target.sync_status==="failed"?"failed":"pending"}))},{headers:{"Cache-Control":"no-store"}});
+  }
   const rows=await env.DB.prepare(`SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,
    CASE WHEN t.is_enabled=1 AND ${allRouterPingConfigAcked} THEN 'synced'
      WHEN t.sync_status='failed' THEN 'failed' ELSE 'pending' END AS sync_status,

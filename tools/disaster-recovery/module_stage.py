@@ -40,7 +40,116 @@ def sequences(db):
     return []
 
 
-def stage(source, output, manifest):
+def retained_parent_key_schema(db, parents):
+    """Describe additive key-only retention guards for an offline target.
+
+    The anchor's RESTRICT foreign key also covers REPLACE's implicit deletes
+    when recursive_triggers is OFF. Ordinary BEFORE DELETE triggers alone do
+    not. This protocol requires foreign_keys=ON; it never toggles that setting
+    or removes an original constraint. It is not a cross-store FK adapter.
+    """
+    if (not isinstance(parents, (list, tuple)) or not parents
+            or any(not isinstance(p, str) or not p for p in parents)
+            or len(set(parents)) != len(parents)):
+        raise ValueError('Expected distinct retained parent tables')
+    if db.execute('PRAGMA foreign_keys').fetchone() != (1,):
+        raise ValueError('Retained parent keys require foreign_keys=ON')
+    result = []
+    for parent in sorted(parents):
+        # Do not derive object names from an unbounded or ambiguous identifier.
+        import re
+        if not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', parent):
+            raise ValueError('Unsupported retained parent name')
+        table = quote(parent)
+        info = db.execute("SELECT type,wr FROM pragma_table_list WHERE schema='main' AND name=?", (parent,)).fetchall()
+        cols = list(db.execute('PRAGMA main.table_xinfo(' + table + ')'))
+        primary = [(r[1], r[2].upper(), r[5], r[6]) for r in cols if r[5]]
+        # INTEGER PRIMARY KEY DESC and WITHOUT ROWID do not provide the same
+        # immutable rowid identity. Never infer their safety from an empty file.
+        pk_index = any(r[3] == 'pk' for r in db.execute('PRAGMA main.index_list(' + table + ')'))
+        if info != [('table', 0)] or primary != [('id', 'INTEGER', 1, 0)] or pk_index:
+            raise ValueError('Retained parent must use an INTEGER id rowid primary key')
+        anchor = '_erp_retained_key_' + parent
+        qanchor = quote(anchor)
+        objects = [(anchor, 'table', anchor,
+            'CREATE TABLE ' + qanchor + '(parent_id INTEGER PRIMARY KEY REFERENCES '
+            + table + '(id) ON DELETE RESTRICT ON UPDATE RESTRICT)')]
+        trigger_specs = [
+            (anchor + '_insert', anchor,
+             'BEFORE INSERT ON ' + qanchor + ' WHEN EXISTS(SELECT 1 FROM ' + qanchor
+             + ' WHERE parent_id=NEW.parent_id) BEGIN SELECT RAISE(ABORT,\'retained_parent_key_immutable\'); END'),
+            (anchor + '_update', anchor,
+             'BEFORE UPDATE ON ' + qanchor + ' BEGIN SELECT RAISE(ABORT,\'retained_parent_key_immutable\'); END'),
+            (anchor + '_delete', anchor,
+             'BEFORE DELETE ON ' + qanchor + ' BEGIN SELECT RAISE(ABORT,\'retained_parent_key_immutable\'); END'),
+            (anchor + '_parent_delete', parent,
+             'BEFORE DELETE ON ' + table + ' BEGIN SELECT RAISE(ABORT,\'retained_parent_requires_archive\'); END'),
+            (anchor + '_parent_update', parent,
+             'BEFORE UPDATE ON ' + table + ' WHEN NEW.id IS NOT OLD.id '
+             + 'BEGIN SELECT RAISE(ABORT,\'retained_parent_id_immutable\'); END'),
+            (anchor + '_parent_insert', parent,
+             'AFTER INSERT ON ' + table + ' BEGIN INSERT INTO ' + qanchor
+             + '(parent_id) VALUES(NEW.id); SELECT RAISE(ABORT,\'retained_parent_anchor_missing\') '
+             + 'WHERE changes()<>1 OR NOT EXISTS(SELECT 1 FROM ' + qanchor + ' WHERE parent_id=NEW.id); END'),
+        ]
+        objects.extend((name, 'trigger', owner, 'CREATE TRIGGER ' + quote(name) + ' ' + body)
+                       for name, owner, body in trigger_specs)
+        result.append({'parent': parent, 'anchor': anchor, 'objects': objects})
+    return result
+
+
+def install_retained_parent_keys(db, parents):
+    """Install/read back exact additive guards in a new offline target only.
+
+    The caller owns the isolated connection and its transaction. No provider
+    connection, source-file opening, activation or pruning is performed here.
+    Existing guards must match completely; partial/changed coverage fails.
+    Anchors contain IDs only and must never be used for permission decisions.
+    """
+    specs = retained_parent_key_schema(db, parents)
+    def extra_anchor_objects(spec):
+        allowed = {name for name, _, owner, _ in spec['objects'] if owner == spec['anchor']}
+        return any(name not in allowed for name, in db.execute(
+            'SELECT name FROM main.sqlite_schema WHERE tbl_name=?', (spec['anchor'],)))
+    initial = []
+    for spec in specs:
+        actual = [db.execute('SELECT type,tbl_name,sql FROM main.sqlite_schema WHERE name=?',
+                             (name,)).fetchone() for name, _, _, _ in spec['objects']]
+        expected = [(kind, owner, sql) for _, kind, owner, sql in spec['objects']]
+        if extra_anchor_objects(spec) or (any(item is not None for item in actual) and actual != expected):
+            raise ValueError('Existing retained parent guard differs or is incomplete')
+        initial.append(all(item is None for item in actual))
+    db.execute('SAVEPOINT module_retained_parent_keys')
+    try:
+        reports = []
+        for spec, create in zip(specs, initial):
+            parent, anchor = quote(spec['parent']), quote(spec['anchor'])
+            if create:
+                db.execute(spec['objects'][0][3])
+                db.execute('INSERT INTO ' + anchor + '(parent_id) SELECT id FROM ' + parent)
+                for _, _, _, sql in spec['objects'][1:]:
+                    db.execute(sql)
+            expected = [(kind, owner, sql) for _, kind, owner, sql in spec['objects']]
+            actual = [db.execute('SELECT type,tbl_name,sql FROM main.sqlite_schema WHERE name=?',
+                                 (name,)).fetchone() for name, _, _, _ in spec['objects']]
+            missing = db.execute('SELECT id FROM ' + parent + ' EXCEPT SELECT parent_id FROM ' + anchor + ' LIMIT 1').fetchone()
+            extra = db.execute('SELECT parent_id FROM ' + anchor + ' EXCEPT SELECT id FROM ' + parent + ' LIMIT 1').fetchone()
+            if actual != expected or extra_anchor_objects(spec) or missing or extra or db.execute('PRAGMA foreign_key_check(' + anchor + ')').fetchone():
+                raise ValueError('Retained parent guard or key coverage failed')
+            reports.append({'parent': spec['parent'], 'anchor_table': spec['anchor'],
+                            'keys': db.execute('SELECT COUNT(*) FROM ' + anchor).fetchone()[0],
+                            'created': create, 'exact_guard_and_key_coverage': True})
+        db.execute('RELEASE module_retained_parent_keys')
+        return {'parents': reports, 'requires_foreign_keys': True,
+                'original_parent_rows_changed': False, 'production_ready': False,
+                'cross_store_integrity_qualified': False}
+    except Exception:
+        db.execute('ROLLBACK TO module_retained_parent_keys')
+        db.execute('RELEASE module_retained_parent_keys')
+        raise
+
+
+def stage(source, output, manifest, retained_parents=None):
     source = pathlib.Path(source).resolve(strict=True)
     output = pathlib.Path(output).absolute()
     if output.parent.stat().st_mode & 0o077:
@@ -51,6 +160,10 @@ def stage(source, output, manifest):
     assigned = [t for spec in roles.values() for t in spec['tables']]
     if len(assigned) != len(set(assigned)):
         raise ValueError('Duplicate assignment')
+    if retained_parents is not None and (not retained_parents
+            or len(retained_parents) != len(set(retained_parents))
+            or set(retained_parents) - set(assigned)):
+        raise ValueError('Retained parents must be distinct assigned tables')
     before = file_hash(source)
     with closing(open_snapshot(source)) as src:
         if table_names(src) != set(assigned):
@@ -129,6 +242,12 @@ def stage(source, output, manifest):
                             raise ValueError('Local FK check failed')
                         checked += 1
                 result['modules'][role] = {'tables':len(owned),'rows':rows_total,'bytes':dest.stat().st_size,'rowid_row_index_sequence_parity':True,'cross_role_fk_constraints':len(cross),'tables_checked_for_local_fk':checked}
+                selected = sorted(owned.intersection(retained_parents or ()))
+                if selected:
+                    db.execute('PRAGMA foreign_keys=ON')
+                    result['modules'][role]['retained_parent_keys'] = install_retained_parent_keys(db, selected)
+                    db.commit()
+                    result['modules'][role]['bytes'] = dest.stat().st_size
         if file_hash(source) != before:
             raise ValueError('Source file changed during rehearsal')
         with (output / 'REHEARSAL_ONLY.json').open('x', encoding='utf-8') as f:
@@ -389,11 +508,15 @@ def main():
     parser.add_argument('--traffic-max-id',type=int)
     parser.add_argument('--router-max-id',type=int)
     parser.add_argument('--custom-max-id',type=int)
+    parser.add_argument('--retain-parent-keys',nargs='+',metavar='TABLE',
+        help='Rehearse additive permanent-ID guards only in the new offline module files; not a live migration')
     args = parser.parse_args()
     import os
     os.umask(0o077)
     try:
         if args.ping_history_archive:
+            if args.retain_parent_keys is not None:
+                raise ValueError('Parent guards require module rehearsal mode')
             if args.traffic_max_id is not None or not args.source_sha256 or args.router_max_id is None or args.custom_max_id is None:
                 raise ValueError('Pinned source and two explicit cutoffs required')
             result = stage_ping_history(args.source,args.output,
@@ -401,6 +524,8 @@ def main():
             print(json.dumps(result,indent=2))
             print('OFFLINE PING HISTORY ARCHIVE VERIFIED — NO SOURCE DELETION')
         elif args.graph_history_archive:
+            if args.retain_parent_keys is not None:
+                raise ValueError('Parent guards require module rehearsal mode')
             if not args.source_sha256 or args.traffic_max_id is None or args.router_max_id is not None or args.custom_max_id is not None:
                 raise ValueError('Pinned source and explicit traffic cutoff required')
             result = stage_graph_history(args.source,args.output,{'network_traffic_samples':args.traffic_max_id},args.source_sha256)
@@ -410,7 +535,7 @@ def main():
             if any(v is not None for v in (args.source_sha256,args.router_max_id,args.custom_max_id,args.traffic_max_id)):
                 raise ValueError('Archive arguments require an explicit archive mode')
             with args.manifest.open(encoding='utf-8') as f:
-                result = stage(args.source,args.output,json.load(f))
+                result = stage(args.source,args.output,json.load(f),args.retain_parent_keys)
             print(json.dumps(result,indent=2))
             print('OFFLINE REHEARSAL VERIFIED — NOT PRODUCTION READY')
     except Exception as exc:

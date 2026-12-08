@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {runInNewContext} from "node:vm";
+import {execFileSync} from "node:child_process";
 import ts from "typescript";
 
 const source=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
@@ -31,8 +32,14 @@ const baseBody={op:"create",name:"Fixture Employee",department:"Support",phone:"
  employee_code:"",branch_id:1,pop_id:11};
 const preservedTables=["staff","hrm_staff_profiles","staff_branch_scopes","erp_audit_logs","staff_auth",
  "staff_role_assignments","employee_attendance","payroll","hrm_staff_documents","sqlite_sequence"];
+const retainedStaffSchema=JSON.parse(execFileSync("python3",["-B","-c",[
+ "import sys,sqlite3,json", "sys.path.insert(0,'tools/disaster-recovery')",
+ "from module_stage import retained_parent_key_schema", "db=sqlite3.connect(':memory:')",
+ "db.execute('PRAGMA foreign_keys=ON')", "db.execute('CREATE TABLE staff(id INTEGER PRIMARY KEY)')",
+ "print(json.dumps([r[3] for r in retained_parent_key_schema(db,['staff'])[0]['objects']]))"
+].join("\n")],{encoding:"utf8",cwd:new URL("..",import.meta.url)}));
 
-function fixture(){
+function fixture(retainedKeys=false){
  const db=new DatabaseSync(":memory:");
  db.exec("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;");
  for(const name of ["staff","employee_attendance","payroll"])db.exec(table("schema.sql",name));
@@ -55,8 +62,13 @@ function fixture(){
   INSERT INTO staff_auth(staff_id,password_hash,password_salt) VALUES(3,'fixture-hash','fixture-salt');
   INSERT INTO employee_attendance(staff_id,date,notes) VALUES(3,'2026-12-01','Preserve attendance');
   INSERT INTO payroll(staff_id,month,basic_salary,net_salary) VALUES(3,'2026-12',300,300);`);
+ if(retainedKeys){
+  db.exec(retainedStaffSchema[0]);
+  db.exec("INSERT INTO _erp_retained_key_staff(parent_id) SELECT id FROM staff");
+  for(const sql of retainedStaffSchema.slice(1))db.exec(sql);
+ }
  let session={staffId:1,name:"Fixture Admin",email:"admin@example.invalid",role:"admin",permissions:["*"]};
- const state={batchHook:null,ack:null,uuid:null};
+ const state={batchHook:null,ack:null,uuid:null,receipts:[]};
  const prepared=[],batches=[];
  function prepare(sql,values=[]){
   prepared.push(sql);
@@ -75,16 +87,23 @@ function fixture(){
     const query=db.prepare(statement.sql);
     if(/^\s*(SELECT|WITH)\b/i.test(statement.sql))results.push({success:true,results:query.all(...statement.values),meta:{changes:0}});
     else{
-     const row=query.run(...statement.values);
-     results.push({success:true,results:[],meta:{changes:Number(row.changes),last_row_id:999999}});
+     const before=Number(db.prepare("SELECT total_changes() n").get().n);
+     const returned=query.columns().length?query.all(...statement.values):(query.run(...statement.values),[]);
+     const direct=Number(db.prepare("SELECT changes() n").get().n);
+     const total=Number(db.prepare("SELECT total_changes() n").get().n)-before;
+     results.push({success:true,results:returned,meta:{changes:total,last_row_id:999999}});
+     state.receipts.push({direct,total});
     }
    }
    db.exec("COMMIT");
   }catch(error){db.exec("ROLLBACK");throw error;}
   if(state.ack==="lost")throw Error("Fixture response lost after successful commit");
   if(state.ack==="truncated")return results.slice(0,4);
-  if(state.ack==="bad_id")results[4].results=[{receipt:JSON.stringify({staff_id:-7,employee_code:"STF--7"})}];
-  if(state.ack==="bad_code")results[4].results=[{receipt:JSON.stringify({staff_id:4,employee_code:"WRONG"})}];
+  if(state.ack==="bad_id")results[5].results=[{receipt:JSON.stringify({staff_id:-7,employee_code:"STF--7"})}];
+  if(state.ack==="bad_code")results[5].results=[{receipt:JSON.stringify({staff_id:4,employee_code:"WRONG"})}];
+  if(state.ack==="bad_insert_id")results[1].results[0].created_staff_id=3;
+  if(state.ack==="bad_insert_count")results[1].results[0].created_staff_rows=0;
+  if(state.ack==="duplicate_insert_receipt")results[1].results.push({...results[1].results[0]});
   if(state.ack==="bad_count")results[0].meta.changes=0;
   return results;
  }};
@@ -126,7 +145,7 @@ for(const employee_code of ["","e0077"]){
   assert.equal(id,4,"Returned identity is the staff ID, not scope/audit or last_row_id metadata");
   assert.equal(body.employee_code,employee_code?"E0077":"STF-4");
   f.complete(id,body.employee_code);
-  assert.equal(f.batches.length,1);assert.equal(f.batches[0].length,5);
+  assert.equal(f.batches.length,1);assert.equal(f.batches[0].length,6);
   const staff=f.db.prepare("SELECT * FROM staff WHERE id=?").get(id),profile=f.db.prepare("SELECT * FROM hrm_staff_profiles WHERE staff_id=?").get(id);
   assert.equal(staff.name,baseBody.name);assert.equal(staff.phone,baseBody.phone);assert.equal(staff.department,baseBody.department);
   for(const key of ["office_phone","designation","position_name","remarks"])assert.equal(profile[key],baseBody[key]);
@@ -136,6 +155,19 @@ for(const employee_code of ["","e0077"]){
  }finally{f.close();}
 }
 console.log("PASS onboarding success: one canonical batch, original DDL, stable identity, exact inactive/profile/scope/audit fields and preserved histories");
+
+{
+ const f=fixture(true);
+ try{
+  const response=await f.invoke({employee_code:"RETAINED_STAFF"});
+  assert.equal(response.status,201,"A retained-parent trigger must not turn a committed creation into an error");
+  const body=await response.json();f.complete(body.staff_id,"RETAINED_STAFF");
+  assert.deepEqual(f.state.receipts[0],{direct:1,total:2});
+  assert.equal(f.db.prepare("SELECT parent_id FROM _erp_retained_key_staff WHERE parent_id=?").get(body.staff_id).parent_id,body.staff_id);
+  assert.throws(()=>f.db.prepare("DELETE FROM staff WHERE id=?").run(body.staff_id),/retained_parent_requires_archive/);
+ }finally{f.close();}
+}
+console.log("PASS retained parent onboarding: one directly returned staff identity, two metadata changes, complete HR receipt and permanent key");
 
 for(const table of ["staff","hrm_staff_profiles","staff_branch_scopes","erp_audit_logs"]){
  for(const failure of ["ABORT","IGNORE"]){
@@ -204,7 +236,7 @@ console.log("PASS interleaved creators: independent identities stay linked and a
   const before=f.snapshot();assert.equal((await f.invoke()).status,409);assert.deepEqual(f.snapshot(),before);
  }finally{f.close();}
 }
-for(const ack of ["lost","truncated","bad_id","bad_code","bad_count"]){
+for(const ack of ["lost","truncated","bad_id","bad_code","bad_count","bad_insert_id","bad_insert_count","duplicate_insert_receipt"]){
  const f=fixture();
  try{
   f.state.ack=ack;

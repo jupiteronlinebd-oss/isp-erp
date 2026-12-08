@@ -445,5 +445,179 @@ class BtrcDailyPartitionTest(unittest.TestCase):
         with self.assertRaises(ValueError):self.read()
 
 
+class RetainedParentKeysTest(unittest.TestCase):
+    def setUp(self):
+        from module_stage import install_retained_parent_keys
+        self.install = install_retained_parent_keys
+        self.db = sqlite3.connect(':memory:')
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.db.executescript('''
+            CREATE TABLE parents(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE COLLATE NOCASE, code TEXT, status TEXT DEFAULT 'active');
+            CREATE UNIQUE INDEX normalized_parent_code ON parents(lower(trim(code)))
+                WHERE code IS NOT NULL AND trim(code)<>'';
+            CREATE TABLE children(id INTEGER PRIMARY KEY,
+                parent_id INTEGER REFERENCES parents(id) ON DELETE CASCADE);
+            INSERT INTO parents(id,email,code) VALUES(1,'one',' C1 '),(2,'two','C2');
+            INSERT INTO children VALUES(1,1),(2,2);
+        ''')
+
+    def tearDown(self):
+        self.db.close()
+
+    def snapshot(self):
+        return (list(self.db.execute('SELECT * FROM parents ORDER BY id')),
+                list(self.db.execute('SELECT * FROM children ORDER BY id')),
+                list(self.db.execute('SELECT * FROM _erp_retained_key_parents ORDER BY parent_id')))
+
+    def rejected(self, sql):
+        before = self.snapshot()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(sql)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_seed_exact_readback_and_ordinary_upserts_preserve_ids(self):
+        source_ddl = list(self.db.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"))
+        first = self.install(self.db, ['parents'])
+        self.assertEqual(first['parents'][0]['keys'], 2)
+        self.assertTrue(first['parents'][0]['created'])
+        self.assertFalse(first['production_ready'])
+        self.assertFalse(first['cross_store_integrity_qualified'])
+        changes = self.db.total_changes
+        self.assertFalse(self.install(self.db, ['parents'])['parents'][0]['created'])
+        self.assertEqual(self.db.total_changes, changes)
+        self.assertEqual(source_ddl, list(self.db.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_erp_retained_key_%' ORDER BY name")))
+        self.db.execute("INSERT OR IGNORE INTO parents(id,email) VALUES(1,'ignored')")
+        self.db.execute("INSERT INTO parents(email,code,status) VALUES('ONE','updated','archived') ON CONFLICT(email) DO UPDATE SET code=excluded.code,status=excluded.status")
+        self.db.execute("UPDATE parents SET status='inactive' WHERE id=2")
+        self.assertEqual(self.db.execute('SELECT id,code,status FROM parents WHERE id=1').fetchone(), (1,'updated','archived'))
+        self.assertEqual(list(self.db.execute('SELECT parent_id FROM children ORDER BY id')), [(1,),(2,)])
+        self.db.execute("INSERT INTO parents(id,email,code) VALUES(9,'nine','C9')")
+        self.assertEqual(self.db.execute('SELECT parent_id FROM _erp_retained_key_parents WHERE parent_id=9').fetchone(), (9,))
+        self.rejected('DELETE FROM parents WHERE id=9')
+
+    def test_delete_rowid_and_hidden_replace_preserve_children(self):
+        self.install(self.db, ['parents'])
+        for recursive in (0, 1):
+            self.db.execute('PRAGMA recursive_triggers=' + str(recursive))
+            for sql in [
+                'DELETE FROM parents WHERE id=1',
+                'UPDATE parents SET id=7 WHERE id=1',
+                'UPDATE parents SET rowid=7 WHERE id=1',
+                'UPDATE parents SET _rowid_=7 WHERE id=1',
+                'UPDATE parents SET oid=7 WHERE id=1',
+                "INSERT OR REPLACE INTO parents(id,email,code) VALUES(1,'one',' C1 ')",
+                "REPLACE INTO parents(id,email,code) VALUES(8,'ONE','C8')",
+                "INSERT OR REPLACE INTO parents(id,email,code) VALUES(8,'eight','c1')",
+                "UPDATE OR REPLACE parents SET email='ONE' WHERE id=2",
+                "UPDATE OR REPLACE parents SET code=' c1 ' WHERE id=2",
+                "INSERT INTO parents(id,email) VALUES(8,'one') ON CONFLICT(email) DO UPDATE SET id=excluded.id",
+            ]:
+                with self.subTest(recursive_triggers=recursive, sql=sql):
+                    self.rejected(sql)
+
+    def test_anchor_delete_update_replace_and_ignore_cannot_remove_guard(self):
+        self.install(self.db, ['parents'])
+        self.db.execute('PRAGMA recursive_triggers=OFF')
+        for sql in [
+            'DELETE FROM _erp_retained_key_parents WHERE parent_id=1',
+            'UPDATE _erp_retained_key_parents SET parent_id=7 WHERE parent_id=1',
+            'UPDATE OR REPLACE _erp_retained_key_parents SET parent_id=1 WHERE parent_id=2',
+            'INSERT OR REPLACE INTO _erp_retained_key_parents VALUES(1)',
+            'REPLACE INTO _erp_retained_key_parents VALUES(1)',
+            'INSERT OR IGNORE INTO _erp_retained_key_parents VALUES(1)',
+            'INSERT INTO _erp_retained_key_parents VALUES(999)',
+        ]:
+            with self.subTest(sql=sql):
+                self.rejected(sql)
+
+    def test_silently_ignored_new_anchor_aborts_parent_insert(self):
+        self.install(self.db, ['parents'])
+        self.db.execute("CREATE TRIGGER ignore_new_anchor BEFORE INSERT ON _erp_retained_key_parents WHEN NEW.parent_id=7 BEGIN SELECT RAISE(IGNORE); END")
+        self.rejected("INSERT INTO parents(id,email,code) VALUES(7,'seven','C7')")
+        self.assertEqual(self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='parents'").fetchone(), (2,))
+
+    def test_foreign_keys_off_and_non_rowid_primary_keys_fail_before_writes(self):
+        self.db.execute('PRAGMA foreign_keys=OFF')
+        with self.assertRaisesRegex(ValueError, 'foreign_keys=ON'):
+            self.install(self.db, ['parents'])
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.db.executescript('''CREATE TABLE composite(id INTEGER, other INTEGER, PRIMARY KEY(id,other));
+            CREATE TABLE descending(id INTEGER PRIMARY KEY DESC);
+            CREATE TABLE without_rowid(id INTEGER PRIMARY KEY) WITHOUT ROWID;''')
+        for table in ('missing', 'composite', 'descending', 'without_rowid'):
+            with self.subTest(table=table):
+                with self.assertRaisesRegex(ValueError, 'INTEGER id rowid primary key'):
+                    self.install(self.db, ['parents', table])
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '_erp_retained_key_%'").fetchone()[0], 0)
+
+    def test_missing_modified_guard_or_anchor_is_not_silently_repaired(self):
+        self.install(self.db, ['parents'])
+        trigger = self.db.execute("SELECT sql FROM sqlite_schema WHERE name='_erp_retained_key_parents_delete'").fetchone()[0]
+        self.db.execute('DROP TRIGGER _erp_retained_key_parents_delete')
+        with self.assertRaisesRegex(ValueError, 'differs or is incomplete'):
+            self.install(self.db, ['parents'])
+        self.db.execute('DELETE FROM _erp_retained_key_parents WHERE parent_id=1')
+        self.db.execute(trigger)
+        self.db.execute('CREATE TABLE aaa(id INTEGER PRIMARY KEY)')
+        self.db.execute('INSERT INTO aaa VALUES(1)')
+        with self.assertRaisesRegex(ValueError, 'key coverage failed'):
+            self.install(self.db, ['aaa','parents'])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '_erp_retained_key_aaa%'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM parents').fetchone()[0], 2)
+
+    def test_unrecognized_anchor_trigger_and_index_fail_readback(self):
+        self.install(self.db, ['parents'])
+        for kind, sql in [
+            ('TRIGGER', 'CREATE TRIGGER extra_anchor_object AFTER INSERT ON _erp_retained_key_parents BEGIN SELECT 1; END'),
+            ('INDEX', 'CREATE INDEX extra_anchor_object ON _erp_retained_key_parents(parent_id)'),
+        ]:
+            with self.subTest(kind=kind):
+                self.db.execute(sql)
+                with self.assertRaisesRegex(ValueError, 'differs or is incomplete'):
+                    self.install(self.db, ['parents'])
+                self.db.execute('DROP ' + kind + ' extra_anchor_object')
+        self.assertFalse(self.install(self.db, ['parents'])['parents'][0]['created'])
+
+    def test_deferred_foreign_keys_cannot_commit_a_hidden_replace(self):
+        self.install(self.db, ['parents'])
+        before = self.snapshot()
+        self.db.execute('PRAGMA recursive_triggers=OFF')
+        self.db.execute('BEGIN')
+        self.db.execute('PRAGMA defer_foreign_keys=ON')
+        try:
+            # SQLite may defer the FK error until commit; no successful durable
+            # replacement is permitted, even with hidden DELETE triggers off.
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.db.execute("INSERT OR REPLACE INTO parents(id,email,code) VALUES(8,'ONE','C8')")
+                self.db.commit()
+        finally:
+            self.db.rollback()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_rehearsal_opt_in_preserves_source_and_reports_additive_guards(self):
+        from module_stage import stage
+        with tempfile.TemporaryDirectory() as root:
+            directory = pathlib.Path(root)
+            source = directory / 'source.sqlite'
+            source.touch(mode=0o600)
+            with closing(sqlite3.connect(source)) as target:
+                self.db.backup(target)
+            before = hashlib.sha256(source.read_bytes()).hexdigest()
+            roles = {f'{i:02}': {'label': str(i), 'tables': []} for i in range(1,11)}
+            roles['01']['tables'] = ['parents']
+            roles['05']['tables'] = ['children']
+            result = stage(source, directory / 'modules', {'roles': roles}, ['parents'])
+            self.assertFalse(result['production_ready'])
+            guard = result['modules']['01']['retained_parent_keys']
+            self.assertTrue(guard['parents'][0]['exact_guard_and_key_coverage'])
+            self.assertEqual(guard['parents'][0]['keys'], 2)
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), before)
+            with closing(sqlite3.connect(directory / 'modules/D1-01.sqlite')) as target:
+                target.execute('PRAGMA foreign_keys=ON')
+                with self.assertRaises(sqlite3.IntegrityError):
+                    target.execute("INSERT OR REPLACE INTO parents(id,email,code) VALUES(8,'ONE','C8')")
+
+
 if __name__=='__main__':
     unittest.main()

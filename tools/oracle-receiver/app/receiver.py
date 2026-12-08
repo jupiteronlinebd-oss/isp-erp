@@ -10,6 +10,7 @@ import sqlite3
 import socket
 import importlib.util
 import threading
+import time
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -22,15 +23,27 @@ READ_TIMEOUT_SECONDS = 10
 HISTORY_SERVICE = None
 HISTORY_MODULE = None
 HISTORY_INIT_LOCK = threading.Lock()
+HISTORY_ADMISSION = threading.BoundedSemaphore(1)
+HISTORY_REQUEST_SECONDS = 8.0
 
 
-def configured_history(raw, timestamp, nonce, signature):
+def history_remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("history_request_timeout")
+    return remaining
+
+
+def configured_history(raw, timestamp, nonce, signature, *, deadline=None):
     """No config means no history capability; never infer installation identity."""
     global HISTORY_SERVICE, HISTORY_MODULE
     config = os.environ.get("HISTORY_CONFIG")
     if not config:
         return None
-    with HISTORY_INIT_LOCK:
+    deadline = time.monotonic() + HISTORY_REQUEST_SECONDS if deadline is None else deadline
+    if not HISTORY_INIT_LOCK.acquire(timeout=history_remaining(deadline)):
+        raise TimeoutError("history_request_timeout")
+    try:
         if HISTORY_SERVICE is None:
             if HISTORY_MODULE is None:
                 spec = importlib.util.spec_from_file_location(
@@ -39,8 +52,13 @@ def configured_history(raw, timestamp, nonce, signature):
                 spec.loader.exec_module(HISTORY_MODULE)
             configuration = HISTORY_MODULE.load_configuration(config)
             HISTORY_MODULE.verify_signature(configuration[1], raw, timestamp, nonce, signature)
+            history_remaining(deadline)
             HISTORY_SERVICE = HISTORY_MODULE.HistoryStore(config, configuration=configuration)
+        history_remaining(deadline)
+        HISTORY_MODULE.verify_signature(HISTORY_SERVICE.key, raw, timestamp, nonce, signature, HISTORY_SERVICE.clock)
         return HISTORY_SERVICE
+    finally:
+        HISTORY_INIT_LOCK.release()
 
 class EventConflict(ValueError):
     """An immutable event ID was reused for different event content."""
@@ -711,6 +729,20 @@ class Handler(BaseHTTPRequestHandler):
     def history_request(self):
         if not os.environ.get("HISTORY_CONFIG"):
             return self.reply(503, {"success": False, "error": "history_disabled"})
+        # HistoryStore already serializes this workload. Do not accumulate
+        # authenticated publications behind a slow hash/query after their ERP
+        # caller has timed out. Unread busy bodies require a closed connection.
+        if not HISTORY_ADMISSION.acquire(blocking=False):
+            self.close_connection = True
+            return self.reply(503, {"success": False, "error": "history_busy"})
+        deadline = time.monotonic() + HISTORY_REQUEST_SECONDS
+        try:
+            self.connection.settimeout(min(READ_TIMEOUT_SECONDS, history_remaining(deadline)))
+            return self._admitted_history_request(deadline)
+        finally:
+            HISTORY_ADMISSION.release()
+
+    def _admitted_history_request(self, deadline):
         try:
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                 return self.reply(400, {"success": False, "error": "invalid_request_framing"})
@@ -725,19 +757,22 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 return self.reply(400, {"success": False, "error": "incomplete_request"})
+            history_remaining(deadline)
         except (socket.timeout, TimeoutError):
             self.close_connection = True
             return self.reply(408, {"success": False, "error": "request_timeout"})
         except (ValueError, TypeError):
             return self.reply(400, {"success": False, "error": "invalid_history_request"})
         try:
-            service = configured_history(raw, *(self.headers[name] for name in names))
+            service = configured_history(raw, *(self.headers[name] for name in names), deadline=deadline)
+        except TimeoutError:
+            return self.reply(408, {"success": False, "error": "history_request_timeout"})
         except Exception as exc:
             if isinstance(exc, getattr(HISTORY_MODULE, "HistoryError", ())):
                 return self.reply(exc.status, {"success": False, "error": exc.code})
             return self.reply(503, {"success": False, "error": "history_unavailable"})
         try:
-            result = service.execute(raw, *(self.headers[name] for name in names))
+            result = service.execute(raw, *(self.headers[name] for name in names), deadline=deadline)
             return self.reply(200, result)
         except HISTORY_MODULE.HistoryError as exc:
             return self.reply(exc.status, {"success": False, "error": exc.code})

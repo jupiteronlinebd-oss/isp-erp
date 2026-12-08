@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
 const {DatabaseSync} = require('node:sqlite');
+const {execFileSync} = require('node:child_process');
 const database = new DatabaseSync(':memory:');
 const read = path => fs.readFileSync(path, 'utf8');
 function compiled(source, globals = {}) {
@@ -48,13 +49,20 @@ class Statement {
   all() { return {results:database.prepare(this.sql).all(...this.args)}; }
   execute() {
     const statement = database.prepare(this.sql);
-    if (statement.columns().length) return {results:statement.all(...this.args), meta:{changes:0}};
-    return {results:[], meta:statement.run(...this.args)};
+    const before=Number(database.prepare('SELECT total_changes() n').get().n);
+    const results=statement.columns().length?statement.all(...this.args):(statement.run(...this.args),[]);
+    const total=Number(database.prepare('SELECT total_changes() n').get().n)-before;
+    return {success:true,results,meta:{changes:total,
+      direct_changes:/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(this.sql)?Number(database.prepare('SELECT changes() n').get().n):0,
+      last_row_id:Number(database.prepare('SELECT last_insert_rowid() n').get().n)}};
   }
 }
+let lastBatchResults=[];
+let beforeBatch=null;
 const db = {prepare:sql=>new Statement(sql),batch:async statements=>{
+  if(beforeBatch)await beforeBatch();
   database.exec('BEGIN');
-  try { const result=statements.map(s=>s.execute()); database.exec('COMMIT'); return result; }
+  try { const result=statements.map(s=>s.execute()); database.exec('COMMIT'); lastBatchResults=result;return result; }
   catch (error) {database.exec('ROLLBACK');throw error;}
 }};
 const staff = id => ({role:'staff',staffId:id});
@@ -167,6 +175,16 @@ async function test() {
   // Approve an unknown device in the reporting router's POP. A reused
   // management IP in another POP is legitimate. The whole approval is atomic.
   database.exec("ALTER TABLE network_devices ADD COLUMN management_port INTEGER; ALTER TABLE network_devices ADD COLUMN vendor TEXT; ALTER TABLE network_devices ADD COLUMN notes TEXT; ALTER TABLE network_devices ADD COLUMN created_by INTEGER; ALTER TABLE network_devices ADD COLUMN updated_at TEXT");
+  const retainedDeviceSchema=JSON.parse(execFileSync('python3',['-B','-c',[
+    "import sys,sqlite3,json", "sys.path.insert(0,'tools/disaster-recovery')",
+    "from module_stage import retained_parent_key_schema", "db=sqlite3.connect(':memory:')",
+    "db.execute('PRAGMA foreign_keys=ON')", "db.execute('CREATE TABLE network_devices(id INTEGER PRIMARY KEY)')",
+    "print(json.dumps([r[3] for r in retained_parent_key_schema(db,['network_devices'])[0]['objects']]))"
+  ].join('\n')],{encoding:'utf8'}));
+  database.exec('PRAGMA foreign_keys=ON');
+  database.exec(retainedDeviceSchema[0]);
+  database.exec('INSERT INTO _erp_retained_key_network_devices(parent_id) SELECT id FROM network_devices');
+  for(const sql of retainedDeviceSchema.slice(1))database.exec(sql);
   const {action}=compiled(read('app/routes/api.network-discovery.tsx'),{require:module=>{
     if(module.endsWith('/hardware-permissions'))return hardwareRules;
     if(module.endsWith('/hardware-permissions.server'))return hardwareDb;
@@ -176,14 +194,20 @@ async function test() {
   }});
   database.prepare("INSERT INTO network_devices(id,device_type,branch_id,pop_id,ip_address) VALUES(7,'switch',1,12,'192.0.2.8')").run();
   const addCandidate=database.prepare("INSERT INTO network_discovery_candidates(router_id,neighbor_key,source,device_type_hint,identity,management_ip) VALUES(?,?,'lldp_mndp','switch','Edge switch',?)");
-  const approve=async (id,port)=>{
+  const approve=async (id,port,community='')=>{
     const form=new FormData();form.set('op','approve');form.set('candidate_id',String(id));
     if(port!==undefined)form.set('management_port',String(port));
-    return action({context:{cloudflare:{env:{DB:db}}},request:new Request('https://example.invalid/api/network-discovery',{method:'POST',body:form})});
+    if(community)form.set('snmp_community',community);
+    return action({context:{cloudflare:{env:{DB:db,NID_ENCRYPTION_KEY:'12'.repeat(32)}}},request:new Request('https://example.invalid/api/network-discovery',{method:'POST',body:form})});
   };
   const candidate=addCandidate.run(routerId,'single','192.0.2.8').lastInsertRowid;
   assert.equal((await approve(candidate)).status,200);
+  assert.equal(lastBatchResults[0].meta.changes,2,'The retained-parent anchor is included in provider change metadata');
+  assert.equal(lastBatchResults[0].meta.direct_changes,1,'SQLite changes() retains the single inventory INSERT meaning');
   const approved=database.prepare('SELECT device_id FROM network_discovery_candidates WHERE id=?').get(candidate).device_id;
+  assert.equal(lastBatchResults[1].results[0].created_device_id,approved);
+  assert.equal(lastBatchResults[1].results[0].created_device_rows,1);
+  assert.equal(database.prepare('SELECT parent_id FROM _erp_retained_key_network_devices WHERE parent_id=?').get(approved).parent_id,approved);
   assert.ok(approved && approved!==7);
   assert.equal(database.prepare('SELECT router_id FROM network_device_router_links WHERE device_id=?').get(approved).router_id,routerId);
   assert.equal((await approve(candidate)).status,409);
@@ -220,6 +244,36 @@ async function test() {
   assert.equal(match.all('192.0.2.20',0,0,1,11).length,0);
   assert.equal(match.all('192.0.2.20',9876,9876,1,11).length,0);
   const failing=addCandidate.run(routerId,'broken','192.0.2.9').lastInsertRowid;
+  const changed=addCandidate.run(routerId,'changed','192.0.2.40').lastInsertRowid;
+  beforeBatch=()=>{beforeBatch=null;database.prepare("UPDATE network_discovery_candidates SET ignored_at=datetime('now') WHERE id=?").run(changed);};
+  assert.equal((await approve(changed)).status,409);
+  assert.equal(scalar("SELECT count(*) FROM network_devices WHERE ip_address='192.0.2.40'"),0);
+  const raced=addCandidate.run(routerId,'reserved-race','192.0.2.41').lastInsertRowid;
+  let contested;
+  beforeBatch=()=>{
+    beforeBatch=null;contested=scalar('SELECT max(id)+1 FROM network_devices');
+    database.prepare("INSERT INTO network_devices(id,device_type,branch_id,pop_id,name,ip_address) VALUES(?,'switch',1,11,'Concurrent device','192.0.2.42')").run(contested);
+  };
+  assert.equal((await approve(raced,161,'readonly-fixture')).status,409);
+  assert.equal(database.prepare('SELECT name FROM network_devices WHERE id=?').get(contested).name,'Concurrent device');
+  assert.equal(scalar("SELECT count(*) FROM network_devices WHERE ip_address='192.0.2.41'"),0);
+  assert.equal(database.prepare('SELECT device_id FROM network_discovery_candidates WHERE id=?').get(raced).device_id,null);
+  const ignored=addCandidate.run(routerId,'ignored-insert','192.0.2.43').lastInsertRowid;
+  database.exec("CREATE TRIGGER ignore_discovery_insert BEFORE INSERT ON network_devices WHEN NEW.ip_address='192.0.2.43' BEGIN SELECT RAISE(IGNORE); END");
+  const retainedBefore=scalar('SELECT count(*) FROM _erp_retained_key_network_devices');
+  assert.equal((await approve(ignored)).status,409);
+  assert.equal(scalar("SELECT count(*) FROM network_devices WHERE ip_address='192.0.2.43'"),0);
+  assert.equal(scalar('SELECT count(*) FROM _erp_retained_key_network_devices'),retainedBefore);
+  assert.equal(database.prepare('SELECT device_id FROM network_discovery_candidates WHERE id=?').get(ignored).device_id,null);
+  const secured=addCandidate.run(routerId,'with-credential','192.0.2.44').lastInsertRowid;
+  const securedResponse=await approve(secured,2161,'readonly-fixture');
+  assert.equal(securedResponse.status,200);
+  const securedId=(await securedResponse.json()).device_id;
+  const credential=database.prepare('SELECT device_id,ciphertext,nonce,updated_by FROM network_device_snmp_credentials WHERE device_id=?').get(securedId);
+  assert.equal(credential.device_id,securedId);assert.equal(credential.updated_by,7);
+  assert.match(credential.nonce,/^[0-9a-f]{24}$/);assert.ok(credential.ciphertext.length>32);
+  assert.equal(database.prepare('SELECT device_id FROM network_discovery_candidates WHERE id=?').get(secured).device_id,securedId);
+  assert.equal(database.prepare('SELECT parent_id FROM _erp_retained_key_network_devices WHERE parent_id=?').get(securedId).parent_id,securedId);
   database.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON network_device_activity_audit BEGIN SELECT RAISE(ABORT,'fixture_audit'); END");
   await assert.rejects(approve(failing),/fixture_audit/);
   assert.equal(scalar("SELECT count(*) FROM network_devices WHERE ip_address='192.0.2.9'"),0);

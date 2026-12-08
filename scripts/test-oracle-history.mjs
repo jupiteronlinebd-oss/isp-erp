@@ -267,3 +267,123 @@ assert.equal((await packetLegacy.json()).legacy,true);
 assert.equal(legacyReads,1);
 packetDb.close();
 console.log("PASS actual packet-loss Worker handler: router/inventory scope, fresh session/RBAC, isolated data and default D1 path");
+
+const gatewayInput={tenant:"owner_standalone",routerIds:[7],minimumThroughId:10,asOfMs:Date.parse("2026-12-08T00:00:00Z")};
+function gatewayReply(options,change={}){
+  const body=JSON.parse(options.body);
+  return {...body,success:true,coverage:{through_id:10,row_count:5,source_sequence:10},rows:[{
+    router_id:7,target_label:"Gateway",samples:3,availability:66.67,latency:20,loss:10,
+    last_seen:new Date(body.as_of_ms-60000).toISOString()
+  }],...change};
+}
+transport=async(_url,options)=>Response.json(gatewayReply(options));
+assert.equal((await history.readOracleGatewaySla(env,gatewayInput))[0].samples,3);
+for(const change of [{routerIds:[]},{routerIds:[7,7]},{routerIds:[0]},{routerIds:["7"]},
+  {minimumThroughId:-1},{asOfMs:-1},{asOfMs:1.5},{asOfMs:8_000_000_000_000_001}]){
+  const before=requests;
+  await assert.rejects(history.readOracleGatewaySla(env,{...gatewayInput,...change}),/unavailable/);
+  assert.equal(requests,before,"Invalid gateway scope cannot invoke Oracle");
+}
+const gatewaySample=gatewayReply({body:JSON.stringify({as_of_ms:gatewayInput.asOfMs})}).rows[0];
+for(const change of [{router_ids:[8]},{tenant_id:"foreign"},{coverage:{through_id:9,row_count:5,source_sequence:10}},
+  {rows:[{...gatewaySample,router_id:8}]},{rows:[gatewaySample,gatewaySample]},
+  {rows:[{...gatewaySample,samples:6}]},{rows:[{...gatewaySample,samples:0}]},
+  {rows:[{...gatewaySample,availability:101}]},{rows:[{...gatewaySample,latency:-1}]},
+  {rows:[{...gatewaySample,loss:101}]},{rows:[{...gatewaySample,last_seen:"not-a-date"}]},
+  {rows:[{...gatewaySample,last_seen:"2026-12-06T23:59:59Z"}]},
+  {rows:[{...gatewaySample,last_seen:"2026-12-08T00:00:01Z"}]}]){
+  transport=async(_url,options)=>Response.json(gatewayReply(options,change));
+  await assert.rejects(history.readOracleGatewaySla(env,gatewayInput),/unavailable/);
+}
+transport=async(_url,options)=>Response.json(gatewayReply(options,{rows:[{...gatewaySample,
+  availability:null,latency:null,loss:null,last_seen:"2026-12-08T00:00:00.999Z",raw_payload:"private"}]}));
+const nullGateway=(await history.readOracleGatewaySla(env,gatewayInput))[0];
+assert.equal(nullGateway.loss,null,"Missing measured values remain null");
+assert.equal("raw_payload" in nullGateway,false,"Unexpected remote fields are not exposed");
+console.log("PASS gateway SLA transport: signed scope, coverage, original second-level time boundaries and bounded measured values");
+
+// Run the actual upstream loader and administrator gate against SQLite. Only
+// identity/session lookup and the optional feature switch are injected.
+const gatewayDb=new DatabaseSync(":memory:");
+gatewayDb.exec(`
+ CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER);
+ CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+ CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+ CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT);
+ CREATE TABLE switch_snmp_ports_latest(device_id INTEGER,if_index INTEGER,if_name TEXT,status TEXT,source_timestamp TEXT,rx_bps REAL,tx_bps REAL);
+ CREATE TABLE upstream_failover_rules(tenant_id TEXT,rule_key TEXT,label TEXT,enabled INTEGER,revision INTEGER,
+   primary_device INTEGER,primary_if INTEGER,backup_device INTEGER,backup_if INTEGER,ceiling_mbps REAL);
+ CREATE TABLE upstream_failover_receipts(tenant_id TEXT,rule_key TEXT,revision INTEGER,state TEXT,observed_at TEXT,source_stamp TEXT);
+ CREATE TABLE network_router_ping_samples(id INTEGER PRIMARY KEY,router_id INTEGER,target_key TEXT,target_label TEXT,
+   status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT);
+ INSERT INTO network_ingest_routers VALUES(7,70,1),(8,80,1),(9,90,0);
+ INSERT INTO mikrotik_managed_routers VALUES(70,'owner_standalone'),(80,'foreign'),(90,'owner_standalone');
+ INSERT INTO network_router_ping_samples VALUES(10,7,'gateway','Gateway','online',90,0,datetime('now','-1 hour'));
+`);
+let gatewayTenant="owner_standalone",gatewayFeature=true,gatewayLegacyReads=0;
+const admin={...principal,role:"admin",permissions:["network.nms.devices.manage"]};
+let gatewaySession={...admin};
+const authRequests=[];
+const gatewayD1={prepare(sql){const q=gatewayDb.prepare(sql);let parameters=[];return{
+  bind(...values){parameters=values;return this;},async all(){if(sql.includes("SUM(s.status='online')"))gatewayLegacyReads++;return{success:true,results:q.all(...parameters)};},
+  async first(){return q.get(...parameters)||null;}
+};}};
+const upstream=load("app/lib/upstream-failover.server.ts",{
+  "./auth.server":{getStaffSession:async(_env,req)=>{authRequests.push(req);return gatewaySession;},hasPermission:(s,p)=>s.permissions.includes(p)},
+  "./installation-identity.server":{installationTenant:async()=>gatewayTenant}
+});
+const gatewayRoute=load("app/routes/settings.upstream-failover.tsx",{
+  "react/jsx-runtime":{jsx(){},jsxs(){}},"react-router":{},"react":{},"../components/expired-portal.css":{},
+  "../lib/auth.server":{isSameOrigin:()=>true},
+  "../lib/enterprise-controls.server":{featureEnabled:async()=>gatewayFeature},
+  "../lib/installation-identity.server":{installationTenant:async()=>gatewayTenant},
+  "../lib/upstream-failover.server":upstream,"../lib/oracle-history.server":history
+});
+const gatewayEnv={...env,DB:gatewayD1};
+const invokeGateway=(selectedEnv=gatewayEnv)=>gatewayRoute.loader({context:{cloudflare:{env:selectedEnv}},
+  request:new Request("https://erp.example.test/settings/upstream-failover")});
+transport=async(_url,options)=>{
+  assert.deepEqual(JSON.parse(options.body).router_ids,[7],"Only active canonical installation routers are signed");
+  return Response.json(gatewayReply(options));
+};
+let gatewayResult=await invokeGateway();
+assert.equal(gatewayResult.sla[0].samples,3);
+assert.equal(gatewayLegacyReads,0);
+assert.equal(authRequests.length,2);
+assert.notEqual(authRequests[0],authRequests[1],"Post-read admin gate receives a fresh request without a stale auth cache");
+for(const mutation of [
+  ()=>{gatewaySession=null;},()=>{gatewaySession={...admin,staffId:99};},
+  ()=>{gatewaySession={...admin,permissions:[]};},()=>{gatewayTenant="changed";},
+  ()=>{gatewayFeature=false;},
+  ()=>{gatewayDb.exec("INSERT INTO staff_branch_scopes VALUES(4,1)");},
+  ()=>{gatewayDb.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=7");},
+  ()=>{gatewayDb.exec("UPDATE mikrotik_managed_routers SET tenant_id='foreign' WHERE router_id=70");}
+]){
+  transport=async(_url,options)=>{const reply=gatewayReply(options);mutation();return Response.json(reply);};
+  await assert.rejects(invokeGateway(),error=>[401,403].includes(error.status),"Revocation during Oracle IO denies release");
+  gatewaySession={...admin};gatewayTenant="owner_standalone";gatewayFeature=true;
+  gatewayDb.exec("DELETE FROM staff_branch_scopes;UPDATE network_ingest_routers SET is_active=1 WHERE id=7;UPDATE mikrotik_managed_routers SET tenant_id='owner_standalone' WHERE router_id=70");
+}
+gatewaySession={...admin,role:"employee"};
+let beforeGateway=requests;
+await assert.rejects(invokeGateway(),error=>error.status===403);
+assert.equal(requests,beforeGateway,"Denied administrator scope performs no remote history request");
+gatewaySession={...admin};
+transport=async()=>{throw Error("fixture outage");};
+await assert.rejects(invokeGateway(),error=>error.status===503);
+assert.equal(gatewayLegacyReads,0,"Oracle failure cannot report only the D1 tail as complete SLA");
+gatewayDb.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=7");
+beforeGateway=requests;
+assert.equal((await invokeGateway()).sla.length,0);
+assert.equal(requests,beforeGateway,"Empty authorized router set performs no remote request");
+gatewayDb.exec("UPDATE network_ingest_routers SET is_active=1 WHERE id=7");
+gatewayFeature=false;
+assert.equal((await invokeGateway()).sla,null);
+assert.equal(requests,beforeGateway,"Disabled SLA feature remains hidden and performs no history request");
+gatewayFeature=true;
+gatewayResult=await invokeGateway({DB:gatewayD1});
+assert.equal(gatewayResult.sla[0].samples,1);
+assert.equal(gatewayResult.sla[0].latency,90);
+assert.equal(gatewayLegacyReads,1,"Default mode executes the original D1 aggregation");
+gatewayDb.close();
+console.log("PASS actual upstream SLA loader: installation admin, active-router ownership, fresh authorization, outage, feature switch and unchanged default SQL");

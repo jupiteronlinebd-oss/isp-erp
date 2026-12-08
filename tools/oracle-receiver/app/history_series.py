@@ -7,7 +7,6 @@ Current device/tenant/staff authority always remains in the ERP caller.
 from contextlib import closing
 import datetime
 import re
-import time
 
 LOOKBACK = {"hour": "-1 hours", "six": "-6 hours", "day": "-24 hours",
             "week": "-7 days", "month": "-30 days", "quarter": "-90 days", "half": "-180 days"}
@@ -49,8 +48,7 @@ def read_series(store, request, state, common, fail, *, tail_sha256):
         fail(503, "history_tail_mismatch")
     with closing(store.reconcile.open_snapshot(store.tail)) as db:
         db.execute("ATTACH DATABASE ? AS archive", (store.archives["graph"].as_uri() + "?mode=ro",))
-        deadline = time.monotonic() + 10
-        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+        store._limit_sqlite(db)
 
         def query(sql, values):
             cursor = db.execute(sql, values)

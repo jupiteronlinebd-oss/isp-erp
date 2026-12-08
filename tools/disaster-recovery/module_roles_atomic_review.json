@@ -12,7 +12,7 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Review-only canonical placement extends the prior 227-table Business component with 14 router configuration/current identity, discovery and IP allocation tables. Original schema/FK/quota semantics are retained. Actual guarded installation and telemetry-parent VALUES inserts plus in-transaction completion receipts close the six prior incoming-FK read groups under this mapping. Guarded splitter/IP network operations retain referenced topology/allocation history and atomically audit permitted unused-configuration removal. All 232 selected ERP-source groups/sequences (2202 statement instances) compile to Business only on both SQLite versions. Separate central-policy reads and authentication preflights are not claimed part of a local D1 transaction. Eight representative parent DELETE operations still write across roles; complete physical routing, retirement, caller coverage and migration acceptance remain open.",
+  "analysis": "Current REVIEW-ONLY proposal: Business243 / 107 moves. Two additional canonical tables, network_device_activity_audit and network_device_snmp_credentials, remain with their device/candidate/link writes. The guarded discovery VALUES insert retains the original eligibility predicates and bound values; an immediate direct-count/ID receipt distinguishes trigger metadata from the inventory insert. Current HR6 and discovery5/6 groups compile wholly to Business on the unchanged original schema. The appended retained_parent_runtime_review records exact current input/source pins, local behavioral tests and the separate augmented-guard schema profile. Existing observed, schema_only_validation, current_payment_source_review, current_source_integration and source_ci_retirement_review fields retain their historical Business241/232-group qualification; they are not relabeled as new evidence. Optional key-retention tables/guards are offline-target rehearsal only, not activated provider constraints. Physical routing/propagation, current capacity, the12-trigger approval block, source parity/recovery and cutover remain incomplete.",
   "proposed_moves": [
     {
       "table": "auth_bootstrap",
@@ -280,7 +280,17 @@
       "to": "01"
     },
     {
+      "table": "network_device_activity_audit",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "network_device_router_links",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_device_snmp_credentials",
       "from": "04",
       "to": "01"
     },
@@ -541,10 +551,10 @@
     }
   ],
   "proposed_counts": {
-    "01": 241,
+    "01": 243,
     "02": 24,
     "03": 15,
-    "04": 69,
+    "04": 67,
     "05": 14,
     "06": 7,
     "07": 11,
@@ -699,7 +709,9 @@
       "mikrotik_v7_identity_locks",
       "monthly_billing_settings",
       "monthly_usage",
+      "network_device_activity_audit",
       "network_device_router_links",
+      "network_device_snmp_credentials",
       "network_devices",
       "network_discovery_candidates",
       "network_discovery_receipts",
@@ -866,8 +878,6 @@
       "network_config_backup_schedule_runs",
       "network_config_backup_schedules",
       "network_connections",
-      "network_device_activity_audit",
-      "network_device_snmp_credentials",
       "network_ingest_device_map",
       "network_ingest_events",
       "network_ingest_rate_limits",
@@ -7329,6 +7339,367 @@
       "The retirement statement is separately qualified; it does not change the existing 232-group/2202-statement inventory or claim a transaction around the complete ingest handler.",
       "All eight physical cross-role parent DELETE families, 133 cross-role FK columns and 35 action columns remain. Existing original schemas/constraints and IDs/history are retained.",
       "The twelve-trigger approval block, actual host acceptance, source/writer/binding transition, current capacity and independent recovery remain open. Both Oracle activation modes remain disabled."
+    ]
+  },
+  "retained_parent_runtime_review": {
+    "status": "review-only-offline-target-and-local-runtime-qualification",
+    "base_commit": "efe1f9cc59dbedc9e40e21dd93aa31273c41bf22",
+    "previous_proposal_blob": "2c8a8df3b2a30f6a6ab9562f504d2ed201f8590a",
+    "production_ready": false,
+    "relocation_authorized": false,
+    "provider_writes": false,
+    "original_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+    "sqlite_version": "3.53.1",
+    "proposed_business_tables": 243,
+    "proposed_moves": 107,
+    "additional_canonical_moves": [
+      "network_device_activity_audit",
+      "network_device_snmp_credentials"
+    ],
+    "additional_move_closure": [
+      {
+        "table": "network_device_activity_audit",
+        "outgoing_fk_parents": [],
+        "attached_triggers": [],
+        "additional_moves_required": false
+      },
+      {
+        "table": "network_device_snmp_credentials",
+        "outgoing_fk_parents": [
+          {
+            "parent": "network_devices",
+            "role": "01"
+          }
+        ],
+        "attached_triggers": [],
+        "additional_moves_required": false
+      }
+    ],
+    "current_business_capacity_measured": false,
+    "historical_records_preserved": [
+      "observed",
+      "schema_only_validation",
+      "current_payment_source_review",
+      "current_source_integration",
+      "source_ci_retirement_review"
+    ],
+    "original_schema_qualification": {
+      "cross_role_fk_columns": 132,
+      "cross_role_action_columns": 35,
+      "business_outgoing_cross_role_fk_columns": 0,
+      "representative_probes": 1240,
+      "unresolved_probes": 0,
+      "representative_multi_role_write_probes": 8,
+      "representative_multi_role_write_parents": [
+        "branches",
+        "customers",
+        "network_devices",
+        "network_ingest_routers",
+        "nms_agent_registrations",
+        "nms_olt_onus",
+        "pops",
+        "staff"
+      ]
+    },
+    "current_input": {
+      "groups": 3,
+      "statement_instances": 17,
+      "sha256": "1ad40ac91cedaf7145c3e2e751063776629ff2522f8d6f47846883b71ac29d55",
+      "source": "Literal TypeScript AST db.prepare strings in current HR create and discovery approve batch; parameter values omitted.",
+      "transaction_groups": [
+        {
+          "name": "retained.current.hrm.onboarding",
+          "statements": [
+            {
+              "sql": "INSERT INTO staff(name,email,phone,role,department,salary,is_active,hire_date) VALUES(?,?,?,'staff',?,NULL,0,NULL)",
+              "bind_count": 4
+            },
+            {
+              "sql": "SELECT changes() AS created_staff_rows,last_insert_rowid() AS created_staff_id",
+              "bind_count": 0
+            },
+            {
+              "sql": "INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) SELECT id,COALESCE(NULLIF(?,''),'STF-'||id),?,?,?,?,? FROM staff WHERE email=?",
+              "bind_count": 7
+            },
+            {
+              "sql": "INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) SELECT id,?,?,? FROM staff WHERE email=?",
+              "bind_count": 4
+            },
+            {
+              "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'hrm.staff.profile.create','hrm','staff',CAST(s.id AS TEXT),json_set(?,'$.employee_code',p.employee_code) FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id WHERE s.email=?",
+              "bind_count": 3
+            },
+            {
+              "sql": "SELECT json(CASE WHEN COUNT(*)=1 THEN json_object('staff_id',MIN(s.id),'employee_code',MIN(p.employee_code)) ELSE '' END) AS receipt FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id AND p.updated_by=? JOIN staff_branch_scopes sc ON sc.staff_id=s.id AND sc.branch_id=? AND sc.pop_id IS ? AND sc.assigned_by=? JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='hrm.staff.profile.create' AND a.module='hrm' AND a.entity_type='staff' AND a.entity_id=CAST(s.id AS TEXT) AND a.after_json=json_set(?,'$.employee_code',p.employee_code) WHERE s.email=? AND s.role='staff' AND s.is_active=0 AND s.salary IS NULL AND s.hire_date IS NULL AND p.employee_code=COALESCE(NULLIF(?,''),'STF-'||s.id) COLLATE BINARY",
+              "bind_count": 8
+            }
+          ]
+        },
+        {
+          "name": "retained.current.discovery.plain",
+          "statements": [
+            {
+              "sql": "INSERT INTO network_devices(id,type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by)\n       VALUES(CASE WHEN NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?\n         AND (d.ip_address=? OR d.management_host=?) AND COALESCE(d.management_port,161)=? AND lower(coalesce(d.status,''))!='archived')\n       AND NOT EXISTS(SELECT 1 FROM network_devices WHERE id=?)\n       AND EXISTS(SELECT 1 FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?\n         AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)\n         THEN ? ELSE json('') END,?,?,?,?,?,?,?,?,?,?,'unknown',?,?)",
+              "bind_count": 23
+            },
+            {
+              "sql": "SELECT changes() AS created_device_rows,last_insert_rowid() AS created_device_id",
+              "bind_count": 0
+            },
+            {
+              "sql": "UPDATE network_discovery_candidates SET device_id=last_insert_rowid() WHERE id=? AND device_id IS NULL AND changes()=1",
+              "bind_count": 1
+            },
+            {
+              "sql": "INSERT INTO network_device_router_links(device_id,router_id,linked_by) SELECT device_id,router_id,? FROM network_discovery_candidates WHERE id=? AND changes()=1",
+              "bind_count": 2
+            },
+            {
+              "sql": "INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) SELECT device_id,router_id,id,?,'approved',? FROM network_discovery_candidates WHERE id=? AND changes()=1",
+              "bind_count": 3
+            }
+          ]
+        },
+        {
+          "name": "retained.current.discovery.credentials",
+          "statements": [
+            {
+              "sql": "INSERT INTO network_devices(id,type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by)\n       VALUES(CASE WHEN NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?\n         AND (d.ip_address=? OR d.management_host=?) AND COALESCE(d.management_port,161)=? AND lower(coalesce(d.status,''))!='archived')\n       AND NOT EXISTS(SELECT 1 FROM network_devices WHERE id=?)\n       AND EXISTS(SELECT 1 FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?\n         AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)\n         THEN ? ELSE json('') END,?,?,?,?,?,?,?,?,?,?,'unknown',?,?)",
+              "bind_count": 23
+            },
+            {
+              "sql": "SELECT changes() AS created_device_rows,last_insert_rowid() AS created_device_id",
+              "bind_count": 0
+            },
+            {
+              "sql": "UPDATE network_discovery_candidates SET device_id=last_insert_rowid() WHERE id=? AND device_id IS NULL AND changes()=1",
+              "bind_count": 1
+            },
+            {
+              "sql": "INSERT INTO network_device_router_links(device_id,router_id,linked_by) SELECT device_id,router_id,? FROM network_discovery_candidates WHERE id=? AND changes()=1",
+              "bind_count": 2
+            },
+            {
+              "sql": "INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) SELECT device_id,router_id,id,?,'approved',? FROM network_discovery_candidates WHERE id=? AND changes()=1",
+              "bind_count": 3
+            },
+            {
+              "sql": "INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) SELECT device_id,?,?,? FROM network_discovery_candidates WHERE id=? AND changes()=1",
+              "bind_count": 4
+            }
+          ]
+        }
+      ]
+    },
+    "schema_profiles": [
+      {
+        "guarded_schema": false,
+        "groups": [
+          {
+            "group": "retained.current.hrm.onboarding",
+            "write_tables": [
+              "erp_audit_logs",
+              "hrm_staff_profiles",
+              "staff",
+              "staff_branch_scopes"
+            ],
+            "roles": [
+              "01"
+            ],
+            "read_roles": [
+              "01"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": false
+          },
+          {
+            "group": "retained.current.discovery.plain",
+            "write_tables": [
+              "network_device_activity_audit",
+              "network_device_router_links",
+              "network_devices",
+              "network_discovery_candidates"
+            ],
+            "roles": [
+              "01"
+            ],
+            "read_roles": [
+              "01"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": false
+          },
+          {
+            "group": "retained.current.discovery.credentials",
+            "write_tables": [
+              "network_device_activity_audit",
+              "network_device_router_links",
+              "network_device_snmp_credentials",
+              "network_devices",
+              "network_discovery_candidates"
+            ],
+            "roles": [
+              "01"
+            ],
+            "read_roles": [
+              "01"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": false
+          }
+        ]
+      },
+      {
+        "guarded_schema": true,
+        "groups": [
+          {
+            "group": "retained.current.hrm.onboarding",
+            "write_tables": [
+              "_erp_retained_key_staff",
+              "erp_audit_logs",
+              "hrm_staff_profiles",
+              "staff",
+              "staff_branch_scopes"
+            ],
+            "roles": [
+              "01",
+              "02",
+              "03",
+              "04",
+              "06",
+              "09",
+              "10"
+            ],
+            "read_roles": [
+              "01",
+              "02",
+              "03",
+              "04",
+              "06",
+              "09",
+              "10"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": true
+          },
+          {
+            "group": "retained.current.discovery.plain",
+            "write_tables": [
+              "_erp_retained_key_network_devices",
+              "network_device_activity_audit",
+              "network_device_router_links",
+              "network_devices",
+              "network_discovery_candidates"
+            ],
+            "roles": [
+              "01",
+              "04",
+              "05",
+              "06"
+            ],
+            "read_roles": [
+              "01",
+              "04",
+              "05",
+              "06"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": true
+          },
+          {
+            "group": "retained.current.discovery.credentials",
+            "write_tables": [
+              "_erp_retained_key_network_devices",
+              "network_device_activity_audit",
+              "network_device_router_links",
+              "network_device_snmp_credentials",
+              "network_devices",
+              "network_discovery_candidates"
+            ],
+            "roles": [
+              "01",
+              "04",
+              "05",
+              "06"
+            ],
+            "read_roles": [
+              "01",
+              "04",
+              "05",
+              "06"
+            ],
+            "write_roles": [
+              "01"
+            ],
+            "unresolved_statement_indices": [],
+            "cross_role": true
+          }
+        ]
+      }
+    ],
+    "retained_key_guards": {
+      "parents": [
+        "branches",
+        "customers",
+        "network_devices",
+        "network_ingest_routers",
+        "nms_agent_registrations",
+        "nms_olt_onus",
+        "pops",
+        "staff"
+      ],
+      "new_tables": 8,
+      "new_triggers": 48,
+      "keys_only": true,
+      "requires_foreign_keys": true,
+      "idempotent_exact_guard_and_coverage_readback": true,
+      "unknown_anchor_triggers_indexes_rejected": true,
+      "new_parent_receipt_requires_direct_insert_one": true,
+      "original_schema_definitions_unchanged": true,
+      "original_application_rows_loaded": 0,
+      "original_application_dml_executed": false,
+      "total_changes": 0,
+      "live_applied": false
+    },
+    "source_blobs": {
+      "tools/disaster-recovery/module_stage.py": "44c97eb162214ddaa3f4b8b52534a5f79a2e744d",
+      "tools/disaster-recovery/test_module_stage.py": "db62b2afc158973d5c038d41e97dc164f64a8681",
+      "app/routes/api.hrm.staff-onboarding.tsx": "098cae79fa156050156324140dcea86aa2c10aa0",
+      "app/routes/api.network-discovery.tsx": "0978cf25b3283bf3b411773137f222cca4cefd19",
+      "scripts/test-hrm-staff-onboarding.mjs": "c10a77517d0e23ede0c0e755bd7706b720e0142d",
+      "scripts/test-network-location.cjs": "943d0bbd77c166efb00b7b2a864cd9af8d882837"
+    },
+    "local_verification": {
+      "module_stage_tests": 47,
+      "module_stage_result": "pass",
+      "retained_key_tests": 9,
+      "retained_key_result": "pass",
+      "actual_hr_route": "pass: direct count1 / metadata2; full HR receipt, authorization, original ABORT/IGNORE/concurrent/uncertain-ACK fixtures preserved",
+      "actual_discovery_route": "pass: duplicate/IP-port/scope, changed candidate, reserved-ID concurrency, ignored inventory INSERT, encrypted credential identity, audit ABORT rollback",
+      "original_source_with_retention_metadata": "HR409 instead of201 and discovery409 instead of200 reproduced before caller correction"
+    },
+    "limits": [
+      "Offline helper is not an active migration manifest or provider installation; activation requires exact foreign-key enforcement and schema/anchor revalidation.",
+      "New parent-maintenance triggers expand incoming-FK reads in the augmented original schema; source closure is not claimed for that augmented physical model.",
+      "Key propagation, child creation, physical binding routing, tenant/authorization concurrency and other callers remain unqualified.",
+      "Existing network discovery chained writes are preserved; no new whole-operation acknowledgement or global authorization snapshot is claimed.",
+      "Original 12 wallet/invoice trigger automatic/execution block, real-host acceptance, full source/report/export parity, current capacity, independent recovery/rollback and safe source retirement remain open."
     ]
   }
 }

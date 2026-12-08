@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import sys
@@ -14,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -168,10 +169,221 @@ class HistoryRuntimeTests(unittest.TestCase):
                             from_ms=1796666400000, to_ms=1796666400000, limit=100, offset=0,
                             minimum_through_ids={"network_router_ping_samples": 4, "network_custom_ping_samples": 4})
 
+    def gateway_fixture(self):
+        # Reuse the real producers for a separate synthetic generation whose
+        # first gateway observation is in the pinned prefix and the rest in tail.
+        self.store.close()
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("ALTER TABLE network_ingest_routers ADD COLUMN is_active INTEGER DEFAULT 1")
+            db.execute("UPDATE network_router_ping_samples SET target_key='gateway',target_label='Gateway',"
+                       "source_timestamp=?,latency_ms=10,packet_loss=0 WHERE id=1", ("2026-12-07T00:00:00Z",))
+            db.execute("UPDATE network_router_ping_samples SET target_key='gateway',target_label='Gateway',"
+                       "source_timestamp=?,status='offline',latency_ms=999,packet_loss=100 WHERE id=4",
+                       ("2026-12-07T12:00:00Z",))
+            for ident, router, target, label, stamp, status, latency, loss in (
+                (5, 1, "gateway", "Gateway", "2026-12-08T00:00:00.999Z", "online", 30, None),
+                (6, 1, "gateway", "Other gateway", "2026-12-07T23:00:00Z", "offline", None, None),
+                (7, 2, "gateway", "Foreign", "2026-12-07T23:00:00Z", "online", 999, 50),
+                (8, 1, "google", "Wrong target", "2026-12-07T23:00:00Z", "online", 999, 50),
+                (9, 1, "gateway", "Gateway", "2026-12-06T23:59:59Z", "online", 999, 50),
+                (10, 1, "gateway", "Gateway", "2026-12-08T00:00:01Z", "online", 999, 50),
+                (11, 1, "gateway", "Gateway", "2026-12-07T06:00:00+06:00", "online", 20, 20),
+                (12, 1, "gateway", "Gateway", "2026-12-07T21:00:00Z", "offline", None, None),
+            ):
+                db.execute("INSERT INTO network_router_ping_samples "
+                           "(id,router_id,event_id,target_key,target_label,status,latency_ms,packet_loss,"
+                           "source_timestamp,received_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (ident, router, "gateway" + str(ident), target, label, status, latency, loss,
+                            stamp, "2026-12-08T00:01:00Z"))
+            db.commit()
+        archive, runtime = self.root / "gateway-archive", self.root / "gateway-runtime"
+        archive.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700)
+        source_hash = self.stage.file_hash(self.source)
+        ping = self.stage.stage_ping_history(self.source, archive / "ping-history.sqlite",
+                                            {table: 1 for table in self.stage.PING_TABLES}, source_hash)
+        graph = self.stage.stage_graph_history(self.source, archive / "graph-history.sqlite",
+                                               {"network_traffic_samples": 2}, source_hash)
+        self.config.update(source_sha256=source_hash, archive_dir=str(archive), runtime_dir=str(runtime),
+                           ping_archive_sha256=ping["archive_sha256"], graph_archive_sha256=graph["archive_sha256"])
+        self.save_config()
+        self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+        self.receiver.HISTORY_SERVICE = self.store
+        return self.request("gateway_sla", router_ids=[1], minimum_through_id=12,
+                            as_of_ms=1796688000000)
+
+    def test_gateway_sla_matches_actual_loader_sql_across_prefix_tail_and_time_boundaries(self):
+        request = self.gateway_fixture()
+        self.assert_error("history_not_caught_up", request)
+        self.call(self.window("router_ping"))
+        pins = {path: self.stage.file_hash(path) for path in (self.source, self.store.tail, *self.store.archives.values())}
+        report = self.call(request)
+        path = Path(__file__).resolve().parents[2] / "app/routes/settings.upstream-failover.tsx"
+        original = re.search(r"SELECT s.router_id,s.target_label,COUNT\(\*\) samples,.*?ORDER BY s.router_id",
+                             path.read_text(), re.S).group()
+        original = original.replace("'now'", "'2026-12-08T00:00:00Z'")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.row_factory = sqlite3.Row
+            expected = [dict(row) for row in db.execute(original) if row["router_id"] == 1]
+        self.assertEqual(report["rows"], expected)
+        self.assertEqual(expected[0]["samples"], 5)
+        self.assertEqual(expected[0]["availability"], 60.0)
+        self.assertEqual(expected[0]["latency"], 20.0)
+        self.assertEqual(expected[0]["loss"], 40.0)
+        self.assertEqual(expected[1]["latency"], None)
+        self.assertEqual(expected[1]["loss"], None)
+        self.assertEqual(report["coverage"]["through_id"], 12)
+        self.assertEqual(pins, {path: self.stage.file_hash(path) for path in pins})
+
+    def test_gateway_sla_rejects_invalid_signed_scope_and_minimum_coverage(self):
+        request = self.gateway_fixture()
+        self.call(self.window("router_ping"))
+        for field, value in (("router_ids", []), ("router_ids", [1, 1]), ("router_ids", [True]),
+                             ("router_ids", [0]), ("as_of_ms", -1), ("as_of_ms", 1.5),
+                             ("minimum_through_id", -1), ("as_of_ms", 8_000_000_000_000_001)):
+            with self.subTest(field=field, value=value):
+                self.assert_error("invalid_history_query", request | {field: value})
+        self.assert_error("invalid_history_request", request | {"extra": "untrusted"})
+        self.assert_error("history_scope_mismatch", request | {"tenant_id": "another-installation"})
+        self.assert_error("history_not_caught_up", request | {"minimum_through_id": 13})
+        self.assertEqual(self.call(request | {"router_ids": [999]})["rows"], [])
+
+    def target_ack_fixture(self):
+        self.store.close()
+        target_key = "custom_" + "a"*24
+        with closing(sqlite3.connect(self.source)) as db:
+            db.executescript("""
+              ALTER TABLE network_ingest_routers ADD COLUMN is_active INTEGER DEFAULT 1;
+              ALTER TABLE network_ping_targets ADD COLUMN id INTEGER;
+              ALTER TABLE network_ping_targets ADD COLUMN address TEXT;
+              ALTER TABLE network_ping_targets ADD COLUMN is_enabled INTEGER;
+              ALTER TABLE network_ping_targets ADD COLUMN updated_at TEXT;
+              UPDATE network_ping_targets SET id=1,address='example.com',is_enabled=1,updated_at='2026-12-07 18:00:00';
+              UPDATE network_custom_ping_samples SET received_at='2026-12-07 18:00:00',target_address='example.com';
+            """)
+            db.execute("UPDATE network_custom_ping_samples SET raw_payload=? WHERE id=1",
+                       (json.dumps({"target_address": " EXAMPLE.COM "}),))
+            db.execute("UPDATE network_custom_ping_samples SET raw_payload=? WHERE id=4",
+                       (json.dumps({"configured_address": "old.example.com", "target_address": "example.com"}),))
+            db.execute("INSERT INTO network_ping_targets VALUES(?,?,?,?,?)",
+                       ("custom_" + "b"*24, 2, "disabled.example.com", 0, "2026-12-07 18:00:00"))
+            db.commit()
+        archive, runtime = self.root / "ack-archive", self.root / "ack-runtime"
+        archive.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700)
+        source_hash = self.stage.file_hash(self.source)
+        ping = self.stage.stage_ping_history(self.source, archive / "ping-history.sqlite",
+                                            {table: 1 for table in self.stage.PING_TABLES}, source_hash)
+        graph = self.stage.stage_graph_history(self.source, archive / "graph-history.sqlite",
+                                               {"network_traffic_samples": 2}, source_hash)
+        self.config.update(source_sha256=source_hash, archive_dir=str(archive), runtime_dir=str(runtime),
+                           ping_archive_sha256=ping["archive_sha256"], graph_archive_sha256=graph["archive_sha256"])
+        self.save_config()
+        self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+        self.receiver.HISTORY_SERVICE = self.store
+        return self.request("ping_target_acks", router_ids=[1, 2], minimum_through_id=4, targets=[
+            {"id": 2, "target_key": "custom_" + "b"*24, "address": "disabled.example.com", "is_enabled": 0,
+             "updated_at": "2026-12-07 18:00:00"},
+            {"id": 1, "target_key": target_key, "address": "example.com", "is_enabled": 1,
+             "updated_at": "2026-12-07 18:00:00"},
+        ])
+
+    def test_ping_target_acks_preserve_actual_all_router_raw_evidence_predicate(self):
+        request = self.target_ack_fixture()
+        self.assert_error("history_not_caught_up", request)
+        self.call(self.window("custom_ping"))
+        path = Path(__file__).resolve().parents[2] / "workers/app.ts"
+        predicate = re.search(r"const allRouterPingConfigAcked = `(.*?)`;", path.read_text(), re.S).group(1)
+        def compare():
+            report = self.call(request)
+            with closing(sqlite3.connect(self.source)) as db:
+                rows = db.execute("SELECT t.id,t.is_enabled=1 AND " + predicate +
+                                  " FROM network_ping_targets t ORDER BY t.id DESC").fetchall()
+            self.assertEqual(report["acknowledgements"], [{"target_id": row[0], "synced": bool(row[1])} for row in rows])
+            return report["acknowledgements"][1]["synced"]
+        self.assertFalse(compare(), "One router's prefix ACK does not confirm the other router")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("INSERT INTO network_custom_ping_samples SELECT 5,router_id,'ack5',target_key,target_label,"
+                       "'different.example.com',status,latency_ms,packet_loss,source_timestamp,received_at,?,"
+                       "source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples WHERE id=4",
+                       (json.dumps({"configured_address": "example.com", "target_address": "different.example.com"}),))
+            db.commit()
+            db.row_factory = sqlite3.Row
+            row = dict(db.execute("SELECT * FROM network_custom_ping_samples WHERE id=5").fetchone())
+        self.call(self.request("publish_window", family="custom_ping", after_id=4, through_id=5,
+                               source_sequence=5, rows=[row]))
+        request["minimum_through_id"] = 5
+        self.assertTrue(compare(), "Configured address takes precedence over the raw destination field")
+        pins = {path: self.stage.file_hash(path) for path in (self.store.tail, *self.store.archives.values())}
+        # A newly active router has no proof, and an edited target needs fresh
+        # proof from every router even when a prior destination was confirmed.
+        self.assertFalse(self.call(request | {"router_ids": [1, 2, 3]})["acknowledgements"][1]["synced"])
+        for change in ({"updated_at": "2026-12-07 18:00:01"}, {"address": "new.example.com"}, {"is_enabled": 0}):
+            targets = [request["targets"][0], request["targets"][1] | change]
+            self.assertFalse(self.call(request | {"targets": targets})["acknowledgements"][1]["synced"])
+        self.assertEqual(pins, {path: self.stage.file_hash(path) for path in pins})
+
+    def test_ping_target_acks_refuse_incomplete_or_invalid_signed_scope(self):
+        request = self.target_ack_fixture()
+        self.call(self.window("custom_ping"))
+        for change in ({"router_ids": []}, {"router_ids": [1, 1]}, {"router_ids": [True]}, {"targets": []},
+                       {"targets": [request["targets"][1], request["targets"][1]]},
+                       {"targets": [request["targets"][1] | {"updated_at": "not-a-date"}]},
+                       {"targets": [request["targets"][1] | {"address": " bad host "}]},
+                       {"targets": [request["targets"][1] | {"is_enabled": True}]},
+                       {"minimum_through_id": -1}):
+            self.assert_error("invalid_history_query", request | change)
+        self.assert_error("history_scope_mismatch", request | {"tenant_id": "other"})
+        self.assert_error("history_not_caught_up", request | {"minimum_through_id": 5})
+        self.assert_error("invalid_history_request", request | {"raw_payload": "never requested"})
+
     def assert_error(self, code, request):
         with self.assertRaises(self.history.HistoryError) as captured:
             self.call(request)
         self.assertEqual(captured.exception.code, code)
+
+    def tail_snapshot(self):
+        """Compare durable rows, sequences and authenticated coverage together."""
+        with closing(sqlite3.connect(self.store.tail)) as db:
+            return {
+                "rows": {table: db.execute("SELECT * FROM " + table + " ORDER BY id").fetchall()
+                         for table in self.store.info},
+                "sequences": db.execute("SELECT name,seq FROM sqlite_sequence ORDER BY name").fetchall(),
+                "state": db.execute("SELECT singleton,payload,mac FROM jupiter_history_state").fetchall(),
+            }
+
+    def nonce_exists(self, nonce):
+        with closing(sqlite3.connect(self.store.auth)) as db:
+            return db.execute("SELECT 1 FROM history_nonces WHERE nonce=?", (nonce,)).fetchone() is not None
+
+    @contextmanager
+    def history_http(self):
+        receiver = self.receiver
+        class QuietHandler(receiver.Handler):
+            def log_message(self, *_args):
+                pass
+        server = receiver.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        def post(body, invalid_signature=False, *, signed=None):
+            raw, timestamp, nonce, signature = self.signed(body) if signed is None else signed
+            if invalid_signature:
+                signature = "0" * 64
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                connection.request("POST", "/history/v1", raw, {
+                    "Content-Type": "application/json", "X-Jupiter-History-Timestamp": timestamp,
+                    "X-Jupiter-History-Nonce": nonce, "X-Jupiter-History-Signature": signature})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                connection.close()
+        try:
+            yield post
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_archive_bootstrap_is_not_claimed_current_and_publish_is_visible(self):
         before = {path: self.stage.file_hash(path) for path in (self.source, *self.store.archives.values())}
@@ -417,7 +629,11 @@ class HistoryRuntimeTests(unittest.TestCase):
         original = self.store.tail.read_bytes()
         requests = [self.graph(), self.packet(), self.request(
             "traffic_series", router_id=1, interface="wan", range="day", from_date=None, to_date=None,
-            now_ms=self.now * 1000, minimum_through_id=7)]
+            now_ms=self.now * 1000, minimum_through_id=7), self.request(
+            "gateway_sla", router_ids=[1], minimum_through_id=4, as_of_ms=self.now * 1000), self.request(
+            "ping_target_acks", router_ids=[1], minimum_through_id=4, targets=[{
+                "id": 1, "target_key": "custom_"+"a"*24, "address": "example.com", "is_enabled": 1,
+                "updated_at": "2026-12-07 18:00:00"}])]
         validated = self.store._validated_state
         for request in requests:
             with self.subTest(operation=request["operation"]):
@@ -427,7 +643,7 @@ class HistoryRuntimeTests(unittest.TestCase):
                     state = validated()
                     with closing(sqlite3.connect(self.store.tail)) as outsider:
                         with outsider:
-                            if request["operation"] == "packet_loss":
+                            if request["operation"] in ("packet_loss", "gateway_sla", "ping_target_acks"):
                                 outsider.execute("""INSERT INTO network_router_ping_samples
                                     SELECT 11,router_id,event_id||'-unverified',target_key,target_label,target_address,
                                     status,latency_ms,packet_loss,source_timestamp,received_at,raw_payload,
@@ -583,28 +799,162 @@ class HistoryRuntimeTests(unittest.TestCase):
         self.assertIsNone(self.receiver.HISTORY_SERVICE)
         self.assertEqual(list(cold.iterdir()), [])
 
+    def test_invalid_signature_does_not_wait_for_history_lock(self):
+        before = self.tail_snapshot()
+        raw, stamp, nonce, _signature = self.signed(self.window("traffic"))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            self.store.lock.acquire()
+            try:
+                pending = pool.submit(self.store.execute, raw, stamp, nonce, "0" * 64)
+                # The holder is a different thread, so RLock reentrancy cannot
+                # hide an authentication check placed after lock admission.
+                with self.assertRaises(self.history.HistoryError) as captured:
+                    pending.result(timeout=1)
+                self.assertEqual(captured.exception.code, "history_authentication_failed")
+            finally:
+                self.store.lock.release()
+        self.assertFalse(self.nonce_exists(nonce))
+        self.assertEqual(self.tail_snapshot(), before)
+
+    def test_http_expired_lock_wait_cannot_later_publish_or_consume_nonce(self):
+        before = self.tail_snapshot()
+        request = self.window("traffic")
+        signed = self.signed(request)
+        with self.history_http() as post, patch.dict(os.environ, {"HISTORY_CONFIG": str(self.config_file)}):
+            # Exercise the real HTTP handler and its trusted deadline with a
+            # shortened fixture budget; no production-length sleep is needed.
+            with patch.object(self.receiver, "HISTORY_REQUEST_SECONDS", 0.05, create=True):
+                self.store.lock.acquire()
+                try:
+                    self.assertEqual(post(request, signed=signed),
+                                     (408, {"success": False, "error": "history_request_timeout"}))
+                    self.assertFalse(self.nonce_exists(signed[2]))
+                    self.assertEqual(self.tail_snapshot(), before)
+                finally:
+                    self.store.lock.release()
+            self.assertEqual(self.tail_snapshot(), before)
+            self.assertIsNone(self.store._deadline)
+            # Admission never reached the replay ledger. The same signed
+            # request is still usable; it produces exactly one durable window.
+            status, response = post(request, signed=signed)
+            self.assertEqual(status, 200)
+            self.assertFalse(response["duplicate"])
+            self.assertEqual(response["accepted_rows"], 1)
+            self.assertTrue(self.nonce_exists(signed[2]))
+
+    def test_http_busy_rejection_does_not_queue_or_consume_nonce(self):
+        admitted, release = threading.Event(), threading.Event()
+        original_pins = self.store._archive_pins
+        def pause_first_validation():
+            if not admitted.is_set():
+                admitted.set()
+                if not release.wait(5):
+                    raise AssertionError("Fixture did not release admitted history request")
+            return original_pins()
+        request = self.window("traffic")
+        second_signed = self.signed(request)
+        with self.history_http() as post, patch.dict(os.environ, {"HISTORY_CONFIG": str(self.config_file)}):
+            with patch.object(self.store, "_archive_pins", side_effect=pause_first_validation):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    first = pool.submit(post, request)
+                    try:
+                        self.assertTrue(admitted.wait(2))
+                        self.assertEqual(post(request, signed=second_signed),
+                                         (503, {"success": False, "error": "history_busy"}))
+                        # The second response arrived while the first request
+                        # still owns the gate; it did not wait in a work queue.
+                        self.assertFalse(release.is_set())
+                        self.assertFalse(first.done())
+                        self.assertFalse(self.nonce_exists(second_signed[2]))
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(timeout=2)[0], 200)
+            after_first = self.tail_snapshot()
+            status, duplicate = post(request, signed=second_signed)
+            self.assertEqual(status, 200)
+            self.assertTrue(duplicate["duplicate"])
+            self.assertTrue(self.nonce_exists(second_signed[2]))
+            self.assertEqual(self.tail_snapshot(), after_first)
+
+    def test_expired_validation_and_precommit_roll_back_rows_sequence_and_coverage(self):
+        request = self.window("traffic")
+        before = self.tail_snapshot()
+        original_validated, original_state = self.store._validated_state, self.store._state
+        for boundary in ("validated_snapshot", "validated_uncommitted_state"):
+            with self.subTest(boundary=boundary):
+                clock, reached = [1000.0], []
+                def validated_snapshot():
+                    state = original_validated()
+                    reached.append("validated_snapshot")
+                    clock[0] += 9.0
+                    return state
+                def validated_uncommitted_state(db):
+                    state = original_state(db)
+                    if state["tables"]["network_traffic_samples"]["through_id"] == 7:
+                        self.assertTrue(db.in_transaction)
+                        reached.append("validated_uncommitted_state")
+                        clock[0] += 9.0
+                    return state
+                target = "_validated_state" if boundary == "validated_snapshot" else "_state"
+                callback = validated_snapshot if boundary == "validated_snapshot" else validated_uncommitted_state
+                signed = self.signed(request)
+                with patch.object(self.history.time, "monotonic", side_effect=lambda: clock[0]):
+                    with patch.object(self.store, target, side_effect=callback):
+                        with self.assertRaises(self.history.HistoryError) as captured:
+                            self.store.execute(*signed)
+                self.assertEqual(captured.exception.code, "history_request_timeout")
+                self.assertEqual(reached, [boundary])
+                self.assertEqual(self.tail_snapshot(), before)
+                self.assertTrue(self.nonce_exists(signed[2]))
+                self.assertIsNone(self.store._state_cache)
+                self.assertIsNone(self.store._deadline)
+        self.assertFalse(self.call(request)["duplicate"])
+
+    def test_postcommit_timeout_requires_status_reconciliation_and_idempotent_retry(self):
+        request, clock = self.window("traffic"), [1000.0]
+        signed = self.signed(request)
+        original_publish = self.store._publish
+        def expire_after_commit(body, state):
+            response = original_publish(body, state)
+            clock[0] += 9.0
+            return response
+        with patch.object(self.history.time, "monotonic", side_effect=lambda: clock[0]):
+            with patch.object(self.store, "_publish", side_effect=expire_after_commit):
+                with self.assertRaises(self.history.HistoryError) as captured:
+                    self.store.execute(*signed)
+        self.assertEqual(captured.exception.code, "history_request_timeout")
+        self.assertIsNone(self.store._deadline)
+        after_commit = self.tail_snapshot()
+        self.assertEqual(len(after_commit["rows"]["network_traffic_samples"]), 1)
+        with self.assertRaises(self.history.HistoryError) as replay:
+            self.store.execute(*signed)
+        self.assertEqual(replay.exception.code, "history_replay")
+        status = self.call(self.request("publisher_status"))
+        self.assertEqual(status["coverage"]["network_traffic_samples"],
+                         {"through_id": 7, "source_sequence": 10, "row_count": 3})
+        duplicate = self.call(request)  # Fresh nonce reconciles the same window.
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(duplicate["coverage"]["network_traffic_samples"],
+                         status["coverage"]["network_traffic_samples"])
+        self.assertEqual(self.tail_snapshot(), after_commit)
+
+    def test_deadline_does_not_mask_original_integrity_failure(self):
+        before, clock = self.tail_snapshot(), [1000.0]
+        original_pins = self.store._archive_pins
+        def expire_with_integrity_failure():
+            original_pins()
+            clock[0] += 9.0
+            raise self.history.HistoryError(503, "history_archive_mismatch")
+        with patch.object(self.history.time, "monotonic", side_effect=lambda: clock[0]):
+            with patch.object(self.store, "_archive_pins", side_effect=expire_with_integrity_failure):
+                self.assert_error("history_archive_mismatch", self.window("traffic"))
+        self.assertEqual(self.tail_snapshot(), before)
+        self.assertIsNone(self.store._state_cache)
+        self.assertIsNone(self.store._deadline)
+
     def test_http_disabled_by_default_and_real_signed_operation(self):
         receiver = self.receiver
-        class QuietHandler(receiver.Handler):
-            def log_message(self, *_args):
-                pass
-        server = receiver.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        def post(body, invalid_signature=False):
-            raw, timestamp, nonce, signature = self.signed(body)
-            if invalid_signature:
-                signature = "0" * 64
-            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
-            try:
-                connection.request("POST", "/history/v1", raw, {
-                    "Content-Type": "application/json", "X-Jupiter-History-Timestamp": timestamp,
-                    "X-Jupiter-History-Nonce": nonce, "X-Jupiter-History-Signature": signature})
-                response = connection.getresponse()
-                return response.status, json.loads(response.read())
-            finally:
-                connection.close()
-        try:
+        with self.history_http() as post:
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("HISTORY_CONFIG", None)
                 self.assertEqual(post(self.graph(2)), (503, {"success": False, "error": "history_disabled"}))
@@ -622,10 +972,6 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(report["rows"][0]["samples"], 2)
                 self.assertNotIn(str(self.root), json.dumps(report))
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
 
 
 if __name__ == "__main__":

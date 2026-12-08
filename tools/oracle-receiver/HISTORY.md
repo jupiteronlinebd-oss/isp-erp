@@ -66,6 +66,23 @@ Requests and responses are bounded to 1 MiB. ERP requests have a ten-second
 deadline and reject redirects. Paths, SQL and archive pins cannot be selected by
 an HTTP caller.
 
+History HTTP requests now use a nonblocking single-request admission gate, matching
+the store's existing serialized IO. A busy request receives `503 history_busy`
+with its unread connection closed; it does not enter a publication queue or
+consume a replay nonce. Body reading, initialization admission and store execution
+share an eight-second monotonic request budget. Invalid signatures are checked
+before waiting on the store lock. SQLite busy/progress limits and checkpoints
+after validation and immediately before commit stop expired, uncommitted work;
+history rows, sequences and authenticated coverage roll back together.
+
+This is a cooperative admission/publication budget, not a hard wall-clock bound
+on a cold archive scan, filesystem IO, SQLite commit/fsync or response delivery.
+An already-started commit can succeed even when the caller receives a timeout or
+no response. The existing publisher must reconcile `publisher_status` and retry
+with a fresh nonce; timeout is never proof of rollback. Actual HTTP regressions
+cover blocked admission, busy rejection, precommit rollback and a committed
+publication followed by a response timeout.
+
 `publish_window` accepts at most 512 exact-schema rows from one of the three
 history families. The publisher supplies the original IDs, sequence and complete
 source window. Rows and authenticated coverage state commit together using a
@@ -183,6 +200,8 @@ error produces an unavailable response; it never substitutes incomplete D1 data.
 | `btrc_daily` | `app/routes/btrc-traffic-graph.tsx` | Recorded daily samples, branch/POP and graph-share scope, separate CSV permission and export audit. |
 | `packet_loss` | `workers/app.ts`, `handlePacketLossHistory` | Current router/inventory permissions, pagination, target/date filters, summary, hourly buckets and metadata. |
 | `traffic_series` | `app/routes/api.traffic-graphs.tsx` | MikroTik interface discovery, measured interfaces, raw/hourly/daily/custom/lifetime series, CSV and recorded-interface discovery before graph configuration. |
+| `gateway_sla` | `app/routes/settings.upstream-failover.tsx` | Original 24-hour gateway grouping, availability, online-only latency, mean loss and latest recorded sample; installation-admin and active-router scope revalidated after IO. |
+| `ping_target_acks` | `workers/app.ts`, `handleNetworkPingTargets` GET/HEAD | Current target versions and complete active-router set, original configured-address and received-time evidence, current permission/target/router revalidation. |
 
 Canonical ERP data supplies tenant identity, current router IDs/names and the
 minimum required source through-IDs. The remote archive never supplies current
@@ -246,8 +265,8 @@ access or removing any source table. This change does not enable source pruning.
 | `app/lib/mikrotik-collection.server.ts`: `readRouterLiveReadings` | Current workspace ping and traffic readings. |
 | `app/lib/mikrotik-traffic-read.server.ts`: `trafficQueries`, `prepareLegacyRouterTraffic` | Fresh readings and one-hour graph history. The separate split-D1 candidate is not an Oracle reader. |
 | `app/lib/ipam.server.ts`: `readIpam` | Latest gateway/custom ping latency. |
-| `app/routes/settings.upstream-failover.tsx`: `loader` | Gateway SLA over the preceding day. |
-| `workers/app.ts`: `allRouterPingConfigAcked`, `handleNetworkPingTargets` | Stored custom-ping configuration evidence for target acknowledgments. |
+| `app/routes/settings.upstream-failover.tsx`: disabled-mode `loader` | Original gateway SLA path remains while Oracle is disabled; enabled reads still require the canonical source watermark. |
+| `workers/app.ts`: `allRouterPingConfigAcked`, `handleNetworkPingTargets` writes/ingest and disabled reads | Original mutation/ingest acknowledgment predicate remains; enabled GET/HEAD reads use Oracle but still require the canonical source watermark. |
 | `workers/lib/packet-loss-history.ts`: `readPacketLossHistory` | Intentional original path while Oracle reads are disabled. |
 
 The ten-D1 business relocation remains governed by

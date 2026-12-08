@@ -5,16 +5,40 @@ import {useState} from "react";
 import {isSameOrigin} from "../lib/auth.server";
 import {installationTenant} from "../lib/installation-identity.server";
 import {upstreamAdmin,upstreamRules,type UpstreamEnv} from "../lib/upstream-failover.server";
+import {oracleHistoryEnabled,readOracleGatewaySla,type OracleHistoryEnv,type OracleGatewaySlaSample} from "../lib/oracle-history.server";
 export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as UpstreamEnv;await upstreamAdmin(env,request);
+ const env=context.cloudflare.env as UpstreamEnv & OracleHistoryEnv,actor=await upstreamAdmin(env,request);
  const {rules}=await upstreamRules(env);
  const ports=await env.DB.prepare("SELECT p.device_id,p.if_index,p.if_name,d.name FROM switch_snmp_ports_latest p JOIN network_devices d ON d.id=p.device_id ORDER BY d.name,p.if_index").all<{device_id:number;if_index:number;if_name:string;name:string}>();
- const sla=await featureEnabled(env,"upstream_sla")?(await env.DB.prepare(`SELECT s.router_id,s.target_label,COUNT(*) samples,
+ let sla:OracleGatewaySlaSample[]|null=null;
+ if(await featureEnabled(env,"upstream_sla")){
+  let remote=false;
+  try {remote=oracleHistoryEnabled(env);}catch{throw new Response("Recorded history is temporarily unavailable",{status:503});}
+  if(remote){
+   const tenant=await installationTenant(env);
+   const scope=async()=>{
+    const result=await env.DB.prepare("SELECT r.id FROM network_ingest_routers r WHERE r.is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?) ORDER BY r.id LIMIT 5001").bind(tenant).all<{id:number}>();
+    const ids=result.results?.map(row=>row.id);
+    if(!ids||ids.length>5000||ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw new Response("Recorded history is temporarily unavailable",{status:503});
+    return ids;
+   };
+   const ids=await scope();
+   if(ids.length){
+    const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_router_ping_samples").first<{through_id:number}>();
+    if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Response("Recorded history is temporarily unavailable",{status:503});
+    try {sla=await readOracleGatewaySla(env,{tenant,routerIds:ids,minimumThroughId:latest.through_id,asOfMs:Date.now()});}
+    catch{throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}});}
+    const current=await upstreamAdmin(env,new Request(request));
+    if(current.staffId!==actor.staffId||await installationTenant(env)!==tenant||!await featureEnabled(env,"upstream_sla")||
+       JSON.stringify(await scope())!==JSON.stringify(ids))throw new Response("Upstream history access changed",{status:403});
+   }else sla=[];
+  }else sla=(await env.DB.prepare(`SELECT s.router_id,s.target_label,COUNT(*) samples,
    ROUND(100.0*SUM(s.status='online')/COUNT(*),2) availability,ROUND(AVG(CASE WHEN s.status='online' THEN s.latency_ms END),2) latency,
    ROUND(AVG(s.packet_loss),2) loss,MAX(s.source_timestamp) last_seen
    FROM network_router_ping_samples s JOIN network_ingest_routers r ON r.id=s.router_id AND r.is_active=1
    WHERE s.target_key='gateway' AND datetime(s.source_timestamp) BETWEEN datetime('now','-1 day') AND datetime('now')
-   GROUP BY s.router_id,s.target_label ORDER BY s.router_id`).all<{router_id:number;target_label:string;samples:number;availability:number;latency:number|null;loss:number|null;last_seen:string}>()).results:null;
+   GROUP BY s.router_id,s.target_label ORDER BY s.router_id`).all<OracleGatewaySlaSample>()).results;
+ }
  return {rules,ports:ports.results,sla};
 }
 export async function action({context,request}:ActionFunctionArgs){
