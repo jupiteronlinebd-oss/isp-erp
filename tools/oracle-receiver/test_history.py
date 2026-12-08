@@ -1046,5 +1046,29 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.assertNotIn(str(self.root), json.dumps(report))
 
 
+    def test_primary_receipt_codec_shared_vector_and_invalid_inputs(self):
+        key = b"fixture-only-key-" + b"a"*40
+        before = [[5,3,7],[2,2,2],[0,0,0]]
+        after = [[9,4,9],[2,2,3],[1,1,1]]
+        results = [[0,0],[0,1],[1,0],[2,1]]
+        args = [key,"tenant","source","generation","a"*64,"b"*64,
+                "12345678-1234-4abc-8def-123456789abc","c"*64,before,after,results]
+        receipt = self.history.primary_receipt(*args)
+        self.assertEqual(receipt["receipt_mac"], "14f0b2d4e75c853e9bc8a8b6f4f9097497ec6ec0c49787de62ded69191569bbb")
+        self.assertEqual(receipt["receipt_digest"], "7a961bf4fb049c65cdd587db19e050a27427cfa9601e36939d7330633493bde5")
+        for index, value in (
+            (0,b"short"),(1,"tenant:bad"),(3,"\u2603"),(4,"A"*64),(5,"b"*63),
+            (6,"12345678-1234-1abc-8def-123456789abc"),(7,"x"*64),
+            (8,[[5,3,True],[2,2,2],[0,0,0]]),(9,[[9,4,10],[2,2,3],[1,1,1]]),
+            (10,[[0,False],[0,1],[1,0],[2,1]]),(10,[]),(10,[[3,1]]),
+            (8,[[5,3,self.history.SAFE_INTEGER],[2,2,2],[0,0,0]])):
+            invalid = list(args)
+            invalid[index] = value
+            with self.subTest(index=index, value=value):
+                with self.assertRaises(self.history.HistoryError) as captured:
+                    self.history.primary_receipt(*invalid)
+                self.assertEqual(captured.exception.code, "history_primary_receipt_invalid")
+
+
 if __name__ == "__main__":
     unittest.main()

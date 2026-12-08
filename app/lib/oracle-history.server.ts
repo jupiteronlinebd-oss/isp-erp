@@ -295,3 +295,115 @@ export async function readOraclePacketLoss(env: OracleHistoryEnv, tenant: string
   return {success:true,rows,summary,total,hourly,
     hourlyPeriod:report.hourlyPeriod,metadata,limit:filters.limit,offset:filters.offset};
 }
+
+/** Source-only primary receipt foundation. Callers must obtain the expected
+ * scope, predecessor and vector from canonical state, not the remote reply.
+ * Verification is not proof of durable commit or authority to activate. */
+export type PrimaryHistoryVector = readonly (readonly [number,number,number])[];
+export type PrimaryHistoryExpected = {
+  tenant:string;source:string;generation:string;seal:string;predecessor:string;
+  operationId:string;requestDigest:string;before:PrimaryHistoryVector;
+  families:readonly number[];
+};
+const primaryDomain = "jupiter-history-primary-receipt-v1\n";
+const primaryPin = (value:unknown):value is string => typeof value==="string" && /^[0-9a-f]{64}$/.test(value);
+const primaryUuid = (value:unknown):value is string => typeof value==="string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const primaryVector = (value:unknown):value is PrimaryHistoryVector => Array.isArray(value) && value.length===3 && value.every(row=>
+  Array.isArray(row)&&row.length===3&&row.every(item=>integer(item))&&row[1]<=row[0]&&row[0]<=row[2]);
+const primaryHex = (value:Uint8Array):string => Array.from(value,byte=>byte.toString(16).padStart(2,"0")).join("");
+function primaryUnhex(value:string):Uint8Array {
+  return Uint8Array.from(value.match(/../g)!,pair=>parseInt(pair,16));
+}
+export async function verifyOraclePrimaryReceipt(keyText:string, receipt:unknown, expected:PrimaryHistoryExpected):Promise<{
+  digest:string;after:PrimaryHistoryVector;changes:readonly number[];
+}> {
+  if(typeof keyText!=="string"||encoder.encode(keyText).length<32||encoder.encode(keyText).length>256||
+     !object(receipt)||Object.keys(receipt).length!==3||typeof receipt.receipt_payload!=="string"||
+     receipt.receipt_payload.length>16384||!primaryPin(receipt.receipt_mac)||!primaryPin(receipt.receipt_digest)||
+     !validIdentity(expected.tenant)||!validIdentity(expected.source)||!validIdentity(expected.generation)||
+     !primaryPin(expected.seal)||!primaryPin(expected.predecessor)||!primaryUuid(expected.operationId)||
+     !primaryPin(expected.requestDigest)||!primaryVector(expected.before)||!Array.isArray(expected.families)||
+     expected.families.length<1||expected.families.length>512||expected.families.some(f=>!integer(f)||f>2)) return unavailable();
+  // Snapshot mutable input before awaiting WebCrypto. The caller owns the
+  // canonical CAS, but a concurrent edit to its JS object cannot change this verification.
+  const prefix=[1,expected.tenant,expected.source,expected.generation,expected.seal,
+    expected.predecessor,expected.operationId,expected.requestDigest];
+  const before=JSON.stringify(expected.before),families=[...expected.families];
+  const payload=receipt.receipt_payload,mac=receipt.receipt_mac,digest=receipt.receipt_digest;
+  const signed=encoder.encode(primaryDomain+payload);
+  try {
+    const key=await crypto.subtle.importKey("raw",encoder.encode(keyText),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+    if(!await crypto.subtle.verify("HMAC",key,primaryUnhex(mac),signed)||
+       primaryHex(new Uint8Array(await crypto.subtle.digest("SHA-256",signed)))!==digest) return unavailable();
+    const parsed:unknown=JSON.parse(payload);
+    if(!Array.isArray(parsed)||parsed.length!==11||JSON.stringify(parsed)!==payload||
+       JSON.stringify(parsed.slice(0,8))!==JSON.stringify(prefix)||!primaryVector(parsed[8])||
+       JSON.stringify(parsed[8])!==before||!primaryVector(parsed[9])||!Array.isArray(parsed[10])||
+       parsed[10].length!==families.length) return unavailable();
+    const calculated=parsed[8].map(row=>[...row]),changes:number[]=[];
+    for(const [index,result] of parsed[10].entries()){
+      if(!Array.isArray(result)||result.length!==2||result[0]!==families[index]||
+         (result[1]!==0&&result[1]!==1))return unavailable();
+      const row=calculated[families[index]];
+      if(row[2]===Number.MAX_SAFE_INTEGER)return unavailable();
+      row[2]++;
+      if(result[1]===1){row[0]=row[2];row[1]++;}
+      changes.push(result[1]);
+    }
+    if(JSON.stringify(calculated)!==JSON.stringify(parsed[9]))return unavailable();
+    return {digest,after:parsed[9],changes};
+  }catch{return unavailable();}
+}
+
+// Draft contract only. No migration or initialization path invokes this DDL.
+// An independently accepted primary binding and handoff are still mandatory.
+export const ORACLE_PRIMARY_FRONTIER_SCHEMA = "CREATE TABLE jupiter_history_frontier ("+
+  "family TEXT PRIMARY KEY NOT NULL CHECK(family IN ('router_ping','custom_ping','traffic')),"+
+  "tenant_id TEXT NOT NULL,source_db_id TEXT NOT NULL,generation_id TEXT NOT NULL,"+
+  "through_id INTEGER NOT NULL CHECK(typeof(through_id)='integer' AND through_id BETWEEN 0 AND 9007199254740991),"+
+  "row_count INTEGER NOT NULL CHECK(typeof(row_count)='integer' AND row_count BETWEEN 0 AND through_id),"+
+  "source_sequence INTEGER NOT NULL CHECK(typeof(source_sequence)='integer' AND source_sequence BETWEEN through_id AND 9007199254740991),"+
+  "receipt_sha256 TEXT NOT NULL CHECK(length(receipt_sha256)=64 AND receipt_sha256 NOT GLOB '*[^0-9a-f]*'))";
+const primaryFamilies=["router_ping","custom_ping","traffic"] as const;
+const frontierFields=["family","tenant_id","source_db_id","generation_id","through_id","row_count","source_sequence","receipt_sha256"] as const;
+const frontierCte=(name:string)=>name+" AS (SELECT "+frontierFields.map(field=>"json_extract(value,'$."+field+"') AS "+field).join(",")+" FROM json_each(?))";
+const frontierMatch=(name:string)=>"(SELECT COUNT(*) FROM jupiter_history_frontier)=3 AND (SELECT COUNT(*) FROM "+name+")=3 AND "+
+  "(SELECT COUNT(DISTINCT family) FROM "+name+")=3 AND (SELECT COUNT(*) FROM jupiter_history_frontier f JOIN "+name+
+  " w ON "+frontierFields.map(field=>"f."+field+" IS w."+field).join(" AND ")+")=3";
+const frontierAssert=(predicate:string)=>"SELECT CASE WHEN ("+predicate+") THEN 1 ELSE json('invalid-frontier') END AS assertion";
+const frontierSchemaMatch="(SELECT sql FROM sqlite_schema WHERE type='table' AND name='jupiter_history_frontier')=? AND "+
+  "NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE tbl_name='jupiter_history_frontier' AND type IN ('index','trigger') AND sql IS NOT NULL)";
+
+/** Adopt the exact receipt in a single canonical D1 batch. Only an already
+ * qualified primary DB and trusted current request expectation may be passed.
+ * Unavailable/exception is uncertain, not proof of rollback; do not admit a
+ * fresh operation until authenticated reconciliation succeeds. */
+export async function adoptOraclePrimaryReceipt(db:D1Database,keyText:string,receipt:unknown,expected:PrimaryHistoryExpected) {
+  if(!db||typeof db.withSession!=="function"||!primaryVector(expected.before)||!Array.isArray(expected.families))return unavailable();
+  const snapshot:PrimaryHistoryExpected={...expected,before:expected.before.map(row=>[row[0],row[1],row[2]]),families:[...expected.families]};
+  const verified=await verifyOraclePrimaryReceipt(keyText,receipt,snapshot);
+  const rows=(vector:PrimaryHistoryVector,digest:string)=>JSON.stringify(primaryFamilies.map((family,index)=>({family,
+    tenant_id:snapshot.tenant,source_db_id:snapshot.source,generation_id:snapshot.generation,
+    through_id:vector[index][0],row_count:vector[index][1],source_sequence:vector[index][2],receipt_sha256:digest})));
+  const old=rows(snapshot.before,snapshot.predecessor),next=rows(verified.after,verified.digest);
+  const session=db.withSession("first-primary");
+  const ctes="WITH "+frontierCte("old")+", "+frontierCte("wanted")+" ";
+  const pre=ctes+frontierAssert("("+frontierSchemaMatch+") AND (("+frontierMatch("old")+") OR ("+frontierMatch("wanted")+"))");
+  const update=ctes+"UPDATE jupiter_history_frontier AS f SET "+frontierFields.slice(4).map(field=>
+    field+"=(SELECT n."+field+" FROM wanted n WHERE n.family=f.family)").join(",")+
+    " WHERE EXISTS(SELECT 1 FROM old o WHERE "+frontierFields.map(field=>"o."+field+" IS f."+field).join(" AND ")+")";
+  const post="WITH "+frontierCte("wanted")+" "+frontierAssert("("+frontierSchemaMatch+") AND ("+frontierMatch("wanted")+")");
+  try {
+    const result=await session.batch([
+      session.prepare(pre).bind(old,next,ORACLE_PRIMARY_FRONTIER_SCHEMA),
+      session.prepare(update).bind(old,next),
+      session.prepare(post).bind(next,ORACLE_PRIMARY_FRONTIER_SCHEMA)
+    ]);
+    if(result.length!==3||result.some(entry=>entry.success!==true))return unavailable();
+    for(const index of [0,2]){
+      const evidence=result[index].results;
+      if(!Array.isArray(evidence)||evidence.length!==1||!object(evidence[0])||evidence[0].assertion!==1)return unavailable();
+    }
+    return verified;
+  }catch{return unavailable();}
+}

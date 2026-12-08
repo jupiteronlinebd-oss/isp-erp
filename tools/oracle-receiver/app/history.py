@@ -164,6 +164,56 @@ def helpers():
     return stage, reconcile
 
 
+# Primary receipt codec: source-only foundation, not an admission endpoint.
+PRIMARY_RECEIPT_DOMAIN = b"jupiter-history-primary-receipt-v1\n"
+
+
+def primary_receipt(key, tenant, source, generation, seal, predecessor,
+                    operation_id, request_digest, before, after, results):
+    """Encode an already committed outcome; the caller must prove durability.
+
+    No state changes, source allocation, or authorization occur here.
+    """
+    def primary_identity(value):
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+    def uuid4(value):
+        return isinstance(value, str) and re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value) is not None
+    def vector(value):
+        return (type(value) is list and len(value) == 3 and
+                all(type(row) is list and len(row) == 3 and
+                    all(integer(item) for item in row) and row[1] <= row[0] <= row[2]
+                    for row in value))
+    if (not isinstance(key, bytes) or not 32 <= len(key) <= 256
+            or not all(primary_identity(value) for value in (tenant, source, generation))
+            or not all(pin(value) for value in (seal, predecessor, request_digest))
+            or not uuid4(operation_id) or not vector(before) or not vector(after)
+            or type(results) is not list or not 1 <= len(results) <= MAX_ROWS):
+        fail(503, "history_primary_receipt_invalid")
+    expected = [row[:] for row in before]
+    for result in results:
+        if (type(result) is not list or len(result) != 2 or
+                not integer(result[0]) or result[0] > 2 or
+                not integer(result[1]) or result[1] > 1):
+            fail(503, "history_primary_receipt_invalid")
+        family, changes = result
+        row = expected[family]
+        if row[2] == SAFE_INTEGER:
+            fail(503, "history_primary_receipt_invalid")
+        row[2] += 1
+        if changes:
+            row[0] = row[2]
+            row[1] += 1
+    if expected != after:
+        fail(503, "history_primary_receipt_invalid")
+    payload = canonical([1, tenant, source, generation, seal, predecessor,
+                         operation_id, request_digest, before, after, results])
+    signed = PRIMARY_RECEIPT_DOMAIN + payload.encode("ascii")
+    return {"receipt_payload": payload,
+            "receipt_mac": hmac.new(key, signed, hashlib.sha256).hexdigest(),
+            "receipt_digest": hashlib.sha256(signed).hexdigest()}
+
+
 class HistoryStore:
     """Single-process serialized publisher and reader of private history files."""
     def __init__(self, config_file, clock=time.time, *, configuration=None):

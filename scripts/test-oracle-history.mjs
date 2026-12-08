@@ -387,3 +387,98 @@ assert.equal(gatewayResult.sla[0].latency,90);
 assert.equal(gatewayLegacyReads,1,"Default mode executes the original D1 aggregation");
 gatewayDb.close();
 console.log("PASS actual upstream SLA loader: installation admin, active-router ownership, fresh authorization, outage, feature switch and unchanged default SQL");
+
+// Source-only primary receipt/three-row CAS fixture. The production source
+// helper is executed, but all writes go to isolated local SQLite, not D1.
+{
+  const key="fixture-only-key-"+"a".repeat(40);
+  const expected={tenant:"tenant",source:"source",generation:"generation",seal:"a".repeat(64),
+    predecessor:"b".repeat(64),operationId:"12345678-1234-4abc-8def-123456789abc",
+    requestDigest:"c".repeat(64),before:[[5,3,7],[2,2,2],[0,0,0]],families:[0,0,1,2]};
+  const next=[[9,4,9],[2,2,3],[1,1,1]];
+  const payload=JSON.stringify([1,expected.tenant,expected.source,expected.generation,expected.seal,
+    expected.predecessor,expected.operationId,expected.requestDigest,expected.before,next,[[0,0],[0,1],[1,0],[2,1]]]);
+  const sign=async(text)=>{
+    const signed="jupiter-history-primary-receipt-v1\n"+text;
+    return {receipt_payload:text,receipt_mac:createHmac("sha256",key).update(signed).digest("hex"),
+      receipt_digest:Buffer.from(await webcrypto.subtle.digest("SHA-256",new TextEncoder().encode(signed))).toString("hex")};
+  };
+  const receipt=await sign(payload);
+  assert.equal(receipt.receipt_mac,"14f0b2d4e75c853e9bc8a8b6f4f9097497ec6ec0c49787de62ded69191569bbb");
+  assert.equal(receipt.receipt_digest,"7a961bf4fb049c65cdd587db19e050a27427cfa9601e36939d7330633493bde5");
+  assert.deepEqual(JSON.parse(JSON.stringify(await history.verifyOraclePrimaryReceipt(key,receipt,expected))),
+    {digest:receipt.receipt_digest,after:next,changes:[0,1,0,1]});
+  for(const [field,value] of Object.entries({tenant:"other",source:"other",generation:"other",seal:"d".repeat(64),
+    predecessor:"d".repeat(64),operationId:"22345678-1234-4abc-8def-123456789abc",requestDigest:"d".repeat(64),
+    before:[[5,3,8],[2,2,2],[0,0,0]],families:[0,1,0,2]})){
+    await assert.rejects(history.verifyOraclePrimaryReceipt(key,receipt,{...expected,[field]:value}),/unavailable/);
+  }
+  for(const alter of [p=>p[9][0][2]++,p=>p[10][0][1]=true,p=>p[10].reverse(),p=>p[10].pop(),p=>p.push(1),
+    p=>p[8][0][2]=Number.MAX_SAFE_INTEGER,p=>p[9][0][0]=Number.MAX_SAFE_INTEGER+1]){
+    const p=JSON.parse(payload);alter(p);
+    await assert.rejects(history.verifyOraclePrimaryReceipt(key,await sign(JSON.stringify(p)),expected),/unavailable/);
+  }
+  for(const bad of [{...receipt,receipt_mac:"0".repeat(64)},{...receipt,receipt_digest:"0".repeat(64)},
+    await sign(" "+payload),{...receipt,extra:1}]){
+    await assert.rejects(history.verifyOraclePrimaryReceipt(key,bad,expected),/unavailable/);
+  }
+  const families=["router_ping","custom_ping","traffic"];
+  function createFrontier(){
+    const db=new DatabaseSync(":memory:");
+    db.exec(history.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+    for(let i=0;i<3;i++)db.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+      families[i],expected.tenant,expected.source,expected.generation,...expected.before[i],expected.predecessor);
+    return db;
+  }
+  const snapshot=db=>JSON.stringify(db.prepare("SELECT * FROM jupiter_history_frontier ORDER BY family").all());
+  function adapter(db,opts={}){
+    return {withSession(mode){assert.equal(mode,"first-primary");return {
+      prepare(sql){return{bind(...args){return{sql,args};}};},
+      async batch(statements){
+        db.exec("BEGIN IMMEDIATE");
+        try{
+          const result=statements.map(({sql,args},index)=>{
+            if(index===2&&opts.fail)throw Error("fixture rollback");
+            const statement=db.prepare(sql);
+            return index===1?{success:true,results:[],meta:{changes:statement.run(...args).changes}}:
+              {success:true,results:statement.all(...args)};
+          });
+          db.exec("COMMIT");
+          if(opts.lost)throw Error("lost response");
+          return result;
+        }catch(error){if(db.isTransaction)db.exec("ROLLBACK");throw error;}
+      }
+    };}};
+  }
+  const adopt=(db,opts={})=>history.adoptOraclePrimaryReceipt(adapter(db,opts),key,receipt,expected);
+  let db=createFrontier(),before=snapshot(db);
+  await adopt(db);
+  const after=snapshot(db);
+  assert.notEqual(before,after);
+  assert.equal(JSON.parse(after).every(row=>row.receipt_sha256===receipt.receipt_digest),true);
+  const written=db.prepare("SELECT total_changes() AS n").get().n;
+  await adopt(db);
+  assert.equal(db.prepare("SELECT total_changes() AS n").get().n,written);
+  assert.equal(snapshot(db),after);
+  db.close();
+  for(const sql of ["DELETE FROM jupiter_history_frontier WHERE family='traffic'",
+    "UPDATE jupiter_history_frontier SET tenant_id='wrong' WHERE family='traffic'",
+    "UPDATE jupiter_history_frontier SET receipt_sha256='"+"d".repeat(64)+"' WHERE family='traffic'",
+    "CREATE TRIGGER unwanted BEFORE UPDATE ON jupiter_history_frontier BEGIN SELECT RAISE(IGNORE); END",
+    "CREATE INDEX unwanted ON jupiter_history_frontier(receipt_sha256)"]){
+    db=createFrontier();db.exec(sql);before=snapshot(db);
+    await assert.rejects(adopt(db),/unavailable/);
+    assert.equal(snapshot(db),before);db.close();
+  }
+  db=createFrontier();before=snapshot(db);
+  await assert.rejects(adopt(db,{fail:true}),/unavailable/);
+  assert.equal(snapshot(db),before);
+  await assert.rejects(adopt(db,{lost:true}),/unavailable/);
+  assert.equal(snapshot(db),after);
+  await adopt(db);assert.equal(snapshot(db),after);db.close();
+  let calls=0;
+  await assert.rejects(history.adoptOraclePrimaryReceipt({withSession(){calls++;throw Error("must not query");}},
+    key,{...receipt,receipt_mac:"0".repeat(64)},expected),/unavailable/);
+  assert.equal(calls,0);
+  console.log("PASS primary receipt codec/shared vector and actual three-row CAS helper (isolated SQLite, no D1 activation)");
+}
