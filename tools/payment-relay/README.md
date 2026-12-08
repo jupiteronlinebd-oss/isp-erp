@@ -32,11 +32,20 @@ service files or grant filesystem privileges.
 
 The root-controlled source policy is
 `/etc/jupiter-payment-relay/policy.json`. It must be a regular root-owned
-private file, with its directory protected from unprivileged changes. The
+mode 0600 file, with its directory protected from unprivileged changes. The
 systemd unit supplies a private copy through `LoadCredential`; the service
 validates that copy before listening. Place the reviewed program at
 `/usr/local/lib/jupiter-payment-relay/relay.py` and the reviewed unit in the
 host's systemd unit directory. This repository does not install or start them.
+
+The runtime copy may be private mode 0400/0600 or root-owned mode 0440 with
+systemd's read-only ACL for the exact service UID. The 0440 form is accepted
+only at `/run/credentials/jupiter-payment-relay.service/policy.json`, with
+the matching `CREDENTIALS_DIRECTORY`, no owning-group or other-user access
+and no extra ACL entries. Ordinary group-readable files remain rejected.
+The reader refuses symlinks and validates and reads the same bounded file
+descriptor. Keep the source policy at mode 0600; the runtime ACL exception
+does not grant the service access to that source file.
 
 Choose the listening address and port in trusted policy. The address must be
 loopback and the port must be an explicitly configured unprivileged port.

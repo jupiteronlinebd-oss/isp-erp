@@ -3,6 +3,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import stat
+import struct
 import tempfile
 import types
 import unittest
@@ -127,6 +129,96 @@ class RunnerTests(unittest.TestCase):
                 file.chmod(0o644)
                 with self.assertRaises(ValueError):
                     node.runner_token()
+
+    def test_systemd_runner_credential_accepts_only_exact_service_read_acl(self):
+        directory = Path("/run/credentials") / node.UNIT
+        path, uid, undefined = directory / "runner-observer.json", 61123, 0xffffffff
+        entries = [(1, 4, undefined), (2, 4, uid), (4, 0, undefined), (16, 4, undefined), (32, 0, undefined)]
+        def acl(values):
+            return struct.pack("<I" + "HHI" * len(values), 2, *(value for entry in values for value in entry))
+        info = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=100, st_uid=0)
+        with patch.dict(node.os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                patch.object(node.os, "geteuid", return_value=uid), \
+                patch.object(node.os, "getxattr", return_value=acl(entries)) as xattr:
+            self.assertTrue(node.runner_credential_mode(path, info, 42))
+            xattr.assert_called_once_with(42, "system.posix_acl_access")
+            for index, replacement in ((1, (2, 4, uid + 1)), (1, (2, 6, uid)),
+                                       (2, (4, 4, undefined)), (4, (32, 4, undefined)),
+                                       (0, (1, 6, undefined)), (3, (16, 6, undefined))):
+                changed = list(entries)
+                changed[index] = replacement
+                xattr.return_value = acl(changed)
+                self.assertFalse(node.runner_credential_mode(path, info, 42), str(replacement))
+            for raw in (b"", acl(entries + [(8, 4, uid + 1)]), acl(entries)[:-1]):
+                xattr.return_value = raw
+                self.assertFalse(node.runner_credential_mode(path, info, 42))
+            xattr.return_value = acl(entries)
+            for other_path in (Path("/etc/jupiter-collector-node/runner-observer.json"), directory / "node.json"):
+                self.assertFalse(node.runner_credential_mode(other_path, info, 42))
+            for key, value in (("st_uid", uid), ("st_mode", stat.S_IFREG | 0o640),
+                               ("st_mode", stat.S_IFIFO | 0o440), ("st_size", 0), ("st_size", 2049)):
+                changed = types.SimpleNamespace(**(vars(info) | {key: value}))
+                self.assertFalse(node.runner_credential_mode(path, changed, 42))
+            with patch.dict(node.os.environ, {"CREDENTIALS_DIRECTORY": "/tmp/credential-fixture"}):
+                self.assertFalse(node.runner_credential_mode(path, info, 42))
+            with patch.object(node.os, "geteuid", return_value=0):
+                self.assertFalse(node.runner_credential_mode(path, info, 42))
+            xattr.side_effect = OSError("ACL unavailable")
+            self.assertFalse(node.runner_credential_mode(path, info, 42))
+
+    def test_private_runner_credential_modes_and_bounded_nofollow_reader(self):
+        source = Path("/etc/jupiter-collector-node/runner-observer.json")
+        with patch.object(node.os, "geteuid", return_value=61123), \
+                patch.object(node.os, "getxattr", side_effect=AssertionError("Private files need no ACL exception")):
+            for mode in (0o400, 0o600):
+                for owner in (0, 61123, 61124):
+                    info = types.SimpleNamespace(st_mode=stat.S_IFREG | mode, st_size=100, st_uid=owner)
+                    self.assertEqual(node.runner_credential_mode(source, info, 42), owner != 61124)
+            for mode in (0o440, 0o640, 0o644, 0o660):
+                info = types.SimpleNamespace(st_mode=stat.S_IFREG | mode, st_size=100, st_uid=0)
+                self.assertFalse(node.runner_credential_mode(source, info, 42))
+        with tempfile.TemporaryDirectory() as temp, patch.dict(node.os.environ, {"CREDENTIALS_DIRECTORY": temp}):
+            target, link = Path(temp) / "private-source.json", Path(temp) / "runner-observer.json"
+            target.write_text(json.dumps({"token": TOKEN}))
+            target.chmod(0o600)
+            link.symlink_to(target)
+            with self.assertRaises(OSError):
+                node.runner_token()
+            link.unlink()
+            for raw in (b"", b"x" * 2049):
+                link.write_bytes(raw)
+                link.chmod(0o600)
+                with self.assertRaises(ValueError):
+                    node.runner_token()
+
+    def test_runner_runtime_acl_is_checked_on_the_descriptor_that_is_read(self):
+        directory = Path("/run/credentials") / node.UNIT
+        uid, undefined = 61123, 0xffffffff
+        acl = struct.pack("<I" + "HHI" * 5, 2, 1, 4, undefined, 2, 4, uid,
+                          4, 0, undefined, 16, 4, undefined, 32, 0, undefined)
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / "private-fixture.json"
+            raw = json.dumps({"token": TOKEN}).encode()
+            file.write_bytes(raw)
+            file.chmod(0o600)
+            info = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=len(raw), st_uid=0)
+            original_open = node.os.open
+            for observed_acl, allowed in ((acl, True), (b"invalid", False)):
+                with patch.dict(node.os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                        patch.object(node.os, "geteuid", return_value=uid), \
+                        patch.object(node.os, "open", side_effect=lambda path, flags: original_open(file, flags)) as opened, \
+                        patch.object(node.os, "fstat", return_value=info) as inspected, \
+                        patch.object(node.os, "getxattr", return_value=observed_acl) as xattr:
+                    if allowed:
+                        self.assertEqual(node.runner_token(), TOKEN)
+                    else:
+                        with self.assertRaises(ValueError):
+                            node.runner_token()
+                opened.assert_called_once_with(directory / "runner-observer.json", node.os.O_RDONLY | node.os.O_NOFOLLOW | node.os.O_NONBLOCK)
+                fd = inspected.call_args.args[0]
+                xattr.assert_called_once_with(fd, "system.posix_acl_access")
+                with self.assertRaises(OSError):
+                    node.os.fstat(fd)
 
     def test_github_transport_get_only_exact_origin_no_redirects_and_bounded_reply(self):
         for status, raw in ((302, b"{}"), (403, b"{}"), (200, b"x" * 262145)):

@@ -16,6 +16,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -255,14 +256,50 @@ def runner_unit_state(config):
         return "unknown"
 
 
+def runner_credential_mode(path, info, fd):
+    mode, uid = stat.S_IMODE(info.st_mode), os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 2048:
+        return False
+    if mode in (0o400, 0o600):
+        return info.st_uid in (0, uid)
+    directory = Path("/run/credentials") / UNIT
+    if (mode != 0o440 or info.st_uid != 0 or uid == 0
+            or path != directory / "runner-observer.json"
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(directory)):
+        return False
+    # systemd may retain root ownership and grant only this service UID read
+    # access. The ACL mask appears as group-read, but the owning group has none.
+    # Match the existing Oracle launcher boundary, never a general 0440 file.
+    try:
+        raw = os.getxattr(fd, "system.posix_acl_access")
+    except OSError:
+        return False
+    undefined = 0xffffffff
+    expected = struct.pack("<I" + "HHI" * 5, 2,
+                           1, 4, undefined, 2, 4, uid,
+                           4, 0, undefined, 16, 4, undefined,
+                           32, 0, undefined)
+    return raw == expected
+
+
 def runner_token():
     directory = os.environ.get("CREDENTIALS_DIRECTORY")
     if not directory:
         raise ValueError("Runner observer credential unavailable")
     path = Path(directory) / "runner-observer.json"
-    if path.is_symlink() or path.stat().st_size > 2048 or path.stat().st_mode & 0o077:
-        raise ValueError("Private runner observer credential required")
-    value = json.loads(path.read_text()).get("token")
+    # Validate and read the same bounded, regular file descriptor. A symlink or
+    # special-file replacement cannot redirect this read or make it block.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not runner_credential_mode(path, os.fstat(fd), fd):
+            raise ValueError("Private runner observer credential required")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(2049)
+        if not 0 < len(raw) <= 2048:
+            raise ValueError("Private runner observer credential required")
+    finally:
+        os.close(fd)
+    value = json.loads(raw).get("token")
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_]{20,1024}", value):
         raise ValueError("Invalid runner observer credential")
     return value

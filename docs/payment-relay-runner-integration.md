@@ -150,6 +150,18 @@ or changed-amount replay returns 409 and leaves financial state unchanged.
 This is proof of the configured authenticated-callback contract, not a live
 provider transaction or an independent provider inquiry.
 
+An authenticated receipt blocked by one of the canonical engine's six invoice
+accounting-review reasons is retained in the existing unmatched-payment queue.
+The same atomic batch moves its exact verified checkout order to review,
+reserves the provider reference and writes the audit. It rechecks the order,
+merchant validity and ownership, portal scope and automatic settlement mode
+before retaining the receipt. A changed order or revoked configuration rolls
+back the complete handoff. This path records no completed payment, invoice
+change, renewal or ledger entry. Other verification failures and conflicts are
+still rejected. A known provider transaction's stored amount and customer are
+checked before any no-customer/no-invoice review fallback, including a claimed
+amount larger than the invoice.
+
 Approval repeats the financial snapshot at the mutation boundary. A changed
 amount, method, invoice, customer, cancellation or undocumented opening cache
 cannot produce a stale ledger entry. Bulk approval remains atomic for all 100
@@ -185,6 +197,74 @@ owners. A synthetic seven-owner phone fixture returns `ambiguous_code`; an
 explicit legacy code still resolves its exact owner. Verified unmatched
 receipts use the existing `unmatched_payments` queue and staff workflow. No
 parallel `pgw_*` ledger or replacement review panel is introduced.
+
+## Expired access: application verification and live configuration
+
+The `billing_expired_access` table stores a router's selected expired PPPoE
+profile and address pool. It is separate from the customer portal's overdue
+invoice check. Saving a policy or producing the disabled RouterOS guide does
+not prove that a router has applied the pool, redirect rule or service restore.
+
+The actual PayBill route test now bundles the shipping client and expired-page
+loaders and uses real client-session creation, cookie handling and revocation
+checks against isolated SQLite and KV fixtures. Both bKash and Nagad pass this
+sequence with an active, expired PPPoE customer and an overdue 525 BDT invoice:
+
+| Step | Verified application result |
+| --- | --- |
+| Open `/client` with a valid client session | 302 to `/internet-expired` |
+| Open `/client?view=billing` | Billing remains accessible without a redirect loop |
+| Open the expired page | Actual due 525 and only that customer's approved tenant/branch merchant link |
+| Receive authenticated 400 BDT | Completed cash 400, due 125, partial status, expiry unchanged and redirect retained |
+| Receive distinct authenticated 125 BDT | Completed cash 525, due zero, paid status and one package-duration extension from the current Dhaka date |
+| Reopen `/client` after full payment | Customer portal loads without the expired redirect |
+| Replay either provider transaction | 409 with no duplicate cash, reference reservation or expiry extension |
+
+The same suite checks VIP, customer grace, version-bound active portal grace
+and redirect-disabled exemptions. Stale or expired grace does not suppress the
+redirect. Anonymous and revoked sessions disclose no customer account details
+or customer merchant link. These tests issue no external provider request and
+do not manufacture a Router Agent acknowledgment.
+
+The agent-config test executes the actual expired-policy SQL with the real
+stored portal preference and installation identity. It returns the correct
+profile/pool only for the active assigned router in the matching tenant,
+branch and POP. Mismatched pools, inactive/unassigned callers and disabled
+redirects are rejected. Policy reads remain available when general collection
+is paused, without decrypting collector credentials.
+
+The settings test executes the shipping action and loader with real staff
+sessions, current permissions and SQLite. It checks persisted visibility,
+tenant isolation, exact synchronized profile/pool selection, denied staff and
+branch-scoped administrators, disabled or missing sessions and cross-origin
+requests. An induced audit failure rolls back the settings write. Optional
+RADIUS/Hotspot selections require the actual configured adapter to acknowledge
+the exact policy; missing or not-ready adapters return 409 without saving it.
+
+The built Worker navigation test checks the expired document and `.data`
+response headers. The global security wrapper now preserves the route's
+explicit `no-referrer` policy instead of replacing it with the ordinary
+`strict-origin-when-cross-origin` default. Both responses retain `no-store`.
+This HTTP check does not imply that a fetched data response changes the
+referrer policy of an already-open document.
+
+Read-only production inspection on 8 December 2026 found zero rows in
+`billing_expired_access`, `expired_portal_network`, `billing_hosted_links`,
+`billing_portal_preferences` and `expired_portal_templates`. A missing preference
+row uses the existing default; it does not by itself mean redirects are off.
+All three merchant records are draft/sandbox bKash accounts, with no enabled
+gateway-scope rows and no verified live merchant. The Worker has no configured
+PayBill ingress contract or expired RADIUS/Hotspot adapter binding. An anonymous
+GET to the live `/internet-expired` page returned 200 and the customer sign-in
+link, without a staff-login redirect.
+
+Consequently, the application flow is reproducibly verified, while the live
+router-to-provider-to-restored-connection path is not activated or established.
+That remaining check needs the selected router/profile/pool, an applied and
+observed redirect policy, reachable approved payment destinations, a verified
+live merchant contract and an authenticated router restore acknowledgment.
+No production customer, router configuration or payment was modified to obtain
+this evidence.
 
 ## Runner and relay operations
 
@@ -224,6 +304,13 @@ The ordinary application deployment does not update the root-installed node
 manager, install the relay unit, enroll credentials or modify polkit. The
 trusted node installer must be reapplied with the existing enrolled node
 identity when activating the new host features.
+
+The observer and relay credential readers also accept systemd's root-owned
+0440 `LoadCredential` files only at their exact service credential paths, with
+the precise read-only ACL for the running service UID. Ordinary private files
+retain their stricter owner/mode checks. Both readers inspect and read the same
+bounded, non-symlink file descriptor; other ACLs, paths and group-readable
+files remain rejected.
 
 ## Merchant activation still required
 
@@ -265,6 +352,8 @@ node scripts/test-payment-partial-accounting.mjs
 node scripts/test-payment-approval-accounting.mjs
 node scripts/test-paybill-payment-accounting.mjs
 node scripts/test-paybill-worker-ingress.mjs
+node scripts/test-expired-portal.cjs
+node scripts/test-nms-agent-config.mjs
 node scripts/test-bill-advance.mjs
 node scripts/test-invoice-editor.mjs
 node scripts/test-billing-proration.mjs
@@ -282,6 +371,7 @@ node scripts/test-mikrotik-pppoe-freeze.mjs
 node scripts/test-phase1-api-baseline.mjs
 npm run typecheck
 npm run build
+node scripts/test-worker-navigation.mjs
 ```
 
 The tests use synthetic receipts, isolated SQLite, mocked GitHub/systemd and

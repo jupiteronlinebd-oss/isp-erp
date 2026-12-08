@@ -11,9 +11,12 @@ from pathlib import Path
 import socket
 import ssl
 import sqlite3
+import stat
+import struct
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -51,6 +54,107 @@ def signed(body=None, stamp=NOW, key=KEY, key_id="synthetic-key"):
                          hashlib.sha256(raw).hexdigest())).encode()
     return raw, {"key": key_id, "timestamp": str(stamp),
                  "signature": hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()}
+
+
+class RelayCredentialTests(unittest.TestCase):
+    def test_runtime_policy_accepts_only_exact_service_read_acl(self):
+        directory = Path("/run/credentials/jupiter-payment-relay.service")
+        path, uid, undefined = directory / "policy.json", 61123, 0xffffffff
+        entries = [(1, 4, undefined), (2, 4, uid), (4, 0, undefined), (16, 4, undefined), (32, 0, undefined)]
+        def acl(values):
+            return struct.pack("<I" + "HHI" * len(values), 2, *(value for entry in values for value in entry))
+        info = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=100, st_uid=0)
+        with patch.dict(relay.os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                patch.object(relay.os, "geteuid", return_value=uid), \
+                patch.object(relay.os, "getxattr", return_value=acl(entries)) as xattr:
+            self.assertTrue(relay.private_credential_mode(path, info, 42))
+            xattr.assert_called_once_with(42, "system.posix_acl_access")
+            for index, replacement in ((1, (2, 4, uid + 1)), (1, (2, 6, uid)),
+                                       (2, (4, 4, undefined)), (4, (32, 4, undefined)),
+                                       (0, (1, 6, undefined)), (3, (16, 6, undefined))):
+                changed = list(entries)
+                changed[index] = replacement
+                xattr.return_value = acl(changed)
+                self.assertFalse(relay.private_credential_mode(path, info, 42), str(replacement))
+            for raw in (b"", acl(entries + [(8, 4, uid + 1)]), acl(entries)[:-1]):
+                xattr.return_value = raw
+                self.assertFalse(relay.private_credential_mode(path, info, 42))
+            xattr.return_value = acl(entries)
+            for other_path in (Path("/etc/jupiter-payment-relay/policy.json"), directory / "other.json"):
+                self.assertFalse(relay.private_credential_mode(other_path, info, 42))
+            for key, value in (("st_uid", uid), ("st_mode", stat.S_IFREG | 0o640),
+                               ("st_mode", stat.S_IFIFO | 0o440), ("st_size", 0), ("st_size", 262145)):
+                changed = types.SimpleNamespace(**(vars(info) | {key: value}))
+                self.assertFalse(relay.private_credential_mode(path, changed, 42))
+            with patch.dict(relay.os.environ, {"CREDENTIALS_DIRECTORY": "/tmp/credential-fixture"}):
+                self.assertFalse(relay.private_credential_mode(path, info, 42))
+            with patch.object(relay.os, "geteuid", return_value=0):
+                self.assertFalse(relay.private_credential_mode(path, info, 42))
+            xattr.side_effect = OSError("ACL unavailable")
+            self.assertFalse(relay.private_credential_mode(path, info, 42))
+
+    def test_private_policy_modes_and_bounded_nofollow_reader(self):
+        source = Path("/etc/jupiter-payment-relay/policy.json")
+        with patch.object(relay.os, "geteuid", return_value=61123), \
+                patch.object(relay.os, "getxattr", side_effect=AssertionError("Private files need no ACL exception")):
+            for mode in (0o400, 0o600):
+                for owner in (0, 61123, 61124):
+                    info = types.SimpleNamespace(st_mode=stat.S_IFREG | mode, st_size=100, st_uid=owner)
+                    self.assertEqual(relay.private_credential_mode(source, info, 42), owner != 61124)
+            for mode in (0o440, 0o640, 0o644, 0o660):
+                info = types.SimpleNamespace(st_mode=stat.S_IFREG | mode, st_size=100, st_uid=0)
+                self.assertFalse(relay.private_credential_mode(source, info, 42))
+        with tempfile.TemporaryDirectory() as temp, patch.dict(relay.os.environ, {"CREDENTIALS_DIRECTORY": temp}):
+            file = Path(temp) / "policy.json"
+            file.write_text(json.dumps(policy()))
+            for mode in (0o400, 0o600):
+                file.chmod(mode)
+                self.assertEqual(relay.credential_policy(), policy())
+            file.chmod(0o640)
+            with self.assertRaises(ValueError):
+                relay.credential_policy()
+            file.unlink()
+            target = Path(temp) / "private-source.json"
+            target.write_text(json.dumps(policy()))
+            target.chmod(0o600)
+            file.symlink_to(target)
+            with self.assertRaises(OSError):
+                relay.credential_policy()
+            file.unlink()
+            for raw in (b"", b"x" * 262145):
+                file.write_bytes(raw)
+                file.chmod(0o600)
+                with self.assertRaises(ValueError):
+                    relay.credential_policy()
+
+    def test_policy_runtime_acl_is_checked_on_the_descriptor_that_is_read(self):
+        directory = Path("/run/credentials/jupiter-payment-relay.service")
+        uid, undefined = 61123, 0xffffffff
+        acl = struct.pack("<I" + "HHI" * 5, 2, 1, 4, undefined, 2, 4, uid,
+                          4, 0, undefined, 16, 4, undefined, 32, 0, undefined)
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / "private-fixture.json"
+            raw = json.dumps(policy()).encode()
+            file.write_bytes(raw)
+            file.chmod(0o600)
+            info = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=len(raw), st_uid=0)
+            original_open = relay.os.open
+            for observed_acl, allowed in ((acl, True), (b"invalid", False)):
+                with patch.dict(relay.os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                        patch.object(relay.os, "geteuid", return_value=uid), \
+                        patch.object(relay.os, "open", side_effect=lambda path, flags: original_open(file, flags)) as opened, \
+                        patch.object(relay.os, "fstat", return_value=info) as inspected, \
+                        patch.object(relay.os, "getxattr", return_value=observed_acl) as xattr:
+                    if allowed:
+                        self.assertEqual(relay.credential_policy(), policy())
+                    else:
+                        with self.assertRaises(ValueError):
+                            relay.credential_policy()
+                opened.assert_called_once_with(directory / "policy.json", relay.os.O_RDONLY | relay.os.O_NOFOLLOW | relay.os.O_NONBLOCK)
+                fd = inspected.call_args.args[0]
+                xattr.assert_called_once_with(fd, "system.posix_acl_access")
+                with self.assertRaises(OSError):
+                    relay.os.fstat(fd)
 
 
 class RelayTests(unittest.TestCase):

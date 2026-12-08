@@ -1403,7 +1403,10 @@ function securityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Keep the billing portal and payment replies' stricter privacy policy.
+  if (headers.get("Referrer-Policy")?.trim().toLowerCase() !== "no-referrer") {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
   // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.

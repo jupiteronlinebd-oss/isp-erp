@@ -15,6 +15,7 @@ import socket
 import sqlite3
 import ssl
 import stat
+import struct
 import sys
 import threading
 import time
@@ -136,16 +137,47 @@ def validate_policy(policy):
     return policy
 
 
+def private_credential_mode(path, info, fd):
+    mode, uid = stat.S_IMODE(info.st_mode), os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 262144:
+        return False
+    if mode in (0o400, 0o600):
+        return info.st_uid in (0, uid)
+    directory = Path("/run/credentials/jupiter-payment-relay.service")
+    if (mode != 0o440 or info.st_uid != 0 or uid == 0
+            or path != directory / "policy.json"
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(directory)):
+        return False
+    # Use the existing Oracle launcher's exact systemd ACL boundary. Only root
+    # and this service UID may read; ordinary group-readable files stay denied.
+    try:
+        raw = os.getxattr(fd, "system.posix_acl_access")
+    except OSError:
+        return False
+    undefined = 0xffffffff
+    expected = struct.pack("<I" + "HHI" * 5, 2,
+                           1, 4, undefined, 2, 4, uid,
+                           4, 0, undefined, 16, 4, undefined,
+                           32, 0, undefined)
+    return raw == expected
+
+
 def credential_policy():
     # systemd, not the unprivileged HTTP process, opens the root-controlled
     # /etc policy. LoadCredential makes a private copy for this service UID.
     directory = Path(os.environ["CREDENTIALS_DIRECTORY"])
     path = directory / "policy.json"
-    info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
-            or info.st_mode & 0o077 or info.st_size > 262144):
-        raise ValueError("private systemd policy credential required")
-    return validate_policy(strict_json(path.read_bytes()))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not private_credential_mode(path, os.fstat(fd), fd):
+            raise ValueError("private systemd policy credential required")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(262145)
+        if not 0 < len(raw) <= 262144:
+            raise ValueError("private systemd policy credential required")
+    finally:
+        os.close(fd)
+    return validate_policy(strict_json(raw))
 
 
 def public_destination(host, port):

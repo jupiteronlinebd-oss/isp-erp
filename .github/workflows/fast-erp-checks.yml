@@ -142,7 +142,9 @@ jobs:
       - name: Native passkey and recovery-code tenant isolation
         run: node scripts/test-native-staff-passkey.mjs
       - name: Public billing mask and expired PPPoE portal
-        run: node scripts/test-expired-portal.cjs
+        run: |
+          node scripts/test-expired-portal.cjs
+          node scripts/test-nms-agent-config.mjs
       - name: Double-entry accounting, immutable corrections, VAT and POP wallet fixtures
         run: |
           python scripts/test-accounting-journal.py
