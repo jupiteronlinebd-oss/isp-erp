@@ -146,13 +146,31 @@ error produces an unavailable response; it never substitutes incomplete D1 data.
 | --- | --- | --- |
 | `btrc_daily` | `app/routes/btrc-traffic-graph.tsx` | Recorded daily samples, branch/POP and graph-share scope, separate CSV permission and export audit. |
 | `packet_loss` | `workers/app.ts`, `handlePacketLossHistory` | Current router/inventory permissions, pagination, target/date filters, summary, hourly buckets and metadata. |
+| `traffic_series` | `app/routes/api.traffic-graphs.tsx` | MikroTik interface discovery, measured interfaces, raw/hourly/daily/custom/lifetime series, CSV and recorded-interface discovery before graph configuration. |
 
 Canonical ERP data supplies tenant identity, current router IDs/names and the
 minimum required source through-IDs. The remote archive never supplies current
-permissions. Both callers re-read session and scope after remote IO; BTRC shares,
+permissions. Report callers re-read session and scope after remote IO; BTRC shares,
 tenant ownership and selected packet inventory active state are checked again.
 Returned packet data is projected to the existing report fields, excluding raw
 payloads. Equal numeric IDs in the two ping families remain separate records.
+
+The generic MikroTik series operation computes over the disjoint raw prefix and
+tail while holding the same publication lock. It preserves the original limits:
+3,000 raw points, 500 ordinary aggregate buckets and 2,000 lifetime buckets. The
+ordinary hourly/daily buckets retain their original UTC grouping; lifetime
+buckets retain Bangladesh-local grouping. Relative windows use a server-generated
+ERP timestamp anchor. Delayed samples, original numeric values and actual gaps
+remain intact; averaging separate archive/tail averages would not preserve the
+source result and is not used.
+
+Current link-state names, graph configuration, folders, favorites and capability
+flags remain canonical. After remote IO the route rebuilds the device list and
+user-owned favorite visibility using the current principal. Oracle discovery in
+`create_graphs` rechecks configuration permission before the existing canonical
+configuration/audit batch. OLT and switch samples use different, unarchived tables
+and retain their existing paths. The generic MikroTik adapter does not establish
+that those other device families have moved to Oracle.
 
 ## Required evidence before production activation
 
@@ -187,7 +205,7 @@ access or removing any source table. This change does not enable source pruning.
 
 | File / function | Remaining source dependency |
 | --- | --- |
-| `app/routes/api.traffic-graphs.tsx`: `loader`, `interfaces`, `measuredInterfaces`, `samples` | Generic traffic-series interface discovery, raw/hourly/daily/custom/lifetime history and CSV. |
+| `app/routes/api.traffic-graphs.tsx`: OLT/switch branches and disabled-mode MikroTik path | OLT uses its original sample table; switch collection remains explicitly unconnected. The Oracle adapter covers the MikroTik history branch only. |
 | `workers/app.ts`: `handleNetworkIngestStatus` | Latest pings, recent ping history and 24-hour traffic including boundary predecessors. |
 | `app/lib/mikrotik-collection.server.ts`: `readRouterLiveReadings` | Current workspace ping and traffic readings. |
 | `app/lib/mikrotik-traffic-read.server.ts`: `trafficQueries`, `prepareLegacyRouterTraffic` | Fresh readings and one-hour graph history. The separate split-D1 candidate is not an Oracle reader. |

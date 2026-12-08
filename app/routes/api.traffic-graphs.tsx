@@ -1,5 +1,8 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
+import { installationTenant } from "../lib/installation-identity.server";
+import { oracleHistoryEnabled, type OracleHistoryEnv } from "../lib/oracle-history.server";
+import { readOracleTrafficSeries } from "../lib/oracle-traffic-series.server";
 
 type DeviceType = "mikrotik" | "olt" | "switch";
 const types: DeviceType[] = ["mikrotik", "olt", "switch"];
@@ -12,9 +15,13 @@ const getType=(v:unknown):DeviceType|null=>types.includes(v as DeviceType)?v as 
 const safeName=(x:unknown,max=80)=>typeof x==="string"&&x.trim()&&x.trim().length<=max&&!/[\u0000-\u001f]/.test(x)?x.trim():"";
 const validId=(x:unknown)=>Number.isSafeInteger(Number(x))&&Number(x)>0?Number(x):null;
 
-async function devices(db:D1Database,s:StaffSession,type:DeviceType){
+async function devices(db:D1Database,s:StaffSession,type:DeviceType,tenant?:string){
  const admin=isAdmin(s)?1:0;
  if(type==="mikrotik"){
+  if(tenant!==undefined){
+   const result=await db.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 500").bind(tenant,admin,s.staffId).all<{id:number;name:string}>();
+   return result.results;
+  }
   const result=await db.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 500").bind(admin,s.staffId).all<{id:number;name:string}>();
   return result.results;
  }
@@ -56,7 +63,7 @@ type GraphWindow={range:GraphRange;from?:string;to?:string;group:"raw"|"hourly_a
 function readWindow(url:URL):GraphWindow|null{
  const range=(url.searchParams.get("range")||"day") as GraphRange;
  if(range==="lifetime")return {range,group:"lifetime_avg"};
- if(range!=="custom"&&!(range in lookback))return null;
+ if(range!=="custom"&&!Object.hasOwn(lookback,range))return null;
  if(range!=="custom")return {range,group:["hour","six","day"].includes(range)?"raw":range==="week"?"hourly_avg":"daily_avg"};
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
  if(!validCalendarDate(from)||!validCalendarDate(to))return null;
@@ -112,21 +119,61 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
  return result.results;
 }
 
+async function oracleSeries(env:AuthEnv & OracleHistoryEnv,request:Request,s:StaffSession,id:number,port:string,window:GraphWindow,need?:string){
+ const tenant=await installationTenant(env);
+ if(!(await devices(env.DB,s,"mikrotik",tenant)).some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
+ const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+ if(!latest)throw Error("History coverage unavailable");
+ const result=await readOracleTrafficSeries(env,{tenant,routerId:id,interfaceName:port,window,minimumThroughId:latest.through_id});
+ // Copy method/headers into a distinct request without cloning a consumed POST
+ // body. Session verification uses canonical session/IP headers, never that body.
+ const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
+ if(!current||current.staffId!==s.staffId||!canView(current,"mikrotik")||
+   need&&!isAdmin(current)&&!hasPermission(current,need))throw respond({success:false,error:"Graph access is no longer available"},403);
+ if(await installationTenant(env)!==tenant)throw respond({success:false,error:"Installation identity changed"},403);
+ const scoped=await devices(env.DB,current,"mikrotik",tenant);
+ if(!scoped.some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
+ // SQLite performs the same binary UNION ordering/limit as the original query;
+ // current link state and archived-only interfaces retain their discovery rules.
+ const links=await env.DB.prepare("SELECT interface_name AS name FROM network_router_link_state WHERE router_id=? AND link_type='interface' UNION SELECT CAST(value AS TEXT) AS name FROM json_each(?) ORDER BY name LIMIT 300").bind(id,JSON.stringify(result.interfaces)).all<{name:string}>();
+ return {current,devices:scoped,knownPorts:links.results.map(r=>r.name).filter(Boolean),...result};
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;
- const s=await getStaffSession(env,request);
- if(!s)return respond({success:false,error:"Authentication required"},401);
- const allowed=types.filter(t=>canView(s,t));
+ const env=context.cloudflare.env as AuthEnv & OracleHistoryEnv;
+ const session=await getStaffSession(env,request);
+ if(!session)return respond({success:false,error:"Authentication required"},401);
+ let s:StaffSession=session;
+ let allowed=types.filter(t=>canView(s,t));
  if(!allowed.length)return respond({success:false,error:"No network device graph permission"},403);
  const url=new URL(request.url),type=getType(url.searchParams.get("type"))||allowed[0];
  if(!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
- const allDevices=await devices(env.DB,s,type);
+ let useOracle=false;
+ try{useOracle=type==="mikrotik"&&oracleHistoryEnabled(env);}catch{return respond({success:false,error:"Recorded history is temporarily unavailable"},503);}
+ const tenant=useOracle?await installationTenant(env):undefined;
+ let allDevices=await devices(env.DB,s,type,tenant);
  const deviceId=validId(url.searchParams.get("device_id"));
  if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
- const [knownPorts,measured,configured]=deviceId===null?[[],[],[]] as [string[],MeasuredInterface[],ConfiguredGraph[]]:await Promise.all([
-  interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId),
-  env.DB.prepare("SELECT g.id,g.device_type,g.device_id,g.interface_name,g.graph_title,g.enabled,g.created_by,g.created_at,CASE WHEN b.graph_id IS NOT NULL THEN 1 ELSE 0 END AS btrc_shared FROM network_graph_definitions g LEFT JOIN network_graph_btrc_shares b ON b.graph_id=g.id WHERE g.device_type=? AND g.device_id=? ORDER BY g.enabled DESC,g.graph_title,g.id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
- ]);
+ const port=url.searchParams.get("interface")||"";
+ if(port.length>128||/[\u0000-\u001f]/.test(port))return respond({success:false,error:"Invalid interface"},400);
+ const graphWindow=readWindow(url);
+ if(!graphWindow)return respond({success:false,error:"Select a valid time range or a custom Bangladesh-date range of 366 days or less"},400);
+ const range=graphWindow.range;
+ if(useOracle&&url.searchParams.get("format")==="csv"&&!isAdmin(s)&&!hasPermission(s,"network.graphs.export"))return respond({success:false,error:"Graph export permission required"},403);
+ let knownPorts:string[]=[],measured:MeasuredInterface[]=[],data:any[]=[];
+ if(deviceId!==null){
+  if(useOracle){
+   try{
+    const result=await oracleSeries(env,request,s,deviceId,port,graphWindow,url.searchParams.get("format")==="csv"?"network.graphs.export":undefined);
+    s=result.current;allDevices=result.devices;allowed=types.filter(t=>canView(s,t));
+    knownPorts=result.knownPorts;measured=result.measuredInterfaces;data=result.rows;
+   }catch(error){return error instanceof Response?error:respond({success:false,error:"Recorded history is temporarily unavailable"},503);}
+  }else{
+   [knownPorts,measured]=await Promise.all([interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId)]);
+   data=port?await samples(env.DB,type,deviceId,port,graphWindow):[];
+  }
+ }
+ const configured=deviceId===null?[]:(await env.DB.prepare("SELECT g.id,g.device_type,g.device_id,g.interface_name,g.graph_title,g.enabled,g.created_by,g.created_at,CASE WHEN b.graph_id IS NOT NULL THEN 1 ELSE 0 END AS btrc_shared FROM network_graph_definitions g LEFT JOIN network_graph_btrc_shares b ON b.graph_id=g.id WHERE g.device_type=? AND g.device_id=? ORDER BY g.enabled DESC,g.graph_title,g.id").bind(type,deviceId).all<ConfiguredGraph>()).results||[];
  const measuredNames=new Set(measured.map(m=>m.name));
  const ports=[...new Set([...measured.map(m=>m.name),...knownPorts,...configured.map(g=>g.interface_name)])].sort((a,b)=>{
   const activeDiff=Number(measuredNames.has(b))-Number(measuredNames.has(a));
@@ -135,18 +182,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
   if(b.toLowerCase()==="aggregate")return 1;
   return a.localeCompare(b);
  });
- const port=url.searchParams.get("interface")||"";
- if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
- const graphWindow=readWindow(url);
- if(!graphWindow)return respond({success:false,error:"Select a valid time range or a custom Bangladesh-date range of 366 days or less"},400);
- const range=graphWindow.range;
  // Saved favorites are user-owned and must not leak now-inaccessible devices.
  const [folderRows,favoriteRows]=await Promise.all([
   env.DB.prepare("SELECT id,device_type,name FROM network_graph_folders WHERE staff_id=? AND device_type=? ORDER BY name,id").bind(s.staffId,type).all(),
   env.DB.prepare("SELECT id,folder_id,device_type,device_id,interface_name FROM network_graph_favorites WHERE staff_id=? AND device_type=? ORDER BY id").bind(s.staffId,type).all()
  ]);
  const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
- const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,graphWindow):[];
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
  const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
@@ -216,10 +257,17 @@ export async function action({context,request}:ActionFunctionArgs){
   const selected=[...new Set(raw.map(n=>String(n).trim()))];
   if(selected.length!==raw.length)return respond({success:false,error:"Duplicate interfaces are not allowed"},400);
   const scoped=await devices(env.DB,s,type);
-  const device=scoped.find(d=>Number(d.id)===deviceId);
+  let device=scoped.find(d=>Number(d.id)===deviceId);
   if(!device)return respond({success:false,error:"Device not accessible in your Branch/POP"},403);
-  const verified=new Set(await interfaces(env.DB,type,deviceId));
-  const measured=await measuredInterfaces(env.DB,type,deviceId);
+  let discovered:string[],measured:MeasuredInterface[];
+  try{
+   if(type==="mikrotik"&&oracleHistoryEnabled(env as AuthEnv & OracleHistoryEnv)){
+    const result=await oracleSeries(env as AuthEnv & OracleHistoryEnv,request,s,deviceId,"",{range:"day",group:"raw"},"network.graphs.configure");
+    device=result.devices.find(d=>Number(d.id)===deviceId)!;
+    discovered=result.knownPorts;measured=result.measuredInterfaces;
+   }else{discovered=await interfaces(env.DB,type,deviceId);measured=await measuredInterfaces(env.DB,type,deviceId);}
+  }catch(error){return error instanceof Response?error:respond({success:false,error:"Recorded history is temporarily unavailable"},503);}
+  const verified=new Set(discovered);
   for(const sample of measured)verified.add(sample.name);
   if(selected.some(name=>!verified.has(name)))return respond({success:false,error:"Interface not discovered on this device. Refresh discovery; graph not created."},400);
   const statements=selected.map(name=>env.DB.prepare(

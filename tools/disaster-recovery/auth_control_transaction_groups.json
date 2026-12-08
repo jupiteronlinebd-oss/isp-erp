@@ -3,16 +3,24 @@
     "name": "hrm.staff.onboarding.profile",
     "statements": [
       {
-        "sql": "INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) VALUES(?,?,?,?,?,?,?)",
-        "bind_count": 7
-      },
-      {
-        "sql": "INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) VALUES(?,?,?,?)",
+        "sql": "INSERT INTO staff(name,email,phone,role,department,salary,is_active,hire_date) VALUES(?,?,?,'staff',?,NULL,0,NULL)",
         "bind_count": 4
       },
       {
-        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.staff.profile.create','hrm','staff',?,?)",
+        "sql": "INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) SELECT id,COALESCE(NULLIF(?,''),'STF-'||id),?,?,?,?,? FROM staff WHERE email=?",
+        "bind_count": 7
+      },
+      {
+        "sql": "INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) SELECT id,?,?,? FROM staff WHERE email=?",
+        "bind_count": 4
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'hrm.staff.profile.create','hrm','staff',CAST(s.id AS TEXT),json_set(?,'$.employee_code',p.employee_code) FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id WHERE s.email=?",
         "bind_count": 3
+      },
+      {
+        "sql": "SELECT json(CASE WHEN COUNT(*)=1 THEN json_object('staff_id',MIN(s.id),'employee_code',MIN(p.employee_code)) ELSE '' END) AS receipt FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id AND p.updated_by=? JOIN staff_branch_scopes sc ON sc.staff_id=s.id AND sc.branch_id=? AND sc.pop_id IS ? AND sc.assigned_by=? JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='hrm.staff.profile.create' AND a.module='hrm' AND a.entity_type='staff' AND a.entity_id=CAST(s.id AS TEXT) AND a.after_json=json_set(?,'$.employee_code',p.employee_code) WHERE s.email=? AND s.role='staff' AND s.is_active=0 AND s.salary IS NULL AND s.hire_date IS NULL AND p.employee_code=COALESCE(NULLIF(?,''),'STF-'||s.id) COLLATE BINARY",
+        "bind_count": 8
       }
     ]
   },

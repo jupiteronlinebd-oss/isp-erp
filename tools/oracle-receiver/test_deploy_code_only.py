@@ -10,7 +10,7 @@ import unittest
 
 
 SOURCES = (
-    "receiver.py", "backup.py", "history.py", "recovery/module_stage.py",
+    "receiver.py", "backup.py", "history.py", "history_series.py", "recovery/module_stage.py",
     "recovery/module_reconcile.py", "recovery/module_plan.py", "recovery/snapshot.py",
 )
 

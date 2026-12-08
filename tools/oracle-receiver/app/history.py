@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import hmac
 import importlib
+import importlib.util
 import json
 import math
 import os
@@ -400,6 +401,8 @@ class HistoryStore:
                 response = self._btrc(request, state)
             elif operation == "packet_loss":
                 response = self._packet_loss(request, state)
+            elif operation == "traffic_series":
+                response = self._traffic_series(request, state)
             else:
                 fail(400, "invalid_history_operation")
             # Match Handler.reply's actual JSON encoding, including escaped
@@ -407,6 +410,20 @@ class HistoryStore:
             if len(json.dumps(response, allow_nan=False).encode()) > MAX_REPLY:
                 fail(413, "history_response_too_large")
             return response
+
+    def _traffic_series(self, request, state):
+        # Resolve only the adjacent deployed code after authentication and state
+        # validation. A request can never select Python modules or paths.
+        module = getattr(self, "_series_module", None)
+        if module is None:
+            path = Path(__file__).resolve().with_name("history_series.py")
+            spec = importlib.util.spec_from_file_location("jupiter_history_series", path)
+            if spec is None or spec.loader is None:
+                fail(503, "history_code_unavailable")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self._series_module = module
+        return module.read_series(self, request, state, COMMON, fail)
 
     def _publisher_status(self, request, state):
         if set(request) != COMMON:

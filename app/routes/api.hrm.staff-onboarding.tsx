@@ -40,26 +40,40 @@ export async function action({request,context}:ActionFunctionArgs){
    return json({success:false,error:"Employee name and mobile already match an existing staff record"},409);
   const uuid=crypto.randomUUID().replace(/-/g,"");
   const placeholder="new-"+uuid+"@staff-import.invalid";
-  let staffId=0;
+  const requestedCode=code.toUpperCase();
+  const after=JSON.stringify({employee_code:requestedCode||null,branch_id:branch,pop_id:pop,active:false,login_created:false});
   try{
-   const res=await env.DB.prepare("INSERT INTO staff(name,email,phone,role,department,salary,is_active,hire_date) VALUES(?,?,?,'staff',?,NULL,0,NULL)")
-    .bind(name,placeholder,mobile||null,department).run();
-   staffId=Number(res.meta.last_row_id);
-   if(!Number.isSafeInteger(staffId)||staffId<=0)throw Error("Staff creation failed");
-   const employeeCode=code?code.toUpperCase():"STF-"+staffId;
-   await env.DB.batch([
-    env.DB.prepare("INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) VALUES(?,?,?,?,?,?,?)")
-     .bind(staffId,employeeCode,office||null,designation||null,position||null,remarks||null,s.staffId),
-    env.DB.prepare("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) VALUES(?,?,?,?)").bind(staffId,branch,pop,s.staffId),
-    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.staff.profile.create','hrm','staff',?,?)")
-     .bind(s.staffId,String(staffId),JSON.stringify({employee_code:employeeCode,branch_id:branch,pop_id:pop,active:false,login_created:false}))
+   // The server-generated email is UNIQUE, so every statement resolves this
+   // attempt's staff ID even after profile/scope/audit inserts change row IDs.
+   // D1 commits this complete batch together; no committed parent is deleted
+   // to compensate for a later profile, scope or audit failure.
+   const result=await env.DB.batch<{receipt:string}>([
+    env.DB.prepare("INSERT INTO staff(name,email,phone,role,department,salary,is_active,hire_date) VALUES(?,?,?,'staff',?,NULL,0,NULL)")
+     .bind(name,placeholder,mobile||null,department),
+    env.DB.prepare("INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) SELECT id,COALESCE(NULLIF(?,''),'STF-'||id),?,?,?,?,? FROM staff WHERE email=?")
+     .bind(requestedCode,office||null,designation||null,position||null,remarks||null,s.staffId,placeholder),
+    env.DB.prepare("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) SELECT id,?,?,? FROM staff WHERE email=?")
+     .bind(branch,pop,s.staffId,placeholder),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'hrm.staff.profile.create','hrm','staff',CAST(s.id AS TEXT),json_set(?,'$.employee_code',p.employee_code) FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id WHERE s.email=?")
+     .bind(s.staffId,after,placeholder),
+    // A silent trigger RAISE(IGNORE) must also roll back the batch. json('')
+    // raises inside the transaction if the complete receipt is absent or
+    // ambiguous; a JavaScript check after batch completion cannot roll it back.
+    env.DB.prepare("SELECT json(CASE WHEN COUNT(*)=1 THEN json_object('staff_id',MIN(s.id),'employee_code',MIN(p.employee_code)) ELSE '' END) AS receipt FROM staff s JOIN hrm_staff_profiles p ON p.staff_id=s.id AND p.updated_by=? JOIN staff_branch_scopes sc ON sc.staff_id=s.id AND sc.branch_id=? AND sc.pop_id IS ? AND sc.assigned_by=? JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='hrm.staff.profile.create' AND a.module='hrm' AND a.entity_type='staff' AND a.entity_id=CAST(s.id AS TEXT) AND a.after_json=json_set(?,'$.employee_code',p.employee_code) WHERE s.email=? AND s.role='staff' AND s.is_active=0 AND s.salary IS NULL AND s.hire_date IS NULL AND p.employee_code=COALESCE(NULLIF(?,''),'STF-'||s.id) COLLATE BINARY")
+     .bind(s.staffId,branch,pop,s.staffId,s.staffId,after,placeholder,requestedCode)
    ]);
+   if(!Array.isArray(result)||result.length!==5||!result.every(r=>r.success)||
+      result.slice(0,4).some(r=>Number(r.meta?.changes)!==1)||result[4].results?.length!==1||
+      typeof result[4].results[0].receipt!=="string")throw Error("Staff creation not confirmed");
+   const created=JSON.parse(result[4].results[0].receipt) as {staff_id?:unknown;employee_code?:unknown};
+   const staffId=created.staff_id,employeeCode=created.employee_code;
+   if(typeof staffId!=="number"||!Number.isSafeInteger(staffId)||staffId<=0||
+      employeeCode!==(requestedCode||"STF-"+staffId))throw Error("Staff creation not confirmed");
    return json({success:true,staff_id:staffId,employee_code:employeeCode,message:"Employee created as inactive HR profile and assigned to Branch/POP. Account activation and roles require separate authorization."},201);
-  }catch(e){
-   // Delete only the newly-created inactive placeholder with no linked attendance/payroll; never delete existing users.
-   if(staffId)await env.DB.prepare("DELETE FROM staff WHERE id=? AND email=? AND is_active=0 AND NOT EXISTS(SELECT 1 FROM employee_attendance WHERE staff_id=?) AND NOT EXISTS(SELECT 1 FROM payroll WHERE staff_id=?)")
-    .bind(staffId,placeholder,staffId,staffId).run().catch(()=>{});
-   return json({success:false,error:"Employee could not be created; verify unique Employee ID and Branch/POP"},409);
+  }catch{
+   // A lost response may follow a successful commit. Keep complete records and
+   // their audit intact; do not turn an uncertain acknowledgement into DELETE.
+   return json({success:false,error:"Employee creation could not be confirmed; check Staff Directory before retrying, and verify unique Employee ID and Branch/POP"},409);
   }
  }
  if(b.op==="assign"){

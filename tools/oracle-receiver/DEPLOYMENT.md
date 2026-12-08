@@ -13,6 +13,7 @@ The complete code package is:
 | `tools/oracle-receiver/app/receiver.py` | `receiver.py` |
 | `tools/oracle-receiver/app/backup.py` | `backup.py` |
 | `tools/oracle-receiver/app/history.py` | `history.py` |
+| `tools/oracle-receiver/app/history_series.py` | `history_series.py` |
 | `tools/disaster-recovery/module_stage.py` | `recovery/module_stage.py` |
 | `tools/disaster-recovery/module_reconcile.py` | `recovery/module_reconcile.py` |
 | `tools/disaster-recovery/module_plan.py` | `recovery/module_plan.py` |

@@ -12,11 +12,36 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Review-only canonical placement for the original trigger/view and outgoing-FK core, the prior HR profile/import and ONU transition fixes, and a bounded source-pinned auth, revocation, UI/install and Router Agent control-state component. The additional 45 tables keep existing atomic auth/control writes together without changing frozen application source or moving raw ping/traffic history into Business. All 88 reviewed SQL group variants compile; 82 have only Business reads/writes and six retain incoming-FK child reads across roles. Eleven representative parent DELETE operations still write across roles. This is not complete application or referential-integrity closure.",
+  "analysis": "Review-only canonical placement for the prior 210-table auth/control component plus 17 graph configuration, collector authorization, NMS/topology and alert/audit tables. Original FK and trigger semantics close the examined metadata transactions and the splitter delete/reference/audit sequence without moving raw ping/traffic/NMS/OLT samples. The source HR creation batch is now atomic and its five actual statements replace the prior three-statement profile-only input. All 102 reviewed SQL groups/operation sequences compile; 96 have only Business reads/writes and six retain incoming-FK child reads across roles. Nine representative parent DELETE operations still write across roles. This remains incomplete application, retirement and cross-store referential-integrity qualification.",
   "proposed_moves": [
     {
       "table": "auth_bootstrap",
       "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "collector_host_actions",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "collector_host_alert_deliveries",
+      "from": "08",
+      "to": "01"
+    },
+    {
+      "table": "collector_host_alert_settings",
+      "from": "08",
+      "to": "01"
+    },
+    {
+      "table": "collector_host_audit",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "collector_hosts",
+      "from": "04",
       "to": "01"
     },
     {
@@ -82,6 +107,11 @@
     {
       "table": "erp_ui_transfer_jobs",
       "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "fiber_routes",
+      "from": "04",
       "to": "01"
     },
     {
@@ -205,6 +235,21 @@
       "to": "01"
     },
     {
+      "table": "network_devices",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_graph_btrc_shares",
+      "from": "07",
+      "to": "01"
+    },
+    {
+      "table": "network_graph_definitions",
+      "from": "06",
+      "to": "01"
+    },
+    {
       "table": "network_ingest_credentials",
       "from": "04",
       "to": "01"
@@ -216,6 +261,41 @@
     },
     {
       "table": "network_workspace_visibility",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "nms_alert_events",
+      "from": "05",
+      "to": "01"
+    },
+    {
+      "table": "nms_alert_rules",
+      "from": "05",
+      "to": "01"
+    },
+    {
+      "table": "nms_audit_logs",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "nms_fiber_joint_feeds",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "nms_olt_onus",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "nms_onu_paths",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "nms_splitters",
       "from": "04",
       "to": "01"
     },
@@ -362,7 +442,7 @@
     {
       "table": "support_onu_transitions",
       "from": "09",
-      "to": "04"
+      "to": "01"
     },
     {
       "table": "tenant_installation_state",
@@ -392,14 +472,14 @@
   ],
   "proposed_counts": {
     "10": 15,
-    "01": 210,
+    "01": 227,
     "02": 24,
     "03": 15,
-    "04": 94,
-    "05": 16,
-    "06": 8,
-    "07": 12,
-    "08": 6,
+    "04": 83,
+    "05": 14,
+    "06": 7,
+    "07": 11,
+    "08": 4,
     "09": 11
   },
   "proposed_role_tables_for_review_only": {
@@ -454,6 +534,11 @@
       "client_import_settings",
       "client_pgw_payments",
       "collector_cash_handovers",
+      "collector_host_actions",
+      "collector_host_alert_deliveries",
+      "collector_host_alert_settings",
+      "collector_host_audit",
+      "collector_hosts",
       "config_options",
       "connection_logs",
       "coverage_areas",
@@ -514,6 +599,7 @@
       "expired_portal_requests",
       "expired_portal_reseller_customers",
       "expired_portal_templates",
+      "fiber_routes",
       "finance_accounts",
       "finance_ledger_entries",
       "gateway_transactions",
@@ -551,9 +637,19 @@
       "mikrotik_sync_snapshots",
       "monthly_billing_settings",
       "monthly_usage",
+      "network_devices",
+      "network_graph_btrc_shares",
+      "network_graph_definitions",
       "network_ingest_credentials",
       "network_ingest_routers",
       "network_workspace_visibility",
+      "nms_alert_events",
+      "nms_alert_rules",
+      "nms_audit_logs",
+      "nms_fiber_joint_feeds",
+      "nms_olt_onus",
+      "nms_onu_paths",
+      "nms_splitters",
       "notification_outbox",
       "order_items",
       "package_changes",
@@ -615,6 +711,7 @@
       "staff_self_profiles",
       "support_assistant_requests",
       "support_assistant_settings",
+      "support_onu_transitions",
       "tariff_direct_pop_merchants",
       "tariff_merchant_owners",
       "tenant_installation_state",
@@ -676,9 +773,6 @@
       "vendors"
     ],
     "04": [
-      "collector_host_actions",
-      "collector_host_audit",
-      "collector_hosts",
       "collector_maintenance_challenges",
       "collector_profile_revisions",
       "collector_vault_downloads",
@@ -686,7 +780,6 @@
       "device_ports",
       "erp_mikrotik_router_visibility",
       "expired_portal_network",
-      "fiber_routes",
       "ip_address_allocations",
       "ip_networks",
       "ipam_audit",
@@ -718,7 +811,6 @@
       "network_device_activity_audit",
       "network_device_router_links",
       "network_device_snmp_credentials",
-      "network_devices",
       "network_discovery_candidates",
       "network_discovery_receipts",
       "network_ingest_device_map",
@@ -737,17 +829,12 @@
       "network_workspace_vendors",
       "nms_agent_device_map",
       "nms_agent_registrations",
-      "nms_audit_logs",
       "nms_device_settings",
       "nms_discovered_interfaces",
-      "nms_fiber_joint_feeds",
       "nms_gis_imagery",
       "nms_ingest_events",
       "nms_olt_onu_previous_snapshots",
-      "nms_olt_onus",
-      "nms_onu_paths",
       "nms_onu_pppoe_mappings",
-      "nms_splitters",
       "olt_connector_configs",
       "olt_info",
       "olt_onu_list",
@@ -758,7 +845,6 @@
       "pon_port_customers",
       "splitter_port_customers",
       "splitters",
-      "support_onu_transitions",
       "switch_snmp_ports_latest",
       "upstream_failover_receipts",
       "upstream_failover_rules",
@@ -781,8 +867,6 @@
       "network_router_ping_samples",
       "network_router_telemetry",
       "network_stats",
-      "nms_alert_events",
-      "nms_alert_rules",
       "nms_metric_daily",
       "nms_metric_hourly",
       "nms_metric_samples",
@@ -791,7 +875,6 @@
     ],
     "06": [
       "bandwidth_snapshots",
-      "network_graph_definitions",
       "network_graph_favorites",
       "network_graph_folders",
       "network_pppoe_usage_samples",
@@ -808,14 +891,11 @@
       "network_accounting_ingest_rate_limits",
       "network_dns_activity_records",
       "network_flow_records",
-      "network_graph_btrc_shares",
       "network_nat_mappings",
       "tenant_log_servers",
       "tenant_log_settings"
     ],
     "08": [
-      "collector_host_alert_deliveries",
-      "collector_host_alert_settings",
       "invoice_notification_queue",
       "invoice_notifications",
       "notification_settings",
@@ -836,36 +916,37 @@
     ]
   },
   "observed": {
-    "core_tables": 210,
+    "core_tables": 227,
     "core_touching_cross_role_trigger_view_edges": 0,
     "remaining_cross_role_trigger_view_edges": 0,
     "current_cross_role_fk_columns": 231,
-    "proposed_cross_role_fk_columns": 151,
-    "remaining_cross_role_cascade_set_action_columns": 47,
+    "proposed_cross_role_fk_columns": 150,
+    "remaining_cross_role_cascade_set_action_columns": 43,
     "core_outgoing_cross_role_fk_columns": 0,
-    "core_touching_cross_role_probes": 307,
-    "core_touching_single_role_write_probes": 296,
-    "core_touching_multi_role_write_probes": 11,
+    "core_touching_cross_role_probes": 331,
+    "core_touching_single_role_write_probes": 322,
+    "core_touching_multi_role_write_probes": 9,
     "global_multi_role_write_probes_before_three_moves": 15,
-    "global_multi_role_write_probes": 11,
+    "global_multi_role_write_probes": 9,
     "global_non_delete_multi_role_write_probes": 0,
     "proposed_business_table_index_bytes": null,
-    "global_multi_role_write_probes_before_auth_control_moves": 14
+    "global_multi_role_write_probes_before_auth_control_moves": 14,
+    "global_multi_role_write_probes_before_metadata_moves": 11
   },
   "limitations": [
-    "Representative EXPLAIN and the 88 source-derived SQL group variants do not establish complete application coverage, execution correctness or migration readiness. Counts include repeated statements: the 81 new variants contain 683 statement instances and 153 distinct SQL texts.",
-    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal only. Neither the intervening 165-table nor this 210-table Business footprint has been measured. The prior whole-role allocation sum is not Business capacity.",
+    "Representative EXPLAIN and the 102 source-derived SQL groups/operation sequences do not establish complete application coverage, execution correctness or migration readiness. The new metadata input has 14 groups, 62 statement instances and 20 distinct SQL texts; its two splitter caller sequences are not atomic source batches.",
+    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal only. The intervening 165-/210-table and current 227-table Business footprints are unmeasured. Operational audit/alert histories grow; they are not fixed-size current-state rows or a capacity guarantee.",
     "Six reviewed installation/router-creation variants still read incoming-FK child columns outside Business under the unchanged source schema. Single-role writes do not waive these dependencies or prove global referential integrity.",
-    "Eleven representative parent DELETE probes and 47 cross-role CASCADE/SET action columns remain. Parent-key projections cannot preserve reverse actions, replace canonical authorization, or justify dropping original constraints.",
-    "Raw network_router_ping_samples, network_custom_ping_samples and network_traffic_samples remain in their history roles for Oracle storage; no raw history table is moved by this proposal.",
-    "Runtime routing, full application variants, faithful cross-store FK/retirement behavior, capacity, stable data synchronization, archive recovery and rollback remain activation gates. No live binding, manifest, data or protected source is changed by this file."
+    "Nine representative parent DELETE probes and 43 cross-role CASCADE/SET action columns remain. Parent-key projections cannot preserve reverse actions, replace canonical authorization, or justify dropping original constraints.",
+    "Raw network_router_ping_samples, network_custom_ping_samples, network_traffic_samples, NMS/OLT samples and switch traffic remain outside Business. No raw telemetry sample table is moved by this proposal; original alert/audit evidence is preserved in the proposed canonical component.",
+    "Runtime routing, full application variants, faithful cross-store FK/retirement behavior, capacity, stable data synchronization, archive recovery and rollback remain activation gates. No live binding, active manifest, data or frozen source is changed by this review file."
   ],
   "prior_measurements": {
     "owner_snapshot_business": {
       "proposal_blob": "556b62832681cc310b32fbdad71bd63cb78c530d",
       "core_tables": 163,
       "table_index_bytes": 4562944,
-      "scope": "PRIOR owner measurement for the original 163-table proposal only; not the size of the intervening 165-table or this 210-table proposal."
+      "scope": "PRIOR owner measurement for the original 163-table proposal only; the intervening 165-/210-table and current 227-table Business footprints are unmeasured."
     },
     "staged_whole_role_allocations": {
       "roles": [
@@ -883,6 +964,20 @@
       "core_tables": 165,
       "table_index_bytes": null,
       "scope": "Intervening review-only proposal; its footprint was not measured."
+    },
+    "auth_control_review_proposal": {
+      "proposal_blob": "a787abdb78b2ec61dcf0e81d5de59413c55c8965",
+      "core_tables": 210,
+      "total_moves": 75,
+      "table_index_bytes": null,
+      "cross_fk_columns": 151,
+      "cross_action_columns": 47,
+      "multi_role_delete_parents": 11,
+      "exact_groups": 88,
+      "statement_instances": 717,
+      "single_role_groups": 82,
+      "cross_role_read_groups": 6,
+      "scope": "Historical 210-table auth/control proposal before metadata closure and atomic HR creation. Its Business footprint was not measured."
     }
   },
   "additional_review_evidence": [
@@ -1831,6 +1926,913 @@
         "mikrotik_agent_sync_batches_and_pages": "Bounded current upload/published generation with source cleanup; pages are part of the same atomic current-session publication.",
         "mikrotik_neighbor_state_and_neighbors": "Current discovery generation, included because the existing discovery batch also writes canonical inventory and card state."
       }
+    },
+    {
+      "change": "17 additional canonical graph, collector, NMS/topology and alert/audit tables -> 01",
+      "baseline_commit": "25298ec4fc4b7b7da0c63105fb78272d464004a2",
+      "prior_proposal_blob": "a787abdb78b2ec61dcf0e81d5de59413c55c8965",
+      "reason": "Graph grant/revoke/configure batches share canonical audit. Collector policy changes couple settings, audit and alerts; outage/claim statements require current hosts, rules and actor state. Original alert FKs require devices, ONU and splitter parents. Original host/action audit and ONU transition triggers require their source and evidence tables together. The actual splitter DELETE touches ONU paths and cascades fiber-joint feeds; the latter has a fiber-route parent, and its caller writes NMS audit separately. Including those four tables closes that operation sequence while preserving its original non-atomic status. Collector action table placement additionally prevents new cross-role audit trigger writes. No raw sample is included.",
+      "moves_by_prior_role": {
+        "04": [
+          "collector_host_actions",
+          "collector_host_audit",
+          "collector_hosts",
+          "fiber_routes",
+          "network_devices",
+          "nms_audit_logs",
+          "nms_fiber_joint_feeds",
+          "nms_olt_onus",
+          "nms_onu_paths",
+          "nms_splitters",
+          "support_onu_transitions"
+        ],
+        "05": [
+          "nms_alert_events",
+          "nms_alert_rules"
+        ],
+        "06": [
+          "network_graph_definitions"
+        ],
+        "07": [
+          "network_graph_btrc_shares"
+        ],
+        "08": [
+          "collector_host_alert_deliveries",
+          "collector_host_alert_settings"
+        ]
+      },
+      "baseline_source_pins": {
+        "app/routes/api.traffic-graphs.tsx": "4b70d8c55f7e48ab6fd8525875840ab7daeeb130",
+        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c",
+        "app/routes/api.nms.tsx": "34658a0dc0f5c5912bff1382acb2a9c8e3520522"
+      },
+      "candidate_source_pins": {
+        "app/routes/api.traffic-graphs.tsx": "16a3f7678fa84f8ff74364c2b46ecb1fc062d8af",
+        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c",
+        "app/routes/api.nms.tsx": "34658a0dc0f5c5912bff1382acb2a9c8e3520522"
+      },
+      "metadata_action_sql_literals_unchanged": true,
+      "input_file": "tools/disaster-recovery/metadata_transaction_groups.json",
+      "input_blob": "7af27eca8afea9ed0e17c1d8a44e5ee7379f019e",
+      "new_exact_sql_groups_or_sequences": 14,
+      "new_statement_instances": 62,
+      "new_distinct_sql_texts": 20,
+      "exact_variant_evidence": [
+        {
+          "group": "graph.btrc.grant",
+          "kind": "atomic_batch",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 204,
+              "candidate_lines": [
+                245
+              ],
+              "sql_sha256": "8c88576a7b01a802ce46efb22caca2590cc02f92fecc25b7169056cc6bfd0056"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 206,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "graph.btrc.revoke",
+          "kind": "atomic_batch",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 205,
+              "candidate_lines": [
+                246
+              ],
+              "sql_sha256": "b755fc99ad00655a1a1a1f9c828a7960af8813508ff22527eeb0016e533153b1"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 206,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "graph.configure.interfaces1",
+          "kind": "atomic_batch",
+          "detail": "Actual 1..30 discovered-interface bound; the repeated statement shape is identical for intermediate counts. SQL branch/device values remain bound, not substituted.",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 229,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "graph.configure.interfaces30",
+          "kind": "atomic_batch",
+          "detail": "Actual 1..30 discovered-interface bound; the repeated statement shape is identical for intermediate counts. SQL branch/device values remain bound, not substituted.",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 225,
+              "candidate_lines": [
+                273
+              ],
+              "sql_sha256": "9b1666d58974e042e4ef42649998b51e5b65bdacfb973a3cb0dca4a1ea6cba9b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 229,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "graph.disable",
+          "kind": "atomic_batch",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 242,
+              "candidate_lines": [
+                290
+              ],
+              "sql_sha256": "f8739019d9dc173e4fec8115abeec272c124e82e76029d4aee809277edd2256b"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 243,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "graph.client_usage.access",
+          "kind": "atomic_batch",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 186,
+              "candidate_lines": [
+                227
+              ],
+              "sql_sha256": "9003ae1b3c82c2ce74bb8eca4bd7d5548f1967f463a37e543b5ce6483b8b3725"
+            },
+            {
+              "file": "app/routes/api.traffic-graphs.tsx",
+              "baseline_line": 187,
+              "candidate_lines": [
+                201,
+                228,
+                247,
+                277,
+                291
+              ],
+              "sql_sha256": "934427c5c3ff6a23792ff31ab38f04381e9d8c573a55793392992ef51e5b8e37"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.policy.insert",
+          "kind": "atomic_batch",
+          "detail": "Retains the original changes() chain and revision guard; compile-only review cannot prove affected-row or concurrency outcomes.",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 36,
+              "candidate_lines": [
+                36
+              ],
+              "sql_sha256": "18643a9b10effe28326a88b8266ceae908e04f379505526d9b86f635937102f4"
+            },
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 40,
+              "candidate_lines": [
+                40
+              ],
+              "sql_sha256": "bd75112e4778923fd75667ed44e6b52357eec2bc9f60483afa1aeb5932c32eec"
+            },
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 42,
+              "candidate_lines": [
+                42
+              ],
+              "sql_sha256": "a542944e4e06fb1f357afd852c0569e06d7e01c7bd01f85562429a00cf51ab65"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.policy.update",
+          "kind": "atomic_batch",
+          "detail": "Retains the original changes() chain and revision guard; compile-only review cannot prove affected-row or concurrency outcomes.",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 37,
+              "candidate_lines": [
+                37
+              ],
+              "sql_sha256": "f600426a8289343cd53ffcb5eb4a9470441fee5cf5635abba059ea52755cf52f"
+            },
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 40,
+              "candidate_lines": [
+                40
+              ],
+              "sql_sha256": "bd75112e4778923fd75667ed44e6b52357eec2bc9f60483afa1aeb5932c32eec"
+            },
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 42,
+              "candidate_lines": [
+                42
+              ],
+              "sql_sha256": "a542944e4e06fb1f357afd852c0569e06d7e01c7bd01f85562429a00cf51ab65"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.resolve",
+          "kind": "single_statement",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 56,
+              "candidate_lines": [
+                56
+              ],
+              "sql_sha256": "47043091a0df3021aa9268ef8b1b2cda9292f3a38231dfcdafa4f43afea745d2"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.enqueue",
+          "kind": "single_statement",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 66,
+              "candidate_lines": [
+                66
+              ],
+              "sql_sha256": "3cb34866327507c36e2f98eb14000f200bf525a309ec8bf9d1591cae8831497c"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.delivery.claim",
+          "kind": "single_statement",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 82,
+              "candidate_lines": [
+                82
+              ],
+              "sql_sha256": "0964e74643b7b706d44d4b6995e759298ef5db1967ebfcab5e88deb335b53399"
+            }
+          ]
+        },
+        {
+          "group": "collector.alert.delivery.finish",
+          "kind": "single_statement",
+          "detail": "",
+          "statements": [
+            {
+              "file": "app/lib/collector-offline-alerts.server.ts",
+              "baseline_line": 97,
+              "candidate_lines": [
+                97
+              ],
+              "sql_sha256": "7a15b0ca36e0479019e0039a25ce8c3ef1743a86c58597ff6492dbf53f6309f4"
+            }
+          ]
+        },
+        {
+          "group": "nms.splitter.delete.admin.sequence",
+          "kind": "sequential_caller_not_a_transaction",
+          "detail": "The existing caller executes prechecks, DELETE and audit separately; unioned dependency review must not be described as an atomic batch or permission for deletion.",
+          "statements": [
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "6f6dd4edb08e66d5d302a59ff58a97cacb3f487be901fee3e0bd39a084de52fd"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "86c842a45e8a2e303720c08be16913e9c3d851c99199099bce2ee45018e5f57c"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "631c65f6aba0617306948e045e5401421157062098c9667616a71492b6c9237d"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "8242491969097508e96d5b3b697b7a3d71a4322f3a478886b0b804ffb44b8c54"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 19,
+              "candidate_lines": [
+                19
+              ],
+              "sql_sha256": "697b5a0a550c0d47117fed3b7fb25f02808fb0d9c50f7799d75bf3e9c95ef4c8"
+            }
+          ]
+        },
+        {
+          "group": "nms.splitter.delete.scoped.sequence",
+          "kind": "sequential_caller_not_a_transaction",
+          "detail": "The existing caller executes prechecks, DELETE and audit separately; unioned dependency review must not be described as an atomic batch or permission for deletion.",
+          "statements": [
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "6f6dd4edb08e66d5d302a59ff58a97cacb3f487be901fee3e0bd39a084de52fd"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                278,
+                301,
+                312,
+                317
+              ],
+              "sql_sha256": "2b20a916f811c9b4fd0976547f56e45e194535c3d7d076858b92ba2886bafb7c"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "86c842a45e8a2e303720c08be16913e9c3d851c99199099bce2ee45018e5f57c"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "631c65f6aba0617306948e045e5401421157062098c9667616a71492b6c9237d"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 312,
+              "candidate_lines": [
+                312
+              ],
+              "sql_sha256": "8242491969097508e96d5b3b697b7a3d71a4322f3a478886b0b804ffb44b8c54"
+            },
+            {
+              "file": "app/routes/api.nms.tsx",
+              "baseline_line": 19,
+              "candidate_lines": [
+                19
+              ],
+              "sql_sha256": "697b5a0a550c0d47117fed3b7fb25f02808fb0d9c50f7799d75bf3e9c95ef4c8"
+            }
+          ]
+        }
+      ],
+      "inclusion_minimality": {
+        "scope": "Relative to fixed prior Business210, the reviewed exact metadata groups/sequences, zero outgoing Business FK columns and original non-DELETE trigger-write locality. This is not a claim of unique placement across alternative application designs.",
+        "each_restored_to_prior_role_fails_required_boundary": {
+          "collector_host_actions": {
+            "cross_role_metadata_groups": [],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": [
+              "collector_host_actions.insert",
+              "collector_host_actions.update"
+            ]
+          },
+          "collector_host_alert_deliveries": {
+            "cross_role_metadata_groups": [
+              "collector.alert.enqueue",
+              "collector.alert.delivery.claim",
+              "collector.alert.delivery.finish"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "collector_host_alert_settings": {
+            "cross_role_metadata_groups": [
+              "collector.alert.policy.insert",
+              "collector.alert.policy.update",
+              "collector.alert.resolve",
+              "collector.alert.enqueue",
+              "collector.alert.delivery.claim"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "collector_host_audit": {
+            "cross_role_metadata_groups": [],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": [
+              "collector_host_actions.insert",
+              "collector_host_actions.update",
+              "collector_hosts.insert",
+              "collector_hosts.update"
+            ]
+          },
+          "collector_hosts": {
+            "cross_role_metadata_groups": [
+              "collector.alert.resolve",
+              "collector.alert.enqueue",
+              "collector.alert.delivery.claim"
+            ],
+            "core_outgoing_fk_columns": [
+              "collector_host_actions.tenant_id->collector_hosts",
+              "collector_host_actions.node_id->collector_hosts"
+            ],
+            "non_delete_cross_role_write_probes": [
+              "collector_hosts.insert",
+              "collector_hosts.update"
+            ]
+          },
+          "fiber_routes": {
+            "cross_role_metadata_groups": [
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [
+              "nms_fiber_joint_feeds.route_id->fiber_routes"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "network_devices": {
+            "cross_role_metadata_groups": [
+              "collector.alert.enqueue",
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [
+              "nms_alert_events.device_id->network_devices",
+              "nms_olt_onus.olt_device_id->network_devices",
+              "nms_splitters.parent_olt_device_id->network_devices"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "network_graph_btrc_shares": {
+            "cross_role_metadata_groups": [
+              "graph.btrc.grant",
+              "graph.btrc.revoke"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "network_graph_definitions": {
+            "cross_role_metadata_groups": [
+              "graph.btrc.grant",
+              "graph.btrc.revoke",
+              "graph.configure.interfaces1",
+              "graph.configure.interfaces30",
+              "graph.disable"
+            ],
+            "core_outgoing_fk_columns": [
+              "network_graph_btrc_shares.graph_id->network_graph_definitions"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_alert_events": {
+            "cross_role_metadata_groups": [
+              "collector.alert.policy.insert",
+              "collector.alert.policy.update",
+              "collector.alert.resolve",
+              "collector.alert.enqueue",
+              "collector.alert.delivery.claim",
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [
+              "collector_host_alert_deliveries.alert_id->nms_alert_events"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_alert_rules": {
+            "cross_role_metadata_groups": [
+              "collector.alert.resolve",
+              "collector.alert.enqueue",
+              "collector.alert.delivery.claim"
+            ],
+            "core_outgoing_fk_columns": [
+              "nms_alert_events.rule_id->nms_alert_rules"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_audit_logs": {
+            "cross_role_metadata_groups": [
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_fiber_joint_feeds": {
+            "cross_role_metadata_groups": [
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_olt_onus": {
+            "cross_role_metadata_groups": [
+              "collector.alert.enqueue"
+            ],
+            "core_outgoing_fk_columns": [
+              "nms_alert_events.onu_id->nms_olt_onus",
+              "nms_onu_paths.onu_id->nms_olt_onus",
+              "support_onu_transitions.onu_id->nms_olt_onus"
+            ],
+            "non_delete_cross_role_write_probes": [
+              "nms_olt_onus.update"
+            ]
+          },
+          "nms_onu_paths": {
+            "cross_role_metadata_groups": [
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": []
+          },
+          "nms_splitters": {
+            "cross_role_metadata_groups": [
+              "collector.alert.enqueue",
+              "nms.splitter.delete.admin.sequence",
+              "nms.splitter.delete.scoped.sequence"
+            ],
+            "core_outgoing_fk_columns": [
+              "nms_alert_events.splitter_id->nms_splitters",
+              "nms_fiber_joint_feeds.splitter_id->nms_splitters",
+              "nms_onu_paths.leaf_splitter_id->nms_splitters"
+            ],
+            "non_delete_cross_role_write_probes": []
+          },
+          "support_onu_transitions": {
+            "cross_role_metadata_groups": [],
+            "core_outgoing_fk_columns": [],
+            "non_delete_cross_role_write_probes": [
+              "nms_olt_onus.update"
+            ]
+          }
+        }
+      },
+      "before_after": {
+        "business_tables": [
+          210,
+          227
+        ],
+        "cross_role_fk_columns": [
+          151,
+          150
+        ],
+        "cross_role_action_columns": [
+          47,
+          43
+        ],
+        "multi_role_delete_parents": [
+          11,
+          9
+        ],
+        "non_delete_multi_role_write_probes": [
+          0,
+          0
+        ],
+        "core_outgoing_cross_role_fk_columns": [
+          0,
+          0
+        ]
+      },
+      "no_raw_history_tables_moved": true
+    },
+    {
+      "change": "Replace HR profile-only review input with actual atomic staff/profile/scope/audit creation and guarded completion read",
+      "source_pins": {
+        "app/routes/api.hrm.staff-onboarding.tsx": "bac5fbdcc6e56ccf2395d3f8c56134c80009b489"
+      },
+      "exact_group": "hrm.staff.onboarding.profile",
+      "statement_instances_before_after": [
+        3,
+        5
+      ],
+      "bind_counts": [
+        4,
+        7,
+        4,
+        3,
+        8
+      ],
+      "input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
+      "input_blob": "8f81d9b4c98575229f192498809b84b18bdf8d6c",
+      "reason": "The updated source issues one five-statement batch using the original unique server-generated enrollment email to bind all new records, with a guarded in-batch completion SELECT. It removes the committed-parent staff DELETE compensation. Full original staff parent DELETE probes remain part of the general schema review; this caller change does not remove or waive them. Runtime rollback and affected-row tests are separate from EXPLAIN compilation."
     }
   ],
   "schema_only_validation": {
@@ -2525,10 +3527,7 @@
           "02",
           "03",
           "04",
-          "05",
           "06",
-          "07",
-          "08",
           "09",
           "10"
         ],
@@ -2537,10 +3536,7 @@
           "02",
           "03",
           "04",
-          "05",
           "06",
-          "07",
-          "08",
           "09",
           "10"
         ],
@@ -2557,10 +3553,7 @@
           "02",
           "03",
           "04",
-          "05",
           "06",
-          "07",
-          "08",
           "09",
           "10"
         ],
@@ -2569,10 +3562,7 @@
           "02",
           "03",
           "04",
-          "05",
           "06",
-          "07",
-          "08",
           "09",
           "10"
         ],
@@ -3133,30 +4123,232 @@
         ],
         "cross_role": false,
         "errors": []
+      },
+      {
+        "name": "graph.btrc.grant",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "graph.btrc.revoke",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "graph.configure.interfaces1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "graph.configure.interfaces30",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "graph.disable",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "graph.client_usage.access",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.policy.insert",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.policy.update",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.resolve",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.enqueue",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.delivery.claim",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "collector.alert.delivery.finish",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "nms.splitter.delete.admin.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "nms.splitter.delete.scoped.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
       }
     ],
-    "scope": "EXPLAIN/authorizer compilation only on an empty reconstruction of all 411 original tables, 343 indexes, 166 triggers and 6 views, with unchanged schema fingerprint. The two SQL input files reproduce all 88 variants (5 frozen payment groups plus 83 auth/control/HR groups). NULL bind values and stated synthetic SQL branch selectors are compilation inputs, not owner data or execution of application operations. Six cross-role read groups remain blocked; production_ready stays false.",
+    "scope": "EXPLAIN/authorizer compilation only on an empty reconstruction of all 411 original tables, 343 indexes, 166 triggers and 6 views, with unchanged schema fingerprint. Three SQL input files reproduce 102 groups/operation sequences (5 frozen payment, 83 auth/control/HR and 14 metadata), including the updated five-statement atomic HR creation batch. NULL binds and documented source branch/repetition shapes are compilation inputs, not owner data or execution of application operations. Two splitter precheck/delete/audit sequences are explicitly non-atomic source callers. Six cross-role read groups remain blocked; production_ready stays false.",
     "also_verified_sqlite_versions": [
       "3.46.1"
     ],
     "identical_dependency_results_across_verified_versions": true,
     "unparsed_view_triggers": [],
     "auth_control_group_input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
-    "auth_control_group_input_blob": "473443c0cb9c1425b08f084d847a726c2156c3fa",
-    "auth_control_group_input_sha256": "fd9357b87b4738fbd1e208cb2169e5db3015e386714d8fa04f73d638cd7de466",
+    "auth_control_group_input_blob": "8f81d9b4c98575229f192498809b84b18bdf8d6c",
+    "auth_control_group_input_sha256": "92ef42544eeded6ba9686c78a4abaf1f34560c71a970e1f1d315ba21a599fdc8",
     "auth_control_input_groups": 83,
-    "auth_control_input_statement_instances": 688,
-    "total_groups": 88,
-    "total_statement_instances": 717,
+    "auth_control_input_statement_instances": 690,
+    "total_groups": 102,
+    "total_statement_instances": 781,
     "unresolved_groups": 0,
-    "single_role_groups": 82,
+    "single_role_groups": 96,
     "cross_role_read_groups": 6,
     "multi_role_write_groups": 0,
     "total_changes": 0,
     "foreign_keys_enabled": true,
     "recursive_triggers_enabled": true,
     "query_only_enabled": true,
-    "trusted_schema_enabled": false
+    "trusted_schema_enabled": false,
+    "metadata_group_input_file": "tools/disaster-recovery/metadata_transaction_groups.json",
+    "metadata_group_input_blob": "7af27eca8afea9ed0e17c1d8a44e5ee7379f019e",
+    "metadata_group_input_sha256": "4c42ce06f6d7f9296915329a41385b0575168bad2a390f8d135c746b6c702ecb",
+    "metadata_input_groups": 14,
+    "metadata_input_statement_instances": 62,
+    "metadata_input_distinct_sql_texts": 20
   },
   "known_remaining_gaps": [
     {
@@ -3172,40 +4364,37 @@
       "write_roles": [
         "01"
       ],
-      "detail": "All six groups compile and write only Business, but SQLite authorizer records incoming child FK-column reads under INSERT...SELECT into staff, erp_mikrotik_routers or network_ingest_routers. These are not stale permission projections and are not waived. Router enrollment reaches raw Oracle-history children; moving all children would violate the storage boundary. Faithful parent creation/deletion/key-update policy and cross-store constraint handling remain required."
+      "detail": "All six groups compile and write only Business, but incoming child FK-column reads remain under INSERT...SELECT into staff, erp_mikrotik_routers or network_ingest_routers. Router enrollment reaches raw Oracle-history children. Canonical parent creation/deletion/key-update policy and faithful cross-store constraint behavior still require implementation and acceptance; these reads are not waived."
     },
     {
-      "operation": "HR onboarding failure rollback",
-      "source": "app/routes/api.hrm.staff-onboarding.tsx",
-      "source_blob": "942a8f67f4f9c3976cb7cea479e895b736e8630f",
-      "detail": "The real rollback issues DELETE FROM staff after only employee_attendance/payroll absence guards. Eliminate that committed-parent compensation by atomically creating staff/profile/scope/audit in Business, or implement an idempotent inactive-placeholder recovery path. Do not blindly delete a parent while other roles retain FK children. This proposal changes no caller."
-    },
-    {
-      "operation": "NMS splitter deletion",
+      "operation": "NMS splitter caller concurrency and destructive-action policy",
       "source": "app/routes/api.nms.tsx",
       "source_blob": "34658a0dc0f5c5912bff1382acb2a9c8e3520522",
-      "detail": "delete_splitter checks child splitters and ONU paths then hard-deletes nms_splitters, invoking nms_alert_events.splitter_id ON DELETE SET NULL across roles. It requires genuinely co-located alert state/action or a defined retirement/constraint-preserving workflow; omitting the action is not acceptable. Moving alerts alone must also account for the collector alert-policy batch with alert settings and canonical audit."
+      "placement_dependency_closed": true,
+      "detail": "The proposed placement now includes alert SET NULL, ONU-path SET NULL, fiber-joint-feed CASCADE, the fiber-route parent and NMS audit. The existing caller still executes prechecks, DELETE and audit separately, and its guards do not check fiber-joint feeds. Co-location is not an atomicity/concurrency test or authorization to delete topology/history. A separately reviewed guarded atomic operation or retirement workflow and audit guarantees remain required."
     },
     {
-      "operation": "Graph sharing metadata and collector alert policy remain separate atomic components",
+      "operation": "Metadata runtime routing and complete variants",
       "source_pins": {
-        "app/routes/api.traffic-graphs.tsx": "4b70d8c55f7e48ab6fd8525875840ab7daeeb130",
-        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c"
+        "app/routes/api.traffic-graphs.tsx": "16a3f7678fa84f8ff74364c2b46ecb1fc062d8af",
+        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c",
+        "app/routes/api.nms.tsx": "34658a0dc0f5c5912bff1382acb2a9c8e3520522"
       },
-      "detail": "The existing share_btrc batch writes network_graph_btrc_shares plus erp_audit_logs; moving only shares to Graph would not close it. saveCollectorAlertSettings writes collector_host_alert_settings, erp_audit_logs and nms_alert_events. These discovered components are not included or falsely marked closed by the auth/control proposal."
+      "placement_dependency_closed_for_reviewed_groups": true,
+      "detail": "All 14 exact metadata groups/sequences compile to Business only, including existing graph share/configure audit batches and collector policy changes. Generic graph/raw sample reads, NMS ingest and other unreviewed caller variants are not established by this bounded set. Same-role compilation does not certify runtime affected-row guards, shared transaction snapshots, capacity or physical routing."
     },
     {
       "operation": "Raw-history parent retirement",
-      "detail": "network_ingest_routers has seven cross-role CASCADE children, including both ping sample tables and network_traffic_samples. No global local-SQLite FK action can atomically cascade into Oracle. Canonical parent IDs must be retained through explicit tombstones/retirement, with hard deletion and key mutation blocked while references remain, or an actually verified cross-store operation protocol must be implemented. NMS device/agent deletion similarly reaches raw NMS/OLT history. No such runtime protocol is implemented or authorized by this review file."
+      "detail": "The nine remaining cross-role DELETE parents are branches, customers, erp_mikrotik_routers, network_devices, network_ingest_routers, nms_agent_registrations, nms_olt_onus, pops and staff. network_ingest_routers still has seven cross-role CASCADE children including all three Oracle history tables. NMS device/agent deletion also reaches raw samples. Preserve canonical IDs with explicit tombstones/retirement and block hard deletion/key mutation while referenced, or implement a verified cross-store protocol. A local FK cannot atomically act in Oracle. The HR source fix eliminates one observed staff-compensation caller, not the remaining global parent problem."
     },
     {
       "operation": "Remaining exact runtime variants and full application coverage",
-      "detail": "The file covers the stated current-schema branch variants only. Non-kick Router Agent ACK continuation paths, older optional-schema fallbacks (including the pragma-based missing-role-status fallback), and unrelated dynamic application batches are not established by these results. Arbitrary repeated role/field/chunk cardinalities reuse documented SQL templates but have not been executed. No claim of global auth/transaction completion or production readiness follows from the 88 compilation results."
+      "detail": "The three inputs cover only stated current-schema SQL shapes. Non-kick Router Agent ACK continuations, older optional-schema fallbacks and unrelated dynamic application batches remain unqualified. Historical exact source pins are preserved as prior-stage evidence; the current HR group and metadata candidate pins identify updated source. No full transaction or production readiness claim follows from the 102 compilation results."
     }
   ],
   "remaining_parent_actions": {
-    "cross_role_action_columns": 47,
-    "representative_multi_role_delete_parents": 11,
+    "cross_role_action_columns": 43,
+    "representative_multi_role_delete_parents": 9,
     "parents": {
       "branches": [
         {
@@ -3217,31 +4406,7 @@
           "child_role": "02"
         },
         {
-          "child": "network_devices",
-          "column": "branch_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "nms_alert_rules",
-          "column": "branch_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "05"
-        },
-        {
           "child": "nms_device_settings",
-          "column": "branch_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "nms_splitters",
           "column": "branch_id",
           "on_delete": "SET NULL",
           "on_update": "NO ACTION",
@@ -3301,14 +4466,6 @@
           "child_role": "04"
         },
         {
-          "child": "network_devices",
-          "column": "mikrotik_router_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
           "child": "olt_router_discovery_runs",
           "column": "router_id",
           "on_delete": "CASCADE",
@@ -3327,19 +4484,59 @@
       ],
       "network_devices": [
         {
-          "child": "nms_alert_events",
+          "child": "network_discovery_candidates",
           "column": "device_id",
           "on_delete": "SET NULL",
           "on_update": "NO ACTION",
-          "parent_role": "04",
-          "child_role": "05"
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "network_ingest_device_map",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_agent_device_map",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_agent_registrations",
+          "column": "router_device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_device_settings",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_discovered_interfaces",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
         },
         {
           "child": "nms_metric_daily",
           "column": "device_id",
           "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
+          "parent_role": "01",
           "child_role": "05"
         },
         {
@@ -3347,7 +4544,7 @@
           "column": "device_id",
           "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
+          "parent_role": "01",
           "child_role": "05"
         },
         {
@@ -3355,26 +4552,32 @@
           "column": "device_id",
           "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
+          "parent_role": "01",
           "child_role": "05"
+        },
+        {
+          "child": "olt_connector_configs",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
         },
         {
           "child": "olt_connector_samples",
           "column": "device_id",
           "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
+          "parent_role": "01",
           "child_role": "05"
-        }
-      ],
-      "network_graph_definitions": [
+        },
         {
-          "child": "network_graph_btrc_shares",
-          "column": "graph_id",
-          "on_delete": "CASCADE",
+          "child": "olt_router_observations",
+          "column": "device_id",
+          "on_delete": "SET NULL",
           "on_update": "NO ACTION",
-          "parent_role": "06",
-          "child_role": "07"
+          "parent_role": "01",
+          "child_role": "04"
         }
       ],
       "network_ingest_routers": [
@@ -3447,51 +4650,25 @@
       ],
       "nms_olt_onus": [
         {
-          "child": "nms_alert_events",
+          "child": "nms_olt_onu_previous_snapshots",
           "column": "onu_id",
-          "on_delete": "SET NULL",
+          "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
-          "child_role": "05"
-        }
-      ],
-      "nms_splitters": [
+          "parent_role": "01",
+          "child_role": "04"
+        },
         {
-          "child": "nms_alert_events",
-          "column": "splitter_id",
-          "on_delete": "SET NULL",
+          "child": "nms_onu_pppoe_mappings",
+          "column": "onu_id",
+          "on_delete": "CASCADE",
           "on_update": "NO ACTION",
-          "parent_role": "04",
-          "child_role": "05"
+          "parent_role": "01",
+          "child_role": "04"
         }
       ],
       "pops": [
         {
-          "child": "network_devices",
-          "column": "pop_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "nms_alert_rules",
-          "column": "pop_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "05"
-        },
-        {
           "child": "nms_device_settings",
-          "column": "pop_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "nms_splitters",
           "column": "pop_id",
           "on_delete": "SET NULL",
           "on_update": "NO ACTION",
@@ -3557,32 +4734,8 @@
           "child_role": "04"
         },
         {
-          "child": "nms_alert_rules",
-          "column": "created_by_staff_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "05"
-        },
-        {
-          "child": "nms_audit_logs",
-          "column": "actor_staff_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
           "child": "nms_device_settings",
           "column": "updated_by_staff_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "nms_splitters",
-          "column": "created_by_staff_id",
           "on_delete": "SET NULL",
           "on_update": "NO ACTION",
           "parent_role": "01",
@@ -3607,10 +4760,10 @@
       ]
     },
     "literal_core_action_colocation_closure": {
-      "business_tables": 259,
-      "additional_tables": 49,
-      "with_outgoing_fk_parent_closure_business_tables": 260,
-      "with_outgoing_fk_parent_closure_additional_tables": 50,
+      "business_tables": 267,
+      "additional_tables": 40,
+      "with_outgoing_fk_parent_closure_business_tables": 268,
+      "with_outgoing_fk_parent_closure_additional_tables": 41,
       "incompatible_raw_history_tables": [
         "network_custom_ping_samples",
         "network_router_ping_samples",
@@ -3620,7 +4773,7 @@
         "nms_metric_samples",
         "olt_connector_samples"
       ],
-      "scope": "Static endpoint co-location constraints for all source CASCADE/SET action columns reachable from the proposed Business tables; outgoing-parent closure additionally follows all FK parents. This is not a proposed move or a data-size estimate."
+      "scope": "Static endpoint co-location constraints for all source CASCADE/SET action columns reachable from Business227; outgoing-parent closure additionally follows all FK parents. This is not a proposed move or data-size estimate and still violates the Oracle raw-history boundary."
     }
   }
 }

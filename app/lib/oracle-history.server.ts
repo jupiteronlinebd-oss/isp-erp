@@ -96,6 +96,14 @@ export function requestOracleHistoryPublication(env: OracleHistoryEnv, tenant: s
   return requestHistory(env, tenant, operation, scope);
 }
 
+/** Internal recorded traffic adapter. Current tenant and authorized router
+ * scope must be resolved by the caller, then rechecked after remote IO. */
+export function requestOracleHistoryRead(env: OracleHistoryEnv, tenant: string,
+  operation: "traffic_series", scope: JsonObject): Promise<JsonObject> {
+  if (operation !== "traffic_series") return unavailable();
+  return requestHistory(env, tenant, operation, scope);
+}
+
 function coverage(value: unknown, minimum: number): HistoryCoverage {
   if (!object(value) || !integer(value.through_id) || value.through_id < minimum ||
       !integer(value.row_count) || !integer(value.source_sequence) || value.source_sequence < value.through_id) return unavailable();
