@@ -3025,8 +3025,14 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   insertDiscovery("owner_standalone",make(134),Date.now()+3600000,"held");
   const discover=(status="held",limit=2,policy=env)=>vault.discoverDueCustomSms(policy,status,limit);
   const discoveryWrites=writes;
-  assert.deepEqual(await discover(),[make(129),make(130)]);
-  assert.deepEqual(await discover("queued",1),[make(131)]);
+  // The implementation is loaded in a separate node:vm realm. Verify the
+  // array type first, then compare values/order in the test realm; null must fail.
+  const heldDiscovery=await discover();
+  assert.ok(Array.isArray(heldDiscovery));
+  assert.deepEqual([...heldDiscovery],[make(129),make(130)]);
+  const queuedDiscovery=await discover("queued",1);
+  assert.ok(Array.isArray(queuedDiscovery));
+  assert.deepEqual([...queuedDiscovery],[make(131)]);
   const batch=await discover("held",25);
   assert.ok(batch.length<=25&&!batch.includes(make(127))&&!batch.includes(make(132))&&!batch.includes(make(133))&&!batch.includes(make(134)));
   for(const limit of [0,26,1.5,NaN])assert.equal(await discover("held",limit),null);
