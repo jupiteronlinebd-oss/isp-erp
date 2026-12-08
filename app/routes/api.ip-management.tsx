@@ -61,7 +61,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         const before=await scope(),fingerprint=JSON.stringify(before);
         const probes:import("../lib/ipam.server").IpamProbeReader=async cutoff=>{
           const tables=["network_router_ping_samples","network_custom_ping_samples"] as const;
-          const latest=await Promise.all(tables.map(table=>env.DB.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
+          const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+          const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+            ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+          const latest=await Promise.all(tables.map(table=>rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
           if(latest.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))throw json({error:"Recorded history is temporarily unavailable."},503);
           return readOracleIpamProbes(historyEnv,{tenant:before.tenant,routerId:id,targets:before.targets,cutoff,
             minimum:{network_router_ping_samples:latest[0]!.through_id,network_custom_ping_samples:latest[1]!.through_id}});

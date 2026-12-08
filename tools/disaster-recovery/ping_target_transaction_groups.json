@@ -1,0 +1,36 @@
+[
+  {
+    "name": "ping_target.patch.atomic",
+    "statements": [
+      {
+        "sql": "UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=? AND name=? AND address=? AND target_key=? AND is_enabled=? AND updated_at=?",
+        "bind_count": 8
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,json_object('id',t.id,'name',t.name,'address',t.address,'target_key',t.target_key,'is_enabled',t.is_enabled,'sync_status',t.sync_status,'updated_at',t.updated_at,'observation_receipt',json(?)) FROM network_ping_targets t WHERE t.id=? AND changes()=1",
+        "bind_count": 8
+      },
+      {
+        "sql": "SELECT CASE WHEN changes()=1 THEN last_insert_rowid() ELSE json_extract('ping target audit unavailable','$') END AS server_revision",
+        "bind_count": 0
+      }
+    ]
+  },
+  {
+    "name": "ping_target.post.atomic",
+    "statements": [
+      {
+        "sql": "INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,json_object('id',t.id,'name',t.name,'address',t.address,'target_key',t.target_key,'is_enabled',t.is_enabled,'sync_status',t.sync_status,'updated_at',t.updated_at,'observation_receipt',json(?)) FROM network_ping_targets t WHERE t.target_key=? AND changes()=1",
+        "bind_count": 7
+      },
+      {
+        "sql": "SELECT CASE WHEN changes()=1 THEN last_insert_rowid() ELSE json_extract('ping target audit unavailable','$') END AS server_revision",
+        "bind_count": 0
+      }
+    ]
+  }
+]

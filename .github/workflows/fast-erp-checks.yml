@@ -310,6 +310,13 @@ jobs:
           node scripts/test-oracle-live-history.cjs
           node scripts/test-oracle-live-callers.cjs
           node scripts/test-oracle-network-status.cjs
+          node scripts/test-oracle-collection-evidence.cjs
+      - name: Retained raw history source and actual ingest failure behavior
+        run: |
+          node scripts/test-raw-history-source.cjs
+          node scripts/test-raw-history-ingest.cjs
+      - name: Canonical ping target transaction source capture
+        run: node tools/disaster-recovery/extract_ping_target_transaction_groups.mjs
       - name: Command Center routes and preservation
         run: node scripts/test-command-center-v3.mjs
       - name: Immutable Worker release identification

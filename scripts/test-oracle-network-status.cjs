@@ -17,8 +17,13 @@ INSERT INTO network_router_telemetry(router_id,event_id,cpu_load,source_timestam
 INSERT INTO network_router_link_state(router_id,interface_name,link_type,status) VALUES(70,'ether1','interface','up'),(80,'ether2','interface','down'),(700,'ether3','interface','up');
 INSERT INTO network_router_link_events(router_id,event_id,interface_name,link_type,status,source_timestamp) VALUES(70,'e70','ether1','interface','up',datetime('now')),(80,'e80','ether2','interface','down',datetime('now')),(700,'e700','ether3','interface','up',datetime('now'));`);
 let actor,remote=false,captures=[],requests=[],expected=null,afterRemote=()=>{},outage=false,sessionRequests=[],entryRequest,rawReadAttempts=0;
+let splitSource=false,sourceFailure=false,sourceSelections=0,sourceReads=0;
+const rawSql=new (require('node:sqlite').DatabaseSync)(':memory:');
+for(const [name,id] of Object.entries({network_router_ping_samples:91001,network_custom_ping_samples:92001,network_traffic_samples:93001}))rawSql.exec('CREATE TABLE '+name+'(id INTEGER PRIMARY KEY);INSERT INTO '+name+' VALUES('+id+')');
+const rawDb={prepare(query){assert(query.startsWith('SELECT (SELECT COALESCE(MAX(id),0)'));return {async first(){sourceReads++;return rawSql.prepare(query).get();}};}};
+const sourceSelector={async resolveRawHistorySource(environment){assert.equal(environment,env);sourceSelections++;if(sourceFailure)throw Error('Private transfer receipt mismatch');return rawDb;}};
 const raw=q=>/\bnetwork_(?:router_ping|custom_ping|traffic)_samples\b/.test(q);
-const DB={prepare(query){if(remote&&raw(query)&&!query.startsWith('SELECT (SELECT COALESCE(MAX(id),0)')){rawReadAttempts++;throw Error('Raw D1 fallback in Oracle status: '+query.slice(0,100));}const item=f.DB.prepare(query);let args=[];return {
+const DB={prepare(query){if(splitSource&&raw(query))assert.fail('Status watermark read canonical business DB');if(remote&&raw(query)&&!query.startsWith('SELECT (SELECT COALESCE(MAX(id),0)')){rawReadAttempts++;throw Error('Raw D1 fallback in Oracle status: '+query.slice(0,100));}const item=f.DB.prepare(query);let args=[];return {
  bind(...values){args=values;item.bind(...values);return this;},
  async all(){const result=await item.all();if(!remote&&raw(query))captures.push({query,args:[...args],results:structuredClone(result.results)});return result;},
  first:key=>item.first(key),run:()=>assert.fail('Status attempted a write')
@@ -29,11 +34,12 @@ const receiver={async readOracleIngestStatus(environment,input){
  assert.equal(environment,env);assert(expected);requests.push(structuredClone(input));assert.equal(input.tenant,tenant);assert.equal(input.mode,expected.mode);assert(Number.isSafeInteger(input.asOfMs));
  assert.deepEqual(Array.from(input.routers,row=>({...row})),expected.routers,'Exact canonical inventory-to-telemetry mapping and names');
  assert.deepEqual(Array.from(input.targets,row=>({...row})),expected.targets,'Complete current enabled target versions');
- for(const [table,active] of Object.entries({network_router_ping_samples:true,network_custom_ping_samples:input.mode==='ping',network_traffic_samples:input.mode==='full'}))assert.equal(input.minimum[table],active?sql.prepare('SELECT COALESCE(MAX(id),0) AS n FROM '+table).get().n:0);
+ for(const [table,active] of Object.entries({network_router_ping_samples:true,network_custom_ping_samples:input.mode==='ping',network_traffic_samples:input.mode==='full'}))assert.equal(input.minimum[table],active?(splitSource?rawSql:sql).prepare('SELECT COALESCE(MAX(id),0) AS n FROM '+table).get().n:0);
  if(outage)throw Error('fixture private outage');const result=structuredClone(expected.measurements);afterRemote();return result;
 }};
 const compile=(file,imports)=>{const module={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{module,exports:module.exports,require:name=>{if(!(name in imports))throw Error('Unmapped status import: '+name);return imports[name];},Request,Response,URL,Date,Number,Object,JSON,Map,Set,Promise,console},{filename:file});return module.exports;};
 const helper=compile('workers/lib/oracle-network-status.ts',{
+ '../../app/lib/raw-history-source.server':sourceSelector,
  '../../app/lib/auth.server':auth,'../../app/lib/hardware-permissions.server':{hardwareAccess},'../../app/lib/hardware-permissions':{hardwareAllowed,deviceRight},
  '../../app/lib/mikrotik-workspace.server':{tenantForWorkspace},'../../app/lib/mikrotik-collection.server':{parseCollection,routerCollection},
  '../../app/lib/oracle-history.server':{oracleHistoryEnabled},'../../app/lib/oracle-live-history.server':receiver,
@@ -61,7 +67,7 @@ async function baseline(params=''){
  if(mode==='ping'&&pingRows)assert(/LIMIT 500\s*$/.test(pingRows.query));
  requests=[];sessionRequests=[];remote=true;env.ORACLE_HISTORY_MODE='pinned-v1';return result;
 }
-async function scenario(name,work){sql.exec('SAVEPOINT oracle_status_case');actor={staffId:41,role:'staff',permissions:['network.mikrotik.view','network.olt.view','network.switch.view']};afterRemote=()=>{};outage=false;expected=null;requests=[];sessionRequests=[];rawReadAttempts=0;try{await work();assert.equal(rawReadAttempts,0,'No raw D1 fallback attempt, even if its failure would also return503');}catch(error){error.message=name+': '+error.message;throw error;}finally{sql.exec('ROLLBACK TO oracle_status_case; RELEASE oracle_status_case');}}
+async function scenario(name,work){sql.exec('SAVEPOINT oracle_status_case');delete env.RAW_HISTORY_SOURCE_MODE;splitSource=false;sourceFailure=false;sourceSelections=0;sourceReads=0;actor={staffId:41,role:'staff',permissions:['network.mikrotik.view','network.olt.view','network.switch.view']};afterRemote=()=>{};outage=false;expected=null;requests=[];sessionRequests=[];rawReadAttempts=0;try{await work();assert.equal(rawReadAttempts,0,'No raw D1 fallback attempt, even if its failure would also return503');}catch(error){error.message=name+': '+error.message;throw error;}finally{sql.exec('ROLLBACK TO oracle_status_case; RELEASE oracle_status_case');}}
 (async()=>{
  for(const params of ['view=ping','view=ping&router_id=7','view=ping&router_id=70','','router_id=7','router_id=70'])await scenario('legacy parity '+params,async()=>{
   const original=await baseline(params),actual=await call(params);assert.equal(actual.status,200);assert.deepEqual(actual.body,original.body);assert.equal(requests.length,1);assert.equal(sessionRequests.length,1);
@@ -105,5 +111,9 @@ async function scenario(name,work){sql.exec('SAVEPOINT oracle_status_case');acto
   await baseline('view=ping');const result=await call('view=ping');assert.equal(result.status,503);assert.equal(requests.length,0,'Oversized target scope cannot be silently truncated');
  });
  await scenario('invalid mode and method',async()=>{remote=true;env.ORACLE_HISTORY_MODE='invalid';assert.equal((await call('view=ping')).status,503);assert.equal((await call('view=ping','POST')).status,405);assert.equal(requests.length,0);});
+ for(const params of ['view=ping&router_id=7','router_id=7']){
+  await scenario('separate raw watermark source '+params,async()=>{const original=await baseline(params);splitSource=true;env.RAW_HISTORY_SOURCE_MODE='retained-source-v1';const result=await call(params);assert.equal(result.status,200);assert.deepEqual(result.body,original.body);assert.equal(sourceSelections,1);assert.equal(sourceReads,1);assert.equal(requests.length,1);});
+  await scenario('unqualified raw source '+params,async()=>{await baseline(params);splitSource=true;sourceFailure=true;env.RAW_HISTORY_SOURCE_MODE='retained-source-v1';const result=await call(params);assert.equal(result.status,503);assert.equal(sourceSelections,1);assert.equal(sourceReads,0);assert.equal(requests.length,0);assert(!JSON.stringify(result.body).includes('Private transfer'));});
+ }
  console.log('PASS actual Oracle network status: disabled/enabled SQL parity, ping/full and inventory/telemetry IDs, device/map/current-state filtering, canonical scope and revision rechecks, heartbeat advances, raw-MAX-only/outage behavior, global100 before policy and enabled-router500 ordering, OLT-only/empty/invalid/method paths.');
-})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>sql.close());
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{sql.close();rawSql.close();});

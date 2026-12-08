@@ -12,7 +12,7 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Current REVIEW-ONLY proposal: Business243 / 107 moves. Two additional canonical tables, network_device_activity_audit and network_device_snmp_credentials, remain with their device/candidate/link writes. The guarded discovery VALUES insert retains the original eligibility predicates and bound values; an immediate direct-count/ID receipt distinguishes trigger metadata from the inventory insert. Current HR6 and discovery5/6 groups compile wholly to Business on the unchanged original schema. The appended retained_parent_runtime_review records exact current input/source pins, local behavioral tests and the separate augmented-guard schema profile. Existing observed, schema_only_validation, current_payment_source_review, current_source_integration and source_ci_retirement_review fields retain their historical Business241/232-group qualification; they are not relabeled as new evidence. Optional key-retention tables/guards are offline-target rehearsal only, not activated provider constraints. Physical routing/propagation, current capacity, the12-trigger approval block, source parity/recovery and cutover remain incomplete.",
+  "analysis": "Current REVIEW-ONLY proposal: Business244 / 108 moves. Canonical network_ping_targets joins Business01 so the current target mutation, immutable audit insertion and direct SQL receipt remain one database transaction. Raw router/custom ping samples retain their existing role05 placement; raw traffic retains role06. The new ping_target_atomic_review separately records fixture-derived current POST/PATCH batches, original-schema EXPLAIN qualification and recomputed dependency/retained-parent requirements. Earlier Business241/243 and 232-group receipts, including retained_parent_runtime_review, remain historical evidence and are not relabeled as current qualification. No schema objects or financial triggers are changed. Current capacity, the 12-trigger automatic/execution block, physical routing/parent propagation, complete source parity/recovery and cutover remain incomplete.",
   "proposed_moves": [
     {
       "table": "auth_bootstrap",
@@ -330,6 +330,11 @@
       "to": "01"
     },
     {
+      "table": "network_ping_targets",
+      "from": "05",
+      "to": "01"
+    },
+    {
       "table": "network_workspace_visibility",
       "from": "04",
       "to": "01"
@@ -551,11 +556,11 @@
     }
   ],
   "proposed_counts": {
-    "01": 243,
+    "01": 244,
     "02": 24,
     "03": 15,
     "04": 67,
-    "05": 14,
+    "05": 13,
     "06": 7,
     "07": 11,
     "08": 4,
@@ -719,6 +724,7 @@
       "network_graph_definitions",
       "network_ingest_credentials",
       "network_ingest_routers",
+      "network_ping_targets",
       "network_workspace_visibility",
       "nms_alert_events",
       "nms_alert_rules",
@@ -924,7 +930,6 @@
       "network_custom_ping_samples",
       "network_logs",
       "network_monitoring",
-      "network_ping_targets",
       "network_router_link_events",
       "network_router_link_state",
       "network_router_ping_samples",
@@ -7700,6 +7705,136 @@
       "Key propagation, child creation, physical binding routing, tenant/authorization concurrency and other callers remain unqualified.",
       "Existing network discovery chained writes are preserved; no new whole-operation acknowledgement or global authorization snapshot is claimed.",
       "Original 12 wallet/invoice trigger automatic/execution block, real-host acceptance, full source/report/export parity, current capacity, independent recovery/rollback and safe source retirement remain open."
+    ]
+  },
+  "ping_target_atomic_review": {
+    "status": "review-only-canonical-target-and-audit-allocation",
+    "production_ready": false,
+    "relocation_authorized": false,
+    "provider_writes": false,
+    "proposed_business_tables": 244,
+    "proposed_moves": 108,
+    "additional_canonical_move": {
+      "table": "network_ping_targets",
+      "from": "05",
+      "to": "01"
+    },
+    "raw_history_roles_preserved": {
+      "network_router_ping_samples": "05",
+      "network_custom_ping_samples": "05",
+      "network_traffic_samples": "06"
+    },
+    "historical_records_preserved": [
+      "observed",
+      "schema_only_validation",
+      "current_payment_source_review",
+      "current_source_integration",
+      "source_ci_retirement_review",
+      "retained_parent_runtime_review",
+      "remaining_parent_actions",
+      "prior_measurements"
+    ],
+    "historical_records_sha256": {
+      "observed": "580f80b94e2524e2bceae68ccd43cec2f74a2cecd9b7d0502482e6a4260319b6",
+      "schema_only_validation": "af638754393b0d2fbb42c2d4d866c3e151626cb5972b5ed9a3ca565fcb3b7354",
+      "current_payment_source_review": "f86a076173beecdf4f8e3297daf1143e017a89eaa99633149d150ef7661085dd",
+      "current_source_integration": "82b0e649f32fbc71d635d9b10c6e4e6081d6caf28d445b78cc09efaea4947df6",
+      "source_ci_retirement_review": "1d271df0e6a2b5c8a8ea6ea9281caea1bcf984c9c156405c84ec8d23efbef290",
+      "retained_parent_runtime_review": "8e8a69f2003f6518a9373af751850fa69f4182d5c8bce470c122b05c0c937557",
+      "remaining_parent_actions": "812bf0ef0cf00d61fa4945567189a940bbae4974a515768c03dccab0ca2ab88e",
+      "prior_measurements": "b1335f6a34a549cb0b616de291924518965930a8726f2ad008f8b0769d479267"
+    },
+    "current_input": {
+      "file": "tools/disaster-recovery/ping_target_transaction_groups.json",
+      "sha256": "e356ca19d17e4046fd6931ed132336e9793af67ee185961a4e20649e4d6062b5",
+      "groups": 2,
+      "statement_instances": 6,
+      "distinct_sql_texts": 5,
+      "source_receipt_file": "tools/disaster-recovery/ping_target_transaction_groups_source_receipt.json",
+      "source_receipt_sha256": "4daa03c4ed419358a7bf058041d863ef2c86cdb95b7feff944aa9e4b14c7e4bc",
+      "source_sha256": {
+        "workers/app.ts": "419159e71493ad082bd5b9bea1a3dbb4d3f633851f853ab1681f94e7e66a7346",
+        "scripts/test-packet-loss-custom-targets.mjs": "89fa8846ed463c266729c5b84bf9e7d989632c6970eac233ff4fc93a7ee2bb96",
+        "app/lib/auth.server.ts": "5c183e218c9c6c7a076f901860643d6231ce816810f70510f8d6e614c874a2d7",
+        "app/lib/network-ping-target-address.ts": "127052926eda13891ed36637670539304b874e9688f9bf1ec5a4810dd081c87a",
+        "app/lib/oracle-history.server.ts": "437f9cbe587b058835d2c44e868b477cd0e56c4d228ab20f077cf6cd4daccd92",
+        "app/lib/collector-policy.server.ts": "d30648ff186de9af967321fae698fe2c7ef628bd07a88160e48c7aba74d9c45d",
+        "workers/lib/packet-loss-history.ts": "a0fda4643d387febce0eae4fe5f9c47b5d844e35241b2dfc0c95373cff4478c4",
+        "app/routes/network.packet-loss.tsx": "a15f8200ae9b462621cf3d7c749864b3c81944578927448959d3920e9677a76f",
+        "migrations/0062_packet_loss_sites.sql": "9e42e69777ef687c47f1a192ae027e24b0e18b7cb72134fee1affe0874ed02d9",
+        "migrations/0012_rbac_payment_approvals.sql": "fd5b5dcc1db70b2a01ea1b7d9934c84c82e7e3034b153cb098a08aff4c162496",
+        "tools/disaster-recovery/extract_ping_target_transaction_groups.mjs": "1ebd619a69388a889e2246e2f48ce3c5bf0cc0bbc43cceff8d9d650397073a81"
+      }
+    },
+    "qualification": {
+      "file": "tools/disaster-recovery/ping_target_allocation_review.json",
+      "sha256": "c2ea260cc256dc2f0fdc6d924687f7eee6555efac53864ae241b3db20e4c2259",
+      "sqlite_version": "3.53.1",
+      "source_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+      "source_index_schema_sha256": "69b12e0b9754a9687654b4dbb8de861243a2b371db37ffff8f76946dbf0389e1",
+      "source_inventory": {
+        "index": 343,
+        "table": 411,
+        "trigger": 166,
+        "view": 6
+      },
+      "foreign_key_columns": 550,
+      "cross_role_fk_columns": 133,
+      "cross_role_action_columns": 35,
+      "business_outgoing_cross_role_fk_columns": 0,
+      "representative_probes": 1240,
+      "unresolved_probes": 0,
+      "representative_delete_probes": 411,
+      "representative_multi_role_write_probes": 8,
+      "representative_multi_role_delete_parents": [
+        "branches",
+        "customers",
+        "network_devices",
+        "network_ingest_routers",
+        "nms_agent_registrations",
+        "nms_olt_onus",
+        "pops",
+        "staff"
+      ],
+      "total_changes": 0,
+      "new_groups": 2,
+      "new_statement_instances": 6,
+      "new_group_roles": [
+        "01"
+      ],
+      "new_cross_role_groups": 0,
+      "source_application_rows_loaded": 0,
+      "source_application_dml_executed": false,
+      "source_trigger_actions_executed": false
+    },
+    "target_move_closure": {
+      "table": "network_ping_targets",
+      "outgoing_fk_parents": [],
+      "attached_triggers": [],
+      "incoming_cross_role_fks": [
+        {
+          "child": "network_custom_ping_samples",
+          "parent": "network_ping_targets",
+          "from": "target_key",
+          "to": "target_key",
+          "on_update": "NO ACTION",
+          "on_delete": "NO ACTION"
+        }
+      ],
+      "additional_business_moves_required": false
+    },
+    "current_business_capacity_measured": false,
+    "reproduction": [
+      "node tools/disaster-recovery/extract_ping_target_transaction_groups.mjs",
+      "PYTHONDONTWRITEBYTECODE=1 python3 tools/disaster-recovery/review_ping_target_allocation.py --schema-receipt <original-schema-receipt.json>"
+    ],
+    "scope": "Two new current fixture-derived target batches only, plus the existing representative schema compiler for updated FK/DELETE dependency counts. Earlier 241/243 and 232-group qualifications are historical; they were not rerun or relabeled here. NULL EXPLAIN bindings contain no application data.",
+    "limits": [
+      "This file is not an active migration manifest or authorization to allocate or relocate tables.",
+      "Target configuration and its audit require canonical Business atomicity. Raw ping and traffic remain in their original review roles.",
+      "The added target_key parent relationship requires retained-key/retirement qualification before physical separation; no parent or FK guard was installed by this review.",
+      "All 12 original wallet/invoice trigger automatic/execution blocks remain unchanged; no blocked action was retried.",
+      "Current Business capacity, full runtime routing and lease qualification, complete parity/recovery and cutover remain unaccepted."
     ]
   }
 }

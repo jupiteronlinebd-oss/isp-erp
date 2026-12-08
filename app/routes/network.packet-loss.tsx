@@ -8,7 +8,7 @@ type RecordRow={id:number;router_id:number;router_name:string;target_key:string;
 type Summary={target_key:string;target_label:string;incidents:number;average_loss:number;maximum_loss:number;last_occurrence:string};
 const targets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
 const names:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
-type SavedSite={id:number;name:string;address:string;target_key:string;sync_status:string};
+type SavedSite={id:number;name:string;address:string;target_key:string;sync_status:string;destination_observed?:boolean;configuration_acknowledged?:false};
 type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number;peak_loss:number};
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
@@ -41,7 +41,7 @@ export default function PacketLossReport(){
    // Confirm the persisted list was reloaded before reporting success. A failed
    // GET must keep its error visible instead of being overwritten by a toast.
    const reloaded=await loadSites();
-   if(reloaded)setSiteMessage(isEdit?"Site updated. Router sync is pending until acknowledged. Existing ping history is preserved.":"Site saved. Router sync is pending until acknowledged.");
+   if(reloaded)setSiteMessage(isEdit?"Site updated. Configuration unverified; destination observations are shown separately. Existing ping history is preserved.":"Site saved. Configuration unverified; destination observations are shown separately.");
   }catch(e:any){setSiteSaveError(true);setSiteMessage(e.message||"Save failed");}
   finally{setSaving(false);}
  };
@@ -128,7 +128,7 @@ useEffect(()=>{let active=true;setLoading(true);setRows([]);setSummary([]);setHo
   </select></label>
   <label><UiText value={"Website / Target"} trailingSpace /><select value={target} onChange={e=>{setTarget(e.target.value);setOffset(0)}}>
    <option value=""><UiText value={"All sites"} /></option>{targets.map(t=><option key={t} value={t}>{names[t]}</option>)}
-   {savedSites.map(site=><option key={site.target_key} value={site.target_key}>{site.name} <UiText value={"—"} leadingSpace trailingSpace />{site.sync_status==="pending"?"Pending Sync":site.sync_status}</option>)}
+   {savedSites.map(site=><option key={site.target_key} value={site.target_key}>{site.name} <UiText value={"—"} leadingSpace trailingSpace />{site.sync_status==="failed"?"Failed · ":""}{site.destination_observed?"Destination observed · Configuration unverified":"Configuration unverified"}</option>)}
   </select></label>
   <button type="button" onClick={beginSiteAdd}><UiText value={"+ Add Site"} /></button>
   {savedSites.some(site=>site.target_key===target)?<button type="button" onClick={()=>{const site=savedSites.find(s=>s.target_key===target);if(site)beginSiteEdit(site);}}><UiText value={"Edit Selected Site"} /></button>:null}
@@ -143,7 +143,7 @@ useEffect(()=>{let active=true;setLoading(true);setRows([]);setSummary([]);setHo
    <strong>{editingSiteId!==null?"Edit Ping Site":"Add Ping Site"}</strong>
    <button type="button" onClick={()=>{setShowAdd(false);setSiteMessage("");setEditingSiteId(null);}} disabled={saving}><UiText value={"Close"} /></button>
   </div>
-  <p style={{fontSize:12}}>{editingSiteId!==null?"Edit the saved name or destination. Previous ping records and Event IDs remain unchanged; edits need a fresh router acknowledgment.":"Enter a domain, IPv4, or IPv6 address. Saving is immediate; router sync remains pending until confirmed."}</p>
+  <p style={{fontSize:12}}>{editingSiteId!==null?"Edit the saved name or destination. Previous ping records and Event IDs remain unchanged. Destination reports do not confirm that a router accepted an edit.":"Enter a domain, IPv4, or IPv6 address. Saving is immediate. Configuration stays unverified because destination reports do not acknowledge a configuration version."}</p>
   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
    <input aria-label="Website name" placeholder="Website name" value={siteName} onChange={e=>setSiteName(e.target.value)}/>
    <input aria-label="Domain, IPv4, or IPv6 address" placeholder="Domain, IPv4, or IPv6 address" value={siteAddress} onChange={e=>setSiteAddress(e.target.value)}/>
@@ -155,14 +155,14 @@ useEffect(()=>{let active=true;setLoading(true);setRows([]);setSummary([]);setHo
    <strong style={{fontSize:13}}><UiText value={"Saved Ping Sites"} /></strong>
    <div style={{display:"grid",gap:7,marginTop:8}}>
     {savedSites.map(site=><div key={site.id} style={{display:"flex",gap:8,flexWrap:"wrap",justifyContent:"space-between",alignItems:"center",padding:8,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
-     <span style={{fontSize:12}}><b>{site.name}</b> <UiText value={"·"} leadingSpace trailingSpace />{site.address} <span style={{color:"#64748b"}}><UiText value={"("} />{site.sync_status}<UiText value={")"} /></span></span>
+     <span style={{fontSize:12}}><b>{site.name}</b> <UiText value={"·"} leadingSpace trailingSpace />{site.address} <span style={{color:"#64748b"}}><UiText value={"("} />{site.sync_status==="failed"?"Failed · ":""}{site.destination_observed?"Destination observed · Configuration unverified":"Configuration unverified"}<UiText value={")"} /></span></span>
      <button type="button" onClick={()=>beginSiteEdit(site)} disabled={saving}><UiText value={"Edit"} /></button>
     </div>)}
    </div>
   </div>:null}
  </section>:null}
- {selectedSite?.sync_status==="pending"?<p role="status" style={{padding:12,border:"1px solid #f5d49c",borderRadius:9,background:"#fffaf0",fontSize:13}}>
-  <strong>{selectedSite.name} <UiText value={"— Pending Sync."} leadingSpace /></strong> <UiText value={"The site is saved, but no acknowledged ping sample has arrived from the router for its current configuration. Until the router reports a sample, its Ping Timestamp, Source IP, WAN interface and Gateway remain Not Recorded. Existing sites continue monitoring normally."} leadingSpace trailingSpace /></p>:null}
+ {selectedSite?<p role="status" style={{padding:12,border:"1px solid #f5d49c",borderRadius:9,background:"#fffaf0",fontSize:13}}>
+  <strong>{selectedSite.name} <UiText value={"— Configuration unverified."} leadingSpace /></strong> {selectedSite.sync_status==="failed"?<UiText value={"Recorded status: failed."} trailingSpace />:null} <UiText value={selectedSite.destination_observed?"Destination observed: every active router has reported this address in the eligible recorded samples. Reports may be delayed and do not confirm that the latest name or destination configuration was accepted. Existing ping history remains available.":"Waiting for destination observations from every active router. Recorded destination reports cannot confirm configuration acceptance. Existing ping history remains available; missing metadata is shown as Not Recorded."} leadingSpace trailingSpace /></p>:null}
  <section style={{padding:14,background:"#fff",border:"1px solid #dce4ef",borderRadius:12,margin:"14px 0"}}>
   <h2 style={{fontSize:18,margin:"0 0 6px"}}><UiText value={"Latest Router Ping Metadata — Live Evidence"} /></h2>
   <p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}><UiText value={"Most recent stored built-in ping sample per router, including successful 0% loss pings. This check is separate from the loss-only history counts below. A sample is current only when ERP received it in the last 3 minutes. Source IP, outbound interface, Gateway IP and Destination IP are shown only when the router actually reports them."} /></p>

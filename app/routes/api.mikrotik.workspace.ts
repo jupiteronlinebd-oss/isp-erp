@@ -80,7 +80,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
     let readings:Awaited<ReturnType<typeof readOracleWorkspaceLive>>={...(collection.ping?{pings:[]}:{}),...(collection.graph?{traffic:null,history:[]}:{})};
     if(before.routerIds.length&&(collection.ping||collection.graph)){
       const tables=["network_router_ping_samples","network_custom_ping_samples","network_traffic_samples"] as const;
-      const cutoffs=await Promise.all(tables.map(table=>db.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
+      const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+      const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+        ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+      const cutoffs=await Promise.all(tables.map(table=>rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
       if(cutoffs.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))unavailable(503,"Recorded history is temporarily unavailable.");
       readings=await readOracleWorkspaceLive(historyEnv,{tenant,routerIds:before.routerIds,targets:before.targets,
         minimum:{network_router_ping_samples:cutoffs[0]!.through_id,network_custom_ping_samples:cutoffs[1]!.through_id,network_traffic_samples:cutoffs[2]!.through_id},

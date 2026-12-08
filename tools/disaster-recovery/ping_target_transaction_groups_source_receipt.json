@@ -1,0 +1,38 @@
+{
+  "format": "jupiter-ping-target-transaction-capture-v1",
+  "status": "review-only-synthetic-fixture-capture",
+  "production_ready": false,
+  "relocation_authorized": false,
+  "provider_writes": false,
+  "source_application_rows_loaded": 0,
+  "source_application_dml_executed": false,
+  "synthetic_fixture_mutations_executed": true,
+  "groups": 2,
+  "statement_instances": 6,
+  "distinct_sql_texts": 5,
+  "input_file": "tools/disaster-recovery/ping_target_transaction_groups.json",
+  "input_sha256": "e356ca19d17e4046fd6931ed132336e9793af67ee185961a4e20649e4d6062b5",
+  "source_sha256": {
+    "workers/app.ts": "419159e71493ad082bd5b9bea1a3dbb4d3f633851f853ab1681f94e7e66a7346",
+    "scripts/test-packet-loss-custom-targets.mjs": "89fa8846ed463c266729c5b84bf9e7d989632c6970eac233ff4fc93a7ee2bb96",
+    "app/lib/auth.server.ts": "5c183e218c9c6c7a076f901860643d6231ce816810f70510f8d6e614c874a2d7",
+    "app/lib/network-ping-target-address.ts": "127052926eda13891ed36637670539304b874e9688f9bf1ec5a4810dd081c87a",
+    "app/lib/oracle-history.server.ts": "437f9cbe587b058835d2c44e868b477cd0e56c4d228ab20f077cf6cd4daccd92",
+    "app/lib/collector-policy.server.ts": "d30648ff186de9af967321fae698fe2c7ef628bd07a88160e48c7aba74d9c45d",
+    "workers/lib/packet-loss-history.ts": "a0fda4643d387febce0eae4fe5f9c47b5d844e35241b2dfc0c95373cff4478c4",
+    "app/routes/network.packet-loss.tsx": "a15f8200ae9b462621cf3d7c749864b3c81944578927448959d3920e9677a76f",
+    "migrations/0062_packet_loss_sites.sql": "9e42e69777ef687c47f1a192ae027e24b0e18b7cb72134fee1affe0874ed02d9",
+    "migrations/0012_rbac_payment_approvals.sql": "fd5b5dcc1db70b2a01ea1b7d9934c84c82e7e3034b153cb098a08aff4c162496",
+    "tools/disaster-recovery/extract_ping_target_transaction_groups.mjs": "1ebd619a69388a889e2246e2f48ce3c5bf0cc0bbc43cceff8d9d650397073a81"
+  },
+  "fixture_boundary": {
+    "file": "scripts/test-packet-loss-custom-targets.mjs",
+    "before_unique_marker": "for(const role of [\"manager\",\"staff\",\"reseller\"])"
+  },
+  "capture": "Actual isolated target fixture invokes the current Worker POST/PATCH handler; ordered D1 batch SQL and binding counts are captured. Bound values and fixture rows are omitted.",
+  "scope": "Two three-statement target mutation/audit/receipt batches only. Authentication, duplicate preflights, source-watermark reads and post-write presentation reads are outside these batches. No whole-handler transaction, live authorization or physical database relocation is qualified.",
+  "reproduction": [
+    "node tools/disaster-recovery/extract_ping_target_transaction_groups.mjs",
+    "node tools/disaster-recovery/extract_ping_target_transaction_groups.mjs --write"
+  ]
+}

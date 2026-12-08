@@ -70,7 +70,10 @@ export async function handleOracleNetworkIngestStatus(request:Request,env:Status
     const samplesFor=(rows:any[],feature:keyof ReturnType<typeof parseCollection>)=>rows.filter(row=>before.policies.get(Number(row.router_id))?.[feature]);
     let measurements={pingSamples:[] as any[],pingHistory:[] as any[],trafficSamples:[] as any[]};
     if(requestedRouters.length){
-      const minimum=await env.DB.prepare(pingOnly?
+      const rawEnv=env as typeof env & import("../../app/lib/raw-history-source.server").RawHistorySourceEnv;
+      const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+        ?await (await import("../../app/lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+      const minimum=await rawSource.prepare(pingOnly?
         "SELECT (SELECT COALESCE(MAX(id),0) FROM network_router_ping_samples) AS network_router_ping_samples,(SELECT COALESCE(MAX(id),0) FROM network_custom_ping_samples) AS network_custom_ping_samples,0 AS network_traffic_samples":
         "SELECT (SELECT COALESCE(MAX(id),0) FROM network_router_ping_samples) AS network_router_ping_samples,0 AS network_custom_ping_samples,(SELECT COALESCE(MAX(id),0) FROM network_traffic_samples) AS network_traffic_samples").first<OracleLiveMinimum>();
       if(!minimum||Object.values(minimum).some(value=>!Number.isSafeInteger(value)||value<0))return unavailable();

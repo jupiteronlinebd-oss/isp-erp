@@ -44,7 +44,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const tenant=await installationTenant(env);
    const ownership=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r WHERE r.id=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?)").bind(routerId,tenant).first();
    if(!ownership)throw new Response("Router not available to this installation",{status:403});
-   const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+   const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+   const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+     ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv)
+       .catch(()=>{throw new Response("Recorded history is temporarily unavailable",{status:503});}):env.DB;
+   const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
    if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Response("Recorded history is temporarily unavailable",{status:503});
    try { samples=(await readOracleBtrcDaily(env as AuthEnv & OracleHistoryEnv,{tenant,routerId,interfaceName:selectedInterface,from,to,minimumThroughId:latest.through_id})).rows; }
    catch { throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}}); }

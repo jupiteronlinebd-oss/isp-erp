@@ -139,8 +139,10 @@ prefixes:
 report. It is an operator attestation pointer. Supplying a hash is not a technical
 proof that an external source freeze or no-delete policy was implemented.
 
-The sender resolves installation identity itself and reads the canonical `env.DB`.
-It accepts no caller-supplied rows, SQL, tenant, source identity or cursor. An
+The sender resolves installation identity itself and selects the source through
+`resolveRawHistorySource`. Absent or disabled raw-source mode preserves `env.DB`;
+the separately qualified mode below selects `DB_RAW_HISTORY`. The sender accepts
+no caller-supplied rows, SQL, tenant, source identity or cursor. An
 authenticated `publisher_status` response supplies durable receiver coverage and
 the original prefix receipts. Per-family source selection checks exact original
 table SQL, column shape, intrinsic rowid identity, sequence continuity and
@@ -149,10 +151,11 @@ in one primary-source SELECT snapshot. It sends at most one bounded window per
 family in one invocation and verifies the receiver acknowledgement. Retries use
 the receiver's persisted coverage and fresh nonces.
 
-The current ingest writers still append to that same original `env.DB`. Changing
-the binding to a Business database without those raw tables would stop this
-publisher. Qualify the source/writer transition separately before any binding
-cutover; the sender must not guess a substitute source.
+The three raw insert sites, publisher and reader coverage-MAX queries now share
+that source selection. The source transition remains disabled until its complete
+retained-copy, physical binding, placement and live handoff requirements are
+accepted. Changing only the Business binding still does not establish a durable
+source handoff; none of these callers may guess a substitute source.
 
 Retained-count reconciliation remains exact. When the bounded candidate contains
 every ID after the acknowledged cursor, the sender uses total `COUNT(*)` minus
@@ -186,6 +189,82 @@ each archived family. The owner's three archives satisfy that requirement;
 publishing from an installation with an empty family needs separate producer and
 reader qualification.
 
+## Optional complete retained-source binding
+
+`app/lib/raw-history-source.server.ts` provides a default-disabled source seam
+for all three raw tables. `RAW_HISTORY_SOURCE_MODE=retained-source-v1` requires a
+distinct `DB_RAW_HISTORY`, the qualified `RAW_HISTORY_SOURCE_POLICY`,
+`ORACLE_HISTORY_MODE=pinned-v1`, and the existing verified publisher mode/policy.
+The logical `ORACLE_HISTORY_SOURCE_ID` remains the original source lineage;
+physical target database and generation IDs are separate receipt fields.
+Absent mode or `disabled` keeps the original binding without loading optional
+source dependencies. An enabled mode that fails qualification returns unavailable
+without falling back to Business or another raw store.
+
+The participating insert sites are legacy traffic and built-in/custom ping
+ingestion in `handleNetworkIngest`, and the one-to-six built-in ping batch in
+`handleMikrotikAgentPing`. They preserve original INSERT values, AUTOINCREMENT
+identities and `UNIQUE(router_id,event_id)` / `INSERT OR IGNORE` deduplication.
+Authentication, current router ownership, collection policy, target names and
+addresses, rate limits and mutable liveness/control metadata remain canonical on
+`DB`. Only server-validated router IDs and custom target keys are propagated to
+the raw store. Those key-only parents cannot authorize a request or supply
+credentials, permissions, names or current configuration.
+
+The private offline [`raw_history_source.py`](../disaster-recovery/raw_history_source.py)
+prepares a new mode-0600 SQLite file in a private owner directory. It copies the
+complete retained rows, original table/index DDL, implicit rowids and original
+sequences of all three families, rather than initializing an empty queue. New
+read-only connections independently compare typed rows, IDs, sequences, parent
+keys, schema and the existing Oracle prefix receipts. It does not import a D1,
+change a binding, modify the source or activate a writer.
+
+The new store contains an immutable control receipt, the exact schema contract,
+key-only parent anchors and their restrictive guards, and six exact raw guards:
+one `BEFORE UPDATE` and one `BEFORE DELETE` abort trigger for each raw table. These
+guards belong only to this new retained-source contract. Original source mode
+continues to require its original zero raw-table-trigger shape. Runtime
+qualification checks the receipt and publication-policy identity, exact schema,
+foreign-key enforcement, column/rowid shape and valid ID/sequence floors. Raw
+admission rechecks the receipt, schema, FK state and sequence bounds in the same
+batch as parent propagation and the fixed raw INSERTs. It does not run a complete
+prefix `COUNT(*)` for every incoming sample; exact retained-count reconciliation
+remains part of the scheduled publisher.
+
+Only the exact independently observed native `_cf_KV`
+`(type,name,tbl_name,sql)` tuple is excluded from the schema comparison. This is
+not an exemption for an object name or prefix: altered or unexpected provider
+objects remain unqualified. The selector does not query provider metadata values.
+
+The trusted policy, limited to 24 KiB, records:
+
+```text
+version: 1
+tenant_id, source_db_id, target_database_id, generation_id
+source_snapshot_sha256, oracle_policy_sha256, transfer_verification_sha256
+writer_quiescence_sha256, final_delta_sha256
+allocation_approval_sha256, capacity_acceptance_sha256
+capacity_bytes, capacity_limit_bytes, schema_sha256
+tables:
+  <each raw table>: {rows, max_id, source_sequence, row_sha256,
+                    table_sql_sha256, columns_sha256}
+```
+
+The quiescence, final-delta, allocation and capacity hashes are evidence pointers,
+not proof that those live actions or approvals occurred. Offline verification
+explicitly leaves production readiness, physical binding, live writer quiescence,
+live final-delta verification and pruning authorization false. It cannot identify
+the physical database behind a Worker binding, stop old writers, establish
+ongoing growth capacity or accept a role allocation. The supplied capacity bounds
+must be positive and at most 400,000,000 bytes; the prepared file must fit the
+supplied receipt. These checks do not measure future growth on the provider.
+
+A single `DB_RAW_HISTORY` containing all three families is an unaccepted physical
+allocation change from the original role-05 Ping / role-06 Graph plan. That
+placement, live transfer and recovery must be separately accepted within the
+ten-new-D1 design. The existing source and its duplicate-event authority remain
+retained. This mode does not reclaim their space or authorize source pruning.
+
 ## ERP report paths
 
 Configure `ORACLE_HISTORY_MODE=pinned-v1`, `ORACLE_HISTORY_URL`,
@@ -201,17 +280,64 @@ error produces an unavailable response; it never substitutes incomplete D1 data.
 | `packet_loss` | `workers/app.ts`, `handlePacketLossHistory` | Current router/inventory permissions, pagination, target/date filters, summary, hourly buckets and metadata. |
 | `traffic_series` | `app/routes/api.traffic-graphs.tsx` | MikroTik interface discovery, measured interfaces, raw/hourly/daily/custom/lifetime series, CSV and recorded-interface discovery before graph configuration. |
 | `gateway_sla` | `app/routes/settings.upstream-failover.tsx` | Original 24-hour gateway grouping, availability, online-only latency, mean loss and latest recorded sample; installation-admin and active-router scope revalidated after IO. |
-| `ping_target_acks` | `workers/app.ts`, `handleNetworkPingTargets` GET/HEAD | Current target versions and complete active-router set, original configured-address and received-time evidence, current permission/target/router revalidation. |
+| `ping_target_observations` | `workers/app.ts`, `handleNetworkPingTargets` GET/HEAD | Exact audited target revision, complete active-router set and matching raw destination above the recorded source-ID fence; current session, target/audit, router and control-revision rechecks. Configuration remains unverified. |
 | `router_live` | `app/routes/api.mikrotik.workspace.ts`, recorded readings | Original current ping/aggregate traffic and last-hour graph SQL, configured unknown targets, real zero/null values, freshness and ordering; current session, mapping, policy and revision rechecks. |
 | `ipam_probes` | `app/routes/api.ip-management.tsx`, map probe callback | Original latest gateway/custom destination latency, lexical lower cutoff and destination matching, without inventing an upper time bound. |
 | `ingest_status` | `workers/lib/oracle-network-status.ts` through the original Worker handler | Original ping-only and full status measurements, policy filtering after the full-mode global history limit, and 24-hour traffic with boundary predecessors. |
+| `collection_evidence` | `app/lib/collector-operations.server.ts`, collector operator view | Original router-ping/traffic receipt timestamp combination, lexical UTF-8/BINARY and NULL behavior, inactive/retired-router evidence, canonical non-raw evidence and current operator/scope/control-revision rechecks. |
 
-Canonical ERP data supplies tenant identity, current router IDs/names and the
-minimum required source through-IDs. The remote archive never supplies current
+Canonical ERP data supplies tenant identity and current router IDs/names. Minimum
+required source through-IDs come from the shared qualified raw-source selector.
+The remote archive never supplies current
 permissions. Report callers re-read session and scope after remote IO; BTRC shares,
 tenant ownership and selected packet inventory active state are checked again.
 Returned packet data is projected to the existing report fields, excluding raw
 payloads. Equal numeric IDs in the two ping families remain separate records.
+
+### Destination observations are not configuration acknowledgements
+
+The frozen RouterOS payload reports a target key, address and time, but no
+configuration generation. A same-second A-to-B-to-A edit could therefore make
+an old A sample satisfy the former timestamp/address predicate. Earlier receipts
+and tests of `allRouterPingConfigAcked` / `ping_target_acks` remain historical
+implementation-parity evidence; their configuration-ACK interpretation is
+superseded. Existing archives, raw records and historical source captures are
+unchanged.
+
+Target create/edit now records the configuration, exact audit snapshot and a
+completion assertion in one canonical D1 batch. Its latest qualifying audit ID
+is the server revision. Creation receipts use the target key; edit receipts use
+the numeric target ID. The snapshot includes canonical name, address, target key,
+enabled state and timestamp, plus the logical source identity and the maximum of
+the observed raw ID and AUTOINCREMENT sequence. Missing, malformed or mismatched
+latest receipts cannot reuse an earlier qualified revision. The `legacy-d1`
+fallback identity is valid only while both external raw-source and Oracle read
+modes are disabled.
+
+`ping_target_observations` reports a matching destination only when every active
+router has its own raw sample strictly above that fence and within authenticated
+coverage. The caller rechecks the audit revision and complete current scope after
+remote work, including same-second edits and collector pause/re-enable revisions.
+An ID above a fence captured from another database does not establish causal
+post-edit acceptance. A delayed same-address payload can be a destination
+observation while still providing no evidence of applying the latest edit.
+
+Both local and Oracle target views now show **Configuration unverified** and
+separate **Destination observed** evidence; every response keeps
+`configuration_acknowledged=false`. Recorded failure status and save errors stay
+visible. Ingestion no longer writes the false target `sync_status='synced'`
+promotion. The old `ping_target_acks` operation fails with
+`configuration_ack_unavailable`, and its legacy TS helper fails unavailable.
+Genuine configuration ACKs remain unavailable from the frozen unversioned payload.
+
+The enabled collector evidence path likewise no longer reads raw ping/traffic
+rows from canonical Business. It obtains complete, coverage-checked timestamps
+through `collection_evidence`, while its original non-raw, OLT and switch evidence
+stays canonical. Inactive and retired routers retain recorded evidence; no new
+freshness window is imposed. A fresh collector-operator session, installation,
+router/inventory mapping, ownership, Branch/POP and collection/control revisions
+are rechecked before returning the merged view. Missing coverage, malformed rows,
+changed authority or an unavailable receiver produces no partial fallback.
 
 The new status operation retains the original status fields, including its raw
 ping evidence, within the current canonical scope. It pages large replies using
@@ -252,8 +378,11 @@ that those other device families have moved to Oracle.
 
 ## Required evidence before production activation
 
-1. Qualify the exact integrated code and deploy its complete receiver bundle with
-   the existing environment, pinned SSH verification and rollback controls.
+1. Qualify the exact integrated code and satisfy the existing owner design-approval
+   gate on Oracle. Receiver code deployment remains manual and `main`-only, with
+   the `oracle-receiver-production` environment, approved Oracle runner, pinned
+   SSH verification, explicit confirmation and complete rollback controls in
+   [`DEPLOYMENT.md`](DEPLOYMENT.md). Code deployment does not enable history modes.
 2. Verify the installation identity, source snapshot and archive hashes against
    the already-created archives. Make the existing volume and separate private
    runtime directory available to the receiver without changing those archives.
@@ -261,6 +390,10 @@ that those other device families have moved to Oracle.
    reconcile, all later windows must be complete, and source rows and their
    parents must not be deleted or rewritten during catch-up. Existing router FK
    cascades mean that append-only behavior cannot be inferred from IDs alone.
+   For a retained-source handoff, independently accept its physical allocation,
+   binding, capacity, writer-quiescence and final-delta receipts; reconcile the
+   complete final copy and establish which writer is authoritative before
+   switching it. Offline hashes and a passing fixture do not establish this.
 4. Catch up all three families and compare typed records, IDs, sequences, counts
    and coverage against the canonical source. Qualify publication throughput
    against actual new-record arrival, including outage recovery and concurrent
@@ -284,12 +417,13 @@ access or removing any source table. This change does not enable source pruning.
 | File / function | Remaining source dependency |
 | --- | --- |
 | `app/routes/api.traffic-graphs.tsx`: OLT/switch branches and disabled-mode MikroTik path | OLT uses its original sample table; switch collection remains explicitly unconnected. The Oracle adapter covers the MikroTik history branch only. |
-| `workers/app.ts`: disabled `handleNetworkIngestStatus` path | Original measurements remain while disabled; the enabled path reads canonical source MAX IDs and mutable inventory/telemetry/link state. |
+| `workers/app.ts`: disabled `handleNetworkIngestStatus` path | Original measurements remain while disabled; the enabled path uses the selected raw-source MAX IDs and canonical mutable inventory/telemetry/link state. |
 | `app/lib/mikrotik-collection.server.ts`: `readRouterLiveReadings` | Original four-argument helper remains for the disabled workspace path; enabled recorded readings use `router_live`. |
 | `app/lib/mikrotik-traffic-read.server.ts`: `trafficQueries`, `prepareLegacyRouterTraffic` | Legacy workspace helper dependency; its historical separate split-D1 candidate remains unactivated. |
 | `app/lib/ipam.server.ts`: `readIpam` | Original probe SQL remains for disabled mode; the enabled map injects `ipam_probes`, retaining source MAX coverage and canonical IPAM data. |
-| `app/routes/settings.upstream-failover.tsx`: disabled-mode `loader` | Original gateway SLA path remains while Oracle is disabled; enabled reads still require the canonical source watermark. |
-| `workers/app.ts`: `allRouterPingConfigAcked`, `handleNetworkPingTargets` writes/ingest and disabled reads | Original mutation/ingest acknowledgment predicate remains; enabled GET/HEAD reads use Oracle but still require the canonical source watermark. |
+| `app/routes/settings.upstream-failover.tsx`: disabled-mode `loader` | Original gateway SLA path remains while Oracle is disabled; enabled reads require the selected raw-source watermark. |
+| `workers/app.ts`: local `handleNetworkPingTargets` observations | Local destination evidence uses the selected raw source when Oracle reads are disabled; target configuration/audit stays canonical. The false ingest-side ACK mutation is removed in both modes. |
+| `app/lib/collector-operations.server.ts`: disabled collector evidence path | Original raw timestamp subqueries remain only while Oracle reads are disabled; enabled reads use `collection_evidence` and selected-source MAX IDs. |
 | `workers/lib/packet-loss-history.ts`: `readPacketLossHistory` | Intentional original path while Oracle reads are disabled. |
 
 The ten-D1 business relocation remains governed by
@@ -303,19 +437,28 @@ The current source tables are also the durable ingress queue and duplicate-ID
 authority. `handleNetworkIngest` inserts traffic or ping rows; the separate
 `handleMikrotikAgentPing` inserts its one-to-six built-in pings in a D1 batch.
 They retain AUTOINCREMENT IDs and `UNIQUE(router_id,event_id)` with the original
-`INSERT OR IGNORE` semantics. Metadata/liveness and custom target ACK updates
-follow these writes. The generic telemetry sender and Agent ping sender do not
+`INSERT OR IGNORE` semantics. In qualified retained-source mode those same raw
+writes use `DB_RAW_HISTORY`; canonical metadata/liveness follows successful raw
+admission as a separate transaction. A duplicate keeps the original record and
+does not refresh liveness. Failed admission returns unavailable without raw
+fallback or liveness advancement. Custom target ACK promotion has been removed.
+The generic telemetry sender and Agent ping sender do not
 have a durable exact-payload retry spool; their timestamp admission windows are
 five and three minutes respectively. Sending directly to Oracle and returning
 an outage response therefore cannot replace the existing durable admission.
 
-The publisher still validates original schema, sequence, retained prefix count
-and source MAX IDs in `env.DB`; it sends at most 512 rows per family per five-minute
-tick. Its current receiver coverage is not a producer watermark. Keep the source
+The publisher validates the selected source's exact schema contract, sequence,
+retained prefix count and source MAX IDs; it sends at most 512 rows per family per
+five-minute tick. Its current receiver coverage is not a producer watermark. Keep the source
 tables until a stable ID/dedup handoff, durable accepted-event receipt, retained
 history, retry and recovery behavior are qualified. The dormant five-year traffic
-cleanup has no current caller; raw sample parent CASCADE constraints still exist.
-None of this reader work enables pruning or changes the publisher's source.
+cleanup has no current caller. The original raw parent CASCADE constraints are
+preserved; key-only retention guards protect the new source's projected parents
+under its qualified schema and FK contract. Removing retained source rows would
+also remove the durable duplicate-event authority, so Oracle coverage alone
+cannot authorize pruning. The optional shared selector is implemented, but its
+physical handoff and production activation remain unaccepted. The original
+12-trigger wallet/invoice approval/execution block is unchanged.
 
 A bounded read-only source observation on 8 December 2026, 18:22:14–18:23:47
 Asia/Dhaka, found 15 new router-ping, two custom-ping and two traffic rows in about

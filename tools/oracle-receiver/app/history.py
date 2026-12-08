@@ -487,10 +487,12 @@ class HistoryStore:
                 elif operation == "gateway_sla":
                     response = self._gateway_sla(request, state, tail_sha256)
                 elif operation == "ping_target_acks":
-                    response = self._ping_target_acks(request, state, tail_sha256)
+                    fail(409, "configuration_ack_unavailable")
+                elif operation == "ping_target_observations":
+                    response = self._ping_target_observations(request, state, tail_sha256)
                 elif operation == "traffic_series":
                     response = self._traffic_series(request, state, tail_sha256)
-                elif operation in ("router_live", "ipam_probes", "ingest_status"):
+                elif operation in ("router_live", "ipam_probes", "ingest_status", "collection_evidence"):
                     response = self._live_readings(request, state, tail_sha256)
                 else:
                     fail(400, "invalid_history_operation")
@@ -691,7 +693,7 @@ class HistoryStore:
             from_date=request["from_date"], to_date=request["to_date"])
         return request | {"success": True, "coverage": self._coverage(state, [table])[table], "rows": rows}
 
-    def _ping_target_acks(self, request, state, tail_sha256):
+    def _ping_target_observations(self, request, state, tail_sha256):
         if set(request) != COMMON | {"router_ids", "targets", "minimum_through_id"}:
             fail(400, "invalid_history_request")
         ids, targets, minimum = request["router_ids"], request["targets"], request["minimum_through_id"]
@@ -701,13 +703,15 @@ class HistoryStore:
             fail(400, "invalid_history_query")
         target_ids, target_keys = set(), set()
         for target in targets:
-            if (not isinstance(target, dict) or set(target) != {"id", "target_key", "address", "is_enabled", "updated_at"}
+            if (not isinstance(target, dict) or set(target) != {"id", "target_key", "address", "is_enabled", "updated_at", "server_revision", "sample_after_id"}
                     or not integer(target["id"], 1) or target["id"] in target_ids
                     or not isinstance(target["target_key"], str) or not re.fullmatch(r"custom_[0-9a-f]{24}", target["target_key"])
                     or target["target_key"] in target_keys or not isinstance(target["address"], str)
                     or not 1 <= len(target["address"]) <= 253 or re.search(r"[\x00-\x20\x7f]", target["address"])
                     or type(target["is_enabled"]) is not int or target["is_enabled"] not in (0, 1)
-                    or not isinstance(target["updated_at"], str) or not 1 <= len(target["updated_at"]) <= 64):
+                    or not isinstance(target["updated_at"], str) or not 1 <= len(target["updated_at"]) <= 64
+                    or not (target["server_revision"] is None and target["sample_after_id"] is None
+                            or integer(target["server_revision"], 1) and integer(target["sample_after_id"]))):
                 fail(400, "invalid_history_query")
             target_ids.add(target["id"])
             target_keys.add(target["target_key"])
@@ -722,29 +726,32 @@ class HistoryStore:
             db.execute("ATTACH DATABASE ? AS archive", (self.archives["ping"].as_uri() + "?mode=ro",))
             if any(db.execute("SELECT datetime(?)", (target["updated_at"],)).fetchone()[0] is None for target in targets):
                 fail(400, "invalid_history_query")
-            # Match allRouterPingConfigAcked exactly: a fallback target_address
-            # column is not an ACK, configured_address wins even when stale,
-            # and every currently active router must have its own fresh proof.
+            # The server revision is supplied by authenticated ERP after its
+            # canonical audit validation. A matching raw address above the
+            # recorded source fence is only an observation, never a config ACK.
             cursor = db.execute("""WITH targets AS (
               SELECT CAST(key AS INTEGER) ordinal,json_extract(value,'$.id') id,
                 json_extract(value,'$.target_key') target_key,json_extract(value,'$.address') address,
-                json_extract(value,'$.is_enabled') is_enabled,json_extract(value,'$.updated_at') updated_at
+                json_extract(value,'$.is_enabled') is_enabled,json_extract(value,'$.server_revision') server_revision,
+                json_extract(value,'$.sample_after_id') sample_after_id
               FROM json_each(?)), routers AS (SELECT CAST(value AS INTEGER) id FROM json_each(?)), samples AS (
-              SELECT router_id,target_key,received_at,raw_payload FROM archive.network_custom_ping_samples WHERE id<=?
-              UNION ALL SELECT router_id,target_key,received_at,raw_payload FROM main.network_custom_ping_samples WHERE id>? AND id<=?)
-              SELECT t.id AS target_id,CASE WHEN t.is_enabled=1 AND NOT EXISTS(
+              SELECT id,router_id,target_key,raw_payload FROM archive.network_custom_ping_samples WHERE id<=?
+              UNION ALL SELECT id,router_id,target_key,raw_payload FROM main.network_custom_ping_samples WHERE id>? AND id<=?)
+              SELECT t.id AS target_id,t.server_revision,CASE WHEN t.is_enabled=1
+                AND t.server_revision IS NOT NULL AND t.sample_after_id IS NOT NULL AND NOT EXISTS(
                 SELECT 1 FROM routers router WHERE NOT EXISTS(
                   SELECT 1 FROM samples sample WHERE sample.router_id=router.id AND sample.target_key=t.target_key
-                    AND datetime(sample.received_at)>=datetime(t.updated_at)
+                    AND sample.id>t.sample_after_id
                     AND lower(trim(coalesce(nullif(json_extract(sample.raw_payload,'$.configured_address'),''),
                       json_extract(sample.raw_payload,'$.target_address'),'')))=lower(t.address)
-                )) THEN 1 ELSE 0 END AS synced FROM targets t ORDER BY t.ordinal""",
+                )) THEN 1 ELSE 0 END AS destination_observed FROM targets t ORDER BY t.ordinal""",
                 (json.dumps(targets), json.dumps(ids), cutoff, cutoff, current["through_id"]))
-            rows = [{"target_id": row[0], "synced": bool(row[1])} for row in cursor]
+            rows = [{"target_id": row[0], "server_revision": row[1], "destination_observed": bool(row[2])} for row in cursor]
         if self.stage.file_hash(self.tail) != tail_sha256:
             fail(503, "history_tail_mismatch")
         self._archive_pins()
-        return request | {"success": True, "coverage": self._coverage(state, [table])[table], "acknowledgements": rows}
+        return request | {"success": True, "coverage": self._coverage(state, [table])[table],
+                          "configuration_acknowledged": False, "observations": rows}
 
     def _gateway_sla(self, request, state, tail_sha256):
         if set(request) != COMMON | {"router_ids", "minimum_through_id", "as_of_ms"}:

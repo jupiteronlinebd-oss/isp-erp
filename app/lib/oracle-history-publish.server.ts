@@ -7,8 +7,9 @@
 import {installationTenant} from "./installation-identity.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {requestOracleHistoryPublication, type OracleHistoryEnv} from "./oracle-history.server";
+import type {RawHistorySourceEnv} from "./raw-history-source.server";
 
-export type OracleHistoryPublishEnv = PaymentPolicyEnv & OracleHistoryEnv & {
+export type OracleHistoryPublishEnv = PaymentPolicyEnv & OracleHistoryEnv & RawHistorySourceEnv & {
   ORACLE_HISTORY_PUBLISH_POLICY?: string;
 };
 type ObjectValue = Record<string, unknown>;
@@ -52,7 +53,7 @@ function columns(v:unknown,table:Table):Column[] {
     return item as Column;
   });
 }
-function policy(env:OracleHistoryPublishEnv,tenant:string) {
+export function validateOracleHistoryPublishPolicy(env:OracleHistoryPublishEnv,tenant:string) {
   const raw=env.ORACLE_HISTORY_PUBLISH_POLICY;
   if(typeof raw!=="string"||encoder.encode(raw).length>16384)return unavailable();
   const p:unknown=JSON.parse(raw);
@@ -98,6 +99,7 @@ function sourceQuery(table:Table,fields:Column[]) {
     (SELECT seq FROM sqlite_sequence WHERE name='${table}' LIMIT 1) AS __history_source_sequence,
     (SELECT typeof(seq) FROM sqlite_sequence WHERE name='${table}' LIMIT 1) AS __history_sequence_type,
     (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='${table}') AS __history_triggers,
+    (SELECT json_group_array(json_array(name,sql)) FROM (SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='${table}' ORDER BY name)) AS __history_trigger_schema,
     (SELECT sql FROM sqlite_schema WHERE type='table' AND name='${table}') AS __history_table_sql,
     (SELECT COUNT(*) FROM pragma_table_list WHERE schema='main' AND name='${table}' AND type='table' AND wr=0) AS __history_rowid_table,
     (SELECT json_group_array(json_array(name,type,"notnull",pk,hidden)) FROM
@@ -108,16 +110,17 @@ function sourceQuery(table:Table,fields:Column[]) {
   SELECT metadata.*,${projected} FROM metadata LEFT JOIN picked t ON 1=1 ORDER BY t.id`;
 }
 
-const metadataNames=["retained_count","source_max","sequence_count","source_sequence","sequence_type","triggers","table_sql",
+const metadataNames=["retained_count","source_max","sequence_count","source_sequence","sequence_type","triggers","trigger_schema","table_sql",
   "rowid_table","columns","bad_types","window_count","through_id","picked_rows"].map(n=>"__history_"+n);
-async function window(env:OracleHistoryPublishEnv,table:Table,fields:Column[],tableSql:string,cursor:Coverage) {
-  if(typeof env.DB.withSession!=="function")return unavailable();
-  const result=await env.DB.withSession("first-primary").prepare(sourceQuery(table,fields)).bind(cursor.through_id).all<ObjectValue>();
+async function window(db:D1Database,table:Table,fields:Column[],tableSql:string,cursor:Coverage,triggerSchema:string) {
+  if(typeof db.withSession!=="function")return unavailable();
+  const result=await db.withSession("first-primary").prepare(sourceQuery(table,fields)).bind(cursor.through_id).all<ObjectValue>();
   if(result.success!==true||!Array.isArray(result.results)||!result.results.length||result.results.length>maximumRows)return unavailable();
   const meta=result.results[0],expectedKeys=[...metadataNames,...tables[table].columns];
   if(!object(meta)||!exactKeys(meta,expectedKeys)||meta.__history_retained_count!==cursor.row_count||
     !integer(meta.__history_source_max,cursor.through_id)||meta.__history_sequence_count!==1||meta.__history_sequence_type!=="integer"||
-    !integer(meta.__history_source_sequence,Math.max(cursor.source_sequence,meta.__history_source_max))||meta.__history_triggers!==0||
+    !integer(meta.__history_source_sequence,Math.max(cursor.source_sequence,meta.__history_source_max))||
+    meta.__history_triggers!==JSON.parse(triggerSchema).length||meta.__history_trigger_schema!==triggerSchema||
     meta.__history_rowid_table!==1||meta.__history_bad_types!==0||meta.__history_table_sql!==tableSql||typeof meta.__history_columns!=="string"||
     JSON.stringify(JSON.parse(meta.__history_columns))!==JSON.stringify(fields)||
     !integer(meta.__history_picked_rows)||meta.__history_picked_rows>maximumRows||
@@ -152,7 +155,15 @@ export async function runOracleHistoryPublisher(env:OracleHistoryPublishEnv) {
   if(!env.ORACLE_HISTORY_PUBLISH_MODE||env.ORACLE_HISTORY_PUBLISH_MODE==="disabled")return {enabled:false as const};
   if(env.ORACLE_HISTORY_PUBLISH_MODE!=="verified-append-only-v1")return unavailable();
   try {
-    const tenant=await installationTenant(env),p=policy(env,tenant);
+    const tenant=await installationTenant(env),p=validateOracleHistoryPublishPolicy(env,tenant);
+    const source=env.RAW_HISTORY_SOURCE_MODE&&env.RAW_HISTORY_SOURCE_MODE!=="disabled"
+      ?await (await import("./raw-history-source.server")).resolveRawHistorySource(env):env.DB;
+    const triggerSchemas:Record<Table,string>={network_traffic_samples:"[]",network_router_ping_samples:"[]",network_custom_ping_samples:"[]"};
+    if(source!==env.DB){
+      const contract=(await import("./raw-history-source.schema.json")).default;
+      for(const table of names)triggerSchemas[table]=JSON.stringify(contract.objects.filter(row=>row.type==="trigger"&&row.table===table)
+        .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(row=>[row.name,row.sql]));
+    }
     const status=await requestOracleHistoryPublication(env,tenant,"publisher_status",{});
     if(status.source_sha256!==p.source_sha256||!object(status.archive_sha256)||
       !exactKeys(status.archive_sha256,["ping","graph"])||status.archive_sha256.ping!==p.archive_sha256.ping||
@@ -171,7 +182,7 @@ export async function runOracleHistoryPublisher(env:OracleHistoryPublishEnv) {
     });
     const reports=[];
     for(const {table,current,fields,tableSql} of qualified){
-      const selected=await window(env,table,fields,tableSql,current);
+      const selected=await window(source,table,fields,tableSql,current,triggerSchemas[table]);
       if(await installationTenant(env)!==tenant)return unavailable();
       let duplicate=false;
       if(selected.rows.length||selected.sequence!==current.source_sequence){

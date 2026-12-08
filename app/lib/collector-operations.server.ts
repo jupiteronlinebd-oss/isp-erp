@@ -486,9 +486,70 @@ export async function hostAdmin(request: Request, env: Env) {
       tenant === "owner_standalone" && !!env.BACKUPS && uuid.test(env.COLLECTOR_VAULT_DATABASE_ID ?? ""),
   });
 }
+// Keep optional history dependencies out of the disabled legacy reader. This
+// scope is deliberately installation-wide, just like the collector operator
+// view: retired and policy-disabled routers still retain recorded evidence.
+async function recordedCollectorEvidence(request: Request, env: Env, staff: StaffSession, tenant: string) {
+  try {
+    const historyEnv = env as Env & import("./oracle-history.server").OracleHistoryEnv;
+    const { oracleHistoryEnabled } = await import("./oracle-history.server");
+    oracleHistoryEnabled(historyEnv);
+    const { readOracleCollectionEvidence, mergeCollectionEvidenceTimestamp } = await import("./oracle-collection-evidence.server");
+    const scopeSnapshot = async () => {
+      const [senders, inventory, owners, policies] = await env.DB.batch<Record<string, unknown>>([
+        env.DB.prepare("SELECT id,name,is_active,mikrotik_router_id FROM network_ingest_routers ORDER BY id LIMIT 5001"),
+        env.DB.prepare("SELECT id,name,is_active,branch_id,pop_id FROM erp_mikrotik_routers ORDER BY id"),
+        env.DB.prepare("SELECT router_id,tenant_id,revision FROM mikrotik_managed_routers ORDER BY router_id,tenant_id"),
+        env.DB.prepare("SELECT key,value FROM settings WHERE key=? OR key LIKE ? OR key LIKE ? OR key LIKE ? ORDER BY key")
+          .bind(collectorControlKey, collectionKeyPrefix + "%", collectorDevicePrefix + "%", collectorPolicyRevisionKey("") + "%"),
+      ]);
+      if (!Array.isArray(senders.results) || senders.results.length > 5000 ||
+        senders.results.some(row => !Number.isSafeInteger(row.id) || Number(row.id) <= 0) ||
+        !Array.isArray(inventory.results) || !Array.isArray(owners.results) || !Array.isArray(policies.results))
+        fail(503, "Recorded collection evidence is temporarily unavailable.");
+      if (owners.results.some(row => row.tenant_id !== tenant)) fail(403, "Collection evidence scope changed.");
+      return { senders: senders.results, inventory: inventory.results, owners: owners.results, policies: policies.results };
+    };
+    const before = await scopeSnapshot(), fingerprint = JSON.stringify(before);
+    const routerIds = before.senders.map(row => Number(row.id));
+    let rows: import("./oracle-collection-evidence.server").CollectionEvidenceRow[] = [];
+    if (routerIds.length) {
+      const rawEnv = env as Env & import("./raw-history-source.server").RawHistorySourceEnv;
+      const rawSource = rawEnv.RAW_HISTORY_SOURCE_MODE && rawEnv.RAW_HISTORY_SOURCE_MODE !== "disabled"
+        ? await (await import("./raw-history-source.server")).resolveRawHistorySource(rawEnv) : env.DB;
+      const tables = ["network_router_ping_samples", "network_traffic_samples"] as const;
+      const minimum = await Promise.all(tables.map(table => rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`)
+        .first<{ through_id: number }>()));
+      if (minimum.some(row => !row || !Number.isSafeInteger(row.through_id) || row.through_id < 0))
+        fail(503, "Recorded collection evidence is temporarily unavailable.");
+      rows = await readOracleCollectionEvidence(historyEnv, { tenant, routerIds,
+        minimum: { network_router_ping_samples: minimum[0]!.through_id, network_traffic_samples: minimum[1]!.through_id } });
+    }
+    return { rows: new Map(rows.map(row => [row.router_id, row.received_at])), merge: mergeCollectionEvidenceTimestamp,
+      async recheck() {
+        try {
+          // A fresh Request avoids the authenticator's per-request session cache.
+          const current = await requireCollectorOperator(env, new Request(request));
+          if (current.staffId !== staff.staffId) fail(403, "Collection evidence access changed.");
+          if (await installationTenant(env) !== tenant || JSON.stringify(await scopeSnapshot()) !== fingerprint)
+            fail(409, "Collection evidence scope changed; reload.");
+        } catch (error) {
+          if (error instanceof Response) throw error;
+          fail(503, "Recorded collection evidence is temporarily unavailable.");
+        }
+      },
+    };
+  } catch (error) {
+    if (error instanceof Response) throw error;
+    fail(503, "Recorded collection evidence is temporarily unavailable.");
+  }
+}
+
 export async function collectionEvidence(request: Request, env: Env) {
-  await requireCollectorOperator(env, request);
+  const staff = await requireCollectorOperator(env, request);
   const tenant = await installationTenant(env), scope = collectorScope(tenant, new URL(request.url).searchParams.get("isp"));
+  const historyMode = (env as Env & import("./oracle-history.server").OracleHistoryEnv).ORACLE_HISTORY_MODE;
+  const recorded = historyMode && historyMode !== "disabled" ? await recordedCollectorEvidence(request, env, staff, tenant) : null;
   const control = await readCollectorControl(env.DB);
   const samples = [
     "network_ingest_events",
@@ -496,7 +557,7 @@ export async function collectionEvidence(request: Request, env: Env) {
     "network_traffic_samples",
     "network_router_link_events",
     "network_accounting_events",
-  ];
+  ].filter(table => !recorded || (table !== "network_router_ping_samples" && table !== "network_traffic_samples"));
   const latest = samples
     .map(
       (table) =>
@@ -573,6 +634,14 @@ export async function collectionEvidence(request: Request, env: Env) {
       WHERE d.tenant_id=? AND d.archived_at IS NULL AND d.id NOT LIKE 'inventory:%' ORDER BY d.name,d.id`).bind(tenant));
   }
   const extraProfiles = inventoryQueries.length ? (await env.DB.batch<ExtraProfile>(inventoryQueries)).flatMap(result => result.results) : [];
+  if (recorded) {
+    await recorded.recheck();
+    for (const row of routers.results) if (row.kind === "router") {
+      // Complete canonical router coverage is required; there is no raw fallback.
+      if (!recorded.rows.has(row.id)) fail(409, "Collection evidence scope changed; reload.");
+      row.last_ingest_at = recorded.merge(row.last_ingest_at, recorded.rows.get(row.id)!);
+    }
+  }
   return reply({
     scope, master_enabled: control.enabled,
     profiles: [

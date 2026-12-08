@@ -247,24 +247,38 @@ def status_page(queries, request, response, fail):
     return response
 
 
+
+def collection_evidence(queries):
+    # Match each original correlated ORDER BY received_at DESC LIMIT 1 and the
+    # outer scalar BINARY max. Empty/NULL receipts remain NULL; no date parsing
+    # or freshness restriction changes older or non-ISO evidence.
+    return {"rows": queries.all(
+        " SELECT json_extract(r.value,'$.id') AS router_id,NULLIF(max("
+        "coalesce((SELECT received_at FROM " + PING + " WHERE router_id=json_extract(r.value,'$.id') ORDER BY received_at DESC LIMIT 1),''),"
+        "coalesce((SELECT received_at FROM " + TRAFFIC + " WHERE router_id=json_extract(r.value,'$.id') ORDER BY received_at DESC LIMIT 1),'')), '') AS received_at"
+        " FROM json_each(:routers) r ORDER BY CAST(r.key AS INTEGER)")}
+
+
 def read_live(store, request, state, common, fail, *, tail_sha256):
     operation = request["operation"]
-    fields = {"router_live": {"router_ids", "targets", "minimum_through_ids", "now_ms", "ping", "graph"},
+    fields = {"collection_evidence": {"router_ids", "minimum_through_ids"},
+              "router_live": {"router_ids", "targets", "minimum_through_ids", "now_ms", "ping", "graph"},
               "ipam_probes": {"router_id", "targets", "minimum_through_ids", "cutoff"},
               "ingest_status": {"routers", "targets", "minimum_through_ids", "now_ms", "mode", "snapshot", "offset", "limit"}}
     if operation not in fields or set(request) != common | fields[operation]:
         fail(400, "invalid_history_request")
-    valid_targets(request["targets"], fail)
-    tables = TABLES if operation != "ipam_probes" else (PING, CUSTOM)
+    if operation != "collection_evidence":
+        valid_targets(request["targets"], fail)
+    tables = (PING, TRAFFIC) if operation == "collection_evidence" else (PING, CUSTOM) if operation == "ipam_probes" else TABLES
     minimum = request["minimum_through_ids"]
     if not isinstance(minimum, dict) or set(minimum) != set(tables) or any(not integer(value) for value in minimum.values()):
         fail(400, "invalid_history_query")
     if any(state["tables"][table]["through_id"] < minimum[table] for table in tables):
         fail(409, "history_not_caught_up")
     snapshot = {table: state["tables"][table]["through_id"] for table in TABLES}
-    if operation == "router_live":
+    if operation in ("router_live", "collection_evidence"):
         valid_ids(request["router_ids"], fail)
-        if type(request["ping"]) is not bool or type(request["graph"]) is not bool or not (request["ping"] or request["graph"]):
+        if operation == "router_live" and (type(request["ping"]) is not bool or type(request["graph"]) is not bool or not (request["ping"] or request["graph"])):
             fail(400, "invalid_history_query")
         routers = [{"id": ident} for ident in request["router_ids"]]
     elif operation == "ipam_probes":
@@ -292,7 +306,7 @@ def read_live(store, request, state, common, fail, *, tail_sha256):
                            or supplied[table] > snapshot[table] for table in TABLES)):
                 fail(409, "history_snapshot_unavailable")
             snapshot = supplied
-    if operation != "ipam_probes":
+    if operation in ("router_live", "ingest_status"):
         now = request["now_ms"]
         if not integer(now) or abs(now - int(store.clock() * 1000)) > 60000:
             fail(400, "invalid_history_query")
@@ -303,8 +317,10 @@ def read_live(store, request, state, common, fail, *, tail_sha256):
         db.execute("ATTACH DATABASE ? AS ping", (store.archives["ping"].as_uri() + "?mode=ro",))
         db.execute("ATTACH DATABASE ? AS graph", (store.archives["graph"].as_uri() + "?mode=ro",))
         store._limit_sqlite(db)
-        queries = Queries(db, store, snapshot, routers, request["targets"])
-        if operation == "router_live":
+        queries = Queries(db, store, snapshot, routers, request.get("targets", []))
+        if operation == "collection_evidence":
+            response |= collection_evidence(queries)
+        elif operation == "router_live":
             response |= workspace(queries, request)
         elif operation == "ipam_probes":
             response |= ipam(queries, request, fail)

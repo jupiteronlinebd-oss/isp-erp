@@ -248,7 +248,7 @@ class HistoryRuntimeTests(unittest.TestCase):
         self.assert_error("history_not_caught_up", request | {"minimum_through_id": 13})
         self.assertEqual(self.call(request | {"router_ids": [999]})["rows"], [])
 
-    def target_ack_fixture(self):
+    def target_observation_fixture(self):
         self.store.close()
         target_key = "custom_" + "a"*24
         with closing(sqlite3.connect(self.source)) as db:
@@ -268,7 +268,7 @@ class HistoryRuntimeTests(unittest.TestCase):
             db.execute("INSERT INTO network_ping_targets VALUES(?,?,?,?,?)",
                        ("custom_" + "b"*24, 2, "disabled.example.com", 0, "2026-12-07 18:00:00"))
             db.commit()
-        archive, runtime = self.root / "ack-archive", self.root / "ack-runtime"
+        archive, runtime = self.root / "observation-archive", self.root / "observation-runtime"
         archive.mkdir(mode=0o700)
         runtime.mkdir(mode=0o700)
         source_hash = self.stage.file_hash(self.source)
@@ -281,56 +281,90 @@ class HistoryRuntimeTests(unittest.TestCase):
         self.save_config()
         self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
         self.receiver.HISTORY_SERVICE = self.store
-        return self.request("ping_target_acks", router_ids=[1, 2], minimum_through_id=4, targets=[
+        return self.request("ping_target_observations", router_ids=[1, 2], minimum_through_id=4, targets=[
             {"id": 2, "target_key": "custom_" + "b"*24, "address": "disabled.example.com", "is_enabled": 0,
-             "updated_at": "2026-12-07 18:00:00"},
+             "updated_at": "2026-12-07 18:00:00", "server_revision": 2, "sample_after_id": 0},
             {"id": 1, "target_key": target_key, "address": "example.com", "is_enabled": 1,
-             "updated_at": "2026-12-07 18:00:00"},
+             "updated_at": "2026-12-07 18:00:00", "server_revision": 1, "sample_after_id": 0},
         ])
 
-    def test_ping_target_acks_preserve_actual_all_router_raw_evidence_predicate(self):
-        request = self.target_ack_fixture()
+    def test_ping_target_observations_match_actual_worker_predicate_without_configuration_ack(self):
+        request = self.target_observation_fixture()
         self.assert_error("history_not_caught_up", request)
         self.call(self.window("custom_ping"))
         path = Path(__file__).resolve().parents[2] / "workers/app.ts"
-        predicate = re.search(r"const allRouterPingConfigAcked = `(.*?)`;", path.read_text(), re.S).group(1)
+        predicate = re.search(r"const allRouterPingDestinationObserved = `(.*?)`;", path.read_text(), re.S).group(1)
         def compare():
             report = self.call(request)
             with closing(sqlite3.connect(self.source)) as db:
-                rows = db.execute("SELECT t.id,t.is_enabled=1 AND " + predicate +
-                                  " FROM network_ping_targets t ORDER BY t.id DESC").fetchall()
-            self.assertEqual(report["acknowledgements"], [{"target_id": row[0], "synced": bool(row[1])} for row in rows])
-            return report["acknowledgements"][1]["synced"]
-        self.assertFalse(compare(), "One router's prefix ACK does not confirm the other router")
+                rows = db.execute("""WITH targets AS (
+                  SELECT CAST(key AS INTEGER) ordinal,json_extract(value,'$.id') id,
+                    json_extract(value,'$.target_key') target_key,json_extract(value,'$.address') address,
+                    json_extract(value,'$.is_enabled') is_enabled,json_extract(value,'$.server_revision') server_revision,
+                    json_extract(value,'$.sample_after_id') sample_after_id FROM json_each(?)),
+                  routers AS (SELECT CAST(value AS INTEGER) id FROM json_each(?))
+                  SELECT t.id,t.server_revision,""" + predicate + " FROM targets t ORDER BY t.ordinal",
+                  (json.dumps(request["targets"]), json.dumps(request["router_ids"]), request["minimum_through_id"])).fetchall()
+            self.assertEqual(report["observations"], [{"target_id": row[0], "server_revision": row[1],
+                                                      "destination_observed": bool(row[2])} for row in rows])
+            self.assertIs(report["configuration_acknowledged"], False)
+            return report["observations"][1]["destination_observed"]
+        self.assertFalse(compare(), "One router's prefix observation does not cover the other router")
         with closing(sqlite3.connect(self.source)) as db:
-            db.execute("INSERT INTO network_custom_ping_samples SELECT 5,router_id,'ack5',target_key,target_label,"
+            db.execute("INSERT INTO network_custom_ping_samples SELECT 5,router_id,'observed5',target_key,target_label,"
                        "'different.example.com',status,latency_ms,packet_loss,source_timestamp,received_at,?,"
                        "source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples WHERE id=4",
                        (json.dumps({"configured_address": "example.com", "target_address": "different.example.com"}),))
             db.commit()
             db.row_factory = sqlite3.Row
             row = dict(db.execute("SELECT * FROM network_custom_ping_samples WHERE id=5").fetchone())
-        self.call(self.request("publish_window", family="custom_ping", after_id=4, through_id=5,
-                               source_sequence=5, rows=[row]))
+        published = self.request("publish_window", family="custom_ping", after_id=4, through_id=5,
+                                 source_sequence=5, rows=[row])
+        self.call(published)
         request["minimum_through_id"] = 5
         self.assertTrue(compare(), "Configured address takes precedence over the raw destination field")
+        # Same-second A -> B -> A is supplied with a new audited server revision
+        # and current source fence. No timestamp or old sample can revive it.
+        request["targets"][1].update(address="new.example.com", server_revision=3, sample_after_id=5)
+        self.assertFalse(compare())
+        request["targets"][1].update(address="example.com", server_revision=4)
+        self.assertFalse(compare())
+        self.call(published)
+        self.assertFalse(compare(), "An idempotent publisher replay cannot advance the source fence")
+        # A delayed payload still has old source/receipt timestamps. Its newly
+        # accepted ID can establish destination observation, never a config ACK.
+        with closing(sqlite3.connect(self.source)) as db:
+            for ident, router in ((6, 1), (7, 2)):
+                db.execute("INSERT INTO network_custom_ping_samples SELECT ?,?,? ,target_key,target_label,target_address,"
+                           "status,latency_ms,packet_loss,source_timestamp,received_at,raw_payload,source_ip,"
+                           "destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples WHERE id=5",
+                           (ident, router, "delayed"+str(ident)))
+            db.commit()
+            db.row_factory = sqlite3.Row
+            rows = [dict(row) for row in db.execute("SELECT * FROM network_custom_ping_samples WHERE id>5 ORDER BY id")]
+        self.call(self.request("publish_window", family="custom_ping", after_id=5, through_id=7, source_sequence=7, rows=rows))
+        request["minimum_through_id"] = 7
+        self.assertTrue(compare())
         pins = {path: self.stage.file_hash(path) for path in (self.store.tail, *self.store.archives.values())}
-        # A newly active router has no proof, and an edited target needs fresh
-        # proof from every router even when a prior destination was confirmed.
-        self.assertFalse(self.call(request | {"router_ids": [1, 2, 3]})["acknowledgements"][1]["synced"])
-        for change in ({"updated_at": "2026-12-07 18:00:01"}, {"address": "new.example.com"}, {"is_enabled": 0}):
+        self.assertFalse(self.call(request | {"router_ids": [1, 2, 3]})["observations"][1]["destination_observed"])
+        for change in ({"server_revision": 5, "sample_after_id": 7}, {"server_revision": 6, "sample_after_id": 100},
+                       {"address": "new.example.com"}, {"is_enabled": 0}, {"server_revision": None, "sample_after_id": None}):
             targets = [request["targets"][0], request["targets"][1] | change]
-            self.assertFalse(self.call(request | {"targets": targets})["acknowledgements"][1]["synced"])
+            self.assertFalse(self.call(request | {"targets": targets})["observations"][1]["destination_observed"])
         self.assertEqual(pins, {path: self.stage.file_hash(path) for path in pins})
+        self.assert_error("configuration_ack_unavailable", request | {"operation": "ping_target_acks"})
 
-    def test_ping_target_acks_refuse_incomplete_or_invalid_signed_scope(self):
-        request = self.target_ack_fixture()
+    def test_ping_target_observations_refuse_incomplete_or_invalid_signed_scope(self):
+        request = self.target_observation_fixture()
         self.call(self.window("custom_ping"))
         for change in ({"router_ids": []}, {"router_ids": [1, 1]}, {"router_ids": [True]}, {"targets": []},
                        {"targets": [request["targets"][1], request["targets"][1]]},
                        {"targets": [request["targets"][1] | {"updated_at": "not-a-date"}]},
                        {"targets": [request["targets"][1] | {"address": " bad host "}]},
                        {"targets": [request["targets"][1] | {"is_enabled": True}]},
+                       {"targets": [request["targets"][1] | {"server_revision": True}]},
+                       {"targets": [request["targets"][1] | {"server_revision": None}]},
+                       {"targets": [request["targets"][1] | {"sample_after_id": -1}]},
                        {"minimum_through_id": -1}):
             self.assert_error("invalid_history_query", request | change)
         self.assert_error("history_scope_mismatch", request | {"tenant_id": "other"})
@@ -631,9 +665,9 @@ class HistoryRuntimeTests(unittest.TestCase):
             "traffic_series", router_id=1, interface="wan", range="day", from_date=None, to_date=None,
             now_ms=self.now * 1000, minimum_through_id=7), self.request(
             "gateway_sla", router_ids=[1], minimum_through_id=4, as_of_ms=self.now * 1000), self.request(
-            "ping_target_acks", router_ids=[1], minimum_through_id=4, targets=[{
+            "ping_target_observations", router_ids=[1], minimum_through_id=4, targets=[{
                 "id": 1, "target_key": "custom_"+"a"*24, "address": "example.com", "is_enabled": 1,
-                "updated_at": "2026-12-07 18:00:00"}])]
+                "updated_at": "2026-12-07 18:00:00", "server_revision": 1, "sample_after_id": 0}])]
         validated = self.store._validated_state
         for request in requests:
             with self.subTest(operation=request["operation"]):
@@ -643,7 +677,7 @@ class HistoryRuntimeTests(unittest.TestCase):
                     state = validated()
                     with closing(sqlite3.connect(self.store.tail)) as outsider:
                         with outsider:
-                            if request["operation"] in ("packet_loss", "gateway_sla", "ping_target_acks"):
+                            if request["operation"] in ("packet_loss", "gateway_sla", "ping_target_observations"):
                                 outsider.execute("""INSERT INTO network_router_ping_samples
                                     SELECT 11,router_id,event_id||'-unverified',target_key,target_label,target_address,
                                     status,latency_ms,packet_loss,source_timestamp,received_at,raw_payload,

@@ -99,8 +99,8 @@ export function requestOracleHistoryPublication(env: OracleHistoryEnv, tenant: s
 /** Internal recorded traffic adapter. Current tenant and authorized router
  * scope must be resolved by the caller, then rechecked after remote IO. */
 export function requestOracleHistoryRead(env: OracleHistoryEnv, tenant: string,
-  operation: "traffic_series"|"router_live"|"ipam_probes"|"ingest_status", scope: JsonObject): Promise<JsonObject> {
-  if (!["traffic_series","router_live","ipam_probes","ingest_status"].includes(operation)) return unavailable();
+  operation: "traffic_series"|"router_live"|"ipam_probes"|"ingest_status"|"collection_evidence", scope: JsonObject): Promise<JsonObject> {
+  if (!["traffic_series","router_live","ipam_probes","ingest_status","collection_evidence"].includes(operation)) return unavailable();
   return requestHistory(env, tenant, operation, scope);
 }
 
@@ -180,11 +180,19 @@ export async function readOracleGatewaySla(env: OracleHistoryEnv, input: {
 
 export type OraclePacketFilters = {routerId:number; target:string; fromMs:number|null; toMs:number|null; limit:number; offset:number};
 export type OraclePingTargetVersion = {id:number;target_key:string;address:string;is_enabled:number;updated_at:string};
-/** Global target ACKs are computed only for the complete current active router
- * set and exact canonical target versions supplied by the authenticated ERP. */
-export async function readOraclePingTargetAcks(env:OracleHistoryEnv,input:{
+export type OraclePingTargetObservationVersion = OraclePingTargetVersion & {server_revision:number|null;sample_after_id:number|null};
+/** Retained for old internal callers, but the frozen unversioned RouterOS
+ * payload cannot establish a configuration ACK. Fail closed on that contract. */
+export async function readOraclePingTargetAcks(_env:OracleHistoryEnv,_input:{
   tenant:string;routerIds:readonly number[];targets:readonly OraclePingTargetVersion[];minimumThroughId:number;
-}):Promise<{target_id:number;synced:boolean}[]> {
+}):Promise<{target_id:number;synced:boolean}[]> { return unavailable(); }
+
+/** Complete active-router destination observations above the canonical audit's
+ * source fence. These are observations, including potentially delayed reports;
+ * they never acknowledge the target's configuration revision. */
+export async function readOraclePingTargetObservations(env:OracleHistoryEnv,input:{
+  tenant:string;routerIds:readonly number[];targets:readonly OraclePingTargetObservationVersion[];minimumThroughId:number;
+}):Promise<{target_id:number;server_revision:number|null;destination_observed:boolean}[]> {
   if(!Array.isArray(input.routerIds)||!input.routerIds.length||input.routerIds.length>5000||
      input.routerIds.some(id=>!integer(id,1))||new Set(input.routerIds).size!==input.routerIds.length||
      !Array.isArray(input.targets)||!input.targets.length||input.targets.length>256||
@@ -195,21 +203,23 @@ export async function readOraclePingTargetAcks(env:OracleHistoryEnv,input:{
        !/^custom_[0-9a-f]{24}$/.test(target.target_key)||keys.has(target.target_key)||
        typeof target.address!=="string"||!target.address.length||target.address.length>253||/[\u0000-\u0020\u007f]/.test(target.address)||
        (target.is_enabled!==0&&target.is_enabled!==1)||typeof target.updated_at!=="string"||target.updated_at.length>64||
-       !Number.isFinite(Date.parse(target.updated_at)))return unavailable();
+       !Number.isFinite(Date.parse(target.updated_at))||
+       !(target.server_revision===null&&target.sample_after_id===null||integer(target.server_revision,1)&&integer(target.sample_after_id)))return unavailable();
     ids.add(target.id);keys.add(target.target_key);
   }
-  const result=await requestHistory(env,input.tenant,"ping_target_acks",{router_ids:input.routerIds,
+  const result=await requestHistory(env,input.tenant,"ping_target_observations",{router_ids:input.routerIds,
     targets:input.targets,minimum_through_id:input.minimumThroughId});
   const receipt=coverage(result.coverage,input.minimumThroughId);
-  if(!Array.isArray(result.acknowledgements)||result.acknowledgements.length!==input.targets.length)return unavailable();
-  let synced=0;
-  const rows=result.acknowledgements.map((row,index)=>{
+  if(result.configuration_acknowledged!==false||!Array.isArray(result.observations)||result.observations.length!==input.targets.length)return unavailable();
+  let observed=0;
+  const rows=result.observations.map((row,index)=>{
     const target=input.targets[index];
-    if(!object(row)||row.target_id!==target.id||typeof row.synced!=="boolean"||row.synced&&target.is_enabled!==1)return unavailable();
-    if(row.synced)synced++;
-    return {target_id:target.id,synced:row.synced};
+    if(!object(row)||row.target_id!==target.id||row.server_revision!==target.server_revision||typeof row.destination_observed!=="boolean"||
+       row.destination_observed&&(target.is_enabled!==1||target.server_revision===null||target.sample_after_id===null||target.sample_after_id>=receipt.through_id))return unavailable();
+    if(row.destination_observed)observed++;
+    return {target_id:target.id,server_revision:target.server_revision,destination_observed:row.destination_observed};
   });
-  if(synced*input.routerIds.length>receipt.row_count)return unavailable();
+  if(observed*input.routerIds.length>receipt.row_count)return unavailable();
   return rows;
 }
 

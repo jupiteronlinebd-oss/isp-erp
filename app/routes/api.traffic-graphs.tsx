@@ -122,7 +122,10 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
 async function oracleSeries(env:AuthEnv & OracleHistoryEnv,request:Request,s:StaffSession,id:number,port:string,window:GraphWindow,need?:string){
  const tenant=await installationTenant(env);
  if(!(await devices(env.DB,s,"mikrotik",tenant)).some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
- const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+ const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+ const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+   ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+ const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
  if(!latest)throw Error("History coverage unavailable");
  const result=await readOracleTrafficSeries(env,{tenant,routerId:id,interfaceName:port,window,minimumThroughId:latest.through_id});
  // Copy method/headers into a distinct request without cloning a consumed POST

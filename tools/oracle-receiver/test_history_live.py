@@ -27,7 +27,7 @@ class HistoryLiveTests(unittest.TestCase):
     instant = "2026-12-08T00:00:00Z"
     now_ms = 1796688000000
 
-    def live_fixture(self, *, traffic_rows=0, large_pings=0):
+    def live_fixture(self, *, traffic_rows=0, large_pings=0, receipt_updates=()):
         self.store.close()
         self.now = self.now_ms // 1000
         self.targets = [{"target_key": "custom_" + "a"*24, "name": "Current probe A", "address": "1.1.1.1", "updated_at": "2026-12-07T23:56:00Z"},
@@ -71,6 +71,9 @@ class HistoryLiveTests(unittest.TestCase):
                 db.execute("INSERT INTO network_traffic_samples VALUES(?,?,?,?,?,?,?,?)", (100+index, 1, "many"+str(index), "many", index, 2*index, stamp, stamp))
             for index in range(large_pings):
                 ping("network_router_ping_samples", 100+index, 1, "bulk_"+str(index).zfill(4), "2026-12-07T23:59:00Z", "2026-12-07T23:59:30Z", payload="ব"*5000)
+            for table, ident, received_at in receipt_updates:
+                self.assertIn(table, ("network_router_ping_samples", "network_custom_ping_samples", "network_traffic_samples"))
+                db.execute("UPDATE " + table + " SET received_at=? WHERE id=?", (received_at, ident))
             db.commit()
         archive, runtime = self.root / "live-archive", self.root / "live-runtime"
         archive.mkdir(mode=0o700)
@@ -107,6 +110,18 @@ class HistoryLiveTests(unittest.TestCase):
         return self.request("ingest_status", routers=self.routers, targets=self.targets if mode == "ping" else [],
                             minimum_through_ids=self.minima, now_ms=self.now_ms, mode=mode, snapshot=None, offset=0, limit=1000) | fields
 
+    def evidence_request(self, **fields):
+        return self.request("collection_evidence", router_ids=[2, 1, 999],
+                            minimum_through_ids={key: value for key, value in self.minima.items() if key != "network_custom_ping_samples"}) | fields
+
+    def original_evidence(self, ids):
+        # These are the two original collector correlated receipt subqueries;
+        # source SQLite supplies their BINARY ordering and empty-string result.
+        return self.original("""SELECT value AS router_id,NULLIF(max(
+          coalesce((SELECT received_at FROM network_router_ping_samples WHERE router_id=r.value ORDER BY received_at DESC LIMIT 1),''),
+          coalesce((SELECT received_at FROM network_traffic_samples WHERE router_id=r.value ORDER BY received_at DESC LIMIT 1),'')),'') AS received_at
+          FROM json_each(?) r ORDER BY CAST(r.key AS INTEGER)""", (json.dumps(ids),))
+
     def original(self, sql, params=()):
         with closing(sqlite3.connect(self.source)) as db:
             db.row_factory = sqlite3.Row
@@ -127,6 +142,59 @@ class HistoryLiveTests(unittest.TestCase):
             request = request | {"offset": report["next_offset"], "snapshot": report["snapshot_through_ids"]}
         self.assertEqual(sum(len(values) for values in rows.values()) + initial_offset, sum(pages[0]["counts"].values()))
         return rows, pages
+
+    def test_collection_evidence_matches_original_receipts_without_freshness_or_custom_samples(self):
+        self.live_fixture()
+        request = self.evidence_request()
+        report = self.call(request)
+        self.assertEqual(report["rows"], self.original_evidence(request["router_ids"]))
+        self.assertEqual([row["router_id"] for row in report["rows"]], [2, 1, 999])
+        self.assertIsNone(report["rows"][-1]["received_at"])
+        self.assertGreater(report["rows"][1]["received_at"], self.instant)
+        self.assertEqual(set(report["coverage"]), {"network_router_ping_samples", "network_traffic_samples"})
+        # Publication of custom samples must not become collector evidence.
+        custom = self.window("custom_ping")["rows"][0] | {"id": 7, "event_id": "later-custom", "received_at": "zz-custom"}
+        self.call(self.request("publish_window", family="custom_ping", after_id=6, through_id=7, source_sequence=7, rows=[custom]))
+        self.assertEqual(self.call(request)["rows"], report["rows"])
+        # A new real tail receipt participates even with an old/non-ISO receipt,
+        # and the source watermark must be met before any evidence is returned.
+        traffic = self.window("traffic")["rows"][0] | {"id": 11, "router_id": 2, "event_id": "next-evidence", "received_at": "z-legacy"}
+        self.call(self.request("publish_window", family="traffic", after_id=10, through_id=11, source_sequence=11, rows=[traffic]))
+        updated = request | {"minimum_through_ids": request["minimum_through_ids"] | {"network_traffic_samples": 11}}
+        self.assertEqual(self.call(updated)["rows"][0], {"router_id": 2, "received_at": "z-legacy"})
+        self.assert_error("history_not_caught_up", updated | {"minimum_through_ids": updated["minimum_through_ids"] | {"network_traffic_samples": 12}})
+
+    def test_collection_evidence_retains_archive_binary_unicode_and_empty_receipts(self):
+        self.live_fixture(receipt_updates=(
+            ("network_router_ping_samples", 1, "\ue000"),
+            ("network_traffic_samples", 1, "\U00010000"),
+            ("network_traffic_samples", 2, ""),
+            ("network_router_ping_samples", 9, ""),
+            ("network_custom_ping_samples", 1, "\U0010ffff"),
+        ))
+        request = self.evidence_request()
+        report = self.call(request)
+        self.assertEqual(report["rows"], self.original_evidence(request["router_ids"]))
+        self.assertEqual(report["rows"], [{"router_id": 2, "received_at": None},
+                                         {"router_id": 1, "received_at": "\U00010000"},
+                                         {"router_id": 999, "received_at": None}])
+        self.assertLess("\ue000".encode(), "\U00010000".encode())
+        self.assertNotEqual("\U00010000", "\U0010ffff")
+
+    def test_collection_evidence_rejects_incomplete_or_invalid_scope_and_honors_router_limit(self):
+        self.live_fixture()
+        request = self.evidence_request()
+        for ids in ([], [1, 1], [0], [True], [1.5], [2**53], list(range(1, 5002))):
+            self.assert_error("invalid_history_scope", request | {"router_ids": ids})
+        for minimum in ({}, self.minima, {"network_router_ping_samples": -1, "network_traffic_samples": 0},
+                        {"network_router_ping_samples": True, "network_traffic_samples": 0}):
+            self.assert_error("invalid_history_query", request | {"minimum_through_ids": minimum})
+        self.assert_error("invalid_history_request", request | {"now_ms": self.now_ms})
+        self.assert_error("history_scope_mismatch", request | {"tenant_id": "foreign"})
+        report = self.call(request | {"router_ids": list(range(1, 5001))})
+        self.assertEqual(len(report["rows"]), 5000)
+        self.assertEqual(report["rows"][-1], {"router_id": 5000, "received_at": None})
+        self.assertEqual(sum(row["received_at"] is not None for row in report["rows"]), 2)
 
     def test_workspace_matches_actual_source_sql_with_unknown_target_freshness_and_zero(self):
         self.live_fixture()

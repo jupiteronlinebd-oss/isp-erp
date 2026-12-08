@@ -24,7 +24,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
    };
    const ids=await scope();
    if(ids.length){
-    const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_router_ping_samples").first<{through_id:number}>();
+    const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+    const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+      ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv)
+        .catch(()=>{throw new Response("Recorded history is temporarily unavailable",{status:503});}):env.DB;
+    const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_router_ping_samples").first<{through_id:number}>();
     if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Response("Recorded history is temporarily unavailable",{status:503});
     try {sla=await readOracleGatewaySla(env,{tenant,routerIds:ids,minimumThroughId:latest.through_id,asOfMs:Date.now()});}
     catch{throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}});}
