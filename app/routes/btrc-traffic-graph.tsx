@@ -2,6 +2,8 @@ import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { installationTenant } from "../lib/installation-identity.server";
+import { oracleHistoryEnabled, readOracleBtrcDaily, type OracleHistoryEnv } from "../lib/oracle-history.server";
 
 type Router={id:number;name:string};
 type Sample={period:string;samples:number;average_rx_bps:number;average_tx_bps:number;peak_rx_bps:number;peak_tx_bps:number;first_sample:string;last_sample:string};
@@ -18,12 +20,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const isAdmin=session.role==="admin"||session.role==="super_admin";
  const url=new URL(request.url);
  const routers=await env.DB.prepare("SELECT DISTINCT r.id,r.name FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(isAdmin?1:0,session.staffId).all<Router>();
- const allRouters=routers.results||[];
+ let allRouters=routers.results||[];
  const requested=url.searchParams.get("router_id");
  const routerId=requested?Number(requested):Number(allRouters[0]?.id||0);
  if(requested&&(!Number.isSafeInteger(routerId)||routerId<=0))throw new Response("Invalid router",{status:400});
  if(routerId&&!allRouters.some(r=>Number(r.id)===routerId))throw new Response("Router not available to your assigned branch/POP",{status:403});
- const interfaces=routerId?(await env.DB.prepare("SELECT g.interface_name AS name FROM network_graph_definitions g JOIN network_graph_btrc_shares share ON share.graph_id=g.id WHERE g.device_type='mikrotik' AND g.device_id=? AND g.enabled=1 ORDER BY g.interface_name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
+ let interfaces=routerId?(await env.DB.prepare("SELECT g.interface_name AS name FROM network_graph_definitions g JOIN network_graph_btrc_shares share ON share.graph_id=g.id WHERE g.device_type='mikrotik' AND g.device_id=? AND g.enabled=1 ORDER BY g.interface_name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
  const requestedInterface=url.searchParams.get("interface")||"";
  if(requestedInterface&&!interfaces.some(p=>p.name===requestedInterface))throw new Response("This interface graph was not approved for BTRC access",{status:403});
  const selectedInterface=requestedInterface||interfaces[0]?.name||"";
@@ -32,7 +34,33 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const from=url.searchParams.get("from")||sevenDaysAgo,to=url.searchParams.get("to")||dateNow;
  if(!safeDate(from)||!safeDate(to)||Date.parse(from)>Date.parse(to)||Date.parse(to)-Date.parse(from)>365*86400000)throw new Response("Select a valid date range of up to one year",{status:400});
  let samples:Sample[]=[];
+ let oracleSource=false;
+ let effectiveSession=session;
  if(routerId&&selectedInterface){
+  try { oracleSource=oracleHistoryEnabled(env as AuthEnv & OracleHistoryEnv); }
+  catch { throw new Response("Recorded history is temporarily unavailable",{status:503}); }
+  if(oracleSource){
+   if(url.searchParams.get("format")==="csv"&&!hasPermission(session,"btrc.traffic_graph.export"))throw new Response("BTRC graph export permission required",{status:403});
+   const tenant=await installationTenant(env);
+   const ownership=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r WHERE r.id=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?)").bind(routerId,tenant).first();
+   if(!ownership)throw new Response("Router not available to this installation",{status:403});
+   const latest=await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+   if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Response("Recorded history is temporarily unavailable",{status:503});
+   try { samples=(await readOracleBtrcDaily(env as AuthEnv & OracleHistoryEnv,{tenant,routerId,interfaceName:selectedInterface,from,to,minimumThroughId:latest.through_id})).rows; }
+   catch { throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}}); }
+   // A fresh request object forces a new canonical session/permission read after
+   // remote IO; the original request may carry a request-local auth cache.
+   const current=await getStaffSession(env,new Request(request));
+   if(!current||current.staffId!==session.staffId||!hasPermission(current,"btrc.traffic_graph.view")||
+      (url.searchParams.get("format")==="csv"&&!hasPermission(current,"btrc.traffic_graph.export")))throw new Response("BTRC access is no longer available",{status:403});
+   if(await installationTenant(env)!==tenant)throw new Response("Installation identity changed",{status:403});
+   const currentScope=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND g.interface_name=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) LIMIT 1").bind(routerId,selectedInterface,tenant,current.role==="admin"||current.role==="super_admin"?1:0,current.staffId).first();
+   if(!currentScope)throw new Response("Graph access is no longer available",{status:403});
+   effectiveSession=current;
+   allRouters=(await env.DB.prepare("SELECT DISTINCT r.id,r.name FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(tenant,current.role==="admin"||current.role==="super_admin"?1:0,current.staffId).all<Router>()).results||[];
+   interfaces=(await env.DB.prepare("SELECT g.interface_name AS name FROM network_graph_definitions g JOIN network_graph_btrc_shares share ON share.graph_id=g.id WHERE g.device_type='mikrotik' AND g.device_id=? AND g.enabled=1 ORDER BY g.interface_name LIMIT 300").bind(routerId).all<{name:string}>()).results||[];
+   if(!allRouters.some(r=>Number(r.id)===routerId)||!interfaces.some(p=>p.name===selectedInterface))throw new Response("Graph access is no longer available",{status:403});
+  }else{
   const result=await env.DB.prepare(
    "SELECT strftime('%Y-%m-%d',datetime(source_timestamp,'+6 hours')) AS period, COUNT(*) AS samples, "+
    "AVG(rx_bps) AS average_rx_bps,AVG(tx_bps) AS average_tx_bps,MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps, "+
@@ -41,15 +69,16 @@ export async function loader({context,request}:LoaderFunctionArgs){
    "datetime(source_timestamp)>=datetime(?,'-6 hours') AND datetime(source_timestamp)<datetime(?,'+1 day','-6 hours') "+
    "GROUP BY period ORDER BY period LIMIT 366").bind(routerId,selectedInterface,from,to).all<Sample>();
   samples=(result.results||[]).map(r=>({...r,samples:Number(r.samples),average_rx_bps:Number(r.average_rx_bps),average_tx_bps:Number(r.average_tx_bps),peak_rx_bps:Number(r.peak_rx_bps),peak_tx_bps:Number(r.peak_tx_bps)}));
+  }
  }
- const exportAllowed=hasPermission(session,"btrc.traffic_graph.export");
+ const exportAllowed=hasPermission(effectiveSession,"btrc.traffic_graph.export");
  if(url.searchParams.get("format")==="csv"){
   if(!exportAllowed)throw new Response("BTRC graph export permission required",{status:403});
   if(!routerId||!selectedInterface||!samples.length)throw new Response("No recorded traffic samples to export",{status:404});
   const header=["Period (Asia/Dhaka)","Router","Interface","Sample count","Average RX Mbps","Average TX Mbps","Peak RX Mbps","Peak TX Mbps","First Sample (UTC)","Last Sample (UTC)"];
   const routerName=allRouters.find(r=>r.id===routerId)?.name||"";
   const csv=[header.map(csvCell).join(","),...samples.map(r=>[r.period,routerName,selectedInterface,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps),r.first_sample,r.last_sample].map(csvCell).join(","))].join("\r\n");
-  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"btrc.traffic_graph.export","btrc","router",String(routerId),JSON.stringify({interface:selectedInterface,from,to,recorded_days:samples.length,source:"network_traffic_samples"})).run();
+  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"btrc.traffic_graph.export","btrc","router",String(routerId),JSON.stringify({interface:selectedInterface,from,to,recorded_days:samples.length,source:oracleSource?"oracle:network_traffic_samples":"network_traffic_samples"})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-traffic-'+from+'-'+to+'.csv"',"Cache-Control":"private, no-store"}});
  }
  return {routers:allRouters,routerId,interfaces,selectedInterface,from,to,samples,exportAllowed};

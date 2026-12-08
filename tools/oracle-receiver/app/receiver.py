@@ -8,6 +8,9 @@ import json
 import hmac
 import sqlite3
 import socket
+import importlib.util
+import threading
+from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +19,28 @@ DB = "/data/receiver.db"
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
+HISTORY_SERVICE = None
+HISTORY_MODULE = None
+HISTORY_INIT_LOCK = threading.Lock()
+
+
+def configured_history(raw, timestamp, nonce, signature):
+    """No config means no history capability; never infer installation identity."""
+    global HISTORY_SERVICE, HISTORY_MODULE
+    config = os.environ.get("HISTORY_CONFIG")
+    if not config:
+        return None
+    with HISTORY_INIT_LOCK:
+        if HISTORY_SERVICE is None:
+            if HISTORY_MODULE is None:
+                spec = importlib.util.spec_from_file_location(
+                    "jupiter_receiver_history", Path(__file__).with_name("history.py"))
+                HISTORY_MODULE = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(HISTORY_MODULE)
+            configuration = HISTORY_MODULE.load_configuration(config)
+            HISTORY_MODULE.verify_signature(configuration[1], raw, timestamp, nonce, signature)
+            HISTORY_SERVICE = HISTORY_MODULE.HistoryStore(config, configuration=configuration)
+        return HISTORY_SERVICE
 
 class EventConflict(ValueError):
     """An immutable event ID was reused for different event content."""
@@ -632,6 +657,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
+        if self.path == "/history/v1":
+            return self.history_request()
         if self.path != "/ingest":
             return self.reply(404, {"error": "not_found"})
 
@@ -680,6 +707,44 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(408, {"error": "request_timeout"})
         except sqlite3.Error:
             self.reply(503, {"error": "storage_unavailable"})
+
+    def history_request(self):
+        if not os.environ.get("HISTORY_CONFIG"):
+            return self.reply(503, {"success": False, "error": "history_disabled"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                return self.reply(400, {"success": False, "error": "invalid_request_framing"})
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                return self.reply(415, {"success": False, "error": "history_json_required"})
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_BODY:
+                return self.reply(413, {"success": False, "error": "history_request_too_large"})
+            names = ("X-Jupiter-History-Timestamp", "X-Jupiter-History-Nonce", "X-Jupiter-History-Signature")
+            if any(len(self.headers.get_all(name, [])) != 1 for name in names):
+                return self.reply(401, {"success": False, "error": "history_authentication_failed"})
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                return self.reply(400, {"success": False, "error": "incomplete_request"})
+        except (socket.timeout, TimeoutError):
+            self.close_connection = True
+            return self.reply(408, {"success": False, "error": "request_timeout"})
+        except (ValueError, TypeError):
+            return self.reply(400, {"success": False, "error": "invalid_history_request"})
+        try:
+            service = configured_history(raw, *(self.headers[name] for name in names))
+        except Exception as exc:
+            if isinstance(exc, getattr(HISTORY_MODULE, "HistoryError", ())):
+                return self.reply(exc.status, {"success": False, "error": exc.code})
+            return self.reply(503, {"success": False, "error": "history_unavailable"})
+        try:
+            result = service.execute(raw, *(self.headers[name] for name in names))
+            return self.reply(200, result)
+        except HISTORY_MODULE.HistoryError as exc:
+            return self.reply(exc.status, {"success": False, "error": exc.code})
+        except (json.JSONDecodeError, UnicodeError, TypeError, OverflowError):
+            return self.reply(400, {"success": False, "error": "invalid_history_request"})
+        except (sqlite3.Error, OSError, ValueError):
+            return self.reply(503, {"success": False, "error": "history_unavailable"})
 
 if __name__ == "__main__":
     with closing(connect()):

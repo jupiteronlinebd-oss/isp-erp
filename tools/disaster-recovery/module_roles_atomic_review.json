@@ -12,8 +12,13 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Original conservative trigger/view and outgoing-FK core closure, augmented by three narrowly verified canonical placements: ONU transition state beside its source trigger in Networking, and the coupled HR onboarding/profile-import tables in Business. Seven exact existing application batches compile in Business on an empty reconstruction of the unchanged source schema. This remains a review-only proposal, not complete application transaction closure.",
+  "analysis": "Review-only canonical placement for the original trigger/view and outgoing-FK core, the prior HR profile/import and ONU transition fixes, and a bounded source-pinned auth, revocation, UI/install and Router Agent control-state component. The additional 45 tables keep existing atomic auth/control writes together without changing frozen application source or moving raw ping/traffic history into Business. All 88 reviewed SQL group variants compile; 82 have only Business reads/writes and six retain incoming-FK child reads across roles. Eleven representative parent DELETE operations still write across roles. This is not complete application or referential-integrity closure.",
   "proposed_moves": [
+    {
+      "table": "auth_bootstrap",
+      "from": "10",
+      "to": "01"
+    },
     {
       "table": "config_options",
       "from": "10",
@@ -36,6 +41,16 @@
     },
     {
       "table": "erp_ui_assets",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "erp_ui_capabilities",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "erp_ui_drafts",
       "from": "10",
       "to": "01"
     },
@@ -65,7 +80,27 @@
       "to": "01"
     },
     {
+      "table": "erp_ui_transfer_jobs",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "hrm_attendance_locations",
+      "from": "02",
+      "to": "01"
+    },
+    {
       "table": "hrm_legacy_employee_imports",
+      "from": "02",
+      "to": "01"
+    },
+    {
+      "table": "hrm_staff_account_controls",
+      "from": "02",
+      "to": "01"
+    },
+    {
+      "table": "hrm_staff_permission_overrides",
       "from": "02",
       "to": "01"
     },
@@ -90,7 +125,57 @@
       "to": "01"
     },
     {
+      "table": "mikrotik_agent_pppoe_summaries",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_agent_session_observations",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_agent_sync_batches",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_agent_sync_pages",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_managed_routers",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_neighbor_state",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_neighbors",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_pppoe_card_samples",
+      "from": "05",
+      "to": "01"
+    },
+    {
       "table": "mikrotik_router_agent_tokens",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_router_connection_modes",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_router_enrollment",
       "from": "04",
       "to": "01"
     },
@@ -105,12 +190,67 @@
       "to": "01"
     },
     {
+      "table": "mikrotik_sync_objects",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_sync_policy",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_sync_snapshots",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_ingest_credentials",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_ingest_routers",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_workspace_visibility",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "notification_outbox",
       "from": "08",
       "to": "01"
     },
     {
+      "table": "permissions",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "role_permissions",
+      "from": "10",
+      "to": "01"
+    },
+    {
       "table": "roles",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "router_maintenance_policies",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "scope_hardware_permissions",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "settings",
       "from": "10",
       "to": "01"
     },
@@ -120,7 +260,27 @@
       "to": "01"
     },
     {
+      "table": "staff_auth",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_auth_login_limits",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_auth_session_records",
+      "from": "10",
+      "to": "01"
+    },
+    {
       "table": "staff_branch_scopes",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_contact_changes",
       "from": "10",
       "to": "01"
     },
@@ -130,7 +290,62 @@
       "to": "01"
     },
     {
+      "table": "staff_geo_active_sessions",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_geo_login_events",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_geo_login_policies",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_geo_session_checkpoints",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_login_activity",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_network_guard",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_passkey_challenges",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_passkey_credentials",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_passkey_recovery_codes",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_password_resets",
+      "from": "10",
+      "to": "01"
+    },
+    {
       "table": "staff_role_assignments",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "staff_self_profiles",
       "from": "10",
       "to": "01"
     },
@@ -155,7 +370,17 @@
       "to": "01"
     },
     {
+      "table": "tenant_localization_settings",
+      "from": "10",
+      "to": "01"
+    },
+    {
       "table": "tenant_signed_package_limits",
+      "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "tenant_support_grants",
       "from": "10",
       "to": "01"
     },
@@ -166,12 +391,12 @@
     }
   ],
   "proposed_counts": {
-    "10": 39,
-    "01": 165,
-    "02": 27,
+    "10": 15,
+    "01": 210,
+    "02": 24,
     "03": 15,
-    "04": 111,
-    "05": 17,
+    "04": 94,
+    "05": 16,
     "06": 8,
     "07": 12,
     "08": 6,
@@ -182,42 +407,18 @@
       "admins",
       "ai_agent_config",
       "ai_agent_permissions",
-      "auth_bootstrap",
       "config_items",
       "configuration_seed_history",
       "d1_migrations",
       "erp_backup_audit",
       "erp_backup_runs",
       "erp_backup_settings",
-      "erp_ui_capabilities",
-      "erp_ui_drafts",
-      "erp_ui_transfer_jobs",
       "password_changes",
-      "permissions",
       "record_deletion_requests",
       "recovery_agent_jobs",
       "recovery_agent_policy",
-      "role_permissions",
-      "settings",
-      "staff_auth",
-      "staff_auth_login_limits",
-      "staff_auth_session_records",
-      "staff_contact_changes",
-      "staff_geo_active_sessions",
-      "staff_geo_login_events",
-      "staff_geo_login_policies",
-      "staff_geo_session_checkpoints",
-      "staff_login_activity",
-      "staff_network_guard",
-      "staff_passkey_challenges",
-      "staff_passkey_credentials",
-      "staff_passkey_recovery_codes",
       "staff_password_reset_attempts",
-      "staff_password_resets",
-      "staff_self_profiles",
-      "system_logs",
-      "tenant_localization_settings",
-      "tenant_support_grants"
+      "system_logs"
     ],
     "01": [
       "accounting_journal_corrections",
@@ -230,6 +431,7 @@
       "activation_invoice_coverage",
       "activation_invoice_request",
       "activation_invoice_review_stop",
+      "auth_bootstrap",
       "bandwidth_sessions",
       "bandwidth_usage",
       "billing_expired_access",
@@ -301,11 +503,14 @@
       "erp_mikrotik_routers",
       "erp_ui_asset_refs",
       "erp_ui_assets",
+      "erp_ui_capabilities",
+      "erp_ui_drafts",
       "erp_ui_field_keys",
       "erp_ui_field_values",
       "erp_ui_publication",
       "erp_ui_record_links",
       "erp_ui_revisions",
+      "erp_ui_transfer_jobs",
       "expired_portal_requests",
       "expired_portal_reseller_customers",
       "expired_portal_templates",
@@ -313,7 +518,10 @@
       "finance_ledger_entries",
       "gateway_transactions",
       "hourly_usage",
+      "hrm_attendance_locations",
       "hrm_legacy_employee_imports",
+      "hrm_staff_account_controls",
+      "hrm_staff_permission_overrides",
       "hrm_staff_profiles",
       "invoice_generation_runs",
       "invoice_tariff_settlements",
@@ -325,11 +533,27 @@
       "mfs_personal_webhook_configs",
       "mikrotik_agent_command_metadata",
       "mikrotik_agent_commands",
+      "mikrotik_agent_pppoe_summaries",
+      "mikrotik_agent_session_observations",
+      "mikrotik_agent_sync_batches",
+      "mikrotik_agent_sync_pages",
+      "mikrotik_managed_routers",
+      "mikrotik_neighbor_state",
+      "mikrotik_neighbors",
+      "mikrotik_pppoe_card_samples",
       "mikrotik_router_agent_tokens",
+      "mikrotik_router_connection_modes",
+      "mikrotik_router_enrollment",
       "mikrotik_sync_cancellations",
       "mikrotik_sync_imports",
+      "mikrotik_sync_objects",
+      "mikrotik_sync_policy",
+      "mikrotik_sync_snapshots",
       "monthly_billing_settings",
       "monthly_usage",
+      "network_ingest_credentials",
+      "network_ingest_routers",
+      "network_workspace_visibility",
       "notification_outbox",
       "order_items",
       "package_changes",
@@ -350,6 +574,7 @@
       "payment_settlements",
       "payment_transfer_requests",
       "payments",
+      "permissions",
       "pgw_settlements",
       "pop_funding",
       "pop_tariffs",
@@ -361,20 +586,41 @@
       "reseller_wallet_entries",
       "reseller_wallet_installation",
       "reseller_wallets",
+      "role_permissions",
       "roles",
+      "router_maintenance_policies",
+      "scope_hardware_permissions",
+      "settings",
       "staff",
+      "staff_auth",
+      "staff_auth_login_limits",
+      "staff_auth_session_records",
       "staff_branch_scopes",
+      "staff_contact_changes",
       "staff_direct_pop_scopes",
+      "staff_geo_active_sessions",
+      "staff_geo_login_events",
+      "staff_geo_login_policies",
+      "staff_geo_session_checkpoints",
       "staff_grace_deadlines",
       "staff_grace_grants",
       "staff_grace_limits",
+      "staff_login_activity",
+      "staff_network_guard",
+      "staff_passkey_challenges",
+      "staff_passkey_credentials",
+      "staff_passkey_recovery_codes",
+      "staff_password_resets",
       "staff_role_assignments",
+      "staff_self_profiles",
       "support_assistant_requests",
       "support_assistant_settings",
       "tariff_direct_pop_merchants",
       "tariff_merchant_owners",
       "tenant_installation_state",
+      "tenant_localization_settings",
       "tenant_signed_package_limits",
+      "tenant_support_grants",
       "tickets",
       "transactions",
       "unmatched_payments",
@@ -390,7 +636,6 @@
       "employee_attendance",
       "hrm_attendance_devices",
       "hrm_attendance_events",
-      "hrm_attendance_locations",
       "hrm_calendar_events",
       "hrm_comp_off_credits",
       "hrm_device_adapters",
@@ -406,11 +651,9 @@
       "hrm_payroll_rules",
       "hrm_security_archive_manifests",
       "hrm_security_archive_progress",
-      "hrm_staff_account_controls",
       "hrm_staff_allowance_claims",
       "hrm_staff_documents",
       "hrm_staff_lifecycle_events",
-      "hrm_staff_permission_overrides",
       "hrm_weekly_off_roster",
       "leave_requests",
       "payroll"
@@ -451,29 +694,17 @@
       "ipam_managed_addresses",
       "ipam_observations",
       "mikrotik_active_sessions",
-      "mikrotik_agent_pppoe_summaries",
-      "mikrotik_agent_session_observations",
-      "mikrotik_agent_sync_batches",
-      "mikrotik_agent_sync_pages",
       "mikrotik_dispatch_locks",
-      "mikrotik_managed_routers",
-      "mikrotik_neighbor_state",
-      "mikrotik_neighbors",
       "mikrotik_ppp_profiles",
       "mikrotik_pppoe_agents",
       "mikrotik_pppoe_bridge_observations",
-      "mikrotik_router_connection_modes",
-      "mikrotik_router_enrollment",
       "mikrotik_routers",
       "mikrotik_snmp_profiles",
       "mikrotik_sync_health",
       "mikrotik_sync_mappings",
       "mikrotik_sync_monitor",
-      "mikrotik_sync_objects",
       "mikrotik_sync_observations",
-      "mikrotik_sync_policy",
       "mikrotik_sync_schedule",
-      "mikrotik_sync_snapshots",
       "mikrotik_v7_export_requests",
       "mikrotik_v7_identity_locks",
       "mikrotik_webhook_api_keys",
@@ -490,11 +721,9 @@
       "network_devices",
       "network_discovery_candidates",
       "network_discovery_receipts",
-      "network_ingest_credentials",
       "network_ingest_device_map",
       "network_ingest_events",
       "network_ingest_rate_limits",
-      "network_ingest_routers",
       "network_olt_onus",
       "network_olt_operations",
       "network_olt_ports",
@@ -506,7 +735,6 @@
       "network_workspace_jobs",
       "network_workspace_vendor_profiles",
       "network_workspace_vendors",
-      "network_workspace_visibility",
       "nms_agent_device_map",
       "nms_agent_registrations",
       "nms_audit_logs",
@@ -528,8 +756,6 @@
       "olt_router_observations",
       "olt_vendor_profiles",
       "pon_port_customers",
-      "router_maintenance_policies",
-      "scope_hardware_permissions",
       "splitter_port_customers",
       "splitters",
       "support_onu_transitions",
@@ -546,7 +772,6 @@
       "vpn_nodes"
     ],
     "05": [
-      "mikrotik_pppoe_card_samples",
       "network_custom_ping_samples",
       "network_logs",
       "network_monitoring",
@@ -611,34 +836,36 @@
     ]
   },
   "observed": {
-    "core_tables": 165,
+    "core_tables": 210,
     "core_touching_cross_role_trigger_view_edges": 0,
     "remaining_cross_role_trigger_view_edges": 0,
     "current_cross_role_fk_columns": 231,
-    "proposed_cross_role_fk_columns": 194,
-    "remaining_cross_role_cascade_set_action_columns": 67,
+    "proposed_cross_role_fk_columns": 151,
+    "remaining_cross_role_cascade_set_action_columns": 47,
     "core_outgoing_cross_role_fk_columns": 0,
-    "core_touching_cross_role_probes": 384,
-    "core_touching_single_role_write_probes": 370,
-    "core_touching_multi_role_write_probes": 14,
+    "core_touching_cross_role_probes": 307,
+    "core_touching_single_role_write_probes": 296,
+    "core_touching_multi_role_write_probes": 11,
     "global_multi_role_write_probes_before_three_moves": 15,
-    "global_multi_role_write_probes": 14,
+    "global_multi_role_write_probes": 11,
     "global_non_delete_multi_role_write_probes": 0,
-    "proposed_business_table_index_bytes": null
+    "proposed_business_table_index_bytes": null,
+    "global_multi_role_write_probes_before_auth_control_moves": 14
   },
   "limitations": [
-    "Representative EXPLAIN and seven exact batches are not complete application transaction, authorization or runtime coverage; the original lexical closure can over-include or miss dynamic references.",
-    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal. The revised 165-table Business footprint is unmeasured; the prior 27111424-byte whole-role allocation sum is not Business capacity.",
-    "Existing canonical parent-key references must be regenerated and requalified, never used as authorization substitutes.",
-    "Remaining foreign keys, reverse cascades, other application batches, runtime routing, archive recovery, capacity, stable data sync and rollback require qualification.",
-    "Do not apply this file or change live bindings, protected code or database allocation from this review."
+    "Representative EXPLAIN and the 88 source-derived SQL group variants do not establish complete application coverage, execution correctness or migration readiness. Counts include repeated statements: the 81 new variants contain 683 statement instances and 153 distinct SQL texts.",
+    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal only. Neither the intervening 165-table nor this 210-table Business footprint has been measured. The prior whole-role allocation sum is not Business capacity.",
+    "Six reviewed installation/router-creation variants still read incoming-FK child columns outside Business under the unchanged source schema. Single-role writes do not waive these dependencies or prove global referential integrity.",
+    "Eleven representative parent DELETE probes and 47 cross-role CASCADE/SET action columns remain. Parent-key projections cannot preserve reverse actions, replace canonical authorization, or justify dropping original constraints.",
+    "Raw network_router_ping_samples, network_custom_ping_samples and network_traffic_samples remain in their history roles for Oracle storage; no raw history table is moved by this proposal.",
+    "Runtime routing, full application variants, faithful cross-store FK/retirement behavior, capacity, stable data synchronization, archive recovery and rollback remain activation gates. No live binding, manifest, data or protected source is changed by this file."
   ],
   "prior_measurements": {
     "owner_snapshot_business": {
       "proposal_blob": "556b62832681cc310b32fbdad71bd63cb78c530d",
       "core_tables": 163,
       "table_index_bytes": 4562944,
-      "scope": "PRIOR owner measurement for the original 163-table proposal only; not the size of this 165-table proposal."
+      "scope": "PRIOR owner measurement for the original 163-table proposal only; not the size of the intervening 165-table or this 210-table proposal."
     },
     "staged_whole_role_allocations": {
       "roles": [
@@ -650,6 +877,12 @@
       ],
       "total_bytes": 27111424,
       "scope": "PRIOR whole-database allocation sum from the original review; not a measured Business database footprint."
+    },
+    "previous_review_proposal": {
+      "proposal_blob": "ae126aedc6e7fb7a04993e3d151fdbe1dbd5354c",
+      "core_tables": 165,
+      "table_index_bytes": null,
+      "scope": "Intervening review-only proposal; its footprint was not measured."
     }
   },
   "additional_review_evidence": [
@@ -672,6 +905,932 @@
         "hrm.staff.onboarding.profile",
         "hrm.legacy_employee.link_profile"
       ]
+    },
+    {
+      "change": "45 additional canonical auth, UI/install and Router Agent control-state tables -> 01",
+      "baseline_commit": "a3673c4db2438a6ea74401532499d4af83235b1d",
+      "reason": "HR permission override/audit and role/capability batches require canonical permission co-location. The same actor guard requires account revocation controls; actual password/profile, session, passkey, bootstrap, UI publication, localization and support-consent batches extend that component. Frozen Router Agent authority predicates require current control tables, and its existing enrollment, paged session publication and discovery transactions extend it to registration, current snapshot/card and neighbor state. Outgoing FKs remain local to Business; the source trigger/view SQL is unchanged. Separate quota/contact/login/geo state used by the same canonical auth path stays with that authority; geo location parents are included. No raw ping/traffic table is included.",
+      "moves_by_prior_role": {
+        "02": [
+          "hrm_attendance_locations",
+          "hrm_staff_account_controls",
+          "hrm_staff_permission_overrides"
+        ],
+        "04": [
+          "mikrotik_agent_pppoe_summaries",
+          "mikrotik_agent_session_observations",
+          "mikrotik_agent_sync_batches",
+          "mikrotik_agent_sync_pages",
+          "mikrotik_managed_routers",
+          "mikrotik_neighbor_state",
+          "mikrotik_neighbors",
+          "mikrotik_router_connection_modes",
+          "mikrotik_router_enrollment",
+          "mikrotik_sync_objects",
+          "mikrotik_sync_policy",
+          "mikrotik_sync_snapshots",
+          "network_ingest_credentials",
+          "network_ingest_routers",
+          "network_workspace_visibility",
+          "router_maintenance_policies",
+          "scope_hardware_permissions"
+        ],
+        "05": [
+          "mikrotik_pppoe_card_samples"
+        ],
+        "10": [
+          "auth_bootstrap",
+          "erp_ui_capabilities",
+          "erp_ui_drafts",
+          "erp_ui_transfer_jobs",
+          "permissions",
+          "role_permissions",
+          "settings",
+          "staff_auth",
+          "staff_auth_login_limits",
+          "staff_auth_session_records",
+          "staff_contact_changes",
+          "staff_geo_active_sessions",
+          "staff_geo_login_events",
+          "staff_geo_login_policies",
+          "staff_geo_session_checkpoints",
+          "staff_login_activity",
+          "staff_network_guard",
+          "staff_passkey_challenges",
+          "staff_passkey_credentials",
+          "staff_passkey_recovery_codes",
+          "staff_password_resets",
+          "staff_self_profiles",
+          "tenant_localization_settings",
+          "tenant_support_grants"
+        ]
+      },
+      "source_pins": {
+        "app/lib/auth.server.ts": "a02d41d36afce5cdc164b937e2ab7537623b1ac4",
+        "app/lib/collector-policy.server.ts": "e4d38d244c18ff2efb16ce8179c4c79499e06235",
+        "app/lib/mikrotik-collection.server.ts": "5675ed739bcf452133fc04954d5981a3ee500e0a",
+        "app/lib/mikrotik-collection.ts": "ffc4fc2b518d45860b2f88704bebc2a48da6d9c2",
+        "app/lib/mikrotik-router-records.server.ts": "3e19b4fd641d0c36e3510caef375daec75031fac",
+        "app/lib/mikrotik-workspace.server.ts": "2a9540ff25a7d1a485014c3278ba7a5aa0e8ca7d",
+        "app/lib/router-connection-evidence.server.ts": "bad54fe5db3bb7e77272e4bbca696d48972579e7",
+        "app/lib/sidebar-store.server.ts": "a1fa09d234d616f83c8f9a50954ce949beea2bfc",
+        "app/lib/staff-network-guard.server.ts": "6b003b492958a9804a6354bdc38cd723d85fcca9",
+        "app/lib/staff-webauthn.server.ts": "ae2ca4fe29c0c9bcdc14009cb535ba901280db54",
+        "app/lib/tenant-installation.server.ts": "cd588afea325aa76392ee3517482bf0e2315e9b0",
+        "app/lib/tenant-localization.server.ts": "14c59e0e79a320d1ee07409901837273a7455fc6",
+        "app/lib/tenant-localization.ts": "7f3c688ca35922a22657d8ab8937caa19e8d7902",
+        "app/lib/tenant-package-sync.server.ts": "c4a4a9df1ef0c363e6c7843350841c410c8188ab",
+        "app/lib/tenant-support-consent.server.ts": "9e5ffc3f85448b8a9afbfab49e5dfc90b2c6faac",
+        "app/lib/ui-settings.server.ts": "e23fdf178d6007633d36477810bf2a00c974f91e",
+        "app/routes/api.admin-users.tsx": "269cf7faaceb24b71e01b67f7f8700b9c56e0573",
+        "app/routes/api.bootstrap-admin.tsx": "c8d5308e1edbb23ee58a0090bd2b5602ff513e49",
+        "app/routes/api.hrm.staff-account.tsx": "7c84f1749634e8682a466d5b830cdc8624ec62a0",
+        "app/routes/api.hrm.staff-permissions.tsx": "96ced3fd76f3f0f034bd5a77f0ca171edd83d2ba",
+        "app/routes/api.mikrotik.connection-modes.tsx": "8cad305bf2e0ad3c53fd4a1458d7a8984a04384c",
+        "app/routes/api.mikrotik.workspace.ts": "a49f53ec0a973afbedbb758b533c7abe795d98e7",
+        "app/routes/api.my-profile.tsx": "80101bee697f2228cd9ef0ca9fa830662e7dd9f1",
+        "app/routes/api.password-reset.complete.tsx": "d91bfa35a0df9ec53e0963577552187526eae6d6",
+        "app/routes/api.role-permissions.tsx": "ffe3b445b38491666d9841e03516c882749728b0",
+        "app/routes/api.ui-roles.ts": "31220c7ea9215fc1db3f39c0f09ac84e420ae7dd",
+        "app/routes/branches.tsx": "5a65a6577bdc9f798da5a6b01e5fb7d76c4e7beb",
+        "workers/lib/mikrotik-agent-batch.ts": "255ee27a9fe6b2a52f76dbfd90e8a33fe39f6709",
+        "workers/lib/mikrotik-agent.ts": "8d6ec790ccf195cb4d314f788aab1c3b67dc309a",
+        "app/routes/api.hrm.staff-onboarding.tsx": "942a8f67f4f9c3976cb7cea479e895b736e8630f",
+        "app/routes/api.hrm.legacy-employee-imports.tsx": "05431e0b2f5cf8257a6ab0d80cc9da981e74ed45",
+        "app/lib/invoice-editor.server.ts": "6519fdeaed6a48b9b0719b61a80d6c1f7f3eda30"
+      },
+      "input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
+      "input_blob": "473443c0cb9c1425b08f084d847a726c2156c3fa",
+      "new_exact_sql_variants": 81,
+      "new_statement_instances": 683,
+      "new_distinct_sql_texts": 153,
+      "exact_variant_evidence": [
+        {
+          "group": "hrm.permissions.clear_roles",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:39",
+            "app/routes/api.hrm.staff-permissions.tsx:40"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.permissions.override.inherit",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:72",
+            "app/routes/api.hrm.staff-permissions.tsx:74"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.permissions.override.set",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:73",
+            "app/routes/api.hrm.staff-permissions.tsx:74"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.permissions.module.inherit.1",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:56",
+            "app/routes/api.hrm.staff-permissions.tsx:58"
+          ],
+          "statement_count": 2,
+          "scope": "Exact existing module-level branch for the minimum 1 and maximum 200 permission rows. Repeated SQL templates do not add dependencies; data values and affected rows are not tested."
+        },
+        {
+          "group": "hrm.permissions.module.inherit.200",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:56",
+            "app/routes/api.hrm.staff-permissions.tsx:58"
+          ],
+          "statement_count": 201,
+          "scope": "Exact existing module-level branch for the minimum 1 and maximum 200 permission rows. Repeated SQL templates do not add dependencies; data values and affected rows are not tested."
+        },
+        {
+          "group": "hrm.permissions.module.set.1",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:57",
+            "app/routes/api.hrm.staff-permissions.tsx:58"
+          ],
+          "statement_count": 2,
+          "scope": "Exact existing module-level branch for the minimum 1 and maximum 200 permission rows. Repeated SQL templates do not add dependencies; data values and affected rows are not tested."
+        },
+        {
+          "group": "hrm.permissions.module.set.200",
+          "source_locations": [
+            "app/routes/api.hrm.staff-permissions.tsx:57",
+            "app/routes/api.hrm.staff-permissions.tsx:58"
+          ],
+          "statement_count": 201,
+          "scope": "Exact existing module-level branch for the minimum 1 and maximum 200 permission rows. Repeated SQL templates do not add dependencies; data values and affected rows are not tested."
+        },
+        {
+          "group": "roles.permission.set",
+          "source_locations": [
+            "app/routes/api.role-permissions.tsx:37",
+            "app/routes/api.role-permissions.tsx:38"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.roles.create",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:39"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.roles.release.plain",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:44"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.roles.restrict.roles0.plain",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:48"
+          ],
+          "statement_count": 4,
+          "scope": "Exact restrict branch with 0 or 1 selected roles and optional retired menu-key cleanup. Larger role sets repeat the identical INSERT template; arbitrary runtime role cardinalities are not executed."
+        },
+        {
+          "group": "ui.roles.restrict.roles1.plain",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:48",
+            "app/routes/api.ui-roles.ts:49"
+          ],
+          "statement_count": 5,
+          "scope": "Exact restrict branch with 0 or 1 selected roles and optional retired menu-key cleanup. Larger role sets repeat the identical INSERT template; arbitrary runtime role cardinalities are not executed."
+        },
+        {
+          "group": "ui.roles.release.retired_keys",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:44",
+            "app/routes/api.ui-roles.ts:55",
+            "app/routes/api.ui-roles.ts:56"
+          ],
+          "statement_count": 5,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.roles.restrict.roles0.retired_keys",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:48",
+            "app/routes/api.ui-roles.ts:55",
+            "app/routes/api.ui-roles.ts:56"
+          ],
+          "statement_count": 6,
+          "scope": "Exact restrict branch with 0 or 1 selected roles and optional retired menu-key cleanup. Larger role sets repeat the identical INSERT template; arbitrary runtime role cardinalities are not executed."
+        },
+        {
+          "group": "ui.roles.restrict.roles1.retired_keys",
+          "source_locations": [
+            "app/routes/api.ui-roles.ts:38",
+            "app/routes/api.ui-roles.ts:48",
+            "app/routes/api.ui-roles.ts:49",
+            "app/routes/api.ui-roles.ts:55",
+            "app/routes/api.ui-roles.ts:56"
+          ],
+          "statement_count": 7,
+          "scope": "Exact restrict branch with 0 or 1 selected roles and optional retired menu-key cleanup. Larger role sets repeat the identical INSERT template; arbitrary runtime role cardinalities are not executed."
+        },
+        {
+          "group": "hrm.account.set_login_id",
+          "source_locations": [
+            "app/routes/api.hrm.staff-account.tsx:56",
+            "app/routes/api.hrm.staff-account.tsx:57"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.account.clear_login_id",
+          "source_locations": [
+            "app/routes/api.hrm.staff-account.tsx:64",
+            "app/routes/api.hrm.staff-account.tsx:65"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.account.reset_password",
+          "source_locations": [
+            "app/routes/api.hrm.staff-account.tsx:73",
+            "app/routes/api.hrm.staff-account.tsx:74",
+            "app/routes/api.hrm.staff-account.tsx:75"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.account.set_login_enabled",
+          "source_locations": [
+            "app/routes/api.hrm.staff-account.tsx:85",
+            "app/routes/api.hrm.staff-account.tsx:86"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "hrm.account.revoke_sessions",
+          "source_locations": [
+            "app/routes/api.hrm.staff-account.tsx:91",
+            "app/routes/api.hrm.staff-account.tsx:92"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.passkey.enroll",
+          "source_locations": [
+            "app/lib/staff-webauthn.server.ts:192",
+            "app/lib/staff-webauthn.server.ts:193",
+            "app/lib/staff-webauthn.server.ts:194",
+            "app/lib/staff-webauthn.server.ts:195",
+            "app/lib/staff-webauthn.server.ts:196"
+          ],
+          "statement_count": 12,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.passkey.assertion",
+          "source_locations": [
+            "app/lib/staff-webauthn.server.ts:208",
+            "app/lib/staff-webauthn.server.ts:209"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.passkey.recovery",
+          "source_locations": [
+            "app/lib/staff-webauthn.server.ts:216"
+          ],
+          "statement_count": 1,
+          "scope": "Exact single atomic recovery-code consumption statement and credential/password fences."
+        },
+        {
+          "group": "auth.passkey.challenge.issue",
+          "source_locations": [
+            "app/lib/staff-webauthn.server.ts:167"
+          ],
+          "statement_count": 1,
+          "scope": "Exact single challenge insert. Expired-challenge cleanup is a separate existing statement."
+        },
+        {
+          "group": "auth.session.revoke",
+          "source_locations": [
+            "app/lib/auth.server.ts:78",
+            "app/lib/auth.server.ts:79"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.session.create.guard0.geo0",
+          "source_locations": [
+            "app/lib/auth.server.ts:106"
+          ],
+          "statement_count": 1,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.session.create.guard0.geo1",
+          "source_locations": [
+            "app/lib/auth.server.ts:106",
+            "app/lib/auth.server.ts:107"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.session.create.guard1.geo0",
+          "source_locations": [
+            "app/lib/auth.server.ts:106"
+          ],
+          "statement_count": 1,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.session.create.guard1.geo1",
+          "source_locations": [
+            "app/lib/auth.server.ts:106",
+            "app/lib/auth.server.ts:107"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.login.quota",
+          "source_locations": [
+            "app/lib/auth.server.ts:56"
+          ],
+          "statement_count": 1,
+          "scope": "Exact single UPSERT reserves both login quota buckets; cleanup is a separate bounded statement."
+        },
+        {
+          "group": "auth.permissions.current",
+          "source_locations": [
+            "app/lib/auth.server.ts:167",
+            "app/lib/auth.server.ts:168"
+          ],
+          "statement_count": 2,
+          "scope": "Two exact read statements used by currentStaffPermissions, reviewed together for canonical table placement. This is not one transactional batch; legacy missing-is_active fallback is not covered by the unchanged current schema."
+        },
+        {
+          "group": "auth.session.current_actor",
+          "source_locations": [
+            "app/lib/auth.server.ts:227"
+          ],
+          "statement_count": 1,
+          "scope": "Exact single canonical active/login/revocation read, not a mutation batch."
+        },
+        {
+          "group": "profile.personal",
+          "source_locations": [
+            "app/routes/api.my-profile.tsx:260",
+            "app/routes/api.my-profile.tsx:263",
+            "app/routes/api.my-profile.tsx:44"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "profile.password",
+          "source_locations": [
+            "app/routes/api.my-profile.tsx:324",
+            "app/routes/api.my-profile.tsx:335",
+            "app/routes/api.my-profile.tsx:342",
+            "app/routes/api.my-profile.tsx:44"
+          ],
+          "statement_count": 4,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "profile.contact.email",
+          "source_locations": [
+            "app/routes/api.my-profile.tsx:44",
+            "app/routes/api.my-profile.tsx:441",
+            "app/routes/api.my-profile.tsx:453"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "profile.contact.mobile",
+          "source_locations": [
+            "app/routes/api.my-profile.tsx:44",
+            "app/routes/api.my-profile.tsx:441",
+            "app/routes/api.my-profile.tsx:453"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.password_reset.complete",
+          "source_locations": [
+            "app/routes/api.password-reset.complete.tsx:38",
+            "app/routes/api.password-reset.complete.tsx:39",
+            "app/routes/api.password-reset.complete.tsx:40"
+          ],
+          "statement_count": 3,
+          "scope": "Exact existing three-statement password/reset/revocation batch. Prior reset consumption and later KV invalidation are separate existing operations, not claimed atomic here."
+        },
+        {
+          "group": "auth.admin.create",
+          "source_locations": [
+            "app/routes/api.admin-users.tsx:32",
+            "app/routes/api.admin-users.tsx:33",
+            "app/routes/api.admin-users.tsx:34"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.bootstrap.credentials",
+          "source_locations": [
+            "app/routes/api.bootstrap-admin.tsx:68",
+            "app/routes/api.bootstrap-admin.tsx:72"
+          ],
+          "statement_count": 2,
+          "scope": "Exact two-statement bootstrap credential batch. Prior bootstrap claim and failure cleanup are separate existing operations."
+        },
+        {
+          "group": "auth.network_guard.insert",
+          "source_locations": [
+            "app/lib/staff-network-guard.server.ts:49",
+            "app/lib/staff-network-guard.server.ts:51"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.network_guard.update",
+          "source_locations": [
+            "app/lib/staff-network-guard.server.ts:50",
+            "app/lib/staff-network-guard.server.ts:51"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.installation.quota0",
+          "source_locations": [
+            "app/lib/tenant-installation.server.ts:107",
+            "app/lib/tenant-installation.server.ts:110",
+            "app/lib/tenant-installation.server.ts:111",
+            "app/lib/tenant-installation.server.ts:112",
+            "app/lib/tenant-installation.server.ts:113",
+            "app/lib/tenant-installation.server.ts:114",
+            "app/lib/tenant-installation.server.ts:116",
+            "app/lib/tenant-installation.server.ts:117"
+          ],
+          "statement_count": 8,
+          "scope": "Exact installation branch with optional signed package quota. Static guard table list and localization column list are expanded from source; existing tenant data are not loaded and no installation runs."
+        },
+        {
+          "group": "auth.installation.quota1",
+          "source_locations": [
+            "app/lib/tenant-installation.server.ts:107",
+            "app/lib/tenant-installation.server.ts:110",
+            "app/lib/tenant-installation.server.ts:111",
+            "app/lib/tenant-installation.server.ts:112",
+            "app/lib/tenant-installation.server.ts:113",
+            "app/lib/tenant-installation.server.ts:114",
+            "app/lib/tenant-installation.server.ts:116",
+            "app/lib/tenant-installation.server.ts:117",
+            "app/lib/tenant-package-sync.server.ts:9"
+          ],
+          "statement_count": 9,
+          "scope": "Exact installation branch with optional signed package quota. Static guard table list and localization column list are expanded from source; existing tenant data are not loaded and no installation runs."
+        },
+        {
+          "group": "tenant.localization.insert",
+          "source_locations": [
+            "app/lib/tenant-localization.server.ts:39",
+            "app/lib/tenant-localization.server.ts:40"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "tenant.localization.update",
+          "source_locations": [
+            "app/lib/tenant-localization.server.ts:39",
+            "app/lib/tenant-localization.server.ts:40"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "tenant.tax_draft.enabled0",
+          "source_locations": [
+            "app/lib/tenant-localization.server.ts:53",
+            "app/lib/tenant-localization.server.ts:54"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "tenant.tax_draft.enabled1",
+          "source_locations": [
+            "app/lib/tenant-localization.server.ts:53",
+            "app/lib/tenant-localization.server.ts:54"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.settings.draft",
+          "source_locations": [
+            "app/lib/sidebar-store.server.ts:87",
+            "app/lib/ui-settings.server.ts:191"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "ui.settings.publish.custom0.asset0",
+          "source_locations": [
+            "app/lib/sidebar-store.server.ts:108",
+            "app/lib/ui-settings.server.ts:203",
+            "app/lib/ui-settings.server.ts:207"
+          ],
+          "statement_count": 3,
+          "scope": "Exact publication transaction shape with 0/1 custom fields and absent/present login logo. Larger custom-field lists repeat the same statement. Dynamic document contents and trigger runtime outcomes are not executed."
+        },
+        {
+          "group": "ui.settings.publish.custom0.asset1",
+          "source_locations": [
+            "app/lib/sidebar-store.server.ts:108",
+            "app/lib/ui-settings.server.ts:203",
+            "app/lib/ui-settings.server.ts:206",
+            "app/lib/ui-settings.server.ts:207"
+          ],
+          "statement_count": 4,
+          "scope": "Exact publication transaction shape with 0/1 custom fields and absent/present login logo. Larger custom-field lists repeat the same statement. Dynamic document contents and trigger runtime outcomes are not executed."
+        },
+        {
+          "group": "ui.settings.publish.custom1.asset0",
+          "source_locations": [
+            "app/lib/sidebar-store.server.ts:108",
+            "app/lib/ui-settings.server.ts:202",
+            "app/lib/ui-settings.server.ts:203",
+            "app/lib/ui-settings.server.ts:207"
+          ],
+          "statement_count": 4,
+          "scope": "Exact publication transaction shape with 0/1 custom fields and absent/present login logo. Larger custom-field lists repeat the same statement. Dynamic document contents and trigger runtime outcomes are not executed."
+        },
+        {
+          "group": "ui.settings.publish.custom1.asset1",
+          "source_locations": [
+            "app/lib/sidebar-store.server.ts:108",
+            "app/lib/ui-settings.server.ts:202",
+            "app/lib/ui-settings.server.ts:203",
+            "app/lib/ui-settings.server.ts:206",
+            "app/lib/ui-settings.server.ts:207"
+          ],
+          "statement_count": 5,
+          "scope": "Exact publication transaction shape with 0/1 custom fields and absent/present login logo. Larger custom-field lists repeat the same statement. Dynamic document contents and trigger runtime outcomes are not executed."
+        },
+        {
+          "group": "router.record.new0.collection0.enroll0",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:148",
+            "app/lib/mikrotik-router-records.server.ts:156",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 8,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.record.new0.collection1.enroll0",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:148",
+            "app/lib/mikrotik-router-records.server.ts:156",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:162",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 9,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.record.new1.collection0.enroll0",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:141",
+            "app/lib/mikrotik-router-records.server.ts:145",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 8,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.record.new1.collection0.enroll1",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:141",
+            "app/lib/mikrotik-router-records.server.ts:145",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:184",
+            "app/lib/mikrotik-router-records.server.ts:185",
+            "app/lib/mikrotik-router-records.server.ts:186",
+            "app/lib/mikrotik-router-records.server.ts:187",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 12,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.record.new1.collection1.enroll0",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:141",
+            "app/lib/mikrotik-router-records.server.ts:145",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:162",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 9,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.record.new1.collection1.enroll1",
+          "source_locations": [
+            "app/lib/mikrotik-router-records.server.ts:141",
+            "app/lib/mikrotik-router-records.server.ts:145",
+            "app/lib/mikrotik-router-records.server.ts:159",
+            "app/lib/mikrotik-router-records.server.ts:162",
+            "app/lib/mikrotik-router-records.server.ts:168",
+            "app/lib/mikrotik-router-records.server.ts:184",
+            "app/lib/mikrotik-router-records.server.ts:185",
+            "app/lib/mikrotik-router-records.server.ts:186",
+            "app/lib/mikrotik-router-records.server.ts:187",
+            "app/lib/mikrotik-router-records.server.ts:190",
+            "app/lib/mikrotik-router-records.server.ts:191"
+          ],
+          "statement_count": 13,
+          "scope": "Exact current-schema router-record branch with all 3 mapped route modes; zero/fewer mapped modes repeat a subset of the same SQL. connection_config_at exists in the unchanged source schema. No credentials or router operation execute."
+        },
+        {
+          "group": "router.maintenance.insert",
+          "source_locations": [
+            "app/routes/api.mikrotik.connection-modes.tsx:50",
+            "app/routes/api.mikrotik.connection-modes.tsx:53",
+            "app/routes/api.mikrotik.connection-modes.tsx:54"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.maintenance.update",
+          "source_locations": [
+            "app/routes/api.mikrotik.connection-modes.tsx:51",
+            "app/routes/api.mikrotik.connection-modes.tsx:53",
+            "app/routes/api.mikrotik.connection-modes.tsx:54"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.connection_modes.save",
+          "source_locations": [
+            "app/routes/api.mikrotik.connection-modes.tsx:85"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.policy.insert",
+          "source_locations": [
+            "app/lib/mikrotik-workspace.server.ts:69",
+            "app/lib/mikrotik-workspace.server.ts:74",
+            "app/lib/mikrotik-workspace.server.ts:75"
+          ],
+          "statement_count": 5,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.policy.update",
+          "source_locations": [
+            "app/lib/mikrotik-workspace.server.ts:70",
+            "app/lib/mikrotik-workspace.server.ts:74",
+            "app/lib/mikrotik-workspace.server.ts:75"
+          ],
+          "statement_count": 5,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.inventory.legacy",
+          "source_locations": [
+            "app/lib/mikrotik-workspace.server.ts:116",
+            "app/lib/mikrotik-workspace.server.ts:123"
+          ],
+          "statement_count": 2,
+          "scope": "Exact legacy complete-inventory branch with one JSON chunk; further chunks repeat the same statement in the same transaction."
+        },
+        {
+          "group": "router.discovery.neighbors0",
+          "source_locations": [
+            "app/lib/mikrotik-workspace.server.ts:178",
+            "app/lib/mikrotik-workspace.server.ts:185",
+            "app/lib/mikrotik-workspace.server.ts:191"
+          ],
+          "statement_count": 3,
+          "scope": "Exact direct discovery branch with one object chunk and zero or one neighbor chunk. Further chunks repeat the same statements. No router or network request executes."
+        },
+        {
+          "group": "router.discovery.neighbors1",
+          "source_locations": [
+            "app/lib/mikrotik-workspace.server.ts:178",
+            "app/lib/mikrotik-workspace.server.ts:185",
+            "app/lib/mikrotik-workspace.server.ts:191",
+            "app/lib/mikrotik-workspace.server.ts:198",
+            "app/lib/mikrotik-workspace.server.ts:206",
+            "app/lib/mikrotik-workspace.server.ts:212"
+          ],
+          "statement_count": 6,
+          "scope": "Exact direct discovery branch with one object chunk and zero or one neighbor chunk. Further chunks repeat the same statements. No router or network request executes."
+        },
+        {
+          "group": "router.unmapped.change",
+          "source_locations": [
+            "app/routes/api.mikrotik.workspace.ts:315",
+            "app/routes/api.mikrotik.workspace.ts:317"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "router.hardware_permissions.set",
+          "source_locations": [
+            "app/routes/branches.tsx:50",
+            "app/routes/branches.tsx:55"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.operation.enqueue",
+          "source_locations": [
+            "workers/lib/mikrotik-agent.ts:207",
+            "workers/lib/mikrotik-agent.ts:212",
+            "workers/lib/mikrotik-agent.ts:214"
+          ],
+          "statement_count": 3,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.operation.claim",
+          "source_locations": [
+            "workers/lib/mikrotik-agent.ts:260",
+            "workers/lib/mikrotik-agent.ts:265"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.operation.ack.kick",
+          "source_locations": [
+            "workers/lib/mikrotik-agent.ts:294",
+            "workers/lib/mikrotik-agent.ts:306",
+            "workers/lib/mikrotik-agent.ts:309"
+          ],
+          "statement_count": 3,
+          "scope": "Exact kick ACK batch with synthetic command id 1 and nonce 00000000-0000-4000-8000-000000000000 expanded only into the SQL fence. Non-kick ACK continuation branches are not represented by this group."
+        },
+        {
+          "group": "agent.session.incarnations",
+          "source_locations": [
+            "workers/lib/mikrotik-agent.ts:952",
+            "workers/lib/mikrotik-agent.ts:956"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.sync.summary",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:77"
+          ],
+          "statement_count": 1,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.sync.begin",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:137",
+            "workers/lib/mikrotik-agent-batch.ts:144"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.sync.page",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:169",
+            "workers/lib/mikrotik-agent-batch.ts:173"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "agent.sync.commit.inventory.operations0",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:191",
+            "workers/lib/mikrotik-agent-batch.ts:204",
+            "workers/lib/mikrotik-agent-batch.ts:207",
+            "workers/lib/mikrotik-agent-batch.ts:211",
+            "workers/lib/mikrotik-agent-batch.ts:219",
+            "workers/lib/mikrotik-agent-batch.ts:234"
+          ],
+          "statement_count": 6,
+          "scope": "Exact paged-sync commit branch. Canonical fences, inventory/session variant and optional operation-schema branch are preserved; no pages, observations or sample rows are loaded."
+        },
+        {
+          "group": "agent.sync.commit.sessions.operations0",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:191",
+            "workers/lib/mikrotik-agent-batch.ts:219",
+            "workers/lib/mikrotik-agent-batch.ts:234",
+            "workers/lib/mikrotik-agent-batch.ts:262"
+          ],
+          "statement_count": 4,
+          "scope": "Exact paged-sync commit branch. Canonical fences, inventory/session variant and optional operation-schema branch are preserved; no pages, observations or sample rows are loaded."
+        },
+        {
+          "group": "agent.sync.commit.sessions.operations1",
+          "source_locations": [
+            "workers/lib/mikrotik-agent-batch.ts:191",
+            "workers/lib/mikrotik-agent-batch.ts:219",
+            "workers/lib/mikrotik-agent-batch.ts:234",
+            "workers/lib/mikrotik-agent-batch.ts:262",
+            "workers/lib/mikrotik-agent-batch.ts:272",
+            "workers/lib/mikrotik-agent-batch.ts:275"
+          ],
+          "statement_count": 6,
+          "scope": "Exact paged-sync commit branch. Canonical fences, inventory/session variant and optional operation-schema branch are preserved; no pages, observations or sample rows are loaded."
+        },
+        {
+          "group": "auth.support_consent.issue",
+          "source_locations": [
+            "app/lib/tenant-support-consent.server.ts:69",
+            "app/lib/tenant-support-consent.server.ts:70"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.support_consent.revoke",
+          "source_locations": [
+            "app/lib/tenant-support-consent.server.ts:79",
+            "app/lib/tenant-support-consent.server.ts:80"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        },
+        {
+          "group": "auth.support_consent.diagnostics_read",
+          "source_locations": [
+            "app/lib/tenant-support-consent.server.ts:98",
+            "app/lib/tenant-support-consent.server.ts:99"
+          ],
+          "statement_count": 2,
+          "scope": "Exact source batch variant; placeholder values are NULL for EXPLAIN only."
+        }
+      ],
+      "current_state_evidence": {
+        "mikrotik_pppoe_card_samples": "PRIMARY KEY(tenant_id,router_id); existing UPSERT replaces one current card row, not append-only ping/traffic history.",
+        "mikrotik_agent_pppoe_summaries": "PRIMARY KEY(tenant_id,router_id); current authenticated display counts.",
+        "mikrotik_sync_snapshots": "PRIMARY KEY(tenant_id,router_id); current published generation.",
+        "mikrotik_sync_objects": "PRIMARY KEY(tenant_id,router_id,kind,name); current discovered inventory.",
+        "mikrotik_agent_sync_batches_and_pages": "Bounded current upload/published generation with source cleanup; pages are part of the same atomic current-session publication.",
+        "mikrotik_neighbor_state_and_neighbors": "Current discovery generation, included because the existing discovery batch also writes canonical inventory and card state."
+      }
     }
   ],
   "schema_only_validation": {
@@ -696,9 +1855,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -706,9 +1869,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -716,9 +1883,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -726,9 +1897,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -736,9 +1911,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -746,9 +1925,13 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
         "errors": []
       },
       {
@@ -756,29 +1939,1688 @@
         "roles": [
           "01"
         ],
+        "read_roles": [
+          "01"
+        ],
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.clear_roles",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.override.inherit",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.override.set",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.module.inherit.1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.module.inherit.200",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.module.set.1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.permissions.module.set.200",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "roles.permission.set",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.create",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.release.plain",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.restrict.roles0.plain",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.restrict.roles1.plain",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.release.retired_keys",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.restrict.roles0.retired_keys",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.roles.restrict.roles1.retired_keys",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.account.set_login_id",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.account.clear_login_id",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.account.reset_password",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.account.set_login_enabled",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "hrm.account.revoke_sessions",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.passkey.enroll",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.passkey.assertion",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.passkey.recovery",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.passkey.challenge.issue",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.revoke",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.create.guard0.geo0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.create.guard0.geo1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.create.guard1.geo0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.create.guard1.geo1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.login.quota",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.permissions.current",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.session.current_actor",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "profile.personal",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "profile.password",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "profile.contact.email",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "profile.contact.mobile",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.password_reset.complete",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.admin.create",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.bootstrap.credentials",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.network_guard.insert",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.network_guard.update",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.installation.quota0",
+        "roles": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10"
+        ],
+        "read_roles": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "auth.installation.quota1",
+        "roles": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10"
+        ],
+        "read_roles": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "tenant.localization.insert",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "tenant.localization.update",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "tenant.tax_draft.enabled0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "tenant.tax_draft.enabled1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.settings.draft",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.settings.publish.custom0.asset0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.settings.publish.custom0.asset1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.settings.publish.custom1.asset0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ui.settings.publish.custom1.asset1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.record.new0.collection0.enroll0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.record.new0.collection1.enroll0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.record.new1.collection0.enroll0",
+        "roles": [
+          "01",
+          "04"
+        ],
+        "read_roles": [
+          "01",
+          "04"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "router.record.new1.collection0.enroll1",
+        "roles": [
+          "01",
+          "04",
+          "05",
+          "06",
+          "07"
+        ],
+        "read_roles": [
+          "01",
+          "04",
+          "05",
+          "06",
+          "07"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "router.record.new1.collection1.enroll0",
+        "roles": [
+          "01",
+          "04"
+        ],
+        "read_roles": [
+          "01",
+          "04"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "router.record.new1.collection1.enroll1",
+        "roles": [
+          "01",
+          "04",
+          "05",
+          "06",
+          "07"
+        ],
+        "read_roles": [
+          "01",
+          "04",
+          "05",
+          "06",
+          "07"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": true,
+        "errors": []
+      },
+      {
+        "name": "router.maintenance.insert",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.maintenance.update",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.connection_modes.save",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.policy.insert",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.policy.update",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.inventory.legacy",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.discovery.neighbors0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.discovery.neighbors1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.unmapped.change",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "router.hardware_permissions.set",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.operation.enqueue",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.operation.claim",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.operation.ack.kick",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.session.incarnations",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.summary",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.begin",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.page",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.commit.inventory.operations0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.commit.sessions.operations0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "agent.sync.commit.sessions.operations1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.support_consent.issue",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.support_consent.revoke",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "auth.support_consent.diagnostics_read",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
         "errors": []
       }
     ],
-    "scope": "EXPLAIN/authorizer compilation on an empty SQLite reconstruction, foreign_keys and recursive_triggers enabled, query_only enabled and trusted_schema disabled. This is source-schema evidence, not execution of payments, HR onboarding, Oracle owner data or target D1 migration."
+    "scope": "EXPLAIN/authorizer compilation only on an empty reconstruction of all 411 original tables, 343 indexes, 166 triggers and 6 views, with unchanged schema fingerprint. The two SQL input files reproduce all 88 variants (5 frozen payment groups plus 83 auth/control/HR groups). NULL bind values and stated synthetic SQL branch selectors are compilation inputs, not owner data or execution of application operations. Six cross-role read groups remain blocked; production_ready stays false.",
+    "also_verified_sqlite_versions": [
+      "3.46.1"
+    ],
+    "identical_dependency_results_across_verified_versions": true,
+    "unparsed_view_triggers": [],
+    "auth_control_group_input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
+    "auth_control_group_input_blob": "473443c0cb9c1425b08f084d847a726c2156c3fa",
+    "auth_control_group_input_sha256": "fd9357b87b4738fbd1e208cb2169e5db3015e386714d8fa04f73d638cd7de466",
+    "auth_control_input_groups": 83,
+    "auth_control_input_statement_instances": 688,
+    "total_groups": 88,
+    "total_statement_instances": 717,
+    "unresolved_groups": 0,
+    "single_role_groups": 82,
+    "cross_role_read_groups": 6,
+    "multi_role_write_groups": 0,
+    "total_changes": 0,
+    "foreign_keys_enabled": true,
+    "recursive_triggers_enabled": true,
+    "query_only_enabled": true,
+    "trusted_schema_enabled": false
   },
   "known_remaining_gaps": [
     {
-      "operation": "HRM permission override and module-level permission batches",
-      "source": "app/routes/api.hrm.staff-permissions.tsx",
-      "source_blob": "96ced3fd76f3f0f034bd5a77f0ca171edd83d2ba",
-      "write_roles": [
-        "01",
-        "02"
+      "operation": "Incoming-FK reads in installation and new-router creation",
+      "groups": [
+        "auth.installation.quota0",
+        "auth.installation.quota1",
+        "router.record.new1.collection0.enroll0",
+        "router.record.new1.collection0.enroll1",
+        "router.record.new1.collection1.enroll0",
+        "router.record.new1.collection1.enroll1"
       ],
-      "canonical_permission_role": "10",
-      "detail": "Existing batches still couple hrm_staff_permission_overrides with erp_audit_logs and use canonical permissions. This proposal does not close those batches or authorize stale permission projections."
+      "write_roles": [
+        "01"
+      ],
+      "detail": "All six groups compile and write only Business, but SQLite authorizer records incoming child FK-column reads under INSERT...SELECT into staff, erp_mikrotik_routers or network_ingest_routers. These are not stale permission projections and are not waived. Router enrollment reaches raw Oracle-history children; moving all children would violate the storage boundary. Faithful parent creation/deletion/key-update policy and cross-store constraint handling remain required."
     },
     {
-      "operation": "Parent DELETE and FK enforcement",
-      "detail": "Fourteen representative DELETE probes still have possible multi-role writes. Sixty-seven cross-role ON DELETE CASCADE/SET columns remain. Real onboarding rollback and splitter-delete callers exist; do not waive these as unused, drop FK actions or infer transaction safety from single-role writes with cross-role reads."
+      "operation": "HR onboarding failure rollback",
+      "source": "app/routes/api.hrm.staff-onboarding.tsx",
+      "source_blob": "942a8f67f4f9c3976cb7cea479e895b736e8630f",
+      "detail": "The real rollback issues DELETE FROM staff after only employee_attendance/payroll absence guards. Eliminate that committed-parent compensation by atomically creating staff/profile/scope/audit in Business, or implement an idempotent inactive-placeholder recovery path. Do not blindly delete a parent while other roles retain FK children. This proposal changes no caller."
+    },
+    {
+      "operation": "NMS splitter deletion",
+      "source": "app/routes/api.nms.tsx",
+      "source_blob": "34658a0dc0f5c5912bff1382acb2a9c8e3520522",
+      "detail": "delete_splitter checks child splitters and ONU paths then hard-deletes nms_splitters, invoking nms_alert_events.splitter_id ON DELETE SET NULL across roles. It requires genuinely co-located alert state/action or a defined retirement/constraint-preserving workflow; omitting the action is not acceptable. Moving alerts alone must also account for the collector alert-policy batch with alert settings and canonical audit."
+    },
+    {
+      "operation": "Graph sharing metadata and collector alert policy remain separate atomic components",
+      "source_pins": {
+        "app/routes/api.traffic-graphs.tsx": "4b70d8c55f7e48ab6fd8525875840ab7daeeb130",
+        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c"
+      },
+      "detail": "The existing share_btrc batch writes network_graph_btrc_shares plus erp_audit_logs; moving only shares to Graph would not close it. saveCollectorAlertSettings writes collector_host_alert_settings, erp_audit_logs and nms_alert_events. These discovered components are not included or falsely marked closed by the auth/control proposal."
+    },
+    {
+      "operation": "Raw-history parent retirement",
+      "detail": "network_ingest_routers has seven cross-role CASCADE children, including both ping sample tables and network_traffic_samples. No global local-SQLite FK action can atomically cascade into Oracle. Canonical parent IDs must be retained through explicit tombstones/retirement, with hard deletion and key mutation blocked while references remain, or an actually verified cross-store operation protocol must be implemented. NMS device/agent deletion similarly reaches raw NMS/OLT history. No such runtime protocol is implemented or authorized by this review file."
+    },
+    {
+      "operation": "Remaining exact runtime variants and full application coverage",
+      "detail": "The file covers the stated current-schema branch variants only. Non-kick Router Agent ACK continuation paths, older optional-schema fallbacks (including the pragma-based missing-role-status fallback), and unrelated dynamic application batches are not established by these results. Arbitrary repeated role/field/chunk cardinalities reuse documented SQL templates but have not been executed. No claim of global auth/transaction completion or production readiness follows from the 88 compilation results."
     }
-  ]
+  ],
+  "remaining_parent_actions": {
+    "cross_role_action_columns": 47,
+    "representative_multi_role_delete_parents": 11,
+    "parents": {
+      "branches": [
+        {
+          "child": "hrm_field_shifts",
+          "column": "branch_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        },
+        {
+          "child": "network_devices",
+          "column": "branch_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_alert_rules",
+          "column": "branch_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_device_settings",
+          "column": "branch_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_splitters",
+          "column": "branch_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        }
+      ],
+      "customers": [
+        {
+          "child": "ip_address_allocations",
+          "column": "customer_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "mikrotik_dispatch_locks",
+          "column": "customer_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_onu_pppoe_mappings",
+          "column": "customer_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        }
+      ],
+      "erp_mikrotik_routers": [
+        {
+          "child": "ip_networks",
+          "column": "router_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "mikrotik_ppp_profiles",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "mikrotik_pppoe_bridge_observations",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "network_devices",
+          "column": "mikrotik_router_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "olt_router_discovery_runs",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "olt_router_observations",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        }
+      ],
+      "network_devices": [
+        {
+          "child": "nms_alert_events",
+          "column": "device_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_metric_daily",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_metric_hourly",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_metric_samples",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        },
+        {
+          "child": "olt_connector_samples",
+          "column": "device_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        }
+      ],
+      "network_graph_definitions": [
+        {
+          "child": "network_graph_btrc_shares",
+          "column": "graph_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "06",
+          "child_role": "07"
+        }
+      ],
+      "network_ingest_routers": [
+        {
+          "child": "btrc_accounting_router_settings",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "07"
+        },
+        {
+          "child": "network_custom_ping_samples",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "network_router_link_events",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "network_router_link_state",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "network_router_ping_samples",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "network_router_telemetry",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "network_traffic_samples",
+          "column": "router_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "06"
+        }
+      ],
+      "nms_agent_registrations": [
+        {
+          "child": "nms_metric_samples",
+          "column": "agent_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        }
+      ],
+      "nms_olt_onus": [
+        {
+          "child": "nms_alert_events",
+          "column": "onu_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        }
+      ],
+      "nms_splitters": [
+        {
+          "child": "nms_alert_events",
+          "column": "splitter_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "04",
+          "child_role": "05"
+        }
+      ],
+      "pops": [
+        {
+          "child": "network_devices",
+          "column": "pop_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_alert_rules",
+          "column": "pop_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_device_settings",
+          "column": "pop_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_splitters",
+          "column": "pop_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        }
+      ],
+      "staff": [
+        {
+          "child": "hrm_attendance_devices",
+          "column": "created_by",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        },
+        {
+          "child": "hrm_attendance_events",
+          "column": "staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        },
+        {
+          "child": "hrm_staff_allowance_claims",
+          "column": "reviewed_by",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        },
+        {
+          "child": "mikrotik_webhook_api_keys",
+          "column": "created_by_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "network_graph_favorites",
+          "column": "staff_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "06"
+        },
+        {
+          "child": "network_graph_folders",
+          "column": "staff_id",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "06"
+        },
+        {
+          "child": "nms_agent_registrations",
+          "column": "created_by_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_alert_rules",
+          "column": "created_by_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "05"
+        },
+        {
+          "child": "nms_audit_logs",
+          "column": "actor_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_device_settings",
+          "column": "updated_by_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "nms_splitters",
+          "column": "created_by_staff_id",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "04"
+        },
+        {
+          "child": "payroll",
+          "column": "approved_by",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        },
+        {
+          "child": "payroll",
+          "column": "generated_by",
+          "on_delete": "SET NULL",
+          "on_update": "NO ACTION",
+          "parent_role": "01",
+          "child_role": "02"
+        }
+      ]
+    },
+    "literal_core_action_colocation_closure": {
+      "business_tables": 259,
+      "additional_tables": 49,
+      "with_outgoing_fk_parent_closure_business_tables": 260,
+      "with_outgoing_fk_parent_closure_additional_tables": 50,
+      "incompatible_raw_history_tables": [
+        "network_custom_ping_samples",
+        "network_router_ping_samples",
+        "network_traffic_samples",
+        "nms_metric_daily",
+        "nms_metric_hourly",
+        "nms_metric_samples",
+        "olt_connector_samples"
+      ],
+      "scope": "Static endpoint co-location constraints for all source CASCADE/SET action columns reachable from the proposed Business tables; outgoing-parent closure additionally follows all FK parents. This is not a proposed move or a data-size estimate."
+    }
+  }
 }

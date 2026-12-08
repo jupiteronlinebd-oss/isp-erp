@@ -252,6 +252,10 @@ jobs:
         run: node scripts/test-traffic-graph-gaps.cjs
       - name: Packet loss custom target IPv6 and WAN metadata
         run: node --experimental-strip-types scripts/test-packet-loss-custom-targets.mjs
+      - name: Authenticated Oracle history and current report permissions
+        run: node scripts/test-oracle-history.mjs
+      - name: Canonical Oracle history publisher and durable coverage
+        run: node scripts/test-oracle-history-publish.mjs
       - name: Command Center routes and preservation
         run: node scripts/test-command-center-v3.mjs
       - name: Immutable Worker release identification
