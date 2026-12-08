@@ -331,7 +331,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
-      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status='held')<500`)
+      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500`)
       .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
     if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
@@ -343,7 +343,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 // from trusted server state; this is not an HTTP/session impersonation API.
 type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
-export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<HeldSmsReview|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
@@ -384,6 +384,44 @@ export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,sti
       !allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root)return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
-    return review;
+    return {row,review};
   }catch{return null;}
+}
+
+export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<HeldSmsReview|null>{
+  return (await readDueHeldCustomSms(env,requestId,stillAuthorized))?.review??null;
+}
+
+/** Dormant, one-shot admission of a reviewed due item into the local queue.
+ * This does not authorize provider I/O. No HTTP route or cron calls it.
+ * A later consumer must enforce current permission, consent, deduplication
+ * and a separate atomic queued-to-sending transition. Never replay an
+ * ambiguous receipt or infer delivery from the queued state.
+ */
+export async function queueDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<"queued"|"not_eligible"|"unknown">{
+  const root=env.SMS_VAULT_ROOT_KEY;
+  const db=env.DB;
+  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized);
+  if(!candidate)return "not_eligible";
+  const {row}=candidate;
+  if(!allowsLegacySmsInstallation(env)||env.DB!==db||env.SMS_VAULT_ROOT_KEY!==root)return "not_eligible";
+  try{
+    // Exact compare-and-set; match the reviewed ciphertext, metadata and
+    // contact, require the current switch and active staff/customer, and
+    // refuse any already-recorded immediate/bulk request with this ID.
+    const result=await db.prepare(`UPDATE scheduled_custom_sms SET status='queued'
+      WHERE tenant_id=? AND request_id=? AND status='held'
+      AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
+      AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
+      AND EXISTS(SELECT 1 FROM customers c WHERE c.id=scheduled_custom_sms.customer_id
+        AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?)
+      AND EXISTS(SELECT 1 FROM staff s WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1)
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
+        AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
+      .bind(row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
+        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.request_id).run();
+    if(result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
+    return result.meta.changes===1?"queued":"not_eligible";
+  }catch{return "unknown";}
 }
