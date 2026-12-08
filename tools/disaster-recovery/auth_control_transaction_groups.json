@@ -2294,7 +2294,7 @@
         "bind_count": 2
       },
       {
-        "sql": "INSERT INTO staff(name,email,phone,role,is_active) SELECT ?,?,?,'super_admin',1 WHERE EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?)",
+        "sql": "INSERT INTO staff(name,email,phone,role,is_active) VALUES(CASE WHEN EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?) THEN ? ELSE json('') END,?,?,'super_admin',1)",
         "bind_count": 5
       },
       {
@@ -2316,6 +2316,10 @@
       {
         "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT (SELECT id FROM staff WHERE email=? AND role='super_admin'),'installation.complete','settings','tenant_installation',?,? WHERE EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?)",
         "bind_count": 5
+      },
+      {
+        "sql": "WITH completed AS (\n   SELECT s.id FROM tenant_installation_state i\n   JOIN staff s ON s.email=? AND s.name=? AND s.phone IS ? AND s.role='super_admin' AND s.is_active=1\n   JOIN staff_auth a ON a.staff_id=s.id AND a.password_hash=? AND a.password_salt=? AND a.iterations=?\n   JOIN auth_bootstrap b ON b.id=1 AND b.completed_at IS NOT NULL\n   JOIN tenant_localization_settings l ON l.tenant_id=i.tenant_id AND l.change_id=i.claim_id\n     AND l.revision=1 AND l.updated_by=s.id AND l.updated_at_ms=i.completed_at_ms\n   JOIN settings c ON c.key=?\n   JOIN erp_ui_revisions r ON r.request_id=i.claim_id AND r.actor_id=s.id AND r.operation='publish'\n     AND r.parent_id IS NULL AND r.config_json=?\n   JOIN erp_ui_publication p ON p.singleton=1 AND p.revision_id=r.id\n   JOIN erp_audit_logs u ON u.actor_staff_id=s.id AND u.action='publish' AND u.module='white_label'\n     AND u.entity_type='ui_revision' AND u.entity_id=CAST(r.id AS TEXT) AND json_extract(u.after_json,'$.request')=i.claim_id\n   JOIN erp_audit_logs e ON e.actor_staff_id=s.id AND e.action='installation.complete' AND e.module='settings'\n     AND e.entity_type='tenant_installation' AND e.entity_id=i.tenant_id AND e.after_json=?\n   WHERE i.tenant_id=? AND i.claim_id=? AND i.signed_license=? AND i.completed_at_ms=?\n     AND l.country_code IS ? AND l.phone_dial_code IS ? AND l.address_region_label IS ? AND l.kyc_id_label IS ? AND l.default_locale IS ? AND l.number_grouping IS ? AND l.timezone IS ? AND l.date_format IS ? AND l.time_format IS ? AND l.week_start_day IS ? AND l.currency_code IS ? AND l.currency_symbol IS ? AND l.currency_position IS ? AND l.currency_decimals IS ? AND l.fiscal_year_start_month IS ?\n     \n  ) SELECT CASE WHEN count(*)=1 THEN 1 ELSE json('') END AS complete FROM completed",
+        "bind_count": 28
       }
     ]
   },
@@ -2331,7 +2335,7 @@
         "bind_count": 2
       },
       {
-        "sql": "INSERT INTO staff(name,email,phone,role,is_active) SELECT ?,?,?,'super_admin',1 WHERE EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?)",
+        "sql": "INSERT INTO staff(name,email,phone,role,is_active) VALUES(CASE WHEN EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?) THEN ? ELSE json('') END,?,?,'super_admin',1)",
         "bind_count": 5
       },
       {
@@ -2357,6 +2361,10 @@
       {
         "sql": "INSERT INTO tenant_signed_package_limits(tenant_id,issued_ms,clients,routers,pops,expires_ms) SELECT tenant_id,?,?,?,?,? FROM tenant_installation_state WHERE tenant_id=? AND signed_license=? ON CONFLICT(tenant_id) DO UPDATE SET issued_ms=excluded.issued_ms,clients=excluded.clients,routers=excluded.routers,pops=excluded.pops,expires_ms=excluded.expires_ms WHERE excluded.issued_ms>tenant_signed_package_limits.issued_ms",
         "bind_count": 7
+      },
+      {
+        "sql": "WITH completed AS (\n   SELECT s.id FROM tenant_installation_state i\n   JOIN staff s ON s.email=? AND s.name=? AND s.phone IS ? AND s.role='super_admin' AND s.is_active=1\n   JOIN staff_auth a ON a.staff_id=s.id AND a.password_hash=? AND a.password_salt=? AND a.iterations=?\n   JOIN auth_bootstrap b ON b.id=1 AND b.completed_at IS NOT NULL\n   JOIN tenant_localization_settings l ON l.tenant_id=i.tenant_id AND l.change_id=i.claim_id\n     AND l.revision=1 AND l.updated_by=s.id AND l.updated_at_ms=i.completed_at_ms\n   JOIN settings c ON c.key=?\n   JOIN erp_ui_revisions r ON r.request_id=i.claim_id AND r.actor_id=s.id AND r.operation='publish'\n     AND r.parent_id IS NULL AND r.config_json=?\n   JOIN erp_ui_publication p ON p.singleton=1 AND p.revision_id=r.id\n   JOIN erp_audit_logs u ON u.actor_staff_id=s.id AND u.action='publish' AND u.module='white_label'\n     AND u.entity_type='ui_revision' AND u.entity_id=CAST(r.id AS TEXT) AND json_extract(u.after_json,'$.request')=i.claim_id\n   JOIN erp_audit_logs e ON e.actor_staff_id=s.id AND e.action='installation.complete' AND e.module='settings'\n     AND e.entity_type='tenant_installation' AND e.entity_id=i.tenant_id AND e.after_json=?\n   WHERE i.tenant_id=? AND i.claim_id=? AND i.signed_license=? AND i.completed_at_ms=?\n     AND l.country_code IS ? AND l.phone_dial_code IS ? AND l.address_region_label IS ? AND l.kyc_id_label IS ? AND l.default_locale IS ? AND l.number_grouping IS ? AND l.timezone IS ? AND l.date_format IS ? AND l.time_format IS ? AND l.week_start_day IS ? AND l.currency_code IS ? AND l.currency_symbol IS ? AND l.currency_position IS ? AND l.currency_decimals IS ? AND l.fiscal_year_start_month IS ?\n     AND EXISTS(SELECT 1 FROM tenant_signed_package_limits q WHERE q.tenant_id=i.tenant_id AND q.issued_ms IS ? AND q.clients IS ? AND q.routers IS ? AND q.pops IS ? AND q.expires_ms IS ?)\n  ) SELECT CASE WHEN count(*)=1 THEN 1 ELSE json('') END AS complete FROM completed",
+        "bind_count": 33
       }
     ]
   },
@@ -2619,8 +2627,8 @@
         "bind_count": 4
       },
       {
-        "sql": "SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 2
+        "sql": "WITH completed AS (\n      SELECT m.router_id id,m.revision FROM mikrotik_managed_routers m\n      JOIN erp_mikrotik_routers r ON r.id=m.router_id\n      JOIN mikrotik_sync_policy s ON s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.config_json=? AND s.revision=1\n      JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='router.record.create' AND a.module='network'\n        AND a.entity_type='router' AND a.entity_id=CAST(m.router_id AS TEXT)\n      WHERE m.tenant_id=? AND m.last_operation=? AND m.created_operation=? AND m.revision=1 AND m.role=? AND m.endpoints_json=?\n        AND r.name=? AND r.host=? AND r.port=? AND r.username=? AND r.password_ciphertext=? AND r.connection_mode=?\n        AND r.timeout_seconds=? AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1\n        AND (SELECT count(*) FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id)=?\n        AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?)\n        \n        \n      ) SELECT CASE WHEN count(*)=1 THEN min(id) ELSE json('') END AS id,min(revision) AS revision FROM completed",
+        "bind_count": 35
       }
     ]
   },
@@ -2652,8 +2660,8 @@
         "bind_count": 8
       },
       {
-        "sql": "INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by) SELECT ?,router_id,? FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 4
+        "sql": "INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by)\n      VALUES(CASE WHEN EXISTS(SELECT 1 FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?) THEN ? ELSE json('') END,(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?),?)",
+        "bind_count": 6
       },
       {
         "sql": "INSERT INTO network_ingest_credentials(router_id,token_hash,created_by) SELECT id,?,? FROM network_ingest_routers WHERE mikrotik_router_id=(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?)",
@@ -2672,8 +2680,8 @@
         "bind_count": 4
       },
       {
-        "sql": "SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 2
+        "sql": "WITH completed AS (\n      SELECT m.router_id id,m.revision FROM mikrotik_managed_routers m\n      JOIN erp_mikrotik_routers r ON r.id=m.router_id\n      JOIN mikrotik_sync_policy s ON s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.config_json=? AND s.revision=1\n      JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='router.record.create' AND a.module='network'\n        AND a.entity_type='router' AND a.entity_id=CAST(m.router_id AS TEXT)\n      WHERE m.tenant_id=? AND m.last_operation=? AND m.created_operation=? AND m.revision=1 AND m.role=? AND m.endpoints_json=?\n        AND r.name=? AND r.host=? AND r.port=? AND r.username=? AND r.password_ciphertext=? AND r.connection_mode=?\n        AND r.timeout_seconds=? AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1\n        AND (SELECT count(*) FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id)=?\n        AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?)\n        \n        AND 1=(SELECT count(*) FROM network_ingest_routers n\n      JOIN network_ingest_credentials c ON c.router_id=n.id AND c.token_hash=? AND c.created_by=?\n      JOIN mikrotik_router_agent_tokens a ON a.router_id=m.router_id AND a.token_hash=? AND a.is_active=1\n      JOIN mikrotik_router_enrollment e ON e.tenant_id=m.tenant_id AND e.router_id=m.router_id AND e.telemetry_id=n.id AND e.ciphertext=?\n      WHERE n.mikrotik_router_id=m.router_id AND n.name=? AND n.created_by=? AND n.is_active=1)\n      ) SELECT CASE WHEN count(*)=1 THEN min(id) ELSE json('') END AS id,min(revision) AS revision FROM completed",
+        "bind_count": 41
       }
     ]
   },
@@ -2713,8 +2721,8 @@
         "bind_count": 4
       },
       {
-        "sql": "SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 2
+        "sql": "WITH completed AS (\n      SELECT m.router_id id,m.revision FROM mikrotik_managed_routers m\n      JOIN erp_mikrotik_routers r ON r.id=m.router_id\n      JOIN mikrotik_sync_policy s ON s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.config_json=? AND s.revision=1\n      JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='router.record.create' AND a.module='network'\n        AND a.entity_type='router' AND a.entity_id=CAST(m.router_id AS TEXT)\n      WHERE m.tenant_id=? AND m.last_operation=? AND m.created_operation=? AND m.revision=1 AND m.role=? AND m.endpoints_json=?\n        AND r.name=? AND r.host=? AND r.port=? AND r.username=? AND r.password_ciphertext=? AND r.connection_mode=?\n        AND r.timeout_seconds=? AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1\n        AND (SELECT count(*) FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id)=?\n        AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?)\n        AND EXISTS(SELECT 1 FROM settings c WHERE c.key=?||m.router_id AND c.value=?)\n        \n      ) SELECT CASE WHEN count(*)=1 THEN min(id) ELSE json('') END AS id,min(revision) AS revision FROM completed",
+        "bind_count": 37
       }
     ]
   },
@@ -2750,8 +2758,8 @@
         "bind_count": 8
       },
       {
-        "sql": "INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by) SELECT ?,router_id,? FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 4
+        "sql": "INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by)\n      VALUES(CASE WHEN EXISTS(SELECT 1 FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?) THEN ? ELSE json('') END,(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?),?)",
+        "bind_count": 6
       },
       {
         "sql": "INSERT INTO network_ingest_credentials(router_id,token_hash,created_by) SELECT id,?,? FROM network_ingest_routers WHERE mikrotik_router_id=(SELECT router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?)",
@@ -2770,8 +2778,8 @@
         "bind_count": 4
       },
       {
-        "sql": "SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?",
-        "bind_count": 2
+        "sql": "WITH completed AS (\n      SELECT m.router_id id,m.revision FROM mikrotik_managed_routers m\n      JOIN erp_mikrotik_routers r ON r.id=m.router_id\n      JOIN mikrotik_sync_policy s ON s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.config_json=? AND s.revision=1\n      JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='router.record.create' AND a.module='network'\n        AND a.entity_type='router' AND a.entity_id=CAST(m.router_id AS TEXT)\n      WHERE m.tenant_id=? AND m.last_operation=? AND m.created_operation=? AND m.revision=1 AND m.role=? AND m.endpoints_json=?\n        AND r.name=? AND r.host=? AND r.port=? AND r.username=? AND r.password_ciphertext=? AND r.connection_mode=?\n        AND r.timeout_seconds=? AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1\n        AND (SELECT count(*) FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id)=?\n        AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?) AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?)\n        AND EXISTS(SELECT 1 FROM settings c WHERE c.key=?||m.router_id AND c.value=?)\n        AND 1=(SELECT count(*) FROM network_ingest_routers n\n      JOIN network_ingest_credentials c ON c.router_id=n.id AND c.token_hash=? AND c.created_by=?\n      JOIN mikrotik_router_agent_tokens a ON a.router_id=m.router_id AND a.token_hash=? AND a.is_active=1\n      JOIN mikrotik_router_enrollment e ON e.tenant_id=m.tenant_id AND e.router_id=m.router_id AND e.telemetry_id=n.id AND e.ciphertext=?\n      WHERE n.mikrotik_router_id=m.router_id AND n.name=? AND n.created_by=? AND n.is_active=1)\n      ) SELECT CASE WHEN count(*)=1 THEN min(id) ELSE json('') END AS id,min(revision) AS revision FROM completed",
+        "bind_count": 43
       }
     ]
   },

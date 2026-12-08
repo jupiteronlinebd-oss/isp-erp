@@ -267,24 +267,28 @@
     "name": "nms.splitter.delete.admin.sequence",
     "statements": [
       {
-        "sql": "SELECT id,name,branch_id,pop_id FROM nms_splitters WHERE id=?",
+        "sql": "SELECT * FROM nms_splitters WHERE id=?",
         "bind_count": 1
       },
       {
-        "sql": "SELECT COUNT(*) AS n FROM nms_splitters WHERE parent_splitter_id=?",
-        "bind_count": 1
+        "sql": "SELECT\n   EXISTS(SELECT 1 FROM nms_splitters WHERE parent_splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_onu_paths WHERE leaf_splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_fiber_joint_feeds WHERE splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_alert_events WHERE splitter_id=?) AS referenced",
+        "bind_count": 4
       },
       {
-        "sql": "SELECT COUNT(*) AS n FROM nms_onu_paths WHERE leaf_splitter_id=?",
-        "bind_count": 1
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM nms_splitters s JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n   WHERE s.id=? AND s.branch_id IS ? AND s.pop_id IS ? AND s.parent_olt_device_id IS ? AND s.parent_pon_key IS ? AND s.parent_splitter_id IS ? AND s.name IS ? AND s.split_ratio IS ? AND s.fiber_length_m IS ? AND s.fusion_splice_count IS ? AND s.latitude IS ? AND s.longitude IS ? AND s.created_by_staff_id IS ? AND s.created_at IS ?\n    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=s.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=s.pop_id)))\n    AND NOT EXISTS(SELECT 1 FROM nms_splitters child WHERE child.parent_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_onu_paths path WHERE path.leaf_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_fiber_joint_feeds feed WHERE feed.splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_alert_events event WHERE event.splitter_id=s.id)) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 22
       },
       {
-        "sql": "DELETE FROM nms_splitters WHERE id=?",
-        "bind_count": 1
+        "sql": "INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,before_json,after_json) VALUES(?,'splitter_deleted','nms_splitters',?,?,?)",
+        "bind_count": 4
       },
       {
-        "sql": "INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) VALUES(?,?,?,?,?)",
-        "bind_count": 5
+        "sql": "DELETE FROM nms_splitters WHERE id=? AND EXISTS(SELECT 1 FROM nms_splitters s JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n   WHERE s.id=? AND s.branch_id IS ? AND s.pop_id IS ? AND s.parent_olt_device_id IS ? AND s.parent_pon_key IS ? AND s.parent_splitter_id IS ? AND s.name IS ? AND s.split_ratio IS ? AND s.fiber_length_m IS ? AND s.fusion_splice_count IS ? AND s.latitude IS ? AND s.longitude IS ? AND s.created_by_staff_id IS ? AND s.created_at IS ?\n    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=s.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=s.pop_id)))\n    AND NOT EXISTS(SELECT 1 FROM nms_splitters child WHERE child.parent_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_onu_paths path WHERE path.leaf_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_fiber_joint_feeds feed WHERE feed.splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_alert_events event WHERE event.splitter_id=s.id)) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 23
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM nms_splitters WHERE id=?) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=1\n     THEN json_object('splitter_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
       }
     ]
   },
@@ -292,7 +296,7 @@
     "name": "nms.splitter.delete.scoped.sequence",
     "statements": [
       {
-        "sql": "SELECT id,name,branch_id,pop_id FROM nms_splitters WHERE id=?",
+        "sql": "SELECT * FROM nms_splitters WHERE id=?",
         "bind_count": 1
       },
       {
@@ -300,20 +304,204 @@
         "bind_count": 3
       },
       {
-        "sql": "SELECT COUNT(*) AS n FROM nms_splitters WHERE parent_splitter_id=?",
+        "sql": "SELECT\n   EXISTS(SELECT 1 FROM nms_splitters WHERE parent_splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_onu_paths WHERE leaf_splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_fiber_joint_feeds WHERE splitter_id=?) OR\n   EXISTS(SELECT 1 FROM nms_alert_events WHERE splitter_id=?) AS referenced",
+        "bind_count": 4
+      },
+      {
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM nms_splitters s JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n   WHERE s.id=? AND s.branch_id IS ? AND s.pop_id IS ? AND s.parent_olt_device_id IS ? AND s.parent_pon_key IS ? AND s.parent_splitter_id IS ? AND s.name IS ? AND s.split_ratio IS ? AND s.fiber_length_m IS ? AND s.fusion_splice_count IS ? AND s.latitude IS ? AND s.longitude IS ? AND s.created_by_staff_id IS ? AND s.created_at IS ?\n    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=s.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=s.pop_id)))\n    AND NOT EXISTS(SELECT 1 FROM nms_splitters child WHERE child.parent_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_onu_paths path WHERE path.leaf_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_fiber_joint_feeds feed WHERE feed.splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_alert_events event WHERE event.splitter_id=s.id)) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 22
+      },
+      {
+        "sql": "INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,before_json,after_json) VALUES(?,'splitter_deleted','nms_splitters',?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "DELETE FROM nms_splitters WHERE id=? AND EXISTS(SELECT 1 FROM nms_splitters s JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n   WHERE s.id=? AND s.branch_id IS ? AND s.pop_id IS ? AND s.parent_olt_device_id IS ? AND s.parent_pon_key IS ? AND s.parent_splitter_id IS ? AND s.name IS ? AND s.split_ratio IS ? AND s.fiber_length_m IS ? AND s.fusion_splice_count IS ? AND s.latitude IS ? AND s.longitude IS ? AND s.created_by_staff_id IS ? AND s.created_at IS ?\n    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=s.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=s.pop_id)))\n    AND NOT EXISTS(SELECT 1 FROM nms_splitters child WHERE child.parent_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_onu_paths path WHERE path.leaf_splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_fiber_joint_feeds feed WHERE feed.splitter_id=s.id)\n    AND NOT EXISTS(SELECT 1 FROM nms_alert_events event WHERE event.splitter_id=s.id)) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 23
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM nms_splitters WHERE id=?) AND (SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'\n   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?)=1\n     THEN json_object('splitter_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
+      }
+    ]
+  },
+  {
+    "name": "ipam.network.delete.standalone.ipv4.sequence",
+    "statements": [
+      {
+        "sql": "SELECT n.* FROM ip_networks n WHERE id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?))",
+        "bind_count": 3
+      },
+      {
+        "sql": "SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1",
+        "bind_count": 2
+      },
+      {
+        "sql": "SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1",
         "bind_count": 1
       },
       {
-        "sql": "SELECT COUNT(*) AS n FROM nms_onu_paths WHERE leaf_splitter_id=?",
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 33
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "DELETE FROM ip_networks WHERE id=? AND EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 34
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1\n          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
+      }
+    ]
+  },
+  {
+    "name": "ipam.network.delete.standalone.ipv6.sequence",
+    "statements": [
+      {
+        "sql": "SELECT n.* FROM ip_networks n WHERE id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?))",
+        "bind_count": 3
+      },
+      {
+        "sql": "SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1",
+        "bind_count": 2
+      },
+      {
+        "sql": "SELECT key,value FROM settings WHERE key LIKE ?",
         "bind_count": 1
       },
       {
-        "sql": "DELETE FROM nms_splitters WHERE id=?",
+        "sql": "SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1",
         "bind_count": 1
       },
       {
-        "sql": "INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) VALUES(?,?,?,?,?)",
-        "bind_count": 5
+        "sql": "SELECT value FROM settings WHERE key=?",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT key,value FROM settings WHERE key LIKE ?",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 33
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "DELETE FROM ip_networks WHERE id=? AND EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 34
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1\n          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
+      }
+    ]
+  },
+  {
+    "name": "ipam.network.delete.managed.ipv4.sequence",
+    "statements": [
+      {
+        "sql": "SELECT n.* FROM ip_networks n WHERE id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?))",
+        "bind_count": 3
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1",
+        "bind_count": 2
+      },
+      {
+        "sql": "SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 33
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "DELETE FROM ip_networks WHERE id=? AND EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 34
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1\n          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
+      }
+    ]
+  },
+  {
+    "name": "ipam.network.delete.managed.ipv6.sequence",
+    "statements": [
+      {
+        "sql": "SELECT n.* FROM ip_networks n WHERE id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?))",
+        "bind_count": 3
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1",
+        "bind_count": 2
+      },
+      {
+        "sql": "SELECT key,value FROM settings WHERE key LIKE ?",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT value FROM settings WHERE key=?",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT key,value FROM settings WHERE key LIKE ?",
+        "bind_count": 1
+      },
+      {
+        "sql": "SELECT tenant_id FROM tenant_installation_state LIMIT 2",
+        "bind_count": 0
+      },
+      {
+        "sql": "SELECT json(CASE WHEN EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=0 THEN '{}' ELSE '' END) AS eligible",
+        "bind_count": 33
+      },
+      {
+        "sql": "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)",
+        "bind_count": 4
+      },
+      {
+        "sql": "DELETE FROM ip_networks WHERE id=? AND EXISTS(SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?\n      WHERE n.id=? AND (?=1 OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m\n  JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)\n  WHERE m.id=n.router_id AND m.is_active=1 AND s.staff_id=?)) AND n.name IS ? AND n.network_cidr IS ? AND n.ip_version IS ? AND n.network_type IS ? AND n.gateway_ip IS ? AND n.dns_servers IS ? AND n.vlan_id IS ? AND n.pool_start IS ? AND n.pool_end IS ? AND n.router_id IS ? AND n.zone_name IS ? AND n.sub_zone_name IS ? AND n.box_name IS ? AND n.description IS ? AND n.status IS ? AND n.source IS ? AND n.created_at IS ? AND n.updated_at IS ?\n       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)\n       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)\n       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))\n       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1",
+        "bind_count": 34
+      },
+      {
+        "sql": "SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'\n      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?)=1\n          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt",
+        "bind_count": 7
       }
     ]
   }

@@ -141,6 +141,8 @@ jobs:
           node scripts/test-collector-host-control.cjs
           python3 -B scripts/test-collector-node.py
           python3 -B scripts/test-collector-runner.py
+      - name: Atomic isolated installation and signed package rollback
+        run: node scripts/test-tenant-first-installation.mjs
       - name: Native passkey and recovery-code tenant isolation
         run: node scripts/test-native-staff-passkey.mjs
       - name: Public billing mask and expired PPPoE portal
@@ -212,6 +214,12 @@ jobs:
         run: |
           node scripts/test-fiber-gis.mjs
           node scripts/test-monitoring-profile.mjs
+      - name: Atomic topology removal with retained history and audit
+        run: |
+          node scripts/test-nms-splitter-delete.mjs
+          node scripts/test-ipam-network-delete.mjs
+      - name: Atomic router creation, enrollment and credential preservation
+        run: node scripts/test-mikrotik-router-records.cjs
       - name: Isolated encrypted backup, verification and export
         run: |
           node scripts/test-backup-isolated.mjs

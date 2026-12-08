@@ -78,6 +78,10 @@ function sourceQuery(table:Table,fields:Column[]) {
   // All values, counts, schema and sequence are read by one primary SELECT.
   // JSON is used only for a conservative byte estimate/schema; row numbers
   // travel as D1 values, avoiding SQLite JSON decimal rounding of REAL values.
+  // If candidate contains every later ID, total rows minus candidate rows is
+  // the exact retained count. SQLite can count the complete btree by page in
+  // that case. Larger backlogs retain the original bounded-prefix scan. This
+  // preserves deletion detection; actual D1 rows_read metering still applies.
   return `WITH candidate AS MATERIALIZED (
     SELECT t.id,256+length(CAST(json_object(${jsonFields}) AS BLOB)) AS bytes FROM ${name} t
     WHERE t.id>?1 ORDER BY t.id LIMIT ${maximumRows}),
@@ -86,7 +90,9 @@ function sourceQuery(table:Table,fields:Column[]) {
     WHERE s.bytes<=${maximumWindowBytes}),
   bounds AS (SELECT COALESCE(MAX(id),?1) AS through_id,COUNT(*) AS picked_rows FROM picked),
   metadata AS MATERIALIZED (SELECT
-    (SELECT COUNT(*) FROM ${name} WHERE id<=?1) AS __history_retained_count,
+    CASE WHEN (SELECT COALESCE(MAX(id),?1) FROM candidate)=(SELECT COALESCE(MAX(id),0) FROM ${name})
+      THEN (SELECT COUNT(*) FROM ${name})-(SELECT COUNT(*) FROM candidate)
+      ELSE (SELECT COUNT(*) FROM ${name} WHERE id<=?1) END AS __history_retained_count,
     (SELECT COALESCE(MAX(id),0) FROM ${name}) AS __history_source_max,
     (SELECT COUNT(*) FROM sqlite_sequence WHERE name='${table}') AS __history_sequence_count,
     (SELECT seq FROM sqlite_sequence WHERE name='${table}' LIMIT 1) AS __history_source_sequence,

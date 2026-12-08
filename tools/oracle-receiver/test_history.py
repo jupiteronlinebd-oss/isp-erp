@@ -243,18 +243,30 @@ class HistoryRuntimeTests(unittest.TestCase):
 
     def test_atomic_failure_before_state_commit_rolls_back_rows(self):
         original_save = self.store._save_state
+        self.call(self.request("publisher_status"))
+        self.assertIsNotNone(self.store._state_cache)
         with patch.object(self.store, "_save_state", side_effect=OSError("fixture interruption")):
             with self.assertRaises(OSError):
                 self.call(self.window("traffic"))
+        self.assertIsNone(self.store._state_cache)
+        with patch.object(self.store, "_state", wraps=self.store._state) as validation:
+            self.call(self.request("publisher_status"))
+            self.assertEqual(validation.call_count, 1)
         self.assert_error("history_not_caught_up", self.graph())
         self.store._save_state = original_save
         self.assertFalse(self.call(self.window("traffic"))["duplicate"])
+        self.assertIsNone(self.store._state_cache)
 
     def test_restart_retains_committed_window_and_replay_ledger(self):
         signed = self.signed(self.window("traffic"))
         self.store.execute(*signed)
+        self.call(self.request("publisher_status"))
         self.store.close()
-        self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+        self.assertIsNone(self.store._state_cache)
+        original_state = self.history.HistoryStore._state
+        with patch.object(self.history.HistoryStore, "_state", autospec=True, side_effect=original_state) as validation:
+            self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+            self.assertEqual(validation.call_count, 1)
         self.receiver.HISTORY_SERVICE = self.store
         with self.assertRaises(self.history.HistoryError) as replay:
             self.store.execute(*signed)
@@ -292,6 +304,8 @@ class HistoryRuntimeTests(unittest.TestCase):
 
     def test_prefix_and_authenticated_tail_tampering_fail_closed(self):
         self.call(self.window("traffic"))
+        self.call(self.request("publisher_status"))
+        self.assertIsNotNone(self.store._state_cache)
         with closing(sqlite3.connect(self.store.tail)) as db:
             with db:
                 db.execute("UPDATE network_traffic_samples SET rx_bps=91 WHERE id=7")
@@ -299,6 +313,227 @@ class HistoryRuntimeTests(unittest.TestCase):
         self.store.close()
         with self.assertRaises(self.history.HistoryError):
             self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+
+    def test_exact_tail_bytes_reuse_validation_but_still_hash_every_operation(self):
+        self.call(self.window("traffic"))
+        table = "network_traffic_samples"
+        with patch.object(self.store, "_state", wraps=self.store._state) as validation, \
+                patch.object(self.stage, "file_hash", wraps=self.stage.file_hash) as hashes:
+            first = self.call(self.request("publisher_status"))
+            first["coverage"][table]["row_count"] = -1
+            second = self.call(self.request("publisher_status"))
+            self.assertEqual(second["coverage"][table]["row_count"], 3)
+            cached = self.store._validated_state()
+            cached["tables"][table]["row_count"] = -1
+            self.assertEqual(self.store._validated_state()["tables"][table]["row_count"], 1)
+            self.assertEqual(validation.call_count, 1)
+            paths = [call.args[0] for call in hashes.call_args_list]
+            self.assertEqual(paths.count(self.store.tail), 8)
+            for archive in self.store.archives.values():
+                self.assertEqual(paths.count(archive), 2)
+
+    def test_changed_file_bytes_force_full_validation_even_with_unchanged_mtime(self):
+        self.call(self.window("traffic"))
+        self.call(self.request("publisher_status"))
+        before = self.store.tail.stat()
+        with closing(sqlite3.connect(self.store.tail)) as db:
+            # This unused header field does not invalidate the authenticated
+            # history, but changing it still forbids reuse of the old digest.
+            db.execute("PRAGMA user_version=17")
+        os.utime(self.store.tail, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with patch.object(self.store, "_state", wraps=self.store._state) as validation:
+            self.assertEqual(self.call(self.request("publisher_status"))["coverage"]["network_traffic_samples"]["row_count"], 3)
+            self.assertEqual(validation.call_count, 1)
+            self.call(self.request("publisher_status"))
+            self.assertEqual(validation.call_count, 1)
+
+    def test_cached_schema_and_authenticated_state_tampering_are_rejected(self):
+        self.call(self.window("traffic"))
+        original = self.store.tail.read_bytes()
+        for mutation in ("schema", "signed_state"):
+            with self.subTest(mutation=mutation):
+                self.store.tail.write_bytes(original)
+                self.call(self.request("publisher_status"))
+                self.assertIsNotNone(self.store._state_cache)
+                with closing(sqlite3.connect(self.store.tail)) as db:
+                    with db:
+                        if mutation == "schema":
+                            db.execute("CREATE INDEX unexpected_history_index ON network_traffic_samples(event_id)")
+                        else:
+                            state = json.loads(db.execute("SELECT payload FROM jupiter_history_state").fetchone()[0])
+                            state["tables"]["network_traffic_samples"]["row_count"] += 1
+                            # A correct MAC alone must not bypass typed row and
+                            # schema/FK validation when the file bytes changed.
+                            self.store._save_state(db, state)
+                with patch.object(self.store, "_state", wraps=self.store._state) as validation:
+                    self.assert_error("history_tail_mismatch", self.request("publisher_status"))
+                    self.assertEqual(validation.call_count, 1)
+                self.assertIsNone(self.store._state_cache)
+
+    def test_cached_state_still_requires_matching_post_read_tail_hash(self):
+        self.call(self.request("publisher_status"))
+        original_hash = self.stage.file_hash
+        tail_hashes = 0
+        def mismatch(path):
+            nonlocal tail_hashes
+            value = original_hash(path)
+            if path == self.store.tail:
+                tail_hashes += 1
+                if tail_hashes == 2:
+                    return "0" * 64
+            return value
+        with patch.object(self.stage, "file_hash", side_effect=mismatch):
+            self.assert_error("history_tail_mismatch", self.request("publisher_status"))
+        self.assertEqual(tail_hashes, 2)
+        self.assertIsNone(self.store._state_cache)
+        with patch.object(self.store, "_state", wraps=self.store._state) as validation:
+            self.call(self.request("publisher_status"))
+            self.assertEqual(validation.call_count, 1)
+
+    def test_cached_validation_holds_a_sqlite_read_lock_through_both_hashes(self):
+        self.call(self.window("traffic"))
+        self.call(self.request("publisher_status"))
+        original_hash = self.stage.file_hash
+        blocked_writers = 0
+        def concurrent_writer(path):
+            nonlocal blocked_writers
+            if path == self.store.tail:
+                with closing(sqlite3.connect(self.store.tail, timeout=0)) as outsider:
+                    try:
+                        outsider.execute("UPDATE network_traffic_samples SET rx_bps=999 WHERE id=7")
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                            outsider.commit()
+                        blocked_writers += 1
+                    finally:
+                        outsider.rollback()
+            return original_hash(path)
+        with patch.object(self.stage, "file_hash", side_effect=concurrent_writer):
+            self.assertEqual(self.call(self.request("publisher_status"))["coverage"]["network_traffic_samples"]["row_count"], 3)
+        self.assertEqual(blocked_writers, 2)
+
+    def test_report_queries_are_bound_to_the_tail_bytes_that_were_validated(self):
+        for family in ("traffic", "router_ping", "custom_ping"):
+            self.call(self.window(family))
+        original = self.store.tail.read_bytes()
+        requests = [self.graph(), self.packet(), self.request(
+            "traffic_series", router_id=1, interface="wan", range="day", from_date=None, to_date=None,
+            now_ms=self.now * 1000, minimum_through_id=7)]
+        validated = self.store._validated_state
+        for request in requests:
+            with self.subTest(operation=request["operation"]):
+                self.store.tail.write_bytes(original)
+                self.call(self.request("publisher_status"))
+                def change_after_validation():
+                    state = validated()
+                    with closing(sqlite3.connect(self.store.tail)) as outsider:
+                        with outsider:
+                            if request["operation"] == "packet_loss":
+                                outsider.execute("""INSERT INTO network_router_ping_samples
+                                    SELECT 11,router_id,event_id||'-unverified',target_key,target_label,target_address,
+                                    status,latency_ms,packet_loss,source_timestamp,received_at,raw_payload,
+                                    source_ip,destination_ip,wan_interface,gateway_ip
+                                    FROM network_router_ping_samples WHERE id=4""")
+                            else:
+                                outsider.execute("UPDATE network_traffic_samples SET rx_bps=999 WHERE id=7")
+                    return state
+                with patch.object(self.store, "_validated_state", side_effect=change_after_validation):
+                    with self.assertRaises(self.history.HistoryError) as error:
+                        self.call(request)
+                    self.assertEqual((error.exception.status, error.exception.code), (503, "history_tail_mismatch"))
+                self.assertIsNone(self.store._state_cache)
+
+    def test_atomic_replacement_cannot_cache_a_different_file_than_the_sqlite_snapshot(self):
+        self.call(self.window("traffic"))
+        replacement = self.runtime / "replacement.sqlite"
+        shutil.copy2(self.store.tail, replacement)
+        with closing(sqlite3.connect(replacement)) as db:
+            with db:
+                db.execute("UPDATE network_traffic_samples SET rx_bps=999 WHERE id=7")
+        original_hash = self.stage.file_hash
+        replaced = False
+        def replace_before_first_hash(path):
+            nonlocal replaced
+            if path == self.store.tail and not replaced:
+                replaced = True
+                os.replace(replacement, self.store.tail)
+            return original_hash(path)
+        with patch.object(self.stage, "file_hash", side_effect=replace_before_first_hash):
+            self.assert_error("history_tail_mismatch", self.request("publisher_status"))
+        self.assertTrue(replaced)
+        self.assertIsNone(self.store._state_cache)
+        # The replacement cannot become a cache hit on the next operation.
+        self.assert_error("history_tail_mismatch", self.graph())
+
+    def test_tail_rename_aba_around_report_open_cannot_use_original_path_hash(self):
+        self.call(self.window("traffic"))
+        original_path = self.runtime / "original.sqlite"
+        replacement = self.runtime / "replacement.sqlite"
+        held = self.runtime / "held-replacement.sqlite"
+        shutil.copy2(self.store.tail, replacement)
+        with closing(sqlite3.connect(replacement)) as db:
+            with db:
+                db.execute("UPDATE network_traffic_samples SET rx_bps=999 WHERE id=7")
+        original_hash = self.stage.file_hash(self.store.tail)
+        open_snapshot = self.reconcile.open_snapshot
+        swapped = False
+        def open_replacement(path):
+            nonlocal swapped
+            if path == self.store.tail and not swapped:
+                swapped = True
+                os.replace(self.store.tail, original_path)
+                os.replace(replacement, self.store.tail)
+                db = open_snapshot(path)
+                os.replace(self.store.tail, held)
+                os.replace(original_path, self.store.tail)
+                return db
+            return open_snapshot(path)
+        request = self.request("traffic_series", router_id=1, interface="wan", range="lifetime",
+                               from_date=None, to_date=None, now_ms=self.now * 1000, minimum_through_id=7)
+        with patch.object(self.reconcile, "open_snapshot", side_effect=open_replacement):
+            self.assert_error("history_snapshot_changed", request)
+        self.assertTrue(swapped)
+        self.assertEqual(self.stage.file_hash(self.store.tail), original_hash)
+        self.assertIsNone(self.store._state_cache)
+
+    def test_archive_rename_aba_around_attach_cannot_use_original_path_hash(self):
+        self.call(self.window("traffic"))
+        archive = self.store.archives["graph"]
+        original_path = self.archive / "original.sqlite"
+        replacement = self.archive / "replacement.sqlite"
+        held = self.archive / "held-replacement.sqlite"
+        shutil.copy2(archive, replacement)
+        with closing(sqlite3.connect(replacement)) as db:
+            with db:
+                db.execute("UPDATE network_traffic_samples SET rx_bps=999 WHERE id=1")
+        original_hash = self.stage.file_hash(archive)
+        open_snapshot = self.reconcile.open_snapshot
+        swapped = False
+        class AttachReplacement:
+            def __init__(self, connection):
+                self.connection = connection
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+            def execute(self, sql, params=()):
+                nonlocal swapped
+                if sql == "ATTACH DATABASE ? AS archive" and not swapped:
+                    swapped = True
+                    os.replace(archive, original_path)
+                    os.replace(replacement, archive)
+                    cursor = self.connection.execute(sql, params)
+                    os.replace(archive, held)
+                    os.replace(original_path, archive)
+                    return cursor
+                return self.connection.execute(sql, params)
+        def wrapped_open(path):
+            db = open_snapshot(path)
+            return AttachReplacement(db) if path == self.store.tail else db
+        request = self.request("traffic_series", router_id=1, interface="wan", range="lifetime",
+                               from_date=None, to_date=None, now_ms=self.now * 1000, minimum_through_id=7)
+        with patch.object(self.reconcile, "open_snapshot", side_effect=wrapped_open):
+            self.assert_error("history_snapshot_changed", request)
+        self.assertTrue(swapped)
+        self.assertEqual(self.stage.file_hash(archive), original_hash)
+        self.assertIsNone(self.store._state_cache)
 
     def test_expired_nonce_capacity_is_reclaimed_and_bound_is_enforced(self):
         with closing(sqlite3.connect(self.store.auth)) as db:

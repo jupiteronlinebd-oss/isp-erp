@@ -88,6 +88,20 @@ def private_path(value, directory=False):
     return path
 
 
+def file_identity(path):
+    # Continuity binds pathname hashes to the SQLite snapshots opened during an
+    # operation. ctime also detects an A->B->A rename around an open/ATTACH. It
+    # never replaces a full byte hash or certifies an unvalidated state.
+    info = private_path(str(path)).stat()
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def same_file_identities(expected, code):
+    if any(file_identity(path) != identity for path, identity in expected.items()):
+        fail(503, code)
+
+
 def load_configuration(config_file):
     """Read only small private configuration/key files before authentication."""
     path = private_path(config_file)
@@ -153,6 +167,7 @@ class HistoryStore:
     """Single-process serialized publisher and reader of private history files."""
     def __init__(self, config_file, clock=time.time, *, configuration=None):
         self.clock, self.lock, self.owner = clock, threading.RLock(), None
+        self._state_cache = None
         config, self.key = load_configuration(config_file) if configuration is None else configuration
         self.stage, self.reconcile = helpers()
         self.config = config
@@ -175,25 +190,27 @@ class HistoryStore:
                     fail(503, "history_tail_unavailable")
                 self._initialize_tail()
             private_path(str(self.tail))
-            with closing(self._tail_connection()) as db:
-                self._state(db)
+            self._validated_state()
             self._prepare_auth()
         except BaseException:
             self.close()
             raise
 
     def close(self):
+        self._state_cache = None
         if self.owner is not None:
             self.owner.close()
             self.owner = None
 
     def _archive_pins(self):
         for kind, path in self.archives.items():
-            private_path(str(path))
+            identity = file_identity(path)
             if self.stage.file_hash(path) != self.config[kind + "_archive_sha256"]:
                 fail(503, "history_archive_mismatch")
+            same_file_identities({path: identity}, "history_archive_mismatch")
 
     def _prefixes(self):
+        identities = {path: file_identity(path) for path in self.archives.values()}
         self._archive_pins()
         for kind, path in self.archives.items():
             with closing(self.reconcile.open_snapshot(path)) as db:
@@ -243,6 +260,7 @@ class HistoryStore:
                                         "columns": columns, "references": references}
                     self.ddl[table] = definitions
         self._archive_pins()
+        same_file_identities(identities, "history_archive_mismatch")
 
     def _tail_connection(self):
         db = sqlite3.connect(self.tail.as_uri() + "?mode=rw", uri=True, timeout=10)
@@ -349,6 +367,32 @@ class HistoryStore:
             fail(503, "history_tail_mismatch")
         return state
 
+    def _validated_state(self):
+        # Full file hashes remain mandatory. Reuse the expensive typed-row,
+        # schema/MAC/FK result only for those exact already-validated bytes.
+        # A SQLite read transaction holds a shared lock through both hashes;
+        # no timestamp, inode or size shortcut can certify an unchanged tail.
+        try:
+            identity = file_identity(self.tail)
+            with closing(self._tail_connection()) as db:
+                db.execute("BEGIN")
+                db.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+                before = self.stage.file_hash(self.tail)
+                if self._state_cache is not None and self._state_cache[0] == before:
+                    state = strict_json(self._state_cache[1])
+                else:
+                    state = self._state(db)
+                if self.stage.file_hash(self.tail) != before:
+                    fail(503, "history_tail_mismatch")
+                # SQLite locks do not prevent replacement/renaming of its open
+                # file. Never cache a state read from A under a hash of B.
+                same_file_identities({self.tail: identity}, "history_tail_mismatch")
+                self._state_cache = (before, canonical(state))
+                return state
+        except BaseException:
+            self._state_cache = None
+            raise
+
     def _prepare_auth(self):
         if not self.auth.exists():
             fd = os.open(self.auth, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -383,35 +427,48 @@ class HistoryStore:
             fail(413, "history_request_too_large")
         with self.lock:
             self._authenticate(raw, timestamp, nonce, signature)
-            request = strict_json(raw)
-            if (not isinstance(request, dict) or type(request.get("version")) is not int or request["version"] != 1
-                    or not COMMON <= set(request)):
-                fail(400, "invalid_history_request")
-            if any(request[key] != self.config[key] for key in ("tenant_id", "source_db_id")):
-                fail(403, "history_scope_mismatch")
-            self._archive_pins()
-            with closing(self._tail_connection()) as db:
-                state = self._state(db)
-            operation = request["operation"]
-            if operation == "publish_window":
-                response = self._publish(request, state)
-            elif operation == "publisher_status":
-                response = self._publisher_status(request, state)
-            elif operation == "btrc_daily":
-                response = self._btrc(request, state)
-            elif operation == "packet_loss":
-                response = self._packet_loss(request, state)
-            elif operation == "traffic_series":
-                response = self._traffic_series(request, state)
-            else:
-                fail(400, "invalid_history_operation")
-            # Match Handler.reply's actual JSON encoding, including escaped
-            # non-ASCII text, so the ERP's wire-size limit cannot be exceeded.
-            if len(json.dumps(response, allow_nan=False).encode()) > MAX_REPLY:
-                fail(413, "history_response_too_large")
-            return response
+            try:
+                request = strict_json(raw)
+                if (not isinstance(request, dict) or type(request.get("version")) is not int or request["version"] != 1
+                        or not COMMON <= set(request)):
+                    fail(400, "invalid_history_request")
+                if any(request[key] != self.config[key] for key in ("tenant_id", "source_db_id")):
+                    fail(403, "history_scope_mismatch")
+                identities = {path: file_identity(path) for path in (*self.archives.values(), self.tail)}
+                self._archive_pins()
+                state = self._validated_state()
+                tail_sha256 = self._state_cache[0]
+                operation = request["operation"]
+                if operation == "publish_window":
+                    response = self._publish(request, state)
+                elif operation == "publisher_status":
+                    response = self._publisher_status(request, state)
+                elif operation == "btrc_daily":
+                    response = self._btrc(request, state, tail_sha256)
+                elif operation == "packet_loss":
+                    response = self._packet_loss(request, state, tail_sha256)
+                elif operation == "traffic_series":
+                    response = self._traffic_series(request, state, tail_sha256)
+                else:
+                    fail(400, "invalid_history_operation")
+                # Match Handler.reply's actual JSON encoding, including escaped
+                # non-ASCII text, so the ERP's wire-size limit cannot be exceeded.
+                if len(json.dumps(response, allow_nan=False).encode()) > MAX_REPLY:
+                    fail(413, "history_response_too_large")
+                # Keep one identity set across validation, query/ATTACH and the
+                # final pins. In particular, restoring A's pathname after
+                # opening B must not permit B's rows to use A's coverage.
+                if operation == "publish_window":
+                    # Publication intentionally changes tail bytes. Its own
+                    # SQLite write transaction still performs full validation.
+                    identities.pop(self.tail)
+                same_file_identities(identities, "history_snapshot_changed")
+                return response
+            except BaseException:
+                self._state_cache = None
+                raise
 
-    def _traffic_series(self, request, state):
+    def _traffic_series(self, request, state, tail_sha256):
         # Resolve only the adjacent deployed code after authentication and state
         # validation. A request can never select Python modules or paths.
         module = getattr(self, "_series_module", None)
@@ -423,7 +480,7 @@ class HistoryStore:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self._series_module = module
-        return module.read_series(self, request, state, COMMON, fail)
+        return module.read_series(self, request, state, COMMON, fail, tail_sha256=tail_sha256)
 
     def _publisher_status(self, request, state):
         if set(request) != COMMON:
@@ -464,6 +521,9 @@ class HistoryStore:
         return tuple(values)
 
     def _publish(self, request, state):
+        # An attempted transaction, including a duplicate or rolled-back write,
+        # must be followed by full validation before a read cache can be reused.
+        self._state_cache = None
         if set(request) != COMMON | {"family", "after_id", "through_id", "source_sequence", "rows"}:
             fail(400, "invalid_history_request")
         if request["family"] not in FAMILIES:
@@ -530,7 +590,7 @@ class HistoryStore:
             "success": True, "accepted_rows": len(rows), "duplicate": duplicate,
             "coverage": self._coverage(state, [table])}
 
-    def _btrc(self, request, state):
+    def _btrc(self, request, state, tail_sha256):
         if set(request) != COMMON | {"router_id", "interface", "from_date", "to_date", "minimum_through_id"}:
             fail(400, "invalid_history_request")
         table = "network_traffic_samples"
@@ -549,16 +609,18 @@ class HistoryStore:
         if (not valid_dates or not integer(request["router_id"], 1) or not isinstance(request["interface"], str)
                 or not 1 <= len(request["interface"]) <= 128 or any(ord(c) < 32 for c in request["interface"])):
             fail(400, "invalid_history_query")
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
         rows = self.stage.read_btrc_daily_partitions(
             self.archives["graph"], self.tail,
-            archive_sha256=self.config["graph_archive_sha256"], tail_sha256=self.stage.file_hash(self.tail),
+            archive_sha256=self.config["graph_archive_sha256"], tail_sha256=tail_sha256,
             archive_source_sha256=self.config["source_sha256"], through_id=self.info[table]["cutoff"],
             tail_through_id=current["through_id"], tail_rows=current["row_count"],
             router_id=request["router_id"], interface=request["interface"],
             from_date=request["from_date"], to_date=request["to_date"])
         return request | {"success": True, "coverage": self._coverage(state, [table])[table], "rows": rows}
 
-    def _packet_loss(self, request, state):
+    def _packet_loss(self, request, state, tail_sha256):
         fields = {"router_ids", "router_id", "target", "from_ms", "to_ms", "limit", "offset", "minimum_through_ids"}
         if set(request) != COMMON | fields:
             fail(400, "invalid_history_request")
@@ -586,7 +648,8 @@ class HistoryStore:
                      "source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip")
         union = " UNION ALL ".join(
             "SELECT " + projected + " FROM " + database + "." + table + " WHERE id" +
-            ("<=" if database == "archive" else ">") + str(self.info[table]["cutoff"])
+            ("<=" if database == "archive" else ">") + str(self.info[table]["cutoff"]) +
+            ("" if database == "archive" else " AND id<=" + str(state["tables"][table]["through_id"]))
             for table in tables for database in ("archive", "main"))
         base = "( " + union + " )"
         where = ["p.router_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))", "p.packet_loss>=1"]
@@ -606,7 +669,8 @@ class HistoryStore:
             hourly_where.append("julianday(p.source_timestamp)>=julianday('now','-7 days')")
         row_cols = ("p.id,p.router_id,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,"
                     "p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id")
-        pin_before = self.stage.file_hash(self.tail)
+        if self.stage.file_hash(self.tail) != tail_sha256:
+            fail(503, "history_tail_mismatch")
         with closing(self.reconcile.open_snapshot(self.tail)) as db:
             db.execute("ATTACH DATABASE ? AS archive", (self.archives["ping"].as_uri() + "?mode=ro",))
             deadline = time.monotonic() + 10
@@ -638,7 +702,7 @@ class HistoryStore:
                            "SUM(CASE WHEN p.packet_loss>=1 THEN 1 ELSE 0 END) AS loss_events,ROUND(AVG(p.packet_loss),2) AS average_loss,"
                            "ROUND(MAX(p.packet_loss),2) AS peak_loss FROM " + base + " p WHERE " +
                            " AND ".join(hourly_where) + " GROUP BY hour ORDER BY hour")
-        if self.stage.file_hash(self.tail) != pin_before:
+        if self.stage.file_hash(self.tail) != tail_sha256:
             fail(503, "history_tail_mismatch")
         self._archive_pins()
         metadata = {key: int(value or 0) for key, value in coverage.items()}

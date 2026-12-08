@@ -62,6 +62,45 @@ def inspect():
               for name in case.store.info}
         state=json.loads(db.execute("SELECT payload FROM jupiter_history_state WHERE singleton=1").fetchone()[0])
     return {"rows":rows,"state":state}
+def source_query_cost(sql):
+    # Exercise the production-generated SELECT on a synthetic in-memory copy.
+    # VM instructions measure local traversal, never Cloudflare billed rows.
+    results=[]
+    with closing(sqlite3.connect(":memory:")) as probe:
+        with closing(sqlite3.connect(case.source.as_uri()+"?mode=ro",uri=True)) as original:
+            original.backup(probe)
+        def measured(statement,values):
+            ticks=0
+            def progress():
+                nonlocal ticks
+                ticks+=1
+                return 0
+            probe.set_progress_handler(progress,100)
+            try:
+                cursor=probe.execute(statement,values)
+                columns=[item[0] for item in cursor.description]
+                rows=[dict(zip(columns,row)) for row in cursor.fetchall()]
+                return rows,ticks*100
+            finally:
+                probe.set_progress_handler(None,0)
+        for pending in (0,512,513):
+            probe.execute("DELETE FROM network_traffic_samples")
+            probe.execute("""WITH RECURSIVE numbers(n) AS (
+                SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<?)
+                INSERT INTO network_traffic_samples
+                SELECT CASE WHEN n<=60000 THEN 2*n ELSE 120000+3*(n-60000) END,
+                1,'cost-fixture-'||n,'wan',1.0,2.0,'2026-12-07T20:00:00Z','2026-12-07T20:00:01Z'
+                FROM numbers""",(60000+pending,))
+            rows,steps=measured(sql,(120000,))
+            baseline,baseline_steps=measured("SELECT COUNT(*) AS count FROM network_traffic_samples WHERE id<=?",(120000,))
+            exact_count_opcode=any(row[1]=="Count" and row[4]==0 for row in probe.execute("EXPLAIN "+sql,(120000,)))
+            probe.execute("DELETE FROM network_traffic_samples WHERE id=2")
+            after,_=measured(sql,(120000,))
+            results.append({"pending":pending,"vm_steps":steps,"range_count_vm_steps":baseline_steps,
+                            "retained_count":rows[0]["__history_retained_count"],"expected_retained_count":baseline[0]["count"],
+                            "after_prefix_delete":after[0]["__history_retained_count"],
+                            "picked_rows":rows[0]["__history_picked_rows"],"exact_count_opcode":exact_count_opcode})
+    return {"sqlite_version":sqlite3.sqlite_version,"cases":results}
 print(json.dumps({"ready":True}),flush=True)
 try:
     for line in sys.stdin:
@@ -70,6 +109,7 @@ try:
             operation=request["operation"]
             if operation=="reset": result=reset()
             elif operation=="inspect": result=inspect()
+            elif operation=="source_query_cost": result=source_query_cost(request["sql"])
             elif operation=="restart":
                 active=receiver.HISTORY_SERVICE
                 if active is not None: active.close()
@@ -111,12 +151,12 @@ const exited=new Promise(resolve=>child.on("exit",(code,signal)=>{
   for(const task of pending.values()){clearTimeout(task.timeout);task.reject(error);}
   pending.clear();resolve({code,signal});
 }));
-function control(operation){
+function control(operation,fields={}){
   const id=++sequence;
   return new Promise((resolve,reject)=>{
     const timeout=setTimeout(()=>{pending.delete(id);reject(new Error("Receiver fixture command timed out: "+operation));},15000);
     pending.set(id,{resolve,reject,timeout});
-    child.stdin.write(JSON.stringify({id,operation})+"\n");
+    child.stdin.write(JSON.stringify({id,operation,...fields})+"\n");
   });
 }
 
@@ -308,6 +348,37 @@ try{
   resultHook=(sql,result)=>sql.includes("__history_retained_count")?{...result,results:result.results.slice(1)}:result;
   await assertNoPublicationAfterFailure(()=>rejects());
   console.log("PASS source drift: deleted prefix/acknowledged rows, changed schema/trigger/sequence/type and truncated source results");
+
+  for(const pendingRows of [512,513]){
+    await reset();
+    edit(`WITH RECURSIVE numbers(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM numbers WHERE n<${pendingRows-2})
+      INSERT INTO network_traffic_samples SELECT 11+3*n,1,'count-window-'||n,'wan',1.0,2.0,
+      '2026-12-07T20:00:00Z','2026-12-07T20:00:01Z' FROM numbers`);
+    const before=snapshot(),expected=sourceRows("network_traffic_samples",2);
+    assert.equal(expected.length,pendingRows);
+    const first=plain(await run()).tables.find(item=>item.table==="network_traffic_samples");
+    assert.equal(first.published_rows,512);
+    assert.equal(first.up_to_date,pendingRows===512);
+    await run();
+    assert.deepEqual((await control("inspect")).rows.network_traffic_samples,expected);
+    assert.deepEqual(snapshot(),before);
+  }
+  const sourceSql=queries.find(item=>item.sql.includes("__history_retained_count")&&item.sql.includes('FROM "network_traffic_samples"')).sql;
+  const costBefore=snapshot(),cost=await control("source_query_cost",{sql:sourceSql});
+  assert.deepEqual(snapshot(),costBefore,"Traversal measurements use only an isolated synthetic copy");
+  for(const item of cost.cases){
+    assert.equal(item.retained_count,60000);
+    assert.equal(item.retained_count,item.expected_retained_count);
+    assert.equal(item.after_prefix_delete,59999,"Both count paths must detect missing retained rows despite ID gaps");
+    assert.equal(item.picked_rows,Math.min(item.pending,512));
+    assert.equal(item.exact_count_opcode,true,"Whole-table count must remain exact, never the estimated Count opcode");
+  }
+  const [caughtUp,completeWindow,largerBacklog]=cost.cases;
+  assert.ok(caughtUp.vm_steps<caughtUp.range_count_vm_steps/10);
+  assert.ok(completeWindow.vm_steps<completeWindow.range_count_vm_steps);
+  assert.ok(largerBacklog.vm_steps>completeWindow.vm_steps+50000,"A backlog beyond the bounded candidate retains full prefix traversal");
+  console.log("PASS exact retained counts: 512/513-row publication, gapped IDs, deleted prefix and actual SQLite "+cost.sqlite_version+
+    " VM steps "+cost.cases.map(item=>item.pending+"="+item.vm_steps).join(", ")+"; D1 metering unmeasured");
 
   await reset();
   let invalidAck=false;

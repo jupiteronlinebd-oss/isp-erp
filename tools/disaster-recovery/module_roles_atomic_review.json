@@ -12,7 +12,7 @@
     "views": 6,
     "foreign_key_columns": 550
   },
-  "analysis": "Review-only canonical placement for the prior 210-table auth/control component plus 17 graph configuration, collector authorization, NMS/topology and alert/audit tables. Original FK and trigger semantics close the examined metadata transactions and the splitter delete/reference/audit sequence without moving raw ping/traffic/NMS/OLT samples. The source HR creation batch is now atomic and its five actual statements replace the prior three-statement profile-only input. All 102 reviewed SQL groups/operation sequences compile; 96 have only Business reads/writes and six retain incoming-FK child reads across roles. Nine representative parent DELETE operations still write across roles. This remains incomplete application, retirement and cross-store referential-integrity qualification.",
+  "analysis": "Review-only canonical placement extends the prior 227-table Business component with 14 router configuration/current identity, discovery and IP allocation tables. Original schema/FK/quota semantics are retained. Actual guarded installation and telemetry-parent VALUES inserts plus in-transaction completion receipts close the six prior incoming-FK read groups under this mapping. Guarded splitter/IP network operations retain referenced topology/allocation history and atomically audit permitted unused-configuration removal. All 232 selected ERP-source groups/sequences (2202 statement instances) compile to Business only on both SQLite versions. Separate central-policy reads and authentication preflights are not claimed part of a local D1 transaction. Eight representative parent DELETE operations still write across roles; complete physical routing, retirement, caller coverage and migration acceptance remain open.",
   "proposed_moves": [
     {
       "table": "auth_bootstrap",
@@ -52,6 +52,11 @@
     {
       "table": "erp_audit_logs",
       "from": "10",
+      "to": "01"
+    },
+    {
+      "table": "erp_mikrotik_router_visibility",
+      "from": "04",
       "to": "01"
     },
     {
@@ -145,6 +150,16 @@
       "to": "01"
     },
     {
+      "table": "ip_address_allocations",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "ip_networks",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "mikrotik_agent_command_metadata",
       "from": "04",
       "to": "01"
@@ -190,6 +205,16 @@
       "to": "01"
     },
     {
+      "table": "mikrotik_ppp_profiles",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_pppoe_bridge_observations",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "mikrotik_pppoe_card_samples",
       "from": "05",
       "to": "01"
@@ -210,12 +235,27 @@
       "to": "01"
     },
     {
+      "table": "mikrotik_snmp_profiles",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "mikrotik_sync_cancellations",
       "from": "04",
       "to": "01"
     },
     {
       "table": "mikrotik_sync_imports",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_sync_mappings",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "mikrotik_sync_monitor",
       "from": "04",
       "to": "01"
     },
@@ -235,7 +275,27 @@
       "to": "01"
     },
     {
+      "table": "mikrotik_v7_identity_locks",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_device_router_links",
+      "from": "04",
+      "to": "01"
+    },
+    {
       "table": "network_devices",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_discovery_candidates",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "network_discovery_receipts",
       "from": "04",
       "to": "01"
     },
@@ -302,6 +362,16 @@
     {
       "table": "notification_outbox",
       "from": "08",
+      "to": "01"
+    },
+    {
+      "table": "olt_router_discovery_runs",
+      "from": "04",
+      "to": "01"
+    },
+    {
+      "table": "olt_router_observations",
+      "from": "04",
       "to": "01"
     },
     {
@@ -471,35 +541,18 @@
     }
   ],
   "proposed_counts": {
-    "10": 15,
-    "01": 227,
+    "01": 241,
     "02": 24,
     "03": 15,
-    "04": 83,
+    "04": 69,
     "05": 14,
     "06": 7,
     "07": 11,
     "08": 4,
-    "09": 11
+    "09": 11,
+    "10": 15
   },
   "proposed_role_tables_for_review_only": {
-    "10": [
-      "admins",
-      "ai_agent_config",
-      "ai_agent_permissions",
-      "config_items",
-      "configuration_seed_history",
-      "d1_migrations",
-      "erp_backup_audit",
-      "erp_backup_runs",
-      "erp_backup_settings",
-      "password_changes",
-      "record_deletion_requests",
-      "recovery_agent_jobs",
-      "recovery_agent_policy",
-      "staff_password_reset_attempts",
-      "system_logs"
-    ],
     "01": [
       "accounting_journal_corrections",
       "accounting_journal_reversals",
@@ -585,6 +638,7 @@
       "daily_collection_review_context",
       "daily_usage",
       "erp_audit_logs",
+      "erp_mikrotik_router_visibility",
       "erp_mikrotik_routers",
       "erp_ui_asset_refs",
       "erp_ui_assets",
@@ -613,6 +667,8 @@
       "invoice_tariff_settlements",
       "invoice_whatsapp_delivery",
       "invoices",
+      "ip_address_allocations",
+      "ip_networks",
       "legacy_client_codes",
       "mfs_authorized_listener_devices",
       "mfs_personal_sms_logs",
@@ -626,18 +682,27 @@
       "mikrotik_managed_routers",
       "mikrotik_neighbor_state",
       "mikrotik_neighbors",
+      "mikrotik_ppp_profiles",
+      "mikrotik_pppoe_bridge_observations",
       "mikrotik_pppoe_card_samples",
       "mikrotik_router_agent_tokens",
       "mikrotik_router_connection_modes",
       "mikrotik_router_enrollment",
+      "mikrotik_snmp_profiles",
       "mikrotik_sync_cancellations",
       "mikrotik_sync_imports",
+      "mikrotik_sync_mappings",
+      "mikrotik_sync_monitor",
       "mikrotik_sync_objects",
       "mikrotik_sync_policy",
       "mikrotik_sync_snapshots",
+      "mikrotik_v7_identity_locks",
       "monthly_billing_settings",
       "monthly_usage",
+      "network_device_router_links",
       "network_devices",
+      "network_discovery_candidates",
+      "network_discovery_receipts",
       "network_graph_btrc_shares",
       "network_graph_definitions",
       "network_ingest_credentials",
@@ -651,6 +716,8 @@
       "nms_onu_paths",
       "nms_splitters",
       "notification_outbox",
+      "olt_router_discovery_runs",
+      "olt_router_observations",
       "order_items",
       "package_changes",
       "package_configuration_details",
@@ -778,28 +845,19 @@
       "collector_vault_downloads",
       "device_locations",
       "device_ports",
-      "erp_mikrotik_router_visibility",
       "expired_portal_network",
-      "ip_address_allocations",
-      "ip_networks",
       "ipam_audit",
       "ipam_daily_presence",
       "ipam_managed_addresses",
       "ipam_observations",
       "mikrotik_active_sessions",
       "mikrotik_dispatch_locks",
-      "mikrotik_ppp_profiles",
       "mikrotik_pppoe_agents",
-      "mikrotik_pppoe_bridge_observations",
       "mikrotik_routers",
-      "mikrotik_snmp_profiles",
       "mikrotik_sync_health",
-      "mikrotik_sync_mappings",
-      "mikrotik_sync_monitor",
       "mikrotik_sync_observations",
       "mikrotik_sync_schedule",
       "mikrotik_v7_export_requests",
-      "mikrotik_v7_identity_locks",
       "mikrotik_webhook_api_keys",
       "mikrotik_webhook_events",
       "network_config_backup_limits",
@@ -809,10 +867,7 @@
       "network_config_backup_schedules",
       "network_connections",
       "network_device_activity_audit",
-      "network_device_router_links",
       "network_device_snmp_credentials",
-      "network_discovery_candidates",
-      "network_discovery_receipts",
       "network_ingest_device_map",
       "network_ingest_events",
       "network_ingest_rate_limits",
@@ -839,8 +894,6 @@
       "olt_info",
       "olt_onu_list",
       "olt_pon_ports",
-      "olt_router_discovery_runs",
-      "olt_router_observations",
       "olt_vendor_profiles",
       "pon_port_customers",
       "splitter_port_customers",
@@ -913,40 +966,59 @@
       "support_assistant_messages",
       "support_assistant_revisions",
       "support_pon_incidents"
+    ],
+    "10": [
+      "admins",
+      "ai_agent_config",
+      "ai_agent_permissions",
+      "config_items",
+      "configuration_seed_history",
+      "d1_migrations",
+      "erp_backup_audit",
+      "erp_backup_runs",
+      "erp_backup_settings",
+      "password_changes",
+      "record_deletion_requests",
+      "recovery_agent_jobs",
+      "recovery_agent_policy",
+      "staff_password_reset_attempts",
+      "system_logs"
     ]
   },
   "observed": {
-    "core_tables": 227,
+    "core_tables": 241,
     "core_touching_cross_role_trigger_view_edges": 0,
     "remaining_cross_role_trigger_view_edges": 0,
     "current_cross_role_fk_columns": 231,
-    "proposed_cross_role_fk_columns": 150,
-    "remaining_cross_role_cascade_set_action_columns": 43,
+    "proposed_cross_role_fk_columns": 133,
+    "remaining_cross_role_cascade_set_action_columns": 35,
     "core_outgoing_cross_role_fk_columns": 0,
-    "core_touching_cross_role_probes": 331,
-    "core_touching_single_role_write_probes": 322,
-    "core_touching_multi_role_write_probes": 9,
+    "core_touching_cross_role_probes": 286,
+    "core_touching_single_role_write_probes": 278,
+    "core_touching_multi_role_write_probes": 8,
     "global_multi_role_write_probes_before_three_moves": 15,
-    "global_multi_role_write_probes": 9,
+    "global_multi_role_write_probes": 8,
     "global_non_delete_multi_role_write_probes": 0,
     "proposed_business_table_index_bytes": null,
     "global_multi_role_write_probes_before_auth_control_moves": 14,
-    "global_multi_role_write_probes_before_metadata_moves": 11
+    "global_multi_role_write_probes_before_metadata_moves": 11,
+    "global_multi_role_write_probes_before_router_metadata_moves": 9
   },
   "limitations": [
-    "Representative EXPLAIN and the 102 source-derived SQL groups/operation sequences do not establish complete application coverage, execution correctness or migration readiness. The new metadata input has 14 groups, 62 statement instances and 20 distinct SQL texts; its two splitter caller sequences are not atomic source batches.",
-    "The owner measured 4562944 table/index bytes for the PRIOR 163-table proposal only. The intervening 165-/210-table and current 227-table Business footprints are unmeasured. Operational audit/alert histories grow; they are not fixed-size current-state rows or a capacity guarantee.",
-    "Six reviewed installation/router-creation variants still read incoming-FK child columns outside Business under the unchanged source schema. Single-role writes do not waive these dependencies or prove global referential integrity.",
-    "Nine representative parent DELETE probes and 43 cross-role CASCADE/SET action columns remain. Parent-key projections cannot preserve reverse actions, replace canonical authorization, or justify dropping original constraints.",
-    "Raw network_router_ping_samples, network_custom_ping_samples, network_traffic_samples, NMS/OLT samples and switch traffic remain outside Business. No raw telemetry sample table is moved by this proposal; original alert/audit evidence is preserved in the proposed canonical component.",
-    "Runtime routing, full application variants, faithful cross-store FK/retirement behavior, capacity, stable data synchronization, archive recovery and rollback remain activation gates. No live binding, active manifest, data or frozen source is changed by this review file."
+    "The 232 ERP-source EXPLAIN groups/sequences are bounded source-derived shapes, not complete application execution or live migration acceptance. All source schema objects and foreign keys remain unchanged in the empty validation database.",
+    "Business241 is unmeasured. Only the original 163-table proposal has an owner-supplied 4562944-byte source table/index measurement. Current identity/discovery and immutable audit histories can grow.",
+    "The six prior installation/router cross-read groups are closed by the reviewed source changes and proposed metadata placement. Child-key projection, parent creation/retirement and physical binding correctness still need their own actual acceptance.",
+    "Eight representative DELETE parents and 35 cross-role CASCADE/SET action columns remain. Absence of direct literal callers does not enforce a canonical no-delete/immutable-key policy or replace reverse FK behavior.",
+    "Splitter/IP network sequences include separate read preflights and a final four-statement local batch. Four central-policy read statements in the managed IPv6 variant are separately recorded and excluded from original ERP-source compilation; cross-binding policy atomicity is not established.",
+    "Raw ping/traffic/NMS/OLT/switch sample tables remain outside Business. No original history, schema, provider data, active manifest, physical binding or frozen source is modified by this proposal.",
+    "Uncovered dynamic/frozen variants, capacity, sustained catch-up, immutable-source policy, complete writer/read routing, independent recovery and rollback remain activation gates. The recorded wallet/invoice-trigger approval block remains unresolved."
   ],
   "prior_measurements": {
     "owner_snapshot_business": {
       "proposal_blob": "556b62832681cc310b32fbdad71bd63cb78c530d",
       "core_tables": 163,
       "table_index_bytes": 4562944,
-      "scope": "PRIOR owner measurement for the original 163-table proposal only; the intervening 165-/210-table and current 227-table Business footprints are unmeasured."
+      "scope": "PRIOR owner measurement for the original 163-table proposal only; the intervening 165-/210-/227-table and current 241-table Business footprints are unmeasured."
     },
     "staged_whole_role_allocations": {
       "roles": [
@@ -978,6 +1050,30 @@
       "single_role_groups": 82,
       "cross_role_read_groups": 6,
       "scope": "Historical 210-table auth/control proposal before metadata closure and atomic HR creation. Its Business footprint was not measured."
+    },
+    "metadata_review_proposal": {
+      "proposal_blob": "16b77b092fa13e5ee0ba14fefc3d7565434790b0",
+      "source_commit": "e16c6d3ea73c8f591bb4450bbe2b910e317a91dd",
+      "core_tables": 227,
+      "total_moves": 91,
+      "table_index_bytes": null,
+      "cross_fk_columns": 150,
+      "cross_action_columns": 43,
+      "multi_role_delete_parents": 9,
+      "exact_groups": 102,
+      "statement_instances": 781,
+      "single_role_groups": 96,
+      "cross_role_read_groups": 6,
+      "scope": "Historical metadata proposal before the current installation/router completion receipts and guarded splitter/IP network operations. No footprint was measured."
+    },
+    "approved_payment_integration_proposal": {
+      "source_commit": "fdb786e4002b902a813421a5725ffe3a879b07af",
+      "core_tables": 227,
+      "total_moves": 91,
+      "exact_groups": 228,
+      "statement_instances": 2158,
+      "cross_role_read_groups": 6,
+      "scope": "Historical combined payment/migration qualification at fdb786e. The complete current_payment_source_review object is preserved byte-for-byte as structured data. Its six dependency groups and 227-table graph counts describe that prior head; schema_only_validation and the current mapping above qualify this continuation."
     }
   },
   "additional_review_evidence": [
@@ -2833,6 +2929,466 @@
       "input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
       "input_blob": "8f81d9b4c98575229f192498809b84b18bdf8d6c",
       "reason": "The updated source issues one five-statement batch using the original unique server-generated enrollment email to bind all new records, with a guarded in-batch completion SELECT. It removes the committed-parent staff DELETE compensation. Full original staff parent DELETE probes remain part of the general schema review; this caller change does not remove or waive them. Runtime rollback and affected-row tests are separate from EXPLAIN compilation."
+    },
+    {
+      "change": "14 router current-metadata/IP allocation tables -> 01 with guarded runtime creation/removal",
+      "baseline_commit": "e16c6d3ea73c8f591bb4450bbe2b910e317a91dd",
+      "prior_proposal_blob": "16b77b092fa13e5ee0ba14fefc3d7565434790b0",
+      "tables": [
+        "erp_mikrotik_router_visibility",
+        "ip_networks",
+        "ip_address_allocations",
+        "mikrotik_ppp_profiles",
+        "mikrotik_pppoe_bridge_observations",
+        "mikrotik_snmp_profiles",
+        "mikrotik_sync_mappings",
+        "mikrotik_sync_monitor",
+        "mikrotik_v7_identity_locks",
+        "network_device_router_links",
+        "network_discovery_candidates",
+        "network_discovery_receipts",
+        "olt_router_discovery_runs",
+        "olt_router_observations"
+      ],
+      "candidate_source_pins": {
+        "app/lib/tenant-installation.server.ts": "7fc3795daf6a0d047f7ec6953de188973478bcff",
+        "app/lib/mikrotik-router-records.server.ts": "a3c3319c6a4ec13bacd588ab70d289592cb36645",
+        "scripts/test-tenant-first-installation.mjs": "419badb76e5bb227ba98eda1c29c3fd9d7112b8e",
+        "scripts/test-mikrotik-router-records.cjs": "2778615be79833e89356a7f65228fe6de9635ed3",
+        "scripts/mikrotik-credential-d1-cases.cjs": "93ef68d758a62157e81d7c4b4bfc5318307a81ab",
+        "app/routes/api.nms.tsx": "24af60c51db574ebda23761364abd617412f7073",
+        "app/routes/api.ip-management.tsx": "489261f9c2db2b68fd8cd1c8284d3b78376ecae2",
+        "scripts/test-nms-splitter-delete.mjs": "6dd42f2fb6a11b1153ca85fba935fc869d0dddb3",
+        "scripts/test-ipam-network-delete.mjs": "4cdb05c0b189716e871bb8daa0de9ef7897bb7f5"
+      },
+      "reason": "The original signed router quota trigger makes new-router inserts read incoming FK child columns. These 13 router configuration/identity/discovery tables contain no append-only ping/traffic/metric family and already have Business FK parents. IP allocation records are the fourteenth table: they preserve same-role network/allocation guards and avoid introducing an IP network cross-role CASCADE. Original inventory insert and quota trigger remain; guarded telemetry-parent VALUES avoids incoming raw-history scans. No FK reads are suppressed or schema constraints removed.",
+      "inclusion_minimality": {
+        "scope": "Relative to fixed prior Business227, the current selected ERP-source groups, zero outgoing Business FK columns and no newly split IP network/allocation removal. This is not a unique global placement or capacity result.",
+        "each_restored_to_prior_role_fails_required_boundary": [
+          {
+            "table": "erp_mikrotik_router_visibility",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "ip_networks",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1",
+              "ipam.network.delete.standalone.ipv4.sequence",
+              "ipam.network.delete.standalone.ipv6.sequence",
+              "ipam.network.delete.managed.ipv4.sequence",
+              "ipam.network.delete.managed.ipv6.sequence"
+            ],
+            "business_outgoing_cross_fk_columns": 1
+          },
+          {
+            "table": "ip_address_allocations",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "ipam.network.delete.standalone.ipv4.sequence",
+              "ipam.network.delete.standalone.ipv6.sequence",
+              "ipam.network.delete.managed.ipv4.sequence",
+              "ipam.network.delete.managed.ipv6.sequence"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_ppp_profiles",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_pppoe_bridge_observations",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_snmp_profiles",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_sync_mappings",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_sync_monitor",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "mikrotik_v7_identity_locks",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "network_device_router_links",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "network_discovery_candidates",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "network_discovery_receipts",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "olt_router_discovery_runs",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          },
+          {
+            "table": "olt_router_observations",
+            "restored_role": "04",
+            "cross_role_groups": [
+              "router.record.new1.collection0.enroll0",
+              "router.record.new1.collection0.enroll1",
+              "router.record.new1.collection1.enroll0",
+              "router.record.new1.collection1.enroll1"
+            ],
+            "business_outgoing_cross_fk_columns": 0
+          }
+        ]
+      },
+      "before_after": {
+        "business_tables": [
+          227,
+          241
+        ],
+        "total_moves": [
+          91,
+          105
+        ],
+        "cross_fk_columns": [
+          150,
+          133
+        ],
+        "cross_action_columns": [
+          43,
+          35
+        ],
+        "multi_role_delete_parents": [
+          9,
+          8
+        ],
+        "cross_role_read_groups": [
+          6,
+          0
+        ],
+        "erp_source_groups_from_migration_baseline": [
+          102,
+          232
+        ],
+        "erp_source_statement_instances_from_migration_baseline": [
+          781,
+          2202
+        ],
+        "erp_source_groups_from_payment_integration": [
+          228,
+          232
+        ],
+        "erp_source_statement_instances_from_payment_integration": [
+          2158,
+          2202
+        ]
+      },
+      "no_raw_history_tables_moved": true,
+      "runtime_completion": "Installation and all four new-router variants verify required rows and audit/credential/UI/quota effects inside the original D1 batch. Silent ignored writes abort before commit. Lost acknowledgements retain completed records and do not trigger destructive compensation or replay. Existing router PATCH SQL/binds are unchanged.",
+      "guarded_deletion": "Only unused splitter/IP network configuration can be removed. Any child/ONU/fiber/alert or IP allocation record (including released history) blocks removal. Current local eligibility, original record, audit and successful removal are checked in a final four-statement batch. No global parent-retirement or cross-binding atomicity claim.",
+      "exact_delete_operation_sequence_evidence": [
+        {
+          "name": "nms.splitter.delete.admin.sequence",
+          "source": "app/routes/api.nms.tsx",
+          "atomic_statement_indices_1_based": [
+            3,
+            4,
+            5,
+            6
+          ],
+          "qualification": "Only final four statements are the D1 batch, including absent-receipt and complete original splitter-row guards. Prior authentication/read preflights are separate; authentication helper SQL is not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "0926eb4f842e7aa7b37c689e4619a45e1f91456eb7c04bd2df2fcf4530deb5ab",
+            "e3dc3f49c2086992deca4050ca47b8638b992fb3edf69298ce3145e52da42cdc",
+            "c35adfa04d509e58c72631007f7c23dfc0e47be44ad709b57ba60c665f9ca3ed",
+            "049942fe7d43356e2701c76e10b660dc770c6a9e866853471e3b0955b34986c3",
+            "dfd106d4abb088b55c85f1805d4227a24c8203c88b7e2d5c8ed825349ccb4d43",
+            "78e16c82877a77694cff8275078d066a6d886dff0a70713102fd80327168d7cd"
+          ],
+          "statement_bind_counts": [
+            1,
+            4,
+            22,
+            4,
+            23,
+            7
+          ]
+        },
+        {
+          "name": "nms.splitter.delete.scoped.sequence",
+          "source": "app/routes/api.nms.tsx",
+          "atomic_statement_indices_1_based": [
+            4,
+            5,
+            6,
+            7
+          ],
+          "qualification": "Only final four statements are the D1 batch, including absent-receipt and complete original splitter-row guards. Prior authentication/read preflights are separate; authentication helper SQL is not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "0926eb4f842e7aa7b37c689e4619a45e1f91456eb7c04bd2df2fcf4530deb5ab",
+            "2b20a916f811c9b4fd0976547f56e45e194535c3d7d076858b92ba2886bafb7c",
+            "e3dc3f49c2086992deca4050ca47b8638b992fb3edf69298ce3145e52da42cdc",
+            "c35adfa04d509e58c72631007f7c23dfc0e47be44ad709b57ba60c665f9ca3ed",
+            "049942fe7d43356e2701c76e10b660dc770c6a9e866853471e3b0955b34986c3",
+            "dfd106d4abb088b55c85f1805d4227a24c8203c88b7e2d5c8ed825349ccb4d43",
+            "78e16c82877a77694cff8275078d066a6d886dff0a70713102fd80327168d7cd"
+          ],
+          "statement_bind_counts": [
+            1,
+            3,
+            4,
+            22,
+            4,
+            23,
+            7
+          ]
+        },
+        {
+          "name": "ipam.network.delete.standalone.ipv4.sequence",
+          "source": "app/routes/api.ip-management.tsx",
+          "atomic_statement_indices_1_based": [
+            4,
+            5,
+            6,
+            7
+          ],
+          "external_read_only_statements": [],
+          "qualification": "Only final four local statements are the D1 batch, including absent-receipt and complete original network-row guards. Local tenant/feature preflights and external central-policy reads run before it; no cross-database atomicity is claimed. Admin and scoped actors share the same SQL with different scope bindings. Authentication helper statements are not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "a57f8c270a0f3c89abcbac11ba0f347ae84993b2cbe50d956d4b6fd1fd63c8d4",
+            "5e8fca06e0b7bfd7ae77d07619c541d1468a8e1ac99e6aabc9036b4831719513",
+            "94a3d76c882c08dc84ebcef40994dc9625df5e1f417423f2989a15751a907e6c",
+            "6ebee0cce8b660af5d5709cd24934c1254d330e3f58c8cb5766d21b8854fe476",
+            "93fc7d167ac5af1cccda1193c5a0c83c31c3ed2bb3a2f653022bfb4fda6a151b",
+            "9a696869221a875393338c9a73e04c6369c9b73b66d0b548973a12861ba6ad13",
+            "74b694505c7f43ba9bbd22918636b47866f6ff08a6fe2abd9ee1aba9746d4a47"
+          ],
+          "statement_bind_counts": [
+            3,
+            2,
+            1,
+            33,
+            4,
+            34,
+            7
+          ]
+        },
+        {
+          "name": "ipam.network.delete.standalone.ipv6.sequence",
+          "source": "app/routes/api.ip-management.tsx",
+          "atomic_statement_indices_1_based": [
+            7,
+            8,
+            9,
+            10
+          ],
+          "external_read_only_statements": [],
+          "qualification": "Only final four local statements are the D1 batch, including absent-receipt and complete original network-row guards. Local tenant/feature preflights and external central-policy reads run before it; no cross-database atomicity is claimed. Admin and scoped actors share the same SQL with different scope bindings. Authentication helper statements are not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "a57f8c270a0f3c89abcbac11ba0f347ae84993b2cbe50d956d4b6fd1fd63c8d4",
+            "5e8fca06e0b7bfd7ae77d07619c541d1468a8e1ac99e6aabc9036b4831719513",
+            "d64a544169d551a0a2963c62dbad8199eb2fe4d0fcef308fcebc356f8c906044",
+            "94a3d76c882c08dc84ebcef40994dc9625df5e1f417423f2989a15751a907e6c",
+            "479dea993b2294603b99f44e19f350eae75673617f00a6fa2c2e5ae5ee0a6aa3",
+            "d64a544169d551a0a2963c62dbad8199eb2fe4d0fcef308fcebc356f8c906044",
+            "6ebee0cce8b660af5d5709cd24934c1254d330e3f58c8cb5766d21b8854fe476",
+            "93fc7d167ac5af1cccda1193c5a0c83c31c3ed2bb3a2f653022bfb4fda6a151b",
+            "9a696869221a875393338c9a73e04c6369c9b73b66d0b548973a12861ba6ad13",
+            "74b694505c7f43ba9bbd22918636b47866f6ff08a6fe2abd9ee1aba9746d4a47"
+          ],
+          "statement_bind_counts": [
+            3,
+            2,
+            1,
+            1,
+            1,
+            1,
+            33,
+            4,
+            34,
+            7
+          ]
+        },
+        {
+          "name": "ipam.network.delete.managed.ipv4.sequence",
+          "source": "app/routes/api.ip-management.tsx",
+          "atomic_statement_indices_1_based": [
+            6,
+            7,
+            8,
+            9
+          ],
+          "external_read_only_statements": [],
+          "qualification": "Only final four local statements are the D1 batch, including absent-receipt and complete original network-row guards. Local tenant/feature preflights and external central-policy reads run before it; no cross-database atomicity is claimed. Admin and scoped actors share the same SQL with different scope bindings. Authentication helper statements are not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "a57f8c270a0f3c89abcbac11ba0f347ae84993b2cbe50d956d4b6fd1fd63c8d4",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "5e8fca06e0b7bfd7ae77d07619c541d1468a8e1ac99e6aabc9036b4831719513",
+            "94a3d76c882c08dc84ebcef40994dc9625df5e1f417423f2989a15751a907e6c",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "6ebee0cce8b660af5d5709cd24934c1254d330e3f58c8cb5766d21b8854fe476",
+            "93fc7d167ac5af1cccda1193c5a0c83c31c3ed2bb3a2f653022bfb4fda6a151b",
+            "9a696869221a875393338c9a73e04c6369c9b73b66d0b548973a12861ba6ad13",
+            "74b694505c7f43ba9bbd22918636b47866f6ff08a6fe2abd9ee1aba9746d4a47"
+          ],
+          "statement_bind_counts": [
+            3,
+            0,
+            2,
+            1,
+            0,
+            33,
+            4,
+            34,
+            7
+          ]
+        },
+        {
+          "name": "ipam.network.delete.managed.ipv6.sequence",
+          "source": "app/routes/api.ip-management.tsx",
+          "atomic_statement_indices_1_based": [
+            11,
+            12,
+            13,
+            14
+          ],
+          "external_read_only_statements": [
+            {
+              "sql": "SELECT c.control_key,c.policy FROM saas_enterprise_controls c JOIN saas_tenants t ON t.tenant_id=c.tenant_id\n  JOIN saas_licenses l ON l.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.state='active'\n  AND l.starts_at_ms<=? AND (l.expires_at_ms IS NULL OR l.expires_at_ms>?)",
+              "bind_count": 3
+            },
+            {
+              "sql": "SELECT 1 FROM saas_tenants t JOIN saas_licenses l ON l.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.state='active' AND l.starts_at_ms<=? AND (l.expires_at_ms IS NULL OR l.expires_at_ms>?)",
+              "bind_count": 3
+            },
+            {
+              "sql": "SELECT c.control_key,c.policy FROM saas_enterprise_controls c JOIN saas_tenants t ON t.tenant_id=c.tenant_id\n  JOIN saas_licenses l ON l.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.state='active'\n  AND l.starts_at_ms<=? AND (l.expires_at_ms IS NULL OR l.expires_at_ms>?)",
+              "bind_count": 3
+            },
+            {
+              "sql": "SELECT 1 FROM saas_tenants t JOIN saas_licenses l ON l.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.state='active' AND l.starts_at_ms<=? AND (l.expires_at_ms IS NULL OR l.expires_at_ms>?)",
+              "bind_count": 3
+            }
+          ],
+          "qualification": "Only final four local statements are the D1 batch, including absent-receipt and complete original network-row guards. Local tenant/feature preflights and external central-policy reads run before it; no cross-database atomicity is claimed. Admin and scoped actors share the same SQL with different scope bindings. Authentication helper statements are not included in this direct-call extraction.",
+          "statement_sql_sha256": [
+            "a57f8c270a0f3c89abcbac11ba0f347ae84993b2cbe50d956d4b6fd1fd63c8d4",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "5e8fca06e0b7bfd7ae77d07619c541d1468a8e1ac99e6aabc9036b4831719513",
+            "d64a544169d551a0a2963c62dbad8199eb2fe4d0fcef308fcebc356f8c906044",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "94a3d76c882c08dc84ebcef40994dc9625df5e1f417423f2989a15751a907e6c",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "479dea993b2294603b99f44e19f350eae75673617f00a6fa2c2e5ae5ee0a6aa3",
+            "d64a544169d551a0a2963c62dbad8199eb2fe4d0fcef308fcebc356f8c906044",
+            "de64799e1f753a7ec715f480c59d1c05a222ece64dd5c619f44789f5af5456a1",
+            "6ebee0cce8b660af5d5709cd24934c1254d330e3f58c8cb5766d21b8854fe476",
+            "93fc7d167ac5af1cccda1193c5a0c83c31c3ed2bb3a2f653022bfb4fda6a151b",
+            "9a696869221a875393338c9a73e04c6369c9b73b66d0b548973a12861ba6ad13",
+            "74b694505c7f43ba9bbd22918636b47866f6ff08a6fe2abd9ee1aba9746d4a47"
+          ],
+          "statement_bind_counts": [
+            3,
+            0,
+            2,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            0,
+            33,
+            4,
+            34,
+            7
+          ]
+        }
+      ]
     }
   ],
   "schema_only_validation": {
@@ -2850,10 +3406,10 @@
     "unresolved_probes": 0,
     "unresolved_view_triggers": [],
     "unreached_triggers": [],
-    "payment_group_input_blob": "996d7796663ed7b6a13f5f62973a1eb682a06b73",
+    "payment_group_input_blob": "2f5d8f0477ac7d02596d089aac0f990f727409f7",
     "groups": [
       {
-        "name": "settlement.approve",
+        "name": "settlement.provider.applied0.advance0.sender0.code0",
         "roles": [
           "01"
         ],
@@ -2867,7 +3423,19 @@
         "errors": []
       },
       {
-        "name": "settlement.assigned_receipt_wallet_guard",
+        "name": "settlement.provider.applied0.advance0.sender0.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender0.code1",
         "roles": [
           "01"
         ],
@@ -2877,6 +3445,538 @@
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender0.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender1.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender1.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender1.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance0.sender1.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender0.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender0.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender0.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender0.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender1.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender1.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender1.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied0.advance1.sender1.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender0.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender0.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender0.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender0.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender1.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender1.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender1.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance0.sender1.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender0.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender0.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender0.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender0.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender1.code0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender1.code0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender1.code1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.provider.applied1.advance1.sender1.code1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt0.wallet0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt0.wallet0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt1.wallet0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt1.wallet0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt1.wallet1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied0.receipt1.wallet1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt0.wallet0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt0.wallet0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt1.wallet0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt1.wallet0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt1.wallet1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.applied1.receipt1.wallet1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
         "cross_role": false,
         "errors": []
       },
@@ -2895,6 +3995,44 @@
         "errors": []
       },
       {
+        "name": "settlement.reject.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.scoped_actor",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "settlement.approve.scoped_actor.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
         "name": "settlement.verified_renewal",
         "roles": [
           "01"
@@ -2909,7 +4047,7 @@
         "errors": []
       },
       {
-        "name": "settlement.verified_provider",
+        "name": "approval.approve.single.applied0.advance0",
         "roles": [
           "01"
         ],
@@ -2919,6 +4057,1062 @@
         "write_roles": [
           "01"
         ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied0.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied0.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied0.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied0.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied1.advance0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied1.advance0.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.single.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.single.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk1.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk1.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.reject.bulk100.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.approve.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied1.advance1",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "reassignment.reject.applied1.advance1.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.distinct_invoices",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "approval.approve.bulk100.distinct_invoices.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.direct_payment",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.direct_payment.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.direct_payment.standalone_write0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.accounting_review",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.accounting_review.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.accounting_review.standalone_write0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.unmatched_receipt",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.bkash.unmatched_receipt.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.direct_payment",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.direct_payment.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.direct_payment.standalone_write0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.accounting_review",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.accounting_review.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.accounting_review.standalone_write0",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.unmatched_receipt",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "paybill.nagad.unmatched_receipt.independent_reads",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [],
         "cross_role": false,
         "errors": []
       },
@@ -3523,53 +5717,29 @@
       {
         "name": "auth.installation.quota0",
         "roles": [
-          "01",
-          "02",
-          "03",
-          "04",
-          "06",
-          "09",
-          "10"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "02",
-          "03",
-          "04",
-          "06",
-          "09",
-          "10"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
         "name": "auth.installation.quota1",
         "roles": [
-          "01",
-          "02",
-          "03",
-          "04",
-          "06",
-          "09",
-          "10"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "02",
-          "03",
-          "04",
-          "06",
-          "09",
-          "10"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
@@ -3729,77 +5899,57 @@
       {
         "name": "router.record.new1.collection0.enroll0",
         "roles": [
-          "01",
-          "04"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "04"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
         "name": "router.record.new1.collection0.enroll1",
         "roles": [
-          "01",
-          "04",
-          "05",
-          "06",
-          "07"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "04",
-          "05",
-          "06",
-          "07"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
         "name": "router.record.new1.collection1.enroll0",
         "roles": [
-          "01",
-          "04"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "04"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
         "name": "router.record.new1.collection1.enroll1",
         "roles": [
-          "01",
-          "04",
-          "05",
-          "06",
-          "07"
+          "01"
         ],
         "read_roles": [
-          "01",
-          "04",
-          "05",
-          "06",
-          "07"
+          "01"
         ],
         "write_roles": [
           "01"
         ],
-        "cross_role": true,
+        "cross_role": false,
         "errors": []
       },
       {
@@ -4319,24 +6469,80 @@
         ],
         "cross_role": false,
         "errors": []
+      },
+      {
+        "name": "ipam.network.delete.standalone.ipv4.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ipam.network.delete.standalone.ipv6.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ipam.network.delete.managed.ipv4.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
+      },
+      {
+        "name": "ipam.network.delete.managed.ipv6.sequence",
+        "roles": [
+          "01"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "errors": []
       }
     ],
-    "scope": "EXPLAIN/authorizer compilation only on an empty reconstruction of all 411 original tables, 343 indexes, 166 triggers and 6 views, with unchanged schema fingerprint. Three SQL input files reproduce 102 groups/operation sequences (5 frozen payment, 83 auth/control/HR and 14 metadata), including the updated five-statement atomic HR creation batch. NULL binds and documented source branch/repetition shapes are compilation inputs, not owner data or execution of application operations. Two splitter precheck/delete/audit sequences are explicitly non-atomic source callers. Six cross-role read groups remain blocked; production_ready stays false.",
+    "scope": "EXPLAIN/authorizer compilation on an empty reconstruction of all 411 original tables, 343 indexes, 166 triggers and 6 views, with unchanged fingerprint. Three inputs cover 232 selected ERP-source groups/sequences (131 approved current payment, 83 auth/control/HR, 18 metadata), not complete application operations. NULL binds are compilation inputs, not customer data or application DML. Six prior incoming-FK read groups are now Business-only under the current source and proposed mapping. Four managed-IPv6 central-registry SELECTs and unchanged authentication helpers remain outside this original-source compilation. Splitter/IP sequences include separate read preflights and a final four-statement batch; exact atomic indices are recorded below. Production readiness remains false.",
     "also_verified_sqlite_versions": [
       "3.46.1"
     ],
     "identical_dependency_results_across_verified_versions": true,
     "unparsed_view_triggers": [],
     "auth_control_group_input_file": "tools/disaster-recovery/auth_control_transaction_groups.json",
-    "auth_control_group_input_blob": "8f81d9b4c98575229f192498809b84b18bdf8d6c",
-    "auth_control_group_input_sha256": "92ef42544eeded6ba9686c78a4abaf1f34560c71a970e1f1d315ba21a599fdc8",
+    "auth_control_group_input_blob": "a835c6b1eabdb9e476d8563c6f18ae54d242f852",
+    "auth_control_group_input_sha256": "939e14217ec184e412e13a6e16e979fcda9db5751f2412e0d8ab03f6a0991b5a",
     "auth_control_input_groups": 83,
-    "auth_control_input_statement_instances": 690,
-    "total_groups": 102,
-    "total_statement_instances": 781,
+    "auth_control_input_statement_instances": 692,
+    "total_groups": 232,
+    "total_statement_instances": 2202,
     "unresolved_groups": 0,
-    "single_role_groups": 96,
-    "cross_role_read_groups": 6,
+    "single_role_groups": 232,
+    "cross_role_read_groups": 0,
     "multi_role_write_groups": 0,
     "total_changes": 0,
     "foreign_keys_enabled": true,
@@ -4344,57 +6550,71 @@
     "query_only_enabled": true,
     "trusted_schema_enabled": false,
     "metadata_group_input_file": "tools/disaster-recovery/metadata_transaction_groups.json",
-    "metadata_group_input_blob": "7af27eca8afea9ed0e17c1d8a44e5ee7379f019e",
-    "metadata_group_input_sha256": "4c42ce06f6d7f9296915329a41385b0575168bad2a390f8d135c746b6c702ecb",
-    "metadata_input_groups": 14,
-    "metadata_input_statement_instances": 62,
-    "metadata_input_distinct_sql_texts": 20
+    "metadata_group_input_blob": "02e0e05ad0709d4df41bf16b65e724d281656849",
+    "metadata_group_input_sha256": "de761d185e65e043fc2c0041aa9c3dfbea23fd67bdd40fd10e212c63b444e9d8",
+    "metadata_input_groups": 18,
+    "metadata_input_statement_instances": 104,
+    "metadata_input_distinct_sql_texts": 31,
+    "payment_group_input_file": "tools/disaster-recovery/payment_settlement_transaction_groups.json",
+    "payment_group_input_sha256": "19d238e8c7a11046fe5018d9e5d095a44841859a0a8dec0b2928824b1d4520b0",
+    "payment_input_groups": 131,
+    "payment_input_statement_instances": 1406,
+    "payment_input_distinct_sql_texts": 113,
+    "auth_control_input_distinct_sql_texts": 166,
+    "current_runtime_source_base_commit": "fdb786e4002b902a813421a5725ffe3a879b07af",
+    "checker_git_blob": "d0a1f9539ca14257f2a7c9a2b0068920b697f68e",
+    "current_payment_capture_receipt_blob": "65d21816ea938b3f43f84200a0098e38b69f1108",
+    "current_runtime_source_pins": {
+      "app/lib/tenant-installation.server.ts": "7fc3795daf6a0d047f7ec6953de188973478bcff",
+      "app/lib/mikrotik-router-records.server.ts": "a3c3319c6a4ec13bacd588ab70d289592cb36645",
+      "scripts/test-tenant-first-installation.mjs": "419badb76e5bb227ba98eda1c29c3fd9d7112b8e",
+      "scripts/test-mikrotik-router-records.cjs": "2778615be79833e89356a7f65228fe6de9635ed3",
+      "scripts/mikrotik-credential-d1-cases.cjs": "93ef68d758a62157e81d7c4b4bfc5318307a81ab",
+      "app/routes/api.nms.tsx": "24af60c51db574ebda23761364abd617412f7073",
+      "app/routes/api.ip-management.tsx": "489261f9c2db2b68fd8cd1c8284d3b78376ecae2",
+      "scripts/test-nms-splitter-delete.mjs": "6dd42f2fb6a11b1153ca85fba935fc869d0dddb3",
+      "scripts/test-ipam-network-delete.mjs": "4cdb05c0b189716e871bb8daa0de9ef7897bb7f5"
+    }
   },
   "known_remaining_gaps": [
     {
-      "operation": "Incoming-FK reads in installation and new-router creation",
-      "groups": [
-        "auth.installation.quota0",
-        "auth.installation.quota1",
-        "router.record.new1.collection0.enroll0",
-        "router.record.new1.collection0.enroll1",
-        "router.record.new1.collection1.enroll0",
-        "router.record.new1.collection1.enroll1"
+      "operation": "Physical parent retirement and key immutability",
+      "parents": [
+        "branches",
+        "customers",
+        "network_devices",
+        "network_ingest_routers",
+        "nms_agent_registrations",
+        "nms_olt_onus",
+        "pops",
+        "staff"
       ],
-      "write_roles": [
-        "01"
-      ],
-      "detail": "All six groups compile and write only Business, but incoming child FK-column reads remain under INSERT...SELECT into staff, erp_mikrotik_routers or network_ingest_routers. Router enrollment reaches raw Oracle-history children. Canonical parent creation/deletion/key-update policy and faithful cross-store constraint behavior still require implementation and acceptance; these reads are not waived."
+      "detail": "Eight original-schema DELETE probes still cross roles. Current application literal scans do not replace an enforced canonical retirement/key policy or qualify dynamic/external callers. Key projections cannot atomically cascade into another D1 or Oracle; retain original IDs/history and require an accepted protocol before physical cutover."
     },
     {
-      "operation": "NMS splitter caller concurrency and destructive-action policy",
-      "source": "app/routes/api.nms.tsx",
-      "source_blob": "34658a0dc0f5c5912bff1382acb2a9c8e3520522",
-      "placement_dependency_closed": true,
-      "detail": "The proposed placement now includes alert SET NULL, ONU-path SET NULL, fiber-joint-feed CASCADE, the fiber-route parent and NMS audit. The existing caller still executes prechecks, DELETE and audit separately, and its guards do not check fiber-joint feeds. Co-location is not an atomicity/concurrency test or authorization to delete topology/history. A separately reviewed guarded atomic operation or retirement workflow and audit guarantees remain required."
+      "operation": "Physical routing and capacity",
+      "detail": "Business241 and105moves are only a review proposal. Six prior incoming-read groups compile locally after the implemented source changes, but target bindings, complete callers, child creation/constraint propagation and actual provider behavior remain unaccepted. Current footprint is unmeasured; the163-table owner result is not the241-table size."
     },
     {
-      "operation": "Metadata runtime routing and complete variants",
-      "source_pins": {
-        "app/routes/api.traffic-graphs.tsx": "16a3f7678fa84f8ff74364c2b46ecb1fc062d8af",
-        "app/lib/collector-offline-alerts.server.ts": "919b65b72f24f5b0e6177ee3a8c160eb8c0fdd8c",
-        "app/routes/api.nms.tsx": "34658a0dc0f5c5912bff1382acb2a9c8e3520522"
-      },
-      "placement_dependency_closed_for_reviewed_groups": true,
-      "detail": "All 14 exact metadata groups/sequences compile to Business only, including existing graph share/configure audit batches and collector policy changes. Generic graph/raw sample reads, NMS ingest and other unreviewed caller variants are not established by this bounded set. Same-role compilation does not certify runtime affected-row guards, shared transaction snapshots, capacity or physical routing."
+      "operation": "Cross-binding current permission and enterprise policy",
+      "detail": "The guarded splitter/IP network batch is local. Authentication preflights and four managed-IPv6 central-registry reads occur outside it. Their source and scopes are preserved and tested, but no global transactional policy snapshot is established by the232ERP-source compilation groups."
     },
     {
-      "operation": "Raw-history parent retirement",
-      "detail": "The nine remaining cross-role DELETE parents are branches, customers, erp_mikrotik_routers, network_devices, network_ingest_routers, nms_agent_registrations, nms_olt_onus, pops and staff. network_ingest_routers still has seven cross-role CASCADE children including all three Oracle history tables. NMS device/agent deletion also reaches raw samples. Preserve canonical IDs with explicit tombstones/retirement and block hard deletion/key mutation while referenced, or implement a verified cross-store protocol. A local FK cannot atomically act in Oracle. The HR source fix eliminates one observed staff-compensation caller, not the remaining global parent problem."
+      "operation": "Uncovered dynamic and frozen application variants",
+      "detail": "Selected repeated SQL shapes do not cover every runtime cardinality, optional-schema fallback or non-kick Router Agent ACK continuation. Protected source remains unchanged. Full caller, revocation, concurrency and acceptance evidence is required."
     },
     {
-      "operation": "Remaining exact runtime variants and full application coverage",
-      "detail": "The three inputs cover only stated current-schema SQL shapes. Non-kick Router Agent ACK continuations, older optional-schema fallbacks and unrelated dynamic application batches remain unqualified. Historical exact source pins are preserved as prior-stage evidence; the current HR group and metadata candidate pins identify updated source. No full transaction or production readiness claim follows from the 102 compilation results."
+      "operation": "Oracle ongoing history, source/writer transition and recovery",
+      "detail": "Reuse the owner archive/50GiB reservation. Immutable source/parent policy, private configuration, stable catch-up/parity, actual D1 read allowance, real-host latency, writer transition, remaining direct readers, independent final-generation recovery and rollback are not established by this placement."
+    },
+    {
+      "operation": "Recorded wallet/invoice trigger approval block",
+      "detail": "The12originaltrigger staging action remains blocked by prior automatic/execution review. Exact rejection reason is absent from the preserved record. No schema-only result, reader optimization or this proposal authorizes retry/bypass."
     }
   ],
   "remaining_parent_actions": {
-    "cross_role_action_columns": 43,
-    "representative_multi_role_delete_parents": 9,
+    "cross_role_action_columns": 35,
+    "representative_multi_role_delete_parents": 8,
     "parents": {
       "branches": [
         {
@@ -4416,14 +6636,6 @@
       ],
       "customers": [
         {
-          "child": "ip_address_allocations",
-          "column": "customer_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
           "child": "mikrotik_dispatch_locks",
           "column": "customer_id",
           "on_delete": "CASCADE",
@@ -4440,57 +6652,7 @@
           "child_role": "04"
         }
       ],
-      "erp_mikrotik_routers": [
-        {
-          "child": "ip_networks",
-          "column": "router_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "mikrotik_ppp_profiles",
-          "column": "router_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "mikrotik_pppoe_bridge_observations",
-          "column": "router_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "olt_router_discovery_runs",
-          "column": "router_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
-        {
-          "child": "olt_router_observations",
-          "column": "router_id",
-          "on_delete": "CASCADE",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        }
-      ],
       "network_devices": [
-        {
-          "child": "network_discovery_candidates",
-          "column": "device_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
-        },
         {
           "child": "network_ingest_device_map",
           "column": "device_id",
@@ -4570,14 +6732,6 @@
           "on_update": "NO ACTION",
           "parent_role": "01",
           "child_role": "05"
-        },
-        {
-          "child": "olt_router_observations",
-          "column": "device_id",
-          "on_delete": "SET NULL",
-          "on_update": "NO ACTION",
-          "parent_role": "01",
-          "child_role": "04"
         }
       ],
       "network_ingest_routers": [
@@ -4760,10 +6914,10 @@
       ]
     },
     "literal_core_action_colocation_closure": {
-      "business_tables": 267,
-      "additional_tables": 40,
-      "with_outgoing_fk_parent_closure_business_tables": 268,
-      "with_outgoing_fk_parent_closure_additional_tables": 41,
+      "business_tables": 274,
+      "additional_tables": 33,
+      "with_outgoing_fk_parent_closure_business_tables": 275,
+      "with_outgoing_fk_parent_closure_additional_tables": 34,
       "incompatible_raw_history_tables": [
         "network_custom_ping_samples",
         "network_router_ping_samples",
@@ -4773,7 +6927,7 @@
         "nms_metric_samples",
         "olt_connector_samples"
       ],
-      "scope": "Static endpoint co-location constraints for all source CASCADE/SET action columns reachable from Business227; outgoing-parent closure additionally follows all FK parents. This is not a proposed move or data-size estimate and still violates the Oracle raw-history boundary."
+      "scope": "Diagnostic only: static CASCADE/SET endpoint closure reachable from Business241, optionally also closing all outgoing FK parents. It would move raw history into Business and is not a proposed allocation, size estimate or authorization."
     }
   },
   "current_payment_source_review": {
@@ -5014,5 +7168,39 @@
       "Historical ancillary source pins, including the earlier invoice-editor capture, are retained as historical evidence. This bounded input is not complete coverage of all invoice edits, voucher writers, Router Agent ACK branches or other dynamic application paths.",
       "The approved automatic-OFF renewal result correction does not implement the absent enabled restricted-profile consumer. Actual provider, router ACK, host, final parity, independent recovery, capacity and cutover acceptance remain separate."
     ]
+  },
+  "current_source_integration": {
+    "publication_parent": "fdb786e4002b902a813421a5725ffe3a879b07af",
+    "approved_payment_source_preserved": true,
+    "historical_current_payment_source_review_preserved": true,
+    "current_payment_source_review_scope": "Historical qualification of fdb786e; current combined placement/counts are schema_only_validation. Payment capture and protected source are unchanged in this continuation.",
+    "groups": 232,
+    "statement_instances": 2202,
+    "current_input_receipts": {
+      "payment_settlement_transaction_groups.json": {
+        "blob": "2f5d8f0477ac7d02596d089aac0f990f727409f7",
+        "sha256": "19d238e8c7a11046fe5018d9e5d095a44841859a0a8dec0b2928824b1d4520b0",
+        "groups": 131,
+        "statement_instances": 1406,
+        "distinct_sql_texts": 113
+      },
+      "auth_control_transaction_groups.json": {
+        "blob": "a835c6b1eabdb9e476d8563c6f18ae54d242f852",
+        "sha256": "939e14217ec184e412e13a6e16e979fcda9db5751f2412e0d8ab03f6a0991b5a",
+        "groups": 83,
+        "statement_instances": 692,
+        "distinct_sql_texts": 166
+      },
+      "metadata_transaction_groups.json": {
+        "blob": "02e0e05ad0709d4df41bf16b65e724d281656849",
+        "sha256": "de761d185e65e043fc2c0041aa9c3dfbea23fd67bdd40fd10e212c63b444e9d8",
+        "groups": 18,
+        "statement_instances": 104,
+        "distinct_sql_texts": 31
+      }
+    },
+    "cross_role_groups": [],
+    "production_ready": false,
+    "relocation_authorized": false
   }
 }

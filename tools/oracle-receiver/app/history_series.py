@@ -15,7 +15,7 @@ TABLE = "network_traffic_samples"
 FIELDS = {"router_id", "interface", "range", "from_date", "to_date", "now_ms", "minimum_through_id"}
 
 
-def read_series(store, request, state, common, fail):
+def read_series(store, request, state, common, fail, *, tail_sha256):
     def integer(value, minimum=0):
         return type(value) is int and minimum <= value <= 2**53 - 1
 
@@ -45,7 +45,8 @@ def read_series(store, request, state, common, fail):
     union = ("(SELECT " + columns + " FROM archive." + TABLE + " WHERE id<=" + str(cutoff)
              + " UNION ALL SELECT " + columns + " FROM main." + TABLE + " WHERE id>" + str(cutoff)
              + " AND id<=" + str(current["through_id"]) + ")")
-    before = store.stage.file_hash(store.tail)
+    if store.stage.file_hash(store.tail) != tail_sha256:
+        fail(503, "history_tail_mismatch")
     with closing(store.reconcile.open_snapshot(store.tail)) as db:
         db.execute("ATTACH DATABASE ? AS archive", (store.archives["graph"].as_uri() + "?mode=ro",))
         deadline = time.monotonic() + 10
@@ -102,7 +103,7 @@ def read_series(store, request, state, common, fail):
                         "MAX(tx_bps) AS peak_tx_bps,COUNT(*) AS sample_count,MIN(source_timestamp) AS source_timestamp,"
                         "MAX(received_at) AS received_at,strftime('" + bucket + "',source_timestamp) AS bucket,'" + unit +
                         "' AS bucket_unit FROM " + union + " WHERE " + where + " GROUP BY bucket ORDER BY bucket ASC LIMIT 500", params)
-    if store.stage.file_hash(store.tail) != before:
+    if store.stage.file_hash(store.tail) != tail_sha256:
         fail(503, "history_tail_mismatch")
     store._archive_pins()
     return request | {"success": True, "coverage": store._coverage(state, [TABLE])[TABLE],

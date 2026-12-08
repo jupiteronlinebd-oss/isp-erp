@@ -1,5 +1,7 @@
 import {address,cidrRange,inRange} from "../lib/ipam-prefix";
 import {featureEnabled} from "../lib/enterprise-controls.server";
+import {installationTenant} from "../lib/installation-identity.server";
+import type {PaymentPolicyEnv} from "../lib/payment-tenant-policy.server";
 import {manageIpamAddress} from "../lib/ipam-address.server";
 import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,unrestricted} from "../lib/ipam.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
@@ -42,9 +44,55 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid network ID" }, 400);
-    const existing = await env.DB.prepare("SELECT id,ip_version FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(id,...scopeArgs(session)).first();
-    if (!existing || (existing.ip_version===6&&!await featureEnabled(env,"ipam_visual"))) return json({ success: false, error: "IP network not found" }, 404);
-    await env.DB.prepare("DELETE FROM ip_networks WHERE id=? AND "+inventoryScope("ip_networks.router_id")).bind(id,...scopeArgs(session)).run();
+    const existing = await env.DB.prepare("SELECT n.* FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id"))
+      .bind(id,...scopeArgs(session)).first<Record<string,string|number|null>>();
+    if(!existing)return json({success:false,error:"IP network not found"},404);
+    let tenant:string;
+    try{tenant=await installationTenant(env);}catch(error){return error instanceof Response?error:json({success:false,error:"Installation unavailable"},503);}
+    if(await env.DB.prepare("SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1").bind(existing.router_id,tenant).first()
+      ||(existing.ip_version===6&&!await featureEnabled(env,"ipam_visual")))return json({success:false,error:"IP network not found"},404);
+    if(await env.DB.prepare("SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1").bind(id).first())return json({success:false,error:"IP network has address allocation history and cannot be deleted."},409);
+    const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
+    if(!current||current.staffId!==session.staffId)return json({success:false,error:"Authentication changed. Reload the IP network list."},401);
+    if(!hasPermission(current,"network.manage"))return json({success:false,error:"Forbidden"},403);
+    try{if(await installationTenant(env)!==tenant)return json({success:false,error:"Installation identity changed"},403);}
+    catch(error){return error instanceof Response?error:json({success:false,error:"Installation unavailable"},503);}
+    const featureKey="enterprise."+tenant+".ipam_visual";
+    const featureValue=existing.ip_version===6?(await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(featureKey).first<{value:string|null}>())?.value??null:null;
+    if(existing.ip_version===6&&!await featureEnabled(env,"ipam_visual"))return json({success:false,error:"IP network not found"},404);
+    // Preserve the original configuration in the audit, and reject a concurrent
+    // edit instead of deleting a row described by a stale preflight snapshot.
+    const fields=["name","network_cidr","ip_version","network_type","gateway_ip","dns_servers","vlan_id","pool_start","pool_end","router_id","zone_name","sub_zone_name","box_name","description","status","source","created_at","updated_at"];
+    const before=JSON.stringify(Object.fromEntries(["id",...fields].map(key=>[key,existing[key]??null])));
+    const operationId=crypto.randomUUID(),after=JSON.stringify({deleted:true,operation_id:operationId});
+    const eligible=`SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?
+      WHERE n.id=? AND ${inventoryScope("n.router_id")} AND ${fields.map(key=>"n."+key+" IS ?").join(" AND ")}
+       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)
+       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)
+       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))
+       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)`;
+    const args=[current.staffId,current.role,id,...scopeArgs(current),...fields.map(key=>existing[key]??null),tenant,
+      Number((env as PaymentPolicyEnv).PAYMENT_POLICY_MODE==="central_managed"),tenant,Number(existing.ip_version===6),featureKey,featureValue];
+    const receipt=`SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'
+      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?`;
+    const receiptArgs=[current.staffId,String(id),before,after];
+    try{
+      const result=await env.DB.batch<Record<string,unknown>>([
+        // The receipt must be new in this transaction, including when a write
+        // is silently ignored and an old operation identifier collides.
+        env.DB.prepare(`SELECT json(CASE WHEN EXISTS(${eligible}) AND (${receipt})=0 THEN '{}' ELSE '' END) AS eligible`).bind(...args,...receiptArgs),
+        env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)").bind(...receiptArgs),
+        env.DB.prepare(`DELETE FROM ip_networks WHERE id=? AND EXISTS(${eligible}) AND (${receipt})=1`).bind(id,...args,...receiptArgs),
+        // A silently ignored audit or deletion must abort the whole transaction.
+        env.DB.prepare(`SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (${receipt})=1
+          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt`).bind(id,...receiptArgs,id,operationId)
+      ]);
+      const raw=result[3]?.results?.[0]?.receipt,complete=typeof raw==="string"?JSON.parse(raw):null;
+      if(result.length!==4||result.some(row=>row.success!==true)||complete?.network_id!==id||complete?.operation_id!==operationId)throw Error("IP network completion acknowledgement missing");
+    }catch{
+      // Lost acknowledgements do not establish rollback and must not be replayed.
+      return json({success:false,error:"IP network removal could not be confirmed. Reload the IP network list before trying again."},503);
+    }
     return json({ success: true });
   }
   if (request.method !== "POST") return json({ success: false, error: "Method not allowed" }, 405);

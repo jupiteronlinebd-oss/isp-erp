@@ -79,6 +79,24 @@ closed. Numeric ID gaps alone cannot prove that no source row was omitted; the
 canonical publisher and its qualified source policy must establish that fact.
 No publication deletes, truncates or renumbers source records.
 
+A process-memory validation cache can reuse schema, state-MAC, typed-row digest
+and FK results only for the exact complete tail-file SHA256 already validated.
+Full archive/tail byte hashes remain mandatory; file identity and change-time
+continuity are additional snapshot checks, never substitutes for a checksum.
+Opening a SQLite snapshot and hashing a pathname must describe the same file;
+replacement during validation, query opening or archive attachment is rejected.
+Read helpers receive the validated tail SHA rather than pinning a new,
+unvalidated file after state validation. Packet-loss tail reads are also bounded
+by each family's authenticated cutoff.
+
+The cache returns independently decoded state and is invalidated before every
+publication attempt, including duplicate or rolled-back writes, and on observed
+validation/read failure or close. Restart starts with full validation; publication
+continues to validate state inside its write transaction. Repeated reads of
+unchanged bytes avoid repeated Python typed-row scans, but still hash complete
+files. Cold archive initialization, growing tails and end-to-end ten-second
+reader latency remain actual-host acceptance requirements.
+
 ## Canonical source publisher
 
 `app/lib/oracle-history-publish.server.ts` is called from the existing ERP
@@ -119,14 +137,32 @@ the binding to a Business database without those raw tables would stop this
 publisher. Qualify the source/writer transition separately before any binding
 cutover; the sender must not guess a substitute source.
 
-Current count reconciliation reads the retained prefix. With the owner's 530,168
-archived rows, a five-minute schedule means roughly 152.7 million prefix row
-visits per day before later growth or additional checks. This is a workload
-estimate, not a provider billing receipt. Activation requires measurement and
-confirmed included read allowance under the owner's zero-incremental-spend rule.
-The 512-row-per-family window also bounds catch-up throughput; prove that the
-source arrival rate and outage backlog can be handled. Neither requirement may be
-waived by changing the mode flag or by suppressing the completeness checks.
+Retained-count reconciliation remains exact. When the bounded candidate contains
+every ID after the acknowledged cursor, the sender uses total `COUNT(*)` minus
+the candidate count. The condition compares the candidate maximum with the source
+maximum in the same primary SELECT. It uses the complete candidate, not the
+smaller byte-limited publication window. Larger backlogs keep the original
+`id <= cursor` prefix count. ID gaps and deleted retained rows remain detectable.
+
+The complete-count path used SQLite's page-counting implementation in local
+fixtures; it still visits btree pages and is not constant-time storage work.
+On synthetic 60,000-row prefixes, the actual generated query used 600/700 VM
+steps when caught up and 98,000/103,500 with 512 later rows (SQLite 3.53.1/3.46.1).
+At 513 later rows it correctly selected the original scan path, using
+336,900/342,500 VM steps. These are local execution measurements, not D1
+`rows_read`, billing receipts or actual-host timing.
+
+The prior full-scan workload estimate of roughly 152.7 million prefix row visits
+per day (530,168 archived rows × 288 five-minute invocations) still applies if
+every invocation needs the fallback, before growth or other queries. Current
+[Cloudflare D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+lists 5 million daily read rows on Workers Free and 25 billion monthly included
+read rows on Workers Paid. The connected account's current plan and included
+allowance have not been verified by this code qualification. Measure actual
+D1 `meta.rows_read` and total account usage before activation under the owner's
+zero-incremental-spend rule. The 512-row-per-family publication bound also needs
+arrival-rate and outage-backlog qualification. Do not suppress completeness
+checks or infer permission to enable the mode from an optimization result.
 
 The existing archive producer/reader contract requires a nonempty prefix for
 each archived family. The owner's three archives satisfy that requirement;

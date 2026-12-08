@@ -43,7 +43,10 @@ module.exports=async function(db,env,admin,call,parsed,managedId){
   testRouterApi:async()=>{probeCalls++;if(probeHook){const hook=probeHook;probeHook=null;await hook();}return {version:'7.24.5-fixture',boardName:'fixture-board',serial:'FIXTURE-SERIAL'};},
  };
  const handler=new Function(...Object.keys(values),ts.transpileModule(declaration.getText(file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText+'\nreturn handleMikrotikRouters;')(...Object.values(values));
- await db.prepare('ALTER TABLE erp_audit_logs ADD COLUMN before_json TEXT').run();
+ // The router suite now loads the original audit DDL; retain compatibility
+ // with older minimal fixtures without attempting to add an existing column.
+ if(!(await db.prepare("SELECT 1 FROM pragma_table_info('erp_audit_logs') WHERE name='before_json'").first()))
+  await db.prepare('ALTER TABLE erp_audit_logs ADD COLUMN before_json TEXT').run();
  const legacy=async payload=>{const form=new FormData();for(const[k,v]of Object.entries(payload))form.set(k,String(v));return handler(new Request('https://erp.example.test/api/mikrotik/routers',{method:'POST',headers:{Origin:'https://erp.example.test'},body:form}),env,admin);};
  const add={op:'save-test',name:'Legacy TLS edit fixture',host:'10.46.2.1',port:8729,username:'fixture-tls',password:'fixture-password-one',timeoutSeconds:10};
  await parsed(legacy(add),200);const id=await db.prepare('SELECT id FROM erp_mikrotik_routers WHERE name=?').bind(add.name).first('id');

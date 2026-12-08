@@ -163,6 +163,7 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP`).bind(collectionKeyPrefix+"inventory.",JSON.stringify(input.collection),...b));
   }
   const mapped=input.policy.routes.filter(r=>["direct_rest","tunnel_rest","outbound_agent"].includes(r.key));
+  const modeProofs:string[]=[],modeProofBindings:unknown[]=[];
   for(const [i,m] of mapped.entries()){
     const endpoint=m.key==="outbound_agent"?null:routes[m.key as EndpointKey],url=endpoint?endpointUrl("https://"+(endpoint.host.includes(":")&&!endpoint.host.startsWith("[")?"["+endpoint.host+"]":endpoint.host)+":"+endpoint.port+"/rest"):null;
     statements.push(db.prepare(`INSERT INTO mikrotik_router_connection_modes(router_id,mode_key,enabled,priority,endpoint_url,rest_username,rest_ciphertext)
@@ -176,23 +177,60 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
       latency_ms=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN NULL ELSE latency_ms END,
       last_error=CASE WHEN enabled<>excluded.enabled OR endpoint_url IS NOT coalesce(excluded.endpoint_url,endpoint_url) OR rest_username IS NOT coalesce(excluded.rest_username,rest_username) OR rest_ciphertext IS NOT coalesce(excluded.rest_ciphertext,rest_ciphertext) THEN NULL ELSE last_error END`)
       .bind(m.key,Number(m.enabled),i+1,url,endpoint?.username??null,endpoint?.cipher??null,...b));
+    modeProofs.push("EXISTS(SELECT 1 FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id AND c.mode_key=? AND c.enabled=? AND c.priority=? AND c.endpoint_url IS ? AND c.rest_username IS ? AND c.rest_ciphertext IS ?)");
+    modeProofBindings.push(m.key,Number(m.enabled),i+1,url,endpoint?.username??null,endpoint?.cipher??null);
   }
-  let issued=false;
+  let issued=false,enrollmentProof="",enrollmentProofBindings:unknown[]=[];
   if(agent&&id===null){
     const agentKey=createMikrotikAgentToken(),monitor=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
     const [ah,mh,wrapped]=await Promise.all([hashMikrotikToken(agentKey),hashMikrotikToken(monitor),encryptRouterPassword(JSON.stringify({agent:agentKey,monitor}),env.NID_ENCRYPTION_KEY)]);
-    statements.push(db.prepare("INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by) SELECT ?,router_id,? FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?").bind(name,staff.staffId,...b),
+    // This automatic telemetry ID is a single VALUES insert, guarded by the
+    // current creation operation inside the same transaction. It does not
+    // scan incoming raw-history children as an INSERT ... SELECT would.
+    statements.push(db.prepare(`INSERT INTO network_ingest_routers(name,mikrotik_router_id,created_by)
+      VALUES(CASE WHEN EXISTS(SELECT 1 FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?) THEN ? ELSE json('') END,${ref},?)`).bind(...b,name,...b,staff.staffId),
       db.prepare(`INSERT INTO network_ingest_credentials(router_id,token_hash,created_by) SELECT id,?,? FROM network_ingest_routers WHERE mikrotik_router_id=${ref}`).bind(mh,staff.staffId,...b),
       db.prepare("INSERT INTO mikrotik_router_agent_tokens(router_id,token_hash,is_active,created_at) SELECT router_id,?,1,datetime('now') FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?").bind(ah,...b),
       db.prepare(`INSERT INTO mikrotik_router_enrollment(tenant_id,router_id,telemetry_id,ciphertext) SELECT ?,mikrotik_router_id,id,? FROM network_ingest_routers WHERE mikrotik_router_id=${ref}`).bind(tenant,wrapped,...b));
+    enrollmentProof=`AND 1=(SELECT count(*) FROM network_ingest_routers n
+      JOIN network_ingest_credentials c ON c.router_id=n.id AND c.token_hash=? AND c.created_by=?
+      JOIN mikrotik_router_agent_tokens a ON a.router_id=m.router_id AND a.token_hash=? AND a.is_active=1
+      JOIN mikrotik_router_enrollment e ON e.tenant_id=m.tenant_id AND e.router_id=m.router_id AND e.telemetry_id=n.id AND e.ciphertext=?
+      WHERE n.mikrotik_router_id=m.router_id AND n.name=? AND n.created_by=? AND n.is_active=1)`;
+    enrollmentProofBindings=[mh,staff.staffId,ah,wrapped,name,staff.staffId];
     issued=true;
   }
   statements.push(db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) SELECT ?,?,'network','router',router_id FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?")
-    .bind(staff.staffId,id?"router.record.update":"router.record.create",...b),db.prepare("SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?").bind(...b));
-  const results=await db.batch(statements),record=results.at(-1)?.results[0];
+    .bind(staff.staffId,id?"router.record.update":"router.record.create",...b));
+  if(id===null){
+    // A missing/ignored mutation must fail before commit, including when the
+    // inventory parent exists but its managed record or credentials do not.
+    // Keep the original quota trigger and all foreign keys active.
+    statements.push(db.prepare(`WITH completed AS (
+      SELECT m.router_id id,m.revision FROM mikrotik_managed_routers m
+      JOIN erp_mikrotik_routers r ON r.id=m.router_id
+      JOIN mikrotik_sync_policy s ON s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.config_json=? AND s.revision=1
+      JOIN erp_audit_logs a ON a.actor_staff_id=? AND a.action='router.record.create' AND a.module='network'
+        AND a.entity_type='router' AND a.entity_id=CAST(m.router_id AS TEXT)
+      WHERE m.tenant_id=? AND m.last_operation=? AND m.created_operation=? AND m.revision=1 AND m.role=? AND m.endpoints_json=?
+        AND r.name=? AND r.host=? AND r.port=? AND r.username=? AND r.password_ciphertext=? AND r.connection_mode=?
+        AND r.timeout_seconds=? AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1
+        AND (SELECT count(*) FROM mikrotik_router_connection_modes c WHERE c.router_id=m.router_id)=?
+        ${modeProofs.map(sql=>"AND "+sql).join(" ")}
+        ${hasCollection?"AND EXISTS(SELECT 1 FROM settings c WHERE c.key=?||m.router_id AND c.value=?)":""}
+        ${enrollmentProof}
+      ) SELECT CASE WHEN count(*)=1 THEN min(id) ELSE json('') END AS id,min(revision) AS revision FROM completed`)
+      .bind(JSON.stringify(input.policy),staff.staffId,...b,requestId,input.role,JSON.stringify(routes),name,host,port,ssl?.username??"",ssl?.cipher??"",connection,
+        input.timeout,input.branch_id,input.pop_id,mapped.length,...modeProofBindings,
+        ...(hasCollection?[collectionKeyPrefix+"inventory.",JSON.stringify(input.collection)]:[]),...enrollmentProofBindings));
+  }else statements.push(db.prepare("SELECT router_id id,revision FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?").bind(...b));
+  const results=await db.batch<Record<string,unknown>>(statements),record=results.at(-1)?.results[0];
+  if(id===null&&(results.length!==statements.length||!results.every(r=>r.success)||results.at(-1)?.results.length!==1||!Number.isSafeInteger(record?.id)||Number(record?.id)<1||record?.revision!==1))
+    return unavailable(409,"Router creation could not be confirmed. Refresh the router list before retrying.");
   if(!record)return unavailable(409,"Name already exists or settings changed. Refresh the router list.");
   return json({success:true,...record,enrolled:issued},id===null?201:200);
  }catch(e){if(e instanceof Response)return e;const message=String(e);
   if(/UNIQUE constraint failed/i.test(message))return json({error:"A router already uses that name or endpoint."},409);
+  if(id===null&&/malformed JSON/i.test(message))return json({error:"Router creation could not be confirmed. Refresh the router list before retrying."},409);
   return json({error:"Could not save or load this router. Check the installation migrations."},503);}
 }

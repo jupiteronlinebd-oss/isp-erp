@@ -309,7 +309,57 @@ export async function action({request,context}:ActionFunctionArgs){
  }
  if(operation==="delete_splitter"){
   if(!can(session,"network.nms.topology.manage"))return json({success:false,error:"NMS topology permission required"},403);
-  const id=int(body.id);if(!id)return json({success:false,error:"Valid splitter ID required"},400);const splitter=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM nms_splitters WHERE id=?").bind(id).first<any>();if(!splitter)return json({success:false,error:"Splitter not found"},404);if(!admin(session)&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?)").bind(session.staffId,splitter.branch_id,splitter.pop_id).first())return json({success:false,error:"Splitter is outside your assigned Branch/POP scope"},403);const children=await env.DB.prepare("SELECT COUNT(*) AS n FROM nms_splitters WHERE parent_splitter_id=?").bind(id).first<any>();const onus=await env.DB.prepare("SELECT COUNT(*) AS n FROM nms_onu_paths WHERE leaf_splitter_id=?").bind(id).first<any>();if(Number(children?.n||0)||Number(onus?.n||0))return json({success:false,error:"Splitter still has child splitters or ONU paths. Reassign those paths first."},409);await env.DB.prepare("DELETE FROM nms_splitters WHERE id=?").bind(id).run();await audit(env.DB,session.staffId,"splitter_deleted","nms_splitters",id,{name:splitter.name});return json({success:true});
+  const id=int(body.id);if(!id)return json({success:false,error:"Valid splitter ID required"},400);
+  const splitter=await env.DB.prepare("SELECT * FROM nms_splitters WHERE id=?").bind(id).first<Record<string,string|number|null>>();
+  if(!splitter)return json({success:false,error:"Splitter not found"},404);
+  if(!admin(session)&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?)").bind(session.staffId,splitter.branch_id,splitter.pop_id).first())return json({success:false,error:"Splitter is outside your assigned Branch/POP scope"},403);
+  const references=await env.DB.prepare(`SELECT
+   EXISTS(SELECT 1 FROM nms_splitters WHERE parent_splitter_id=?) OR
+   EXISTS(SELECT 1 FROM nms_onu_paths WHERE leaf_splitter_id=?) OR
+   EXISTS(SELECT 1 FROM nms_fiber_joint_feeds WHERE splitter_id=?) OR
+   EXISTS(SELECT 1 FROM nms_alert_events WHERE splitter_id=?) AS referenced`).bind(id,id,id,id).first<{referenced:number}>();
+  if(references?.referenced)return json({success:false,error:"Splitter still has child splitters, ONU paths, a fiber feed or alert history. Preserve its referenced topology."},409);
+  const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
+  if(!current||current.staffId!==session.staffId)return json({success:false,error:"Authentication changed. Reload the topology."},401);
+  if(!can(current,"network.nms.topology.manage"))return json({success:false,error:"NMS topology permission required"},403);
+  const fields=["branch_id","pop_id","parent_olt_device_id","parent_pon_key","parent_splitter_id","name","split_ratio","fiber_length_m","fusion_splice_count","latitude","longitude","created_by_staff_id","created_at"];
+  const before=JSON.stringify(Object.fromEntries(["id",...fields].map(key=>[key,splitter[key]??null])));
+  const operationId=crypto.randomUUID(),after=JSON.stringify({name:splitter.name,operation_id:operationId});
+  // The earlier reads only choose a useful HTTP error. This predicate is checked
+  // again under the same transaction as the audit and removal, before any FK
+  // action can erase a feed or detach an ONU, child splitter or alert record.
+  const eligible=`SELECT 1 FROM nms_splitters s JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?
+   WHERE s.id=? AND ${fields.map(key=>"s."+key+" IS ?").join(" AND ")}
+    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=s.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=s.pop_id)))
+    AND NOT EXISTS(SELECT 1 FROM nms_splitters child WHERE child.parent_splitter_id=s.id)
+    AND NOT EXISTS(SELECT 1 FROM nms_onu_paths path WHERE path.leaf_splitter_id=s.id)
+    AND NOT EXISTS(SELECT 1 FROM nms_fiber_joint_feeds feed WHERE feed.splitter_id=s.id)
+    AND NOT EXISTS(SELECT 1 FROM nms_alert_events event WHERE event.splitter_id=s.id)`;
+  const args=[current.staffId,current.role,id,...fields.map(key=>splitter[key]??null),Number(admin(current)),current.staffId];
+  const receipt=`SELECT COUNT(*) FROM nms_audit_logs WHERE actor_staff_id=? AND action='splitter_deleted'
+   AND entity_type='nms_splitters' AND entity_id=? AND before_json=? AND after_json=?`;
+  const receiptArgs=[current.staffId,String(id),before,after];
+  try{
+   const result=await env.DB.batch<Record<string,unknown>>([
+    // Establish that this operation has no prior receipt, so an ignored audit
+    // cannot reuse an old matching record to authorize the new deletion.
+    env.DB.prepare(`SELECT json(CASE WHEN EXISTS(${eligible}) AND (${receipt})=0 THEN '{}' ELSE '' END) AS eligible`).bind(...args,...receiptArgs),
+    env.DB.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,before_json,after_json) VALUES(?,'splitter_deleted','nms_splitters',?,?,?)").bind(...receiptArgs),
+    env.DB.prepare(`DELETE FROM nms_splitters WHERE id=? AND EXISTS(${eligible}) AND (${receipt})=1`).bind(id,...args,...receiptArgs),
+    // Malformed JSON deliberately aborts the batch when a mutation was silently
+    // ignored. No audit-only or unaudited deletion may commit as a success.
+    env.DB.prepare(`SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM nms_splitters WHERE id=?) AND (${receipt})=1
+     THEN json_object('splitter_id',?,'operation_id',?) ELSE '' END) AS receipt`).bind(id,...receiptArgs,id,operationId)
+   ]);
+   const raw=result[3]?.results?.[0]?.receipt;
+   const complete=typeof raw==="string"?JSON.parse(raw):null;
+   if(result.length!==4||result.some(row=>row.success!==true)||complete?.splitter_id!==id||complete?.operation_id!==operationId)throw Error("Splitter completion acknowledgement missing");
+  }catch{
+   // A response can be lost after commit. Do not claim a rollback or retry the
+   // mutation automatically; the next topology read shows the durable state.
+   return json({success:false,error:"Splitter removal could not be confirmed. Reload the topology before trying again."},503);
+  }
+  return json({success:true});
  }
  if(operation==="save_onu_path"){
   if(!can(session,"network.nms.topology.manage"))return json({success:false,error:"NMS topology permission required"},403);
