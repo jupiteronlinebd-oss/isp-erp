@@ -297,6 +297,44 @@
         "routeros-native-regression"
       ],
       "acceptance_evidence": "2026-12-03 owner-authorized final graph-fixture correction after b237d8d782e9235dd955c74b2082d34a6898bf7d. Oracle passed installation/isolation, controls, 5,001-secret inventory, 5,000-session upload and the strict overlap gate. The owner supplied the final graph traceback: the existing last-sample nonzero-rate assertion failed on RX/TX 0/0, while optional discovery returned HTTP 200. A narrow native probe demonstrated the setup gap directly: stream_started had fired while actual guest Ethernet byte counters remained unchanged. The unchanged canonical monitor produced positive typed traffic at measured 100-percent guest CPU, excluding the proposed intentional aggregate CPU-skip theory. The test now requires one active dedicated input flow, at least 16 KiB of fixture body and real guest RX progress, increasing byte counters and two consecutive positive native rate observations under one 20-second monotonic preparation deadline. Its 102/127-byte UART probes use neither HTTP helper traffic nor product globals. The canonical monitor still executes once with its existing 60-second limit and original typed/nonzero assertions; all 117 existing assertions and timeout arguments are retained, with additional preparation checks. The legacy flow remains unchanged; the final input uses 1,800 paced chunks to cover preparation and sampling. Existing protocol errors are checked immediately after overlap without clearing them, and fixed subphase receipts distinguish preparation, execution and sample failures. Python compilation, source regressions, independent AST/control-flow review and the exact patched graph-stage native proof under CPU pressure passed. The full final native rerun and exact-commit Oracle qualification/build/smoke/live verification remain mandatory and pending at capture. Every production script, backend, live customer timer, migration and release gate remains byte-identical to b237. All 67 descriptor boundaries and the coverage pin remain intact; this is candidate integrity, not post-live lifetime acceptance."
+    },
+    {
+      "record_id": "payment-accounting-2026-12-08",
+      "owner_approval_date": "2026-12-08",
+      "owner_approval_quote": "হ্যাঁ, এই সীমিত পরিবর্তনের অনুমতি দিলাম",
+      "owner_approval": "2026-12-08 Asia/Dhaka. Following an explicit Hard Warning naming payment-settlement.server.ts, this manifest exception and test-phase1-api-baseline.mjs, the owner explicitly authorized only persisted paid/due accounting, admitted payer metadata, the corresponding exact candidate record and baseline enforcement. Supporting changes use the existing settlement engine, registry, invoice allocation and approval rules.",
+      "reason": "Synchronize actual completed invoice cash and due in the same settlement transaction; preserve admitted payer/code metadata, registry idempotency, financial concurrency and verified automatic approval. Keep historical opening balances subject to recorded-evidence reconciliation.",
+      "previous_baseline": "Historical owner-confirmed live commit 2044cc42f499555cc7bee646e24a92b6d878ce38; settlement SHA256 e56cce4fbd5cc6e78315650dac16be3af4955f1077f3dcbf72b9eecd8b5002cc; prior manifest SHA256 29a4dadcb19ccece5f5d798e89ad51316675719814801b24d5ae4b055ebd2190",
+      "affected_boundaries": [
+        "app/lib/payment-settlement.server.ts",
+        "scripts/test-phase1-api-baseline.mjs"
+      ],
+      "phase1_candidate": {
+        "path": "app/lib/payment-settlement.server.ts",
+        "previous_sha256": "e56cce4fbd5cc6e78315650dac16be3af4955f1077f3dcbf72b9eecd8b5002cc",
+        "sha256": "e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5",
+        "state": "approved_candidate_awaiting_live_acceptance"
+      },
+      "acceptance_evidence": "Owner approval was recorded before implementation. The exact reviewed candidate synchronizes cash/due, preserves payer/code metadata and optional applied-cash compatibility, and refuses unexplained legacy balances and concurrent financial changes. Actual-engine isolated SQLite regression passes all eight previously failing persisted-total cases, cumulative receipts, distinct/replayed references, discount/advance semantics, missing-column compatibility, payer metadata, amount/method/invoice/cancellation/customer/cache races and receipt/VIP renewal behavior. Shared accounting and existing verified tariff-renewal suites pass; statements stay within D1 limits. Historical owner_confirmed_baseline and all thirteen unaffected additional-file hashes remain unchanged. Integrated final-head QA remains required. No production financial repair, merchant activation, deployment or post-live lifetime acceptance is implied. The #524 migration/release hold remains applicable."
+    },
+    {
+      "record_id": "payment-renewal-result-2026-12-08",
+      "owner_approval_date": "2026-12-08",
+      "owner_approval_quote": "হ্যাঁ, এই সীমিত সংশোধন করো",
+      "owner_approval": "2026-12-08 Asia/Dhaka. After the explicit AI_RULES.md Hard Warning, the owner approved only replacing the exact-one D1 metadata comparison in queueVerifiedPaymentRenewal with a positive-change check and adding its specific freeze candidate/guard record. The earlier accounting/metadata approval and all original acceptance records remain intact.",
+      "reason": "A real connection-control audit trigger makes one successful guarded ON transition report two D1 metadata changes. Preserve the already-queued transition and report PENDING_ACK instead of incorrectly reporting SKIPPED_MANUAL_BLOCK. The SQL predicates, SQL changes() audit condition, command deduplication and exact-version authenticated ACK semantics remain unchanged.",
+      "previous_baseline": "Historical owner-confirmed live commit 2044cc42f499555cc7bee646e24a92b6d878ce38 and original settlement SHA256 e56cce4fbd5cc6e78315650dac16be3af4955f1077f3dcbf72b9eecd8b5002cc retained. Immediately preceding owner-approved accounting candidate SHA256 e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5; prior manifest SHA256 6e6d9bb9a457303437973b888ddc24d0af7d2e1946adfa6e42bae50989e8ab35",
+      "affected_boundaries": [
+        "app/lib/payment-settlement.server.ts",
+        "scripts/test-phase1-api-baseline.mjs"
+      ],
+      "phase1_candidate": {
+        "path": "app/lib/payment-settlement.server.ts",
+        "previous_sha256": "e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5",
+        "sha256": "1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c",
+        "state": "approved_candidate_awaiting_live_acceptance"
+      },
+      "acceptance_evidence": "The new actual-engine regression first failed: automatic OFF evidence produced one persisted ON/pending version and one command, but returned SKIPPED_MANUAL_BLOCK. Installed Miniflare local D1 independently reproduced metadata changes=2 versus SQL changes()=1 with one audit trigger. The same real-migration fixture checks manual override, concurrent stale version and replay. No physical router ACK is manufactured. The scoped candidate remains subject to final regression, exact-head QA, coordinated #524 release gates and owner post-live acceptance; it is not a replacement lifetime baseline. After the owner-approved one-line correction, the real-engine case passes with PENDING_ACK/version 8 and one command; manual override and stale version enqueue none, and replay leaves all financial/expiry/command records unchanged. The Phase 1 and 67-boundary guards pass, preserving every original record and all thirteen other protected files."
     }
   ],
   "protected": [

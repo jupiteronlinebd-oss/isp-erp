@@ -23,6 +23,7 @@ const auth=loadTs("app/lib/auth.server.ts");
 const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
 const policy=loadTs("app/lib/payment-tenant-policy.server.ts");
 const payment=loadTs("app/lib/payment-settlement.server.ts",{
+ "./payment-invoice-accounting.server":loadTs("app/lib/payment-invoice-accounting.server.ts"),
  "./auth.server":auth,
  "./payment-tenant-policy.server":policy,
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},

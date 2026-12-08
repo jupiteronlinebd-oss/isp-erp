@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {stripTypeScriptTypes} from "node:module";
 import {DatabaseSync} from "node:sqlite";
 import vm from "node:vm";
+import ts from "typescript";
 
 const db=new DatabaseSync(":memory:");
 db.exec(`
@@ -11,13 +12,13 @@ db.exec(`
   CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id,amount,status,archived_at,paid_date);
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER NOT NULL,customer_id,amount,advance_amount REAL NOT NULL DEFAULT 0,discount_amount,payment_method,
     transaction_id UNIQUE,reference,notes,payment_status,payment_date,entry_by,received_by,entered_customer_code,payer_name,payer_phone,approved_by,approved_at);
-  CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
+  CREATE TABLE erp_audit_logs(actor_staff_id,action TEXT NOT NULL,module TEXT NOT NULL,entity_type,entity_id,after_json);
   CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name,status);
   CREATE TABLE finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name);
   INSERT INTO staff VALUES(1,'Collector'),(2,'Approver');
   INSERT INTO customers VALUES(1,'TEST',NULL);
-  INSERT INTO invoices VALUES(1,1,525,'unpaid',NULL,NULL);
+  INSERT INTO invoices(id,customer_id,amount,status,archived_at,paid_date) VALUES(1,1,525,'unpaid',NULL,NULL);
   INSERT INTO finance_accounts VALUES(1,'cash','active');
 `);
 // Use the canonical matching tables and indexes, without reapplying legacy ALTERs or old triggers.
@@ -40,9 +41,13 @@ const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8")
 const normalizeReferencedMonths=vm.runInNewContext(stripTypeScriptTypes(metadataSource)+"\nnormalizeReferencedMonths");
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
 const STAFF_CUSTOMER_SCOPE_SQL=vm.runInNewContext(stripTypeScriptTypes(scopeSource)+"\nSTAFF_CUSTOMER_SCOPE_SQL");
+const accounting={};
+Function("exports",ts.transpileModule(readFileSync("app/lib/payment-invoice-accounting.server.ts","utf8"),{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText)(accounting);
 function route(path){
   const source=readFileSync(path,"utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export async function","async function");
-  const context=vm.createContext({Response,Request,crypto,Intl,Date,console,
+  const context=vm.createContext({Response,Request,crypto,Intl,Date,console,...accounting,
     normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:(_actor,permission)=>permission!==deniedPermission,getPaymentSettlementScope:()=>({allowed:true})});
   return vm.runInContext(stripTypeScriptTypes(source)+"\naction",context);
 }
@@ -88,7 +93,7 @@ for(const notes of [undefined,"","   "]){
 }
 assert.deepEqual(counts(),afterLegacy,"Missing advance reason does not create a payment, reference, audit or ledger row");
 assert.deepEqual(split(await pay(25,{...rowContext,expected_remaining_paisa:0,notes:" Advance reason " })),[0,25,0]);
-db.exec("INSERT INTO invoices VALUES(2,1,10.50,'unpaid',NULL,NULL)");
+db.exec("INSERT INTO invoices(id,customer_id,amount,status,archived_at,paid_date) VALUES(2,1,10.50,'unpaid',NULL,NULL)");
 const againstSecond=(amount,extra={})=>pay(amount,{invoice_id:2,...rowContext,expected_remaining_paisa:1050,...extra});
 const beforeValidation=counts();
 for(const amount of [10.49,10.51])assert.equal((await againstSecond(amount,{reference:"row-short-or-surplus",notes:"  "})).status,400);
@@ -104,7 +109,7 @@ assert.deepEqual(counts(),beforeValidation);
 assert.equal((await againstSecond(10,{discount_amount:.50})).status,400,"Exact post-discount cash still requires a reason");
 assert.deepEqual(counts(),beforeValidation);
 assert.deepEqual(split(await againstSecond(10.50)),[10.50,0,0],"Exact issued cash without adjustment needs no note");
-db.exec("INSERT INTO invoices VALUES(3,1,100,'unpaid',NULL,NULL)");
+db.exec("INSERT INTO invoices(id,customer_id,amount,status,archived_at,paid_date) VALUES(3,1,100,'unpaid',NULL,NULL)");
 const prior=await pay(30,{invoice_id:3});assert.equal(prior.success,true);
 const afterPartial=counts();
 assert.equal((await pay(70,{invoice_id:3,...rowContext,expected_remaining_paisa:7000})).status,400,"A partial payment does not turn remaining into original issued bill");
@@ -163,7 +168,7 @@ assert.equal(counts().erp_audit_logs,beforeTags.erp_audit_logs+1);
 assert.equal(counts().finance_ledger_entries,beforeTags.finance_ledger_entries);
 assert.deepEqual(db.prepare("SELECT * FROM invoices WHERE id=2").get(),nextInvoice,"Another invoice is untouched");
 assert.equal((await pay(525,{...rowContext,...monthTags,expected_remaining_paisa:0,reference:"tagged-once"})).status,409);
-db.exec("INSERT INTO invoices VALUES(4,1,525,'unpaid',NULL,NULL)");
+db.exec("INSERT INTO invoices(id,customer_id,amount,status,archived_at,paid_date) VALUES(4,1,525,'unpaid',NULL,NULL)");
 assert.equal((await pay(300,{invoice_id:4})).success,true);
 const priorId=db.prepare("SELECT MAX(id) id FROM payments WHERE invoice_id=4").get().id;
 assert.equal((await decide(priorId)).success,true);

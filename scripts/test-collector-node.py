@@ -159,7 +159,7 @@ class HostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state=Path(tmp)
             (state/"policy.json").write_text("{}")
-            with patch.object(assembled,"ETC",state),patch.object(assembled,"forward_release_events"),patch.object(assembled,"available",return_value=[]),patch.object(assembled,"installed_targets",return_value=[]),patch.object(assembled,"host_health",return_value={}),patch.object(assembled,"agent_version",return_value="a"*64),patch.object(assembled,"read_cycle",side_effect=AssertionError("read work blocks management")) as reads,patch.object(assembled,"rpc",return_value={"job":None}) as rpc:
+            with patch.object(assembled,"ETC",state),patch.object(assembled,"local_policy",return_value={}),patch.object(assembled,"operations_snapshot",return_value={}),patch.object(assembled,"forward_release_events"),patch.object(assembled,"available",return_value=[]),patch.object(assembled,"installed_targets",return_value=[]),patch.object(assembled,"host_health",return_value={}),patch.object(assembled,"agent_version",return_value="a"*64),patch.object(assembled,"read_cycle",side_effect=AssertionError("read work blocks management")) as reads,patch.object(assembled,"rpc",return_value={"job":None}) as rpc:
                 assembled.cycle({"key":"synthetic"},state)
             reads.assert_not_called();self.assertEqual(rpc.call_count,1)
             self.assertEqual(rpc.call_args.args[2]["op"],"poll")

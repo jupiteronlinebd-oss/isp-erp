@@ -48,6 +48,10 @@ const expected = {
   "ID/IP": "username",
   UserName: "username",
   "C.Code": "client_code",
+  "Legacy Client Code": "legacy_client_code",
+  "Old Customer ID": "legacy_client_code",
+  "Old Customer Code": "legacy_client_code",
+  "Old Client Code": "legacy_client_code",
   "Client Name": "name",
   Name: "name",
   Mobile: "phone",
@@ -93,6 +97,13 @@ assert.ok(common.normalizeRow({ phone: "01700000000" }).issues.length);
 assert.ok(
   common.normalizeRow({ name: "N", "Ex.Date": "31/02/2027" }).issues.length,
 );
+for (const code of ["00007190", "7190", "NBQP312", "client-01/a"])
+  assert.deepEqual(
+    common.normalizeRow({ name: "Legacy example", "Old Customer ID": code }),
+    { row: { name: "Legacy example", legacy_client_code: code }, issues: [] },
+  );
+for (const code of ["Id 313 >> 313", "Id no 522 Age 120tk pathano hoise", "a".repeat(65), Number.MAX_SAFE_INTEGER + 1, 1.5])
+  assert.ok(common.normalizeRow({ name: "Invalid legacy example", legacy_client_code: code }).issues.length);
 
 const sqlite = new DatabaseSync(":memory:");
 if (process.env.CLIENT_IMPORT_TEST_SCHEMA) {
@@ -108,12 +119,15 @@ if (process.env.CLIENT_IMPORT_TEST_SCHEMA) {
     CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT NOT NULL,phone TEXT NOT NULL,mobile_number TEXT,username TEXT,pppoe_username TEXT,client_code TEXT UNIQUE,archived_at TEXT,package_id INTEGER,mikrotik_router_id INTEGER,zone TEXT,branch_id INTEGER,pop_id INTEGER,email TEXT,address TEXT,monthly_bill REAL,mikrotik_profile TEXT,billing_status TEXT,billing_day INTEGER,expire_date TEXT,connection_date TEXT,updated_at TEXT);
     CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER);
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,host TEXT,username TEXT,password_ciphertext TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER DEFAULT 1);
-    CREATE TABLE legacy_client_codes(client_code TEXT COLLATE NOCASE PRIMARY KEY,customer_id INTEGER);
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
     CREATE TABLE staff_direct_pop_scopes(staff_id INTEGER,pop_id INTEGER);
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER,access_level TEXT DEFAULT 'full');
   `);
 }
+sqlite.exec(readFileSync(
+  new URL("../migrations/2026-11-28-paybill-legacy-client-codes.sql", import.meta.url),
+  "utf8",
+));
 const migration = readFileSync(
   new URL("../migrations/2026-12-05-client-bulk-import.sql", import.meta.url),
   "utf8",
@@ -238,6 +252,58 @@ assert.deepEqual(
   { branch_id: 1, pop_id: 2, phone: "01712345678", name: "000013" },
 );
 assert.equal((await post(head, [orig])).rows[0].decision, "skip");
+// Preview leaves both customers and alias ownership untouched. Numeric-looking
+// old codes are aliases; the new ERP still allocates its own primary keys.
+const legacyJob = randomUUID();
+const legacyNew = {
+  username: "legacy-source-new",
+  client_code: "visible-new",
+  name: "Legacy source example",
+  legacy_client_code: "00007190",
+};
+const beforePreview = sqlite.prepare("SELECT count(*) AS n FROM customers").get().n;
+assert.equal((await post(head, [legacyNew], { operation: "preview", job_id: legacyJob })).rows[0].decision, "create");
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers").get().n, beforePreview);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes").get().n, 0);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM client_import_jobs WHERE job_id=?").get(legacyJob).n, 0);
+const legacyReceipt = await post(head, [legacyNew], { job_id: legacyJob });
+const newOwner = sqlite.prepare("SELECT id,username,client_code FROM customers WHERE username=?").get(legacyNew.username);
+assert.equal(legacyReceipt.rows[0].decision, "create");
+assert.notEqual(newOwner.id, 7190);
+assert.equal(newOwner.client_code, "visible-new");
+assert.deepEqual(
+  { ...sqlite.prepare("SELECT client_code,customer_id FROM legacy_client_codes WHERE client_code=?").get("00007190") },
+  { client_code: "00007190", customer_id: newOwner.id },
+);
+assert.deepEqual(await post(head, [legacyNew], { job_id: legacyJob }), legacyReceipt);
+await assert.rejects(post(head, [{ ...legacyNew, legacy_client_code: "00007191" }], { job_id: legacyJob }), (e) => e.status === 409);
+assert.equal((await post(head, [{ name: "Unpadded old identifier", legacy_client_code: "7190" }])).rows[0].decision, "create");
+assert.notEqual(sqlite.prepare("SELECT customer_id FROM legacy_client_codes WHERE client_code='7190'").get().customer_id, newOwner.id);
+assert.equal((await post(head, [{ ...orig, legacy_client_code: "not-linked-in-skip-mode" }])).rows[0].decision, "skip");
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes WHERE client_code='not-linked-in-skip-mode'").get().n, 0);
+assert.deepEqual(
+  (await post(head, [
+    { username: "alias-file-first", legacy_client_code: "Legacy-DUP1" },
+    { username: "alias-file-second", legacy_client_code: "legacy-dup1" },
+  ])).rows.map((r) => r.decision),
+  ["create", "skip"],
+);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers WHERE username='alias-file-second'").get().n, 0);
+// A skipped existing row does not create an alias, but its proposed old code
+// still belongs to that row's declaration in this file. It cannot be claimed
+// by a different new customer in a later chunk after raw payload cleanup.
+const skippedAliasJob = randomUUID();
+assert.equal((await post(head, [{ ...orig, legacy_client_code: "skip-declared-alias" }], { job_id: skippedAliasJob, total: 2 })).rows[0].decision, "skip");
+assert.equal((await post(head, [{ username: "must-not-claim-skipped-alias", legacy_client_code: "SKIP-DECLARED-ALIAS" }], { job_id: skippedAliasJob, total: 2, offset: 1 })).rows[0].decision, "skip");
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes WHERE client_code='skip-declared-alias'").get().n, 0);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers WHERE username='must-not-claim-skipped-alias'").get().n, 0);
+for (const field of ["username", "client_code"]) {
+  const job = randomUUID(), alias = "skipped-cross-key-" + field;
+  assert.equal((await post(head, [{ ...orig, legacy_client_code: alias }], { job_id: job, total: 2 })).rows[0].decision, "skip");
+  const later = { username: "must-not-create-" + field, name: "Cross-key duplicate", [field]: alias.toUpperCase() };
+  assert.equal((await post(head, [later], { job_id: job, total: 2, offset: 1 })).rows[0].decision, "skip");
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers WHERE username=?").get(later.username).n, 0);
+}
 await assert.rejects(server.saveOptions(staff, {}), (e) => e.status === 403);
 await server.saveOptions(head, {
   revision: 1,
@@ -316,14 +382,115 @@ assert.deepEqual(
   tail.rows.map((r) => r.decision),
   ["skip", "create"],
 );
+// A reviewed update can attach an explicit old code to an existing customer,
+// without renumbering the current ID or replacing current login identifiers.
+const originalOwner = sqlite.prepare("SELECT id FROM customers WHERE client_code='00007'").get().id;
+const linkJob = randomUUID();
+const linkRow = { ...orig, name: "Linked existing client", legacy_client_code: "252" };
+const linkReceipt = await post(unrestricted, [linkRow], { job_id: linkJob });
+assert.equal(linkReceipt.rows[0].decision, "update");
+assert.equal(sqlite.prepare("SELECT customer_id FROM legacy_client_codes WHERE client_code='252'").get().customer_id, originalOwner);
+assert.deepEqual(
+  { ...sqlite.prepare("SELECT id,username,client_code FROM customers WHERE id=?").get(originalOwner) },
+  { id: originalOwner, username: "000013", client_code: "00007" },
+);
+assert.deepEqual(await post(unrestricted, [linkRow], { job_id: linkJob }), linkReceipt);
+for (const conflict of [
+  { ...orig, legacy_client_code: "00007190" },
+  { ...orig, legacy_client_code: "visible-new" },
+  { username: "unrelated-login", legacy_client_code: "252" },
+]) {
+  const result = await post(unrestricted, [conflict]);
+  assert.equal(result.rows[0].decision, "review");
+}
+assert.equal(sqlite.prepare("SELECT customer_id FROM legacy_client_codes WHERE client_code='00007190'").get().customer_id, newOwner.id);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes WHERE client_code='visible-new'").get().n, 0);
+
+await post(unrestricted, [{ username: "archived-legacy-owner", legacy_client_code: "archived-code" }]);
+sqlite.exec("UPDATE customers SET archived_at='2026-01-01' WHERE username='archived-legacy-owner'");
+const archivedAlias = await post(unrestricted, [{ name: "Cannot claim archived owner", legacy_client_code: "archived-code" }]);
+assert.equal(archivedAlias.rows[0].decision, "review");
+assert.deepEqual(archivedAlias.rows[0].issues, ["Identifier unavailable"]);
+// A corrupt pre-existing dangling alias must never become an update/no-op that
+// reports success. Inject one only in this isolated local fixture.
+sqlite.exec("PRAGMA foreign_keys=OFF; INSERT INTO legacy_client_codes(client_code,customer_id) VALUES('dangling-code',99999999); PRAGMA foreign_keys=ON");
+const dangling = await post(unrestricted, [{ name: "Cannot claim dangling owner", legacy_client_code: "dangling-code" }]);
+assert.equal(dangling.rows[0].decision, "review");
+assert.deepEqual(dangling.rows[0].issues, ["Identifier unavailable"]);
+sqlite.exec("DELETE FROM legacy_client_codes WHERE client_code='dangling-code'");
+
+// Different keys pointing to the same customer must not produce two competing
+// updates in one transaction, or silently rename it in a later chunk.
+const identityJob = randomUUID();
+const identityRows = [
+  { username: orig.username, name: "First reviewed identity", legacy_client_code: "identity-first" },
+  { client_code: orig.client_code, name: "Second conflicting identity", legacy_client_code: "identity-second" },
+];
+assert.deepEqual((await post(unrestricted, identityRows, { job_id: identityJob })).rows.map((r) => r.decision), ["update", "skip"]);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes WHERE client_code='identity-second'").get().n, 0);
+const aliasChunkJob = randomUUID();
+await post(unrestricted, [{ username: "alias-chunk-first", name: "First chunk", legacy_client_code: "Chunk-Legacy" }], { job_id: aliasChunkJob, total: 2 });
+const aliasTail = await post(unrestricted, [{ name: "Must not replace first chunk", legacy_client_code: "chunk-legacy" }], { job_id: aliasChunkJob, total: 2, offset: 1 });
+assert.equal(aliasTail.rows[0].decision, "skip");
+assert.equal(sqlite.prepare("SELECT name FROM customers WHERE username='alias-chunk-first'").get().name, "First chunk");
+
+// The live plan is recomputed during commit. Taking a code after preview cannot
+// trick the importer into moving the code from its new owner.
+const raceJob = randomUUID();
+const raceRow = { username: "race-target", legacy_client_code: "RACE-CODE" };
+assert.equal((await post(unrestricted, [raceRow], { job_id: raceJob, operation: "preview" })).rows[0].decision, "create");
+await post(unrestricted, [{ username: "race-owner", legacy_client_code: "RACE-CODE" }]);
+assert.equal((await post(unrestricted, [raceRow], { job_id: raceJob })).rows[0].decision, "review");
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers WHERE username='race-target'").get().n, 0);
+
+// Simulate a storage trigger swallowing one alias write: the ownership
+// postcondition rolls back every customer, alias, receipt and checkpoint.
+const rollbackJob = randomUUID();
+const rollbackRows = [
+  { username: "rollback-good", legacy_client_code: "ROLL-GOOD" },
+  { username: "rollback-held", legacy_client_code: "ROLL-HOLD" },
+];
+sqlite.exec("CREATE TRIGGER test_drop_alias BEFORE INSERT ON legacy_client_codes WHEN NEW.client_code='ROLL-HOLD' BEGIN SELECT RAISE(IGNORE); END");
+await assert.rejects(post(unrestricted, rollbackRows, { job_id: rollbackJob }), /client_import_state_changed/);
+for (const table of ["client_import_jobs", "client_import_chunks", "client_import_results"])
+  assert.equal(sqlite.prepare(`SELECT count(*) AS n FROM ${table} WHERE job_id=?`).get(rollbackJob).n, 0);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM customers WHERE username LIKE 'rollback-%'").get().n, 0);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes WHERE client_code LIKE 'ROLL-%'").get().n, 0);
+sqlite.exec("DROP TRIGGER test_drop_alias");
+assert.equal((await post(unrestricted, rollbackRows, { job_id: rollbackJob })).ready, 2);
+
+// Exercise the requested population size with synthetic records using the
+// existing 5,000-row file limit and 250-row atomic chunks, not a parallel loader.
+let sourceOffset = 0;
+for (const total of [5000, 2191]) {
+  const scaleJob = randomUUID();
+  for (let offset = 0; offset < total; offset += common.chunkSize) {
+    const rows = Array.from({ length: Math.min(common.chunkSize, total - offset) }, (_, i) => {
+      const number = String(sourceOffset + offset + i + 1).padStart(5, "0");
+      return { username: "migration-scale-" + number, legacy_client_code: "SCALE-" + number };
+    });
+    const result = await post(unrestricted, rows, { job_id: scaleJob, total, offset });
+    assert.equal(result.ready, rows.length);
+  }
+  assert.equal(sqlite.prepare("SELECT next_offset FROM client_import_jobs WHERE job_id=?").get(scaleJob).next_offset, total);
+  sourceOffset += total;
+}
+assert.equal(sourceOffset, 7191);
+assert.deepEqual(
+  { ...sqlite.prepare("SELECT count(*) AS aliases,count(DISTINCT customer_id) AS owners FROM legacy_client_codes WHERE client_code LIKE 'SCALE-%'").get() },
+  { aliases: 7191, owners: 7191 },
+);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM legacy_client_codes l LEFT JOIN customers c ON c.id=l.customer_id WHERE c.id IS NULL").get().n, 0);
+assert.equal((await access()).settings.max_bulk_import_rows, 5000);
+assert.equal(common.chunkSize, 250);
 assert.equal(
   sqlite
     .prepare(
-      "SELECT count(*) AS n FROM client_import_results WHERE payload!='{}'",
+      "SELECT count(*) AS n FROM client_import_results r WHERE payload!='{}' AND (json_type(payload)!='object' OR json_extract(payload,'$.legacy_key') IS NULL OR length(json_extract(payload,'$.legacy_key'))!=64 OR json_extract(payload,'$.legacy_key') GLOB '*[^0-9a-f]*' OR EXISTS(SELECT 1 FROM json_each(r.payload) WHERE key!='legacy_key'))",
     )
     .get().n,
   0,
 );
 console.log(
-  "PASS — headers, CSV, identifiers, validation, tenant binding, Branch/POP, PDF toggle, skip/update, retries and 250+2 atomic chunks.",
+  "PASS — headers, CSV, tenant/Branch/POP guards, skip/update, literal legacy aliases, preview/replay/collision checks, atomic rollback, 250-row chunks and 7,191 synthetic customer mappings across two files.",
 );

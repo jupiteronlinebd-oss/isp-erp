@@ -8,7 +8,8 @@ const React=require("react");
 const {renderToStaticMarkup}=require("react-dom/server");
 function loadPortal(){
   const exports=["app/lib/expired-portal","app/lib/expired-portal-view.server","app/lib/expired-portal-admin.server","app/lib/billing-portal.server","app/lib/expired-portal-actions.server","app/components/ExpiredPortal"];
-  const {outputFiles}=esbuild.buildSync({stdin:{contents:exports.map(p=>'export * from "./'+p+'"').join("\n"),resolveDir:process.cwd()},bundle:true,write:false,platform:"node",packages:"external",format:"cjs",jsx:"automatic"});
+  const contents=exports.map(p=>'export * from "./'+p+'"').join("\n")+'\nexport {action as settingsAction,loader as settingsLoader} from "./app/routes/settings.expired-access";\nexport {createStaffSession,sessionCookie,destroyStaffSession} from "./app/lib/auth.server";';
+  const {outputFiles}=esbuild.buildSync({stdin:{contents,resolveDir:process.cwd()},bundle:true,write:false,platform:"node",packages:"external",format:"cjs",jsx:"automatic",loader:{".css":"empty"}});
   const m=new Module(__filename,module);m.filename=__filename;m.paths=module.paths;m._compile(outputFiles[0].text,__filename);return m.exports;
 }
 function database(){
@@ -35,6 +36,117 @@ function database(){
   const DB={prepare(q){const stmt=sql.prepare(q);let args=[];return{bind(...v){args=v;return this},async first(){return stmt.get(...args)||null},async all(){return {results:stmt.all(...args)}},async run(){return {meta:stmt.run(...args)}}}},async batch(rows){sql.exec("BEGIN");try{const results=[];for(const row of rows)results.push(await row.run());sql.exec("COMMIT");return results}catch(e){sql.exec("ROLLBACK");throw e}}};
   const CACHE={get:async k=>k.startsWith("client-auth:session:")?'{"customerId":2}':null};
   return {env:{DB,CACHE,PAYMENT_POLICY_MODE:"owner_standalone"},sql};
+}
+async function settingsActionChecks(p){
+  const {env,sql}=database(),origin="https://portal.example.invalid";
+  const fetch=globalThis.fetch;let networkCalls=0;
+  globalThis.fetch=async()=>{networkCalls++;throw Error("No network request is allowed in the settings fixture")};
+  try{
+    sql.exec(`
+      ALTER TABLE staff ADD COLUMN name TEXT;
+      ALTER TABLE staff ADD COLUMN email TEXT;
+      UPDATE staff SET name='Fixture global administrator',email='admin@example.invalid';
+      INSERT INTO staff(id,is_active,role,name,email) VALUES(2,1,'employee','Employee with payment permissions','employee@example.invalid'),(3,1,'admin','Scoped administrator','scoped@example.invalid'),(4,1,'super_admin','Super administrator','super@example.invalid'),(5,1,'admin','Disabled login','disabled@example.invalid');
+      INSERT INTO staff_branch_scopes VALUES(3);
+      CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
+      INSERT INTO hrm_staff_account_controls VALUES(5,0,0);
+      CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER);
+      CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT);
+      CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER);
+      CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
+      CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
+      INSERT INTO roles VALUES(1,1);
+      INSERT INTO permissions VALUES(1,'payments.settlement.settings'),(2,'payment.configure');
+      INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
+      INSERT INTO staff_role_assignments VALUES(2,1);
+      CREATE TABLE staff_geo_active_sessions(session_digest TEXT,staff_id INTEGER,last_verified_ms INTEGER);
+      ALTER TABLE erp_mikrotik_routers ADD COLUMN name TEXT;
+      UPDATE erp_mikrotik_routers SET name='Fixture router '||id;
+      INSERT INTO erp_mikrotik_routers VALUES(3,1,NULL,0,'Inactive router');
+      CREATE TABLE mikrotik_ppp_profiles(router_id INTEGER,profile_name TEXT,remote_address TEXT,PRIMARY KEY(router_id,profile_name));
+      INSERT INTO mikrotik_ppp_profiles VALUES(1,'expired-main','expired-pool'),(1,'expired-alternate','alternate-pool'),(1,'numeric-remote','192.0.2.1'),(2,'expired-pop','pop-expired-pool'),(3,'inactive-profile','inactive-pool');
+      ALTER TABLE payment_merchant_accounts ADD COLUMN account_name TEXT;
+      INSERT INTO billing_portal_preferences VALUES('another-tenant',0,1);
+    `);
+    // Only storage transports are adapted. The shipping session creation,
+    // revocation, active-account and current-permission code remains intact.
+    const cache=new Map(),reads=[];
+    env.CACHE={
+      async get(key){reads.push(key);const item=cache.get(key);return item&&item.until>Date.now()?item.value:null},
+      async put(key,value,{expirationTtl}={}){cache.set(key,{value,until:expirationTtl?Date.now()+expirationTtl*1000:Infinity})},
+      async delete(key){cache.delete(key)}
+    };
+    const tokens={};for(const id of [1,2,3,4,5])tokens[id]=await p.createStaffSession(env,id);
+    const request=(form,{staff=1,origin:from=origin,method="POST"}={})=>new Request(origin+"/settings/expired-access",{
+      method,headers:{...(staff?{Cookie:p.sessionCookie(tokens[staff]).split(";")[0]}:{}),...(from?{Origin:from}:{})},
+      ...(method==="POST"?{body:new URLSearchParams(form)}:{})
+    });
+    const invoke=(form,options={},bindings={})=>p.settingsAction({request:request(form,options),params:{},context:{cloudflare:{env:{...env,...bindings}}}});
+    const state=()=>Object.fromEntries(["billing_portal_preferences","billing_expired_access","billing_hosted_links","erp_audit_logs","customer_connection_control","customers","invoices","payments"].map(table=>[table,sql.prepare("SELECT * FROM "+table+" ORDER BY rowid").all().map(row=>({...row}))]));
+    const rejected=async(form,status,options={},bindings={})=>{
+      const before=state();await assert.rejects(()=>invoke(form,options,bindings),error=>error instanceof Response&&error.status===status);
+      assert.deepEqual(state(),before,"Rejected settings request cannot persist settings, audit or financial/network state");
+    };
+    const visible={op:"visibility",lookup:"on"};
+    await rejected(visible,401,{staff:0});
+    await rejected(visible,403,{staff:2});
+    await rejected(visible,403,{staff:3});
+    await rejected(visible,401,{staff:5});
+    await rejected(visible,403,{origin:"https://untrusted.example.invalid"});
+    await rejected(visible,403,{origin:null});
+    await rejected(visible,403,{method:"GET"});
+    assert.deepEqual(await invoke(visible),{saved:true});
+    assert.deepEqual(await p.billPreferences(env),{tenant:"owner_standalone",redirect:false,lookup:true});
+    assert.deepEqual({...sql.prepare("SELECT * FROM billing_portal_preferences WHERE tenant_id='another-tenant'").get()},{tenant_id:"another-tenant",redirect_enabled:0,lookup_enabled:1});
+    assert.deepEqual({...sql.prepare("SELECT * FROM erp_audit_logs ORDER BY rowid DESC LIMIT 1").get()},{actor_staff_id:1,action:"billing.portal.update",module:"billing",entity_type:"visibility",entity_id:"owner_standalone",after_json:'{"tenant":"owner_standalone"}'});
+    assert.deepEqual(await invoke({op:"visibility",redirect:"on"},{staff:4}),{saved:true});
+    assert.deepEqual(await p.billPreferences(env),{tenant:"owner_standalone",redirect:true,lookup:false});
+    assert.equal(sql.prepare("SELECT actor_staff_id FROM erp_audit_logs ORDER BY rowid DESC LIMIT 1").get().actor_staff_id,4);
+    assert.ok(reads.includes("auth:session:"+tokens[1]));assert.ok(reads.includes("auth:revoked:"+tokens[1]));
+
+    const access={op:"access",router:"1",profile:"expired-main",pool:"expired-pool"};
+    for(const change of [
+      {router:"0"},{router:"1.5"},{router:"999"},{router:"3",profile:"inactive-profile",pool:"inactive-pool"},
+      {router:"2"},{profile:"not-synchronized"},{pool:"another-pool"},{profile:"numeric-remote",pool:"192.0.2.1"}
+    ])await rejected({...access,...change},400);
+    await rejected(access,403,{staff:2});await rejected(access,403,{staff:3});
+    assert.deepEqual(await invoke(access),{saved:true});
+    assert.deepEqual({...sql.prepare("SELECT * FROM billing_expired_access").get()},{tenant_id:"owner_standalone",router_id:1,profile_name:"expired-main",pool_name:"expired-pool",radius_enabled:0,hotspot_enabled:0});
+    assert.deepEqual({...sql.prepare("SELECT * FROM erp_audit_logs ORDER BY rowid DESC LIMIT 1").get()},{actor_staff_id:1,action:"billing.portal.update",module:"billing",entity_type:"access",entity_id:"1",after_json:'{"tenant":"owner_standalone"}'});
+    const loaded=await p.settingsLoader({request:request({}, {method:"GET"}),params:{},context:{cloudflare:{env}}});
+    assert.equal(loaded.redirect,true);assert.equal(loaded.lookup,false);
+    assert.equal(loaded.profiles.some(row=>row.id===3||row.remote_address==="192.0.2.1"),false);
+    assert.deepEqual(loaded.saved.map(row=>({...row})),[{router_id:1,profile_name:"expired-main",pool_name:"expired-pool",radius_enabled:0,hotspot_enabled:0}]);
+
+    // Deliberately reject the audit insert in the isolated fixture. Both
+    // settings writes must roll back, rather than silently save unaudited state.
+    sql.exec("CREATE TEMP TRIGGER fixture_reject_billing_audit BEFORE INSERT ON erp_audit_logs WHEN NEW.action='billing.portal.update' BEGIN SELECT RAISE(ABORT,'fixture billing audit unavailable'); END;");
+    for(const form of [visible,{...access,profile:"expired-alternate",pool:"alternate-pool"}]){
+      const before=state();await assert.rejects(()=>invoke(form),/fixture billing audit unavailable/);assert.deepEqual(state(),before,"Settings write and audit are atomic");
+    }
+    sql.exec("DROP TRIGGER fixture_reject_billing_audit");
+
+    const expected={tenant:"owner_standalone",router:1,profile:"expired-main",pool:"expired-pool",path:"/internet-expired"},calls=[];
+    for(const [toggle,binding] of [["radius","EXPIRED_RADIUS"],["hotspot","EXPIRED_HOTSPOT"]]){
+      await rejected({...access,[toggle]:"on"},409);
+      const adapter={billingLanding:async input=>{calls.push({binding,input});return {ready:false}}};
+      await rejected({...access,[toggle]:"on"},409,{}, {[binding]:adapter});
+      assert.deepEqual(calls.at(-1),{binding,input:expected});
+    }
+    const ready=binding=>({billingLanding:async input=>{calls.push({binding,input});return {ready:true}}});
+    const beforeCalls=calls.length;
+    assert.deepEqual(await invoke({...access,radius:"on",hotspot:"on"},{},{EXPIRED_RADIUS:ready("EXPIRED_RADIUS"),EXPIRED_HOTSPOT:ready("EXPIRED_HOTSPOT")}),{saved:true});
+    assert.deepEqual(calls.slice(beforeCalls),[{binding:"EXPIRED_RADIUS",input:expected},{binding:"EXPIRED_HOTSPOT",input:expected}]);
+    assert.deepEqual({...sql.prepare("SELECT radius_enabled,hotspot_enabled FROM billing_expired_access").get()},{radius_enabled:1,hotspot_enabled:1});
+    assert.equal(sql.prepare("SELECT count(*) AS count FROM billing_expired_access").get().count,1,"Updating a router policy preserves its single scoped row");
+    assert.deepEqual(await invoke(access),{saved:true});
+    assert.deepEqual({...sql.prepare("SELECT radius_enabled,hotspot_enabled FROM billing_expired_access").get()},{radius_enabled:0,hotspot_enabled:0});
+    await p.destroyStaffSession(env,request(visible));await rejected(visible,401);
+    assert.equal(sql.prepare("SELECT count(*) AS count FROM customer_connection_control").get().count,0);
+    assert.equal(sql.prepare("SELECT count(*) AS count FROM payments").get().count,0);
+    assert.equal(networkCalls,0);
+    console.log("PASS actual expired-access settings action/loader: real staff sessions, permission and origin gates, persisted visibility, exact active synced profile/pool, atomic audit rollback and optional adapter readiness; synthetic adapters are not physical router acceptance.");
+  }finally{globalThis.fetch=fetch;sql.close()}
 }
 (async()=>{
   const p=loadPortal(),{env,sql}=database(),request=new Request("https://portal.example.invalid/settings/expired-access");
@@ -71,6 +183,7 @@ function database(){
   assert.equal((await action("evidence","Ref1234")).status,201);assert.equal((await action("evidence","Ref1234")).status,409);assert.equal(sql.prepare("SELECT count(*) n FROM payments").get().n,0);
   local.blocks=[{...p.newBlock("voucher","promo"),enabled:true,provider:"SAVE10",value:"10"}];await save("pop:3",local,1);
   assert.equal((await action("promo","SAVE10")).status,200);assert.equal((await action("promo","SAVE10")).status,409);assert.equal(sql.prepare("SELECT amount FROM invoices WHERE id=2").get().amount,190);
+  assert.deepEqual({...sql.prepare("SELECT paid_amount,due_amount FROM invoices WHERE id=2").get()},{paid_amount:0,due_amount:190});
   local.blocks=[{...p.newBlock("grace","promise"),enabled:true,hours:2}];await save("pop:3",local,2);
   sql.exec("INSERT INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username) VALUES(2,'off','synced',1,'private-pop')");
   assert.equal((await action("promise","")).status,200);assert.equal(await p.dueForPortal(env,2),false);
@@ -83,5 +196,20 @@ function database(){
   assert.equal((await p.projectPortal(database().env,2,false)).identity.name,"Fixture ISP");
   await assert.rejects(p.projectPortal({...env,PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"other",PAYMENT_POLICY_DB:env.DB},2,false));
   assert.equal(sql.prepare("SELECT hits FROM billing_lookup_limits WHERE tenant_id='another-tenant'").get().hits,1);
+  // Voucher edits project the new invoice liability in the same transaction,
+  // and never erase unexplained opening cash from a legacy invoice.
+  for(const opening of [false,true]){
+    const fixture=database(),template=p.defaultTemplate();
+    template.blocks=[{...p.newBlock("voucher","full-voucher"),enabled:true,provider:"FULL",value:"200"}];
+    const form=new FormData();Object.entries({op:"template",scope:"tenant",template:JSON.stringify(template),revision:"0"}).forEach(([key,value])=>form.set(key,value));
+    await p.editorWrite(fixture.env,request,form,1);
+    if(opening)fixture.sql.exec("ALTER TABLE invoices ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;ALTER TABLE invoices ADD COLUMN due_amount REAL NOT NULL DEFAULT 0;UPDATE invoices SET paid_amount=50,due_amount=150 WHERE id=2");
+    const response=await p.submitPortalAction(fixture.env,new Request("https://portal.example.invalid/api/client/expired-portal",{method:"POST",headers:{Origin:"https://portal.example.invalid",Authorization:"Bearer "+"0".repeat(64)},body:new URLSearchParams({block:"full-voucher",value:"FULL"})}));
+    assert.equal(response.status,opening?409:200);
+    assert.deepEqual({...fixture.sql.prepare("SELECT amount,status,paid_amount,due_amount FROM invoices WHERE id=2").get()},opening?{amount:200,status:"unpaid",paid_amount:50,due_amount:150}:{amount:0,status:"paid",paid_amount:0,due_amount:0});
+    assert.equal(fixture.sql.prepare("SELECT count(*) AS n FROM payments").get().n,0);
+    assert.equal(fixture.sql.prepare("SELECT count(*) AS n FROM expired_portal_requests WHERE kind='voucher'").get().n,opening?0:1);
+  }
+  await settingsActionChecks(p);
   console.log("PASS expired portal resolution, separate tenant databases, explicit merchant and manual scope, public proof and throttling, SSR field hiding, revisions, TrxID and voucher replay.");
 })().catch(e=>{console.error(e);process.exitCode=1});

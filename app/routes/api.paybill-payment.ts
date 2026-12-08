@@ -1,12 +1,12 @@
 import {noteOverviewFailure} from "../lib/overview-failures.server";
-import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal} from "../lib/payment-tenant-policy.server";
+import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal,merchantPortalScopeSql,merchantPortalScopeBindings} from "../lib/payment-tenant-policy.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import {settleCommercialPaybill,type CommercialPaybillEnv} from "../lib/saas-paybill.server";
 import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
-import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope,merchantReceivesCustomer} from "../lib/payment-settlement.server";
+import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope,merchantReceivesCustomer,directMerchantFence} from "../lib/payment-settlement.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
  * Independent provider inquiry remains required before any financial write.
@@ -18,6 +18,11 @@ const paths:Readonly<Record<string,readonly string[]>>={
 };
 const reply=(status:number,message:string)=>Response.json({Status:"Failed",Status_Code:String(status),Status_Msg:message},{status,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
 const received=()=>Response.json({Status:"Success",Status_Code:"200",Status_Msg:"Payment Received Successfully"},{status:200,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+// These are the existing engine's financial-data review denials, after its
+// merchant/order/mode admission. Other 409s remain conflicts, never receipts.
+const accountingReviewReason=(error:unknown)=>error instanceof SettlementError&&error.status===409
+ ? /^Invoice allocations require review: (invalid_invoice_amount|invalid_paid_cache|invalid_allocation|unexplained_opening_balance|legacy_paid_without_allocation|over_reserved_invoice)$/.exec(error.message)?.[1]??null
+ : null;
 // Only a reviewed server-owned provider adapter may replace this fail-closed
 // boundary. Never derive independent evidence from the incoming callback.
 const liveInquiry:InquiryAdapter=unavailableInquiryAdapter;
@@ -132,18 +137,26 @@ export async function action({request,context}:ActionFunctionArgs){
    const tx=claim.transaction_id,reference=tx.toLowerCase(),amount=Number(claim.amount);
    // Preserve authenticated direct receipts even when no unambiguous invoice
    // can be selected. This is the existing Attention Required workflow.
-   const review=async(reason:string)=>{
+   const review=async(reason:string,order?:{internalOrderId:string;invoiceId:number;customerId:number;policyBranch:number;customerBranch:number|null;customerPop:number|null})=>{
     const receipt="UNM-"+crypto.randomUUID();
     try{
      await env.DB.batch([
-      env.DB.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'unmatched_payment',?)").bind(reference,receipt),
-      env.DB.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,amount,payment_method,transaction_reference,payer_phone,notes,status,created_by) VALUES(?,?,?,?,?,?,?,'unmatched',NULL)").bind(receipt,claim.client_code,amount,claim.provider,tx,row.debitMSISDN,JSON.stringify({merchant_account_id:identity.merchantId,verification_source:"provider-server-verify:authenticated-callback",match_reason:reason})),
+      ...(order?[env.DB.prepare("UPDATE payment_checkout_attempts SET status='review',updated_at=datetime('now') WHERE internal_order_id=? AND merchant_account_id=? AND gateway=? AND invoice_id=? AND customer_id=? AND amount_minor=? AND provider_transaction_id=? AND currency='BDT' AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM payment_merchant_accounts m WHERE m.id=payment_checkout_attempts.merchant_account_id AND m.provider=? AND m.environment='live' AND m.status='verified' AND m.activation_at_ms<=CAST(strftime('%s','now') AS INTEGER)*1000 AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000) AND m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id IS ?) AND "+directMerchantFence+" AND "+merchantPortalScopeSql+" AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id IS ?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
+       .bind(order.internalOrderId,identity.merchantId,claim.provider,order.invoiceId,order.customerId,Math.round(amount*100),tx,provider,order.policyBranch,order.customerPop,order.customerBranch,order.customerBranch,order.customerBranch,order.customerPop,...merchantPortalScopeBindings(env,"customer_portal",null,null),order.customerPop,claim.provider)]:[]),
+      // source_type is required by the existing registry. If an order changed
+      // after verification, abort this whole review batch before retaining it.
+      env.DB.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,"+(order?"CASE WHEN changes()=1 THEN 'unmatched_payment' ELSE NULL END":"'unmatched_payment'")+",?)").bind(reference,receipt),
+      env.DB.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,amount,payment_method,transaction_reference,payer_phone,notes,status,created_by) VALUES(?,?,?,?,?,?,?,'unmatched',NULL)").bind(receipt,claim.client_code,amount,claim.provider,tx,row.debitMSISDN,JSON.stringify({merchant_account_id:identity.merchantId,verification_source:"provider-server-verify:authenticated-callback",match_reason:reason,...(order?{internal_order_id:order.internalOrderId}:{})})),
       env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.unmatched.provider_verified','payments','unmatched_payment',?,?)").bind(receipt,JSON.stringify({merchant_account_id:identity.merchantId,reason}))
      ]);
      return received();
     }catch{return reply(409,"Receipt conflict; reconciliation required");}
    };
    if(await env.DB.prepare("SELECT 1 FROM payment_reference_registry WHERE normalized_reference=? UNION ALL SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=? LIMIT 1").bind(reference,reference,reference).first())return reply(409,"Transaction already recorded");
+   // A known provider transaction is already bound to its exact order. Check
+   // that binding before any no-customer/no-invoice review fallback can run.
+   const boundOrder=await env.DB.prepare("SELECT merchant_account_id,customer_id,amount_minor,currency,environment,status,verified_at FROM payment_checkout_attempts WHERE gateway=? AND provider_transaction_id=? LIMIT 1").bind(claim.provider,tx).first<{merchant_account_id:number;customer_id:number;amount_minor:number;currency:string;environment:string;status:string;verified_at:string|null}>();
+   if(boundOrder&&(!match.matched||boundOrder.customer_id!==match.customerId||boundOrder.merchant_account_id!==identity.merchantId||boundOrder.amount_minor!==Math.round(amount*100)||boundOrder.currency!=="BDT"||boundOrder.environment!=="live"||boundOrder.status!=="verified"||!boundOrder.verified_at))return reply(409,"Verified receipt conflict");
    if(!match.matched)return review(match.reason);
    const scope=await getPaymentSettlementScope(env.DB,match.customerId,null);
    const merchant=merchants.find(m=>m.id===identity.merchantId);
@@ -164,16 +177,24 @@ export async function action({request,context}:ActionFunctionArgs){
     orders.push(persisted);
    }
    if(orders.length!==1)return review("ambiguous_order");
-   const settled=await PaymentSettlementEngine.processIncomingPayment(env,{
-    gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
-    transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
-    verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
-   });
+   let settled:Awaited<ReturnType<typeof PaymentSettlementEngine.processIncomingPayment>>;
+   try{
+    settled=await PaymentSettlementEngine.processIncomingPayment(env,{
+     gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
+     transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
+     senderNumber:row.debitMSISDN,enteredCustomerCode:claim.client_code,
+     verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
+    });
+   }catch(error){
+    const reason=accountingReviewReason(error);
+    if(!reason)throw error;
+    return review("accounting_"+reason,{internalOrderId:orders[0].internal_order_id,invoiceId:orders[0].invoice_id,customerId:match.customerId,policyBranch,customerBranch:scope.branch_id,customerPop:scope.pop_id});
+   }
    if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial")){reportFailure();return reply(503,"Settlement not confirmed");}
    return received();
   }
   if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
-  const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
+  const input={claim,merchant:identity,authorization,inquiry:liveInquiry,senderNumber:row.debitMSISDN};
   // The canonical intake independently verifies and reserves unmatched
   // references. A matched result does not post any money by itself.
   const intake=await saveVerifiedUnmatchedPaybill(env,input);
