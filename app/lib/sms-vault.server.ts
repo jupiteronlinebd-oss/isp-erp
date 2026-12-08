@@ -1,5 +1,6 @@
 import { allowsLegacySmsInstallation, normalizeSmsBangladeshMobile, isValidSmsMessage, isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_MODULE_SETTING, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
 /** Outbound messaging only. MFS receipt listeners never use this vault.
  * The caller must supply the verified installation identity and secret from
@@ -304,7 +305,9 @@ export async function revealSmsGatewayCredentials(
 // Missing account-control or notification-consent schema fails closed. Re-enabling
 // login does not override an existing revocation timestamp. Custom scheduled SMS
 // requires an explicit current opt-in in the canonical customer consent table;
-// this is not a substitute for current RBAC or a later dispatch-time check.
+// The canonical customer Branch/POP predicate also runs inside each SQL
+// read/write, using the current database staff role (never caller role claims).
+// This is not a substitute for current role/list grants or a later dispatch-time check.
 type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
 // Bind every dormant operation to its original isolated installation. An async
 // authorization callback, lookup or receipt must not redirect work to another DB
@@ -339,14 +342,15 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
-        WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?)
+        WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?
+        AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500`)
-      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
@@ -370,6 +374,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND c.archived_at IS NULL AND s.is_active=1
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
+      AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL.replace("scoped_staff.staff_id=?", "scoped_staff.staff_id=q.staff_id")})
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
@@ -432,8 +437,10 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       WHERE tenant_id=? AND request_id=? AND status=?
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
-      AND EXISTS(SELECT 1 FROM customers c WHERE c.id=scheduled_custom_sms.customer_id
-        AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?)
+      AND EXISTS(SELECT 1 FROM customers c JOIN staff scope_actor ON scope_actor.id=scheduled_custom_sms.staff_id
+        WHERE c.id=scheduled_custom_sms.customer_id AND c.archived_at IS NULL
+        AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
+        AND (scope_actor.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=scheduled_custom_sms.customer_id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1
@@ -442,7 +449,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
       .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
-        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.request_id).run();
+        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.request_id).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     return result.meta.changes===1?"changed":"not_eligible";
   }catch{return "unknown";}

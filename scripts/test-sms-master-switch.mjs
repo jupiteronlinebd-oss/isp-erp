@@ -9,7 +9,12 @@ function load(p,ctx={}) {
   const transpiled=ts.transpileModule(read(p),{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
   assert.deepEqual(transpiled.diagnostics,[]);
   const exports={};
-  runInNewContext(transpiled.outputText,{exports,URL,AbortSignal,...ctx});
+  const context={exports,URL,AbortSignal,...ctx};
+  if(p==="app/lib/sms-vault.server.ts"){
+    const existing=context.require;
+    context.require=name=>name==="./customer-branch-scope.server"?load("app/lib/customer-branch-scope.server.ts"):existing(name);
+  }
+  runInNewContext(transpiled.outputText,context);
   return exports;
 }
 const sql=new DatabaseSync(":memory:");
@@ -2824,15 +2829,21 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 {
   const fixture=new DatabaseSync(":memory:");
   fixture.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
-    CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER);
+    CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT NOT NULL);
     CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
-    CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT,mobile_number TEXT,archived_at TEXT);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT,mobile_number TEXT,archived_at TEXT,package_id INTEGER,mikrotik_router_id INTEGER);
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
+    CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
+    CREATE TABLE enterprise_staff_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+    INSERT INTO erp_mikrotik_routers VALUES(41,1,51,61),(42,1,52,62);
+    INSERT INTO enterprise_staff_scopes VALUES(7,51,61);
     CREATE TABLE customer_notification_consent(customer_id INTEGER PRIMARY KEY,sms_opt_in INTEGER);
     INSERT INTO customer_notification_consent VALUES(11,1),(12,1);
     CREATE TABLE system_logs(category TEXT,message TEXT);
     INSERT INTO settings VALUES('sms_module_enabled','1');
-    INSERT INTO staff VALUES(7,1),(8,1);
-    INSERT INTO customers VALUES(11,'01700000000',NULL,NULL),(12,'01900000000',NULL,NULL);`);
+    INSERT INTO staff VALUES(7,1,'admin'),(8,1,'admin');
+    INSERT INTO customers VALUES(11,'01700000000',NULL,NULL,NULL,41),(12,'01900000000',NULL,NULL,NULL,42);`);
   const migration=read("migrations/2026-12-08-scheduled-custom-sms.sql");
   fixture.exec(migration);fixture.exec(migration);
   const merchant=load("app/lib/payment-merchant-vault.server.ts",{crypto,TextEncoder,TextDecoder,btoa,atob});
@@ -2888,7 +2899,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await admit(),"conflict");
   beforeRun=()=>{};fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11");
   assert.equal(n(),0);
+  // Scope is checked atomically even if the external callback grants access.
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7; UPDATE enterprise_staff_scopes SET branch_id=52 WHERE staff_id=7");
+  assert.equal(await admit(),"conflict");
+  fixture.exec("UPDATE enterprise_staff_scopes SET branch_id=51,pop_id=62 WHERE staff_id=7");
+  assert.equal(await admit(),"conflict");
+  fixture.exec("UPDATE enterprise_staff_scopes SET pop_id=61 WHERE staff_id=7");
+  beforeRun=()=>fixture.exec("DELETE FROM enterprise_staff_scopes WHERE staff_id=7");
+  assert.equal(await admit(),"conflict");
+  beforeRun=()=>{};fixture.exec("INSERT INTO enterprise_staff_scopes VALUES(7,51,61)");
   assert.equal(await admit(),"held");
+  fixture.exec("UPDATE staff SET role='admin' WHERE id=7");
   assert.equal(await admit({staffId:8,customerId:12,phone:"8801900000000",storedPhone:"01900000000"}),"conflict");
   const row=fixture.prepare("SELECT * FROM scheduled_custom_sms").get();
   assert.equal(row.status,"held");
@@ -3187,6 +3208,45 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(consentDue),"held");
   assert.equal(state(consentQueued),"queued");
   console.log("PASS: dormant scheduled SMS requires canonical opt-in at admission, review and both atomic transitions; missing consent schema fails closed.");
+  // A scheduled item must not retain access after a Branch/POP move,
+  // role downgrade, scope revocation or conflicting router mapping.
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  const scopedDue=await seedDue(206);
+  assert.ok(await inspect(env,async()=>true,scopedDue));
+  for(const [change,restore] of [
+    ["UPDATE enterprise_staff_scopes SET branch_id=52 WHERE staff_id=7","UPDATE enterprise_staff_scopes SET branch_id=51 WHERE staff_id=7"],
+    ["UPDATE enterprise_staff_scopes SET pop_id=62 WHERE staff_id=7","UPDATE enterprise_staff_scopes SET pop_id=61 WHERE staff_id=7"],
+    ["UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=41","UPDATE erp_mikrotik_routers SET is_active=1 WHERE id=41"],
+    ["INSERT INTO customer_network_devices VALUES(11,42,'active')","DELETE FROM customer_network_devices WHERE customer_id=11"]
+  ]){
+    assert.equal(await inspect(env,async()=>{fixture.exec(change);return true;},scopedDue),null);
+    assert.equal(await queue(scopedDue),"not_eligible");
+    fixture.exec(restore);
+  }
+  beforeRun=()=>fixture.exec("DELETE FROM enterprise_staff_scopes WHERE staff_id=7");
+  assert.equal(await queue(scopedDue),"not_eligible");
+  assert.equal(state(scopedDue),"held");
+  beforeRun=()=>{};fixture.exec("INSERT INTO enterprise_staff_scopes VALUES(7,51,61)");
+  const scopedQueued=await prepareQueued(207);
+  beforeRun=()=>fixture.exec("UPDATE enterprise_staff_scopes SET pop_id=62 WHERE staff_id=7");
+  assert.equal(await reserve(scopedQueued),"not_eligible");
+  assert.equal(state(scopedQueued),"queued");
+  beforeRun=()=>{};fixture.exec("UPDATE enterprise_staff_scopes SET pop_id=61 WHERE staff_id=7");
+  // An admin exemption is based on the current database role, not a
+  // previously granted callback or admission-time privilege.
+  fixture.exec("UPDATE staff SET role='admin' WHERE id=7; DELETE FROM enterprise_staff_scopes WHERE staff_id=7");
+  const demoted=await prepareQueued(208);
+  beforeRun=()=>fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  assert.equal(await reserve(demoted),"not_eligible");
+  assert.equal(state(demoted),"queued");
+  beforeRun=()=>{};
+  fixture.exec("INSERT INTO enterprise_staff_scopes VALUES(7,51,61)");
+  assert.equal(await reserve(scopedQueued),"reserved");
+  fixture.exec("ALTER TABLE enterprise_staff_scopes RENAME TO missing_scope_fixture");
+  assert.equal(await inspect(env,async()=>true,scopedDue),null);
+  assert.equal(await reserve(demoted),"not_eligible");
+  fixture.exec("ALTER TABLE missing_scope_fixture RENAME TO enterprise_staff_scopes");
+  console.log("PASS: dormant scheduled SMS canonical Branch/POP scope, active mapping, role downgrade and atomic revocation checks; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
