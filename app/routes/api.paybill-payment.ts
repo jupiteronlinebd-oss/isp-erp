@@ -167,13 +167,14 @@ export async function action({request,context}:ActionFunctionArgs){
    const settled=await PaymentSettlementEngine.processIncomingPayment(env,{
     gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
     transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
+    senderNumber:row.debitMSISDN,enteredCustomerCode:claim.client_code,
     verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
    });
    if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial")){reportFailure();return reply(503,"Settlement not confirmed");}
    return received();
   }
   if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
-  const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
+  const input={claim,merchant:identity,authorization,inquiry:liveInquiry,senderNumber:row.debitMSISDN};
   // The canonical intake independently verifies and reserves unmatched
   // references. A matched result does not post any money by itself.
   const intake=await saveVerifiedUnmatchedPaybill(env,input);

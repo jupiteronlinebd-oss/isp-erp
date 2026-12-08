@@ -24,6 +24,7 @@ const policy=load("app/lib/payment-tenant-policy.server.ts");
 const scope=load("app/lib/payment-settings-access.server.ts",{"./auth.server":auth,"./payment-tenant-policy.server":policy});
 const statement=load("app/lib/payment-statement.ts",{"./client-import":load("app/lib/client-import.ts"),"./mfs-personal-parser.mjs":mobile});
 const settlement=load("app/lib/payment-settlement.server.ts",{
+ "./payment-invoice-accounting.server":load("app/lib/payment-invoice-accounting.server.ts"),
  "./auth.server":auth,"./payment-tenant-policy.server":policy,
  "./payment-settlement.constants":load("app/lib/payment-settlement.constants.ts"),
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No router calls permitted");}},

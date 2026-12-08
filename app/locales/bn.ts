@@ -4670,4 +4670,13 @@ export const bn = {
   "Generate once, then copy one line into the RouterOS v7 terminal.": "একবার তৈরি করে এক লাইনের কমান্ডটি RouterOS v7 টার্মিনালে পেস্ট করুন।",
   "Generating stages a new installer key. The current key stays valid until the router checks in.": "নতুন ইনস্টলার key প্রস্তুত হবে। রাউটার সংযুক্ত হওয়ার আগ পর্যন্ত বর্তমান key কার্যকর থাকবে।",
   "Hiding clears this command. Generate again if you need a new copy.": "লুকালে এই কমান্ড মুছে যাবে। নতুন কপি প্রয়োজন হলে আবার তৈরি করুন।",
+  "Legacy Client Code": "পুরোনো গ্রাহক কোড",
+  "Old Customer ID": "পুরোনো গ্রাহক আইডি",
+  "Old Customer Code": "পুরোনো গ্রাহক কোড",
+  "Old Client Code": "পুরোনো ক্লায়েন্ট কোড",
+  "Enter Legacy Client Code as text to preserve the exact old code.": "পুরোনো কোডটি হুবহু রাখতে Legacy Client Code টেক্সট হিসেবে দিন।",
+  "Invalid Legacy Client Code. Use the exact old code, not a payment message.": "পুরোনো গ্রাহক কোডটি সঠিক নয়। এখানে পেমেন্টের বার্তার বদলে মূল পুরোনো কোডটি দিন।",
+  "Map Old Customer ID to Legacy Client Code to keep old payment references linked to the imported client. Keep codes with leading zeros as text. Skip mode leaves existing clients and their old-code mappings unchanged.": "পুরোনো পেমেন্টের রেফারেন্স সঠিক গ্রাহকের সঙ্গে যুক্ত রাখতে Old Customer ID কলামটি Legacy Client Code-এর সঙ্গে মিলিয়ে দিন। শুরুর শূন্য অক্ষুণ্ণ রাখতে কোড টেক্সট হিসেবে রাখুন। Skip মোডে আগে থেকে থাকা গ্রাহক ও তাঁদের পুরোনো কোডের ম্যাপিং অপরিবর্তিত থাকে।",
+  "Column mapping table": "কলাম মেলানোর তালিকা",
+  "Import preview table": "ইমপোর্টের প্রাকদর্শন তালিকা",
 } as const;

@@ -9,11 +9,13 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +43,7 @@ UNITS = Path("/etc/systemd/system")
 MARKER = "# Managed by JupiterBD collector node v1"
 RECEIPT = "pending-receipt.json"
 RELAY_UNIT = "jupiter-payment-relay.service"
+LEGACY_RUNNER_UNIT = "jupiterbd-oracle-runner.service"
 RUNNER_LOCK = threading.Lock()
 RUNNER_OBSERVATION = None
 RUNNER_POLICY = None
@@ -139,7 +142,7 @@ def runner_config(policy):
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,99}", value["name"])
             or type(value.get("id")) is not int or not 0 < value["id"] < 2**53
             or not isinstance(value.get("unit"), str)
-            or not re.fullmatch(r"actions\.runner\.[A-Za-z0-9_.-]{1,180}\.service", value["unit"])
+            or not (value["unit"] == LEGACY_RUNNER_UNIT or re.fullmatch(r"actions\.runner\.[A-Za-z0-9_.-]{1,180}\.service", value["unit"]))
             or type(value.get("control_enabled", False)) is not bool):
         return None
     return {key: value[key] for key in ("repository", "name", "id", "unit")} | {"control_enabled": value.get("control_enabled", False)}
@@ -189,6 +192,66 @@ def unit_state(unit):
             return "unknown"
         return values["ActiveState"] if values.get("ActiveState") in ("active", "inactive", "failed") else "unknown"
     except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def runner_unit_state(config):
+    """Verify the configured unit against public runner registration metadata.
+
+    Some existing installations use the reviewed custom unit name. Neither that
+    name nor an actions.runner prefix proves what service actually executes.
+    Never read .credentials, environment files, journal output or runner logs.
+    """
+    try:
+        result = command([SYSTEMCTL, "show", "--property=LoadState,ActiveState,User,WorkingDirectory,ExecStart", config["unit"]], timeout=3)
+        if len(result.stdout) > 8192:
+            return "unknown"
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if values.get("LoadState") == "not-found":
+            return "not-installed"
+        if result.returncode or values.get("LoadState") != "loaded":
+            return "unknown"
+        user = values.get("User", "")
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,63}", user):
+            return "unknown"
+        owner = pwd.getpwnam(user).pw_uid
+        if owner == 0:
+            return "unknown"
+        location = values.get("WorkingDirectory", "")
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,400}", location) or ".." in Path(location).parts:
+            return "unknown"
+        directory = Path(location)
+        execution = values.get("ExecStart", "")
+        paths = re.findall(r"(?:\{\s*)path=([^;]+?)\s*;", execution)
+        arguments = re.findall(r"argv\[\]=([^;]+?)\s*;", execution)
+        if len(paths) != 1 or len(arguments) != 1 or paths[0] != arguments[0]:
+            return "unknown"
+        program = Path(paths[0])
+        if program.parent != directory or program.name not in ("run.sh", "runsvc.sh"):
+            return "unknown"
+        metadata = directory / ".runner"
+        for path, kind in ((directory, stat.S_ISDIR), (program, stat.S_ISREG), (metadata, stat.S_ISREG)):
+            info = path.lstat()
+            if not kind(info.st_mode) or info.st_uid not in (0, owner) or info.st_mode & 0o022:
+                return "unknown"
+        if not program.stat().st_mode & 0o111:
+            return "unknown"
+        descriptor = os.open(metadata, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, owner) or info.st_mode & 0o022 or info.st_size > 16384:
+                return "unknown"
+            raw = source.read(16385)
+        if len(raw) > 16384:
+            return "unknown"
+        identity = json.loads(raw)
+        if (not isinstance(identity, dict) or type(identity.get("agentId")) is not int
+                or identity["agentId"] != config["id"] or identity.get("agentName") != config["name"]
+                or not isinstance(identity.get("gitHubUrl"), str)
+                or identity["gitHubUrl"].rstrip("/").lower() != "https://github.com/" + config["repository"].lower()):
+            return "unknown"
+        return values["ActiveState"] if values.get("ActiveState") in ("active", "inactive", "failed") else "unknown"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return "unknown"
 
 
@@ -332,7 +395,7 @@ def operations_snapshot(policy):
         runner = dict(RUNNER_OBSERVATION) if RUNNER_OBSERVATION and RUNNER_POLICY == config else empty_runner(config)
     if runner["checked_at_ms"] is not None and not 0 <= int(time.time()*1000) - runner["checked_at_ms"] <= 120000:
         runner.update(status="unknown", busy=None, error="api_unavailable")
-    runner["unit_state"] = unit_state(config["unit"]) if config else "unknown"
+    runner["unit_state"] = runner_unit_state(config) if config else "unknown"
     required = relay_required(policy)
     relay = {"configured": isinstance(policy.get("payment_relay"), dict), "fixed_ip_required": required,
              "state": unit_state(RELAY_UNIT) if required else "unknown", "ready": False,
@@ -612,7 +675,9 @@ def read_worker(cfg,state):
 
 
 def installed_targets(policy):
-    services=[key for key,unit in service_units(policy).items() if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()=="loaded"]
+    services=[key for key,unit in service_units(policy).items()
+              if (runner_unit_state(runner_config(policy)) in ("active","inactive","failed") if key=="github-runner"
+                  else command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()=="loaded")]
     slots=[key for key in PROFILES if key in policy.get("slots",[]) and (ETC/"containers.json").is_file()]
     return services+slots
 
@@ -634,7 +699,7 @@ def execute(job, policy, state):
                 identity = runner_identity(config, runner_token())
             except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
                 raise ValueError("Runner current state unavailable") from None
-            state_now = unit_state(unit)
+            state_now = runner_unit_state(config)
             if identity["busy"] or state_now not in ("active", "inactive", "failed"):
                 raise ValueError("Runner busy or current state unavailable")
             if op in ("stop", "restart") and identity["status"] != "online":

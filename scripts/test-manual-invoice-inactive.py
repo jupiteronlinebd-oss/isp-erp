@@ -15,8 +15,8 @@ SOURCE = (ROOT / "app/routes/api.invoices.tsx").read_text(encoding="utf-8")
 # Keep the stable statement-shape assertion, but execute the complete prepared
 # SQL emitted by the real route, including actor/source/scope/month predicates.
 INVOICE_SQL_MATCH = re.search(
-    r"INSERT INTO invoices \(invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period\)"
-    r"\s*SELECT \?, c\.id, \?, \?, 'unpaid', \?, \?, \?\s*FROM customers c\s*"
+    r"INSERT INTO invoices \(invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period, paid_amount, due_amount\)"
+    r"\s*SELECT \?, c\.id, \?, \?, 'unpaid', \?, \?, \?, 0, \?\s*FROM customers c\s*"
     r"WHERE c\.id=\? AND c\.archived_at IS NULL AND lower\(trim\(c\.status\)\)='active'",
     SOURCE, re.S)
 AUDIT_SQL_MATCH = re.search(
@@ -62,7 +62,8 @@ class InvoiceLifecycleTests(unittest.TestCase):
             id INTEGER PRIMARY KEY, invoice_number TEXT NOT NULL UNIQUE,
             customer_id INTEGER, package_id INTEGER, amount REAL, status TEXT,
             due_date TEXT, notes TEXT, billing_period TEXT,
-            issue_date TEXT DEFAULT CURRENT_TIMESTAMP);
+            issue_date TEXT DEFAULT CURRENT_TIMESTAMP,
+            paid_amount REAL NOT NULL DEFAULT 0, due_amount REAL NOT NULL DEFAULT 0);
           CREATE TABLE erp_audit_logs (
             id INTEGER PRIMARY KEY, actor_staff_id INTEGER, action TEXT,
             module TEXT, entity_type TEXT, entity_id TEXT, after_json TEXT);
@@ -81,7 +82,7 @@ class InvoiceLifecycleTests(unittest.TestCase):
     def create_invoice(self, customer_id, invoice_number):
         with self.db:
             invoice_args = list(self.prepared["invoice"]["args"])
-            invoice_args[0], invoice_args[6] = invoice_number, customer_id
+            invoice_args[0], invoice_args[7] = invoice_number, customer_id
             audit_args = list(self.prepared["audit"]["args"])
             audit_args[-1] = invoice_number
             invoice = self.db.execute(self.invoice_sql, invoice_args)
@@ -100,6 +101,12 @@ class InvoiceLifecycleTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT invoice_number FROM invoices").fetchall(),
                          [("EXISTING-OLD",)])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM erp_audit_logs").fetchone()[0], 0)
+
+    def test_new_invoice_persists_full_due_and_zero_paid(self):
+        self.assertEqual(self.create_invoice(1, "TOTALS"), (1, 1))
+        self.assertEqual(self.db.execute(
+            "SELECT amount,paid_amount,due_amount FROM invoices WHERE invoice_number='TOTALS'"
+        ).fetchone(), (250, 0, 250))
 
     def test_state_change_after_preflight_prevents_creation(self):
         # Simulate a lifecycle change after an earlier (valid) customer SELECT.

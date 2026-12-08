@@ -7,6 +7,7 @@ import {installationTenant} from "./installation-identity.server";
 import {requestConnection} from "./customer-connection.server";
 import {readPppoeBillDueNotice} from "./daily-billing-preflight";
 import {calculateDiscountPaisa} from "./billing-discount";
+import {ensureInvoiceAccountingSchema,invoiceAccountingSql} from "./payment-invoice-accounting.server";
 const reply=(message:string,status=200)=>Response.json(status>=400?{error:message}:{message},{status,headers:billingHeaders});
 const available="i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND "+remainingBalance+">0";
 const eligibleActor="EXISTS(SELECT 1 FROM staff s WHERE s.id=? AND s.is_active=1 AND s.role IN ('admin','super_admin') AND NOT EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=s.id))";
@@ -41,8 +42,9 @@ export async function submitPortalAction(env:BillingPortalEnv,request:Request){
     if(!value||value.toUpperCase()!==block.provider)return reply("Code unavailable",400);
     const cents=Math.round(invoice.amount*100),discount=calculateDiscountPaisa(cents,{type:"fixed",value:Math.round(Number(block.value)*100)},new Date().toISOString().slice(0,10));
     const net=discount.payablePaisa/100;
+    const accounting=invoiceAccountingSql("invoices",await ensureInvoiceAccountingSchema(db),discount.payablePaisa);
     const [write]=await db.batch([
-      db.prepare("UPDATE invoices SET amount=?,status=CASE WHEN ?=0 THEN 'paid' ELSE status END,paid_date=CASE WHEN ?=0 THEN datetime('now') ELSE paid_date END WHERE id=? AND customer_id=? AND amount=? AND status IN ('unpaid','overdue') AND archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')) AND NOT EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE invoice_id=? AND status NOT IN ('failed','expired','cancelled')) AND NOT EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND invoice_id=? AND kind='voucher') AND "+revisionGuard).bind(net,net,net,invoice.id,customer,invoice.amount,invoice.id,invoice.id,tenant,invoice.id,...revisionArgs),
+      db.prepare("UPDATE invoices SET amount=?,status=CASE WHEN ?=0 THEN 'paid' ELSE status END,paid_date=CASE WHEN ?=0 THEN datetime('now') ELSE paid_date END,"+accounting.assignments+" WHERE id=? AND customer_id=? AND amount=? AND status IN ('unpaid','overdue') AND archived_at IS NULL AND "+accounting.guard+" AND NOT EXISTS(SELECT 1 FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')) AND NOT EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE invoice_id=? AND status NOT IN ('failed','expired','cancelled')) AND NOT EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND invoice_id=? AND kind='voucher') AND "+revisionGuard).bind(net,net,net,invoice.id,customer,invoice.amount,invoice.id,invoice.id,tenant,invoice.id,...revisionArgs),
       db.prepare("INSERT INTO expired_portal_requests(tenant_id,customer_id,invoice_id,kind,reference,scope,state,amount,grantor) SELECT ?,?,?,'voucher',?,?,'applied',?,? WHERE changes()=1").bind(tenant,customer,invoice.id,block.provider,config.scope,discount.discountPaisa/100,config.grantor)
     ]);
     return write.meta.changes?reply("Discount applied to the overdue invoice"):reply("Invoice is no longer eligible",409);

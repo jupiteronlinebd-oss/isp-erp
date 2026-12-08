@@ -9,14 +9,18 @@ function load(file,imports={}){
 }
 const policy=load("app/lib/billing-proration.server.ts");
 const scope=load("app/lib/customer-branch-scope.server.ts");
-const billing=load("app/lib/monthly-billing.server.ts",{"./billing-proration.server":policy,"./customer-branch-scope.server":scope});
+const accounting=load("app/lib/payment-invoice-accounting.server.ts");
+const billing=load("app/lib/monthly-billing.server.ts",{"./billing-proration.server":policy,"./customer-branch-scope.server":scope,"./payment-invoice-accounting.server":accounting});
+for (const period of [undefined,null,"","2026-00","2026-13","December 2026"])
+  await assert.rejects(()=>billing.generateMonthlyInvoices({prepare(){assert.fail("Invalid period must fail before any database access");}},{period}),/valid billing period/);
 const sql=new DatabaseSync(":memory:");
-sql.exec("CREATE TABLE settings(key PRIMARY KEY,value); INSERT INTO settings VALUES('billing.prorate_activation_cycle','1'); CREATE TABLE customers(id INTEGER PRIMARY KEY,status,archived_at,monthly_bill REAL,billing_day,connection_date,package_id,billing_start_month,email,phone); CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,package_id,amount,status,issue_date,due_date,notes,billing_period,billing_run_id,UNIQUE(customer_id,billing_period)); CREATE TABLE invoice_notification_queue(invoice_id,channel); CREATE TABLE invoice_generation_runs(run_id,billing_period,due_date,initiated_by,initiated_by_name,initiated_by_email,source,invoice_count,total_amount,sms_requested,email_requested); CREATE TABLE monthly_billing_settings(id,enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,generation_mode,fixed_billing_day,invoice_due_day); INSERT INTO monthly_billing_settings VALUES(1,1,1,0,0,10,0,0,'monthly_fixed_date',31,10);");
+sql.exec("CREATE TABLE settings(key PRIMARY KEY,value); INSERT INTO settings VALUES('billing.prorate_activation_cycle','1'); CREATE TABLE customers(id INTEGER PRIMARY KEY,status,archived_at,monthly_bill REAL,billing_day,connection_date,package_id,billing_start_month,email,phone); CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id,customer_id,amount,discount_amount,payment_status); CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,package_id,amount,status,issue_date,due_date,notes,billing_period,billing_run_id,UNIQUE(customer_id,billing_period)); CREATE TABLE invoice_notification_queue(invoice_id,channel); CREATE TABLE invoice_generation_runs(run_id,billing_period,due_date,initiated_by,initiated_by_name,initiated_by_email,source,invoice_count,total_amount,sms_requested,email_requested); CREATE TABLE monthly_billing_settings(id,enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,generation_mode,fixed_billing_day,invoice_due_day); INSERT INTO monthly_billing_settings VALUES(1,1,1,0,0,10,0,0,'monthly_fixed_date',31,10);");
 for(const [id,start] of [[1,"2024-02-14"],[2,"2020-01-01"],[3,"2024-04-01"],[4,null]])sql.prepare("INSERT INTO customers(id,status,monthly_bill,billing_day,connection_date) VALUES(?,'active',290,31,?)").run(id,start);
-const db={prepare(q){const stmt=sql.prepare(q);let args=[];return {bind(...v){args=v;return this},async first(){return stmt.get(...args)||null},async run(){return {meta:stmt.run(...args)}}}},async batch(items){sql.exec("BEGIN");try{const rows=[];for(const s of items)rows.push(await s.run());sql.exec("COMMIT");return rows}catch(e){sql.exec("ROLLBACK");throw e}}};
+const db={prepare(q){const stmt=sql.prepare(q);let args=[];return {bind(...v){args=v;return this},async first(){return stmt.get(...args)||null},async all(){return {results:stmt.all(...args)}},async run(){return {meta:stmt.run(...args)}}}},async batch(items){sql.exec("BEGIN");try{const rows=[];for(const s of items)rows.push(await s.run());sql.exec("COMMIT");return rows}catch(e){sql.exec("ROLLBACK");throw e}}};
 // January 31 through February 28 inclusive has 29 service days in a leap year.
 await billing.runScheduledMonthlyBilling(db,new Date("2024-02-19T18:00:00Z"));
 assert.deepEqual({...sql.prepare("SELECT customer_id,amount,issue_date,due_date,billing_period FROM invoices").get()},{customer_id:1,amount:150,issue_date:"2024-02-14",due_date:"2024-03-10",billing_period:"2024-01"});
+assert.match(sql.prepare("SELECT billing_run_id FROM invoices").get().billing_run_id,/^[a-f0-9]{8}-[a-f0-9-]{27}$/);
 await billing.runScheduledMonthlyBilling(db,new Date("2024-02-19T18:00:00Z"));assert.equal(sql.prepare("SELECT count(*) n FROM invoices").get().n,1);
 await billing.runScheduledMonthlyBilling(db,new Date("2024-02-28T18:00:00Z"));assert.equal(sql.prepare("SELECT count(*) n FROM invoices WHERE billing_period='2024-02'").get().n,3);
 assert.equal(sql.prepare("SELECT count(*) n FROM invoices WHERE customer_id=3").get().n,0);
@@ -91,5 +95,11 @@ assert.equal((await submit(settingsAction,{...schedule,enabled:false,prorate_act
 assert.equal(sql.prepare("SELECT enabled FROM monthly_billing_settings").get().enabled,1);
 assert.equal(sql.prepare("SELECT value FROM settings WHERE key='billing.prorate_activation_cycle'").get().value,"1");
 assert.equal(sql.prepare("SELECT count(*) AS n FROM erp_audit_logs").get().n,1);
+assert.equal(sql.prepare("SELECT count(*) AS n FROM invoices WHERE paid_amount!=0 OR due_amount!=amount").get().n,0,"Every new prorated or full monthly bill starts with zero paid and full due");
+db.batch=batch;
+sql.prepare("INSERT INTO invoices(invoice_number,customer_id,amount,status,issue_date,due_date,paid_amount,due_amount) VALUES('LEGACY-JULY',1,290,'unpaid','2024-07-01','2024-07-10',0,290)").run();
+await billing.generateMonthlyInvoices(db,{period:"2024-07",dueDate:"2024-07-10",initiatedByName:"Fixture",initiatedByEmail:"",notifySms:false,notifyEmail:false,generationMode:"monthly_fixed_date",fixedBillingDay:1,dueDay:10,asOfDate:"2024-07-31",source:"scheduled",initiatedBy:null});
+assert.equal(sql.prepare("SELECT COUNT(*) n FROM invoices WHERE customer_id=1 AND coalesce(billing_period,substr(issue_date,1,7))='2024-07'").get().n,1,"A legacy NULL period still blocks another monthly bill through its recorded issue month");
+assert.equal(sql.prepare("SELECT billing_period FROM invoices WHERE invoice_number='LEGACY-JULY'").get().billing_period,null,"Duplicate prevention must not backfill an inferred historical period");
 console.log("PASS branch-scoped billing previews, manual runs and installation-wide schedule authorization.");
 console.log("PASS activation proration, leap and short months, customer-specific dates, late activation catch-up, disabled policy and idempotent invoicing.");

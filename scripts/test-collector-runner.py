@@ -34,14 +34,15 @@ class RunnerTests(unittest.TestCase):
         node.RUNNER_OBSERVATION = None
         node.RUNNER_POLICY = None
 
-    def test_no_policy_no_api_and_oracle_service_is_not_github_runner(self):
+    def test_no_policy_no_api_and_only_reviewed_unit_names_are_eligible(self):
         with patch.object(node, "github_read", side_effect=AssertionError("Unexpected GitHub request")):
             result = node.runner_observation({})
         self.assertFalse(result["configured"])
         self.assertIsNone(result["busy"])
         self.assertEqual(result["status"], "unknown")
-        for unit in ("jupiterbd-oracle-runner.service", "ssh.service", "../actions.runner.bad.service", "actions.runner.a;reboot.service"):
+        for unit in ("jupiterbd-oracle-host.service", "ssh.service", "../actions.runner.bad.service", "actions.runner.a;reboot.service"):
             self.assertIsNone(node.runner_config({"runner": {**RUNNER, "unit": unit}}))
+        self.assertEqual(node.runner_config({"runner": {**RUNNER, "unit": node.LEGACY_RUNNER_UNIT}})["unit"], node.LEGACY_RUNNER_UNIT)
         self.assertIsNone(node.runner_config({"runner": {**RUNNER, "repository": "fixture/erp/../../secrets"}}))
         self.assertIsNone(node.runner_config({"runner": {**RUNNER, "id": True}}))
 
@@ -53,6 +54,56 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn(node.UNIT, node.rules(POLICY))
         self.assertNotIn("ssh.service", node.rules(POLICY))
         self.assertNotIn("jupiterbd-oracle-runner.service", node.rules(POLICY))
+
+    def test_standard_and_existing_custom_unit_require_matching_local_registration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            program = directory / "run.sh"
+            program.write_text("#!/bin/sh\nexit 0\n")
+            program.chmod(0o755)
+            registration = directory / ".runner"
+            metadata = {"agentId": RUNNER["id"], "agentName": RUNNER["name"], "gitHubUrl": "https://github.com/" + RUNNER["repository"]}
+            registration.write_text(json.dumps(metadata))
+            registration.chmod(0o600)
+            # Only the public registration file is needed, never a credential.
+            (directory / ".credentials").write_text("must not be read")
+            properties = {"LoadState": "loaded", "ActiveState": "active", "User": "fixture_runner",
+                          "WorkingDirectory": str(directory), "ExecStart": "{ path=" + str(program) + " ; argv[]=" + str(program) + " ; ignore_errors=no ; }"}
+            def observed(config, changes=None):
+                output = "\n".join(key + "=" + value for key, value in (properties | (changes or {})).items())
+                with patch.object(node, "command", return_value=types.SimpleNamespace(stdout=output, returncode=0)), \
+                        patch.object(node.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=node.os.getuid() or 1000)):
+                    return node.runner_unit_state(config)
+            for unit in (RUNNER["unit"], node.LEGACY_RUNNER_UNIT):
+                config = {**RUNNER, "unit": unit}
+                self.assertEqual(observed(config), "active")
+                for field, value in (("agentId", 72), ("agentName", "another-runner"), ("gitHubUrl", "https://github.com/another/repo")):
+                    registration.write_text(json.dumps(metadata | {field: value}))
+                    self.assertEqual(observed(config), "unknown")
+                registration.write_text(json.dumps(metadata))
+                for change in ({"ExecStart": "{ path=/usr/bin/bash ; argv[]=/usr/bin/bash ; }"},
+                               {"ExecStart": properties["ExecStart"].replace(" ; ignore_errors", " --token hidden ; ignore_errors")},
+                               {"WorkingDirectory": str(directory / "other")}, {"LoadState": "not-found"}):
+                    self.assertIn(observed(config, change), ("unknown", "not-installed"))
+            registration.chmod(0o666)
+            self.assertEqual(observed(RUNNER), "unknown")
+            registration.chmod(0o600)
+            registration.write_text(" " * 16385)
+            self.assertEqual(observed(RUNNER), "unknown")
+            registration.unlink()
+            registration.symlink_to(directory / ".credentials")
+            self.assertEqual(observed(RUNNER), "unknown")
+
+    def test_unverified_custom_service_is_not_advertised_or_controlled(self):
+        policy = {"runner": {**RUNNER, "unit": node.LEGACY_RUNNER_UNIT}}
+        with patch.object(node, "runner_unit_state", return_value="unknown"), \
+                patch.object(node, "command", return_value=types.SimpleNamespace(stdout="loaded", returncode=0)) as command, \
+                patch.object(node, "available", return_value=["restart"]), patch.object(node, "runner_token", return_value=TOKEN), \
+                patch.object(node, "runner_identity", return_value=identity()):
+            self.assertNotIn("github-runner", node.installed_targets(policy))
+            with self.assertRaises(ValueError):
+                node.execute({"operation": "restart", "target": "github-runner"}, policy, Path("."))
+            self.assertFalse(any("--no-ask-password" in call.args[0] for call in command.call_args_list))
 
     def test_relay_control_requires_fixed_ip_approval_and_explicit_endpoints(self):
         valid = {"fixed_ip_required": True, "control_enabled": True, "approved_endpoints": ["https://merchant.example/verify"]}
@@ -136,7 +187,7 @@ class RunnerTests(unittest.TestCase):
     def test_stale_or_other_config_snapshot_cannot_appear_current(self):
         node.RUNNER_POLICY = RUNNER
         node.RUNNER_OBSERVATION = {**node.empty_runner(RUNNER), "busy": False, "status": "online", "checked_at_ms": 1000}
-        with patch.object(node.time, "time", return_value=122), patch.object(node, "unit_state", return_value="active"), patch.object(node, "github_read", side_effect=AssertionError("Management poll must not query GitHub")):
+        with patch.object(node.time, "time", return_value=122), patch.object(node, "unit_state", return_value="active"), patch.object(node, "runner_unit_state", return_value="active"), patch.object(node, "github_read", side_effect=AssertionError("Management poll must not query GitHub")):
             result = node.operations_snapshot(POLICY)
             self.assertIsNone(result["runner"]["busy"])
             self.assertEqual(result["runner"]["status"], "unknown")
@@ -148,7 +199,7 @@ class RunnerTests(unittest.TestCase):
             with patch.object(node, "available", return_value=["start", "stop", "restart"]), \
                     patch.object(node, "runner_token", return_value=TOKEN), \
                     patch.object(node, "runner_identity", side_effect=ValueError("No API") if incoming is None else None, return_value=incoming), \
-                    patch.object(node, "unit_state", return_value="active"), \
+                    patch.object(node, "runner_unit_state", return_value="active"), \
                     patch.object(node, "command", return_value=types.SimpleNamespace(stdout="loaded", returncode=0)) as command:
                 with self.assertRaises(ValueError):
                     node.execute({"operation": "restart", "target": "github-runner"}, POLICY, Path("."))
@@ -160,7 +211,7 @@ class RunnerTests(unittest.TestCase):
             return types.SimpleNamespace(stdout="loaded" if "LoadState" in argv else "active", returncode=0)
         with patch.object(node, "available", return_value=["start", "stop", "restart"]), \
                 patch.object(node, "runner_token", return_value=TOKEN), patch.object(node, "runner_identity", return_value=identity()) as query, \
-                patch.object(node, "unit_state", return_value="active"), patch.object(node, "command", side_effect=system) as command:
+                patch.object(node, "runner_unit_state", return_value="active"), patch.object(node, "command", side_effect=system) as command:
             result = node.execute({"operation": "restart", "target": "github-runner"}, POLICY, Path("."))
         self.assertTrue(result[0])
         query.assert_called_once_with(RUNNER, TOKEN)

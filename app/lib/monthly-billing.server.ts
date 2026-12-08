@@ -1,5 +1,6 @@
 import {prorateActivation,activationCycleSql} from "./billing-proration.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+import { ensureInvoiceAccountingSchema } from "./payment-invoice-accounting.server";
 
 /** Evaluate installation-wide admin access and current assignments in the same query. */
 export function billingRunCustomerScope(staffId: number, role: string) {
@@ -30,6 +31,8 @@ type MonthlyBillingInput = {
 );
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
+  if (typeof input.period !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.period))
+    throw new Error("A valid billing period (YYYY-MM) is required");
   // The fixed-date mode must stamp the configured billing date, not the first
   // of the month. Clamp 29–31 to the actual last day (including leap years).
   const [billingYear, billingMonth] = input.period.split("-").map(Number);
@@ -59,14 +62,15 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   const nextDueMonth="date("+dueDateExpr+",'start of month','+1 month')";
   const nextDue="date("+nextDueMonth+",printf('+%d days',min(cycle.due_day,cast(strftime('%d',date("+nextDueMonth+",'+1 month','-1 day')) as integer))-1))";
   const payableOn=enabled?"CASE WHEN "+dueDateExpr+"<"+billedOn+" THEN "+nextDue+" ELSE "+dueDateExpr+" END":dueDateExpr;
+  await ensureInvoiceAccountingSchema(db);
   const statements = [
     db.prepare(`
       INSERT OR IGNORE INTO invoices
-        (invoice_number, customer_id, package_id, amount, status, issue_date, due_date, notes, billing_period, billing_run_id)
+        (invoice_number, customer_id, package_id, amount, status, issue_date, due_date, notes, billing_period, billing_run_id, paid_amount, due_amount)
       SELECT
         'JBD-' || replace(cycle.period, '-', '') || '-' || upper(hex(randomblob(8))),
         c.id, c.package_id, ${amount}, 'unpaid', ${billedOn}, ${payableOn},
-        'Monthly bill for ' || cycle.period, cycle.period, cycle.run_id
+        'Monthly bill for ' || cycle.period, cycle.period, cycle.run_id, 0, ${amount}
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL

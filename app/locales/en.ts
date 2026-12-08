@@ -4430,4 +4430,13 @@ export const en = {
   "Generate once, then copy one line into the RouterOS v7 terminal.": "Generate once, then copy one line into the RouterOS v7 terminal.",
   "Generating stages a new installer key. The current key stays valid until the router checks in.": "Generating stages a new installer key. The current key stays valid until the router checks in.",
   "Hiding clears this command. Generate again if you need a new copy.": "Hiding clears this command. Generate again if you need a new copy.",
+  "Legacy Client Code": "Legacy Client Code",
+  "Old Customer ID": "Old Customer ID",
+  "Old Customer Code": "Old Customer Code",
+  "Old Client Code": "Old Client Code",
+  "Enter Legacy Client Code as text to preserve the exact old code.": "Enter Legacy Client Code as text to preserve the exact old code.",
+  "Invalid Legacy Client Code. Use the exact old code, not a payment message.": "Invalid Legacy Client Code. Use the exact old code, not a payment message.",
+  "Map Old Customer ID to Legacy Client Code to keep old payment references linked to the imported client. Keep codes with leading zeros as text. Skip mode leaves existing clients and their old-code mappings unchanged.": "Map Old Customer ID to Legacy Client Code to keep old payment references linked to the imported client. Keep codes with leading zeros as text. Skip mode leaves existing clients and their old-code mappings unchanged.",
+  "Column mapping table": "Column mapping table",
+  "Import preview table": "Import preview table",
 } as const;

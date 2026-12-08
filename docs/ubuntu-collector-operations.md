@@ -95,7 +95,7 @@ The companion polls `POST /device/poll` with its channel bearer and JSON `{"prov
 
 ## Runner activity and optional fixed-IP payment relay
 
-The node heartbeat includes separate systemd service observations and GitHub Actions observations. The collector worker, CHR, notification bridge, GitHub runner and payment relay retain separate identities. `jupiterbd-oracle-runner.service` does not identify a GitHub Actions runner. The GitHub integration requires the actual registered runner ID, name and installed `actions.runner.*.service` unit to be verified by the host administrator.
+The node heartbeat includes separate systemd service observations and GitHub Actions observations. The collector worker, CHR, notification bridge, GitHub runner and payment relay retain separate identities. The GitHub integration supports standard `actions.runner.*.service` units and the existing custom `jupiterbd-oracle-runner.service` unit. The actual registered runner ID, name and installed unit must be verified; a service name alone does not establish its role.
 
 Merge an optional `runner` object into the root-owned `/etc/jupiter-collector-node/policy.json`, retaining its existing network and slot settings. Replace every example identifier with the verified values for this host:
 
@@ -110,6 +110,8 @@ Merge an optional `runner` object into the root-owned `/etc/jupiter-collector-no
   }
 }
 ```
+
+For the existing custom installation, use its verified custom unit in the same policy field. The node checks bounded systemd `User`, `WorkingDirectory` and `ExecStart` properties. The unit must run an unprivileged account and execute `run.sh` or `runsvc.sh` from that directory. Its public `.runner` registration metadata must match the configured runner ID, name and repository. The directory, script and metadata must have safe ownership and no group/world write permission; the public registration metadata must be readable by the node account. Missing, unreadable or mismatched evidence reports unknown and disables the target. The node does not read `.credentials`, runner environment files or logs. Provision access to public registration metadata through the trusted host setup; do not grant access to the runner's secrets.
 
 Observation uses GET requests to `api.github.com` for that repository and runner only. Provision a dedicated, repository-scoped read credential as root in `/etc/jupiter-collector-node/runner-observer.json` with mode 0600 and the shape `{"token":"PRIVATE_READ_TOKEN"}`. GitHub documents **Administration: read** for [repository runner identity](https://docs.github.com/en/rest/actions/self-hosted-runners#get-a-self-hosted-runner-for-a-repository) and **Actions: read** for [workflow job metadata](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run). Give this credential no write permissions. The existing node installer conditionally adds a systemd `LoadCredential` entry when this private file already exists. Run the verified node installer with the existing enrollment to apply that unit and its exact local service allowlist. Credentials never enter the ordinary policy, ERP settings, heartbeat or workflow metadata.
 

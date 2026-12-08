@@ -13,6 +13,8 @@ function load(name){
 const {processIncomingPayment}=load("payment-settlement.server");
 const sql=new DatabaseSync(":memory:");
 function statement(query,bindings=[]){
+ assert.ok(Buffer.byteLength(query)<=100000,"D1 statement byte limit");
+ assert.ok(bindings.length<=100,"D1 bound-parameter limit");
  const prepared=()=>sql.prepare(query);
  return {bind:(...args)=>statement(query,args),first:async()=>prepared().get(...bindings)??null,
   all:async()=>({results:prepared().all(...bindings)}),
@@ -31,9 +33,9 @@ CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id,mikrotik_router_id,arch
 CREATE TABLE customer_network_devices(customer_id,router_id,status);
 CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);INSERT INTO erp_mikrotik_routers VALUES(1,1,2,1);
 CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id,package_id,amount,status,paid_date,archived_at);INSERT INTO invoices VALUES(1,1,1,100,'unpaid',NULL,NULL),(2,1,1,100,'unpaid',NULL,NULL),(3,1,1,100,'unpaid',NULL,NULL);
-CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id UNIQUE,reference,payment_status,approved_at);
+CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id UNIQUE,reference,payment_status,approved_at,payer_phone,entered_customer_code,applied_amount);
 CREATE TABLE payment_reference_registry(normalized_reference PRIMARY KEY,source_type,source_id);
-CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY,payment_id INTEGER NOT NULL UNIQUE,invoice_id INTEGER NOT NULL,customer_id INTEGER NOT NULL,branch_id INTEGER,pop_id INTEGER,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at);
+CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY,payment_id INTEGER NOT NULL UNIQUE,invoice_id INTEGER NOT NULL,customer_id INTEGER NOT NULL,branch_id INTEGER,pop_id INTEGER,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at,sender_number);
 CREATE TABLE payment_checkout_attempts(id INTEGER PRIMARY KEY,internal_order_id,merchant_account_id,gateway,invoice_id,customer_id,amount_minor INTEGER,currency,environment,provider_transaction_id,status,verified_at,updated_at);
 CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,provider,branch_id,pop_id,environment,status,activation_at_ms,expiry_at_ms);
 INSERT INTO payment_merchant_accounts VALUES(1,'BKASH_PAYBILL',1,NULL,'live','verified',0,NULL),(2,'NAGAD_PAYBILL',1,2,'live','verified',0,NULL);
@@ -55,7 +57,7 @@ sql.exec(`INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
 async function pay(invoice,amount,gateway,merchant,tx){
  const order="order-"+tx;
  sql.prepare("INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,invoice_id,customer_id,amount_minor,currency,environment,provider_transaction_id,status,verified_at) VALUES(?,?,?,?,1,?,'BDT','live',?,'verified',CURRENT_TIMESTAMP)").run(order,merchant,gateway,invoice,Math.round(amount*100),tx);
- const input={gateway,invoiceId:invoice,customerId:1,amount,transactionId:tx,verificationSource:"provider-server-verify:fixture",verifiedByServer:true,currency:"BDT",internalOrderId:order};
+ const input={gateway,invoiceId:invoice,customerId:1,amount,transactionId:tx,senderNumber:"01700000001",enteredCustomerCode:"FIXTURE-001",verificationSource:"provider-server-verify:fixture",verifiedByServer:true,currency:"BDT",internalOrderId:order};
  const send=()=>processIncomingPayment({DB:db,PAYMENT_POLICY_MODE:"owner_standalone"},input);
  return {send};
 }
@@ -63,6 +65,7 @@ async function pay(invoice,amount,gateway,merchant,tx){
  const expiry=()=>sql.prepare("SELECT expire_date FROM customers WHERE id=1").get().expire_date;
  const expected=n=>sql.prepare("SELECT date('now','+6 hours',?) AS day").get("+"+n+" days").day;
  const a=await pay(1,19.99,"bkash",1,"TX-A1");assert.equal((await a.send()).invoice_status,"partial");assert.equal(expiry(),expected(0));
+ assert.deepEqual({...sql.prepare("SELECT paid_amount,due_amount FROM invoices WHERE id=1").get()},{paid_amount:19.99,due_amount:80.01});
  const b=await pay(1,80.01,"bkash",1,"TX-A2");assert.equal((await b.send()).invoice_status,"paid");assert.equal(expiry(),expected(30));await assert.rejects(b.send);
  const c=await pay(2,100,"nagad",2,"TX-B1");assert.equal((await c.send()).invoice_status,"paid");assert.equal(expiry(),expected(60));assert.equal(sql.prepare("SELECT sum(amount) n FROM finance_ledger_entries").get().n,100);
  assert.equal(sql.prepare("SELECT sum(delta_minor) n FROM reseller_wallet_entries WHERE wallet_id=1").get().n,8000);
@@ -71,5 +74,8 @@ async function pay(invoice,amount,gateway,merchant,tx){
  sql.exec("INSERT INTO tariff_direct_pop_merchants VALUES(1,7)");
  assert.equal((await direct.send()).invoice_status,"paid");assert.equal(expiry(),expected(90));
  assert.equal(sql.prepare("SELECT sum(delta_minor) n FROM reseller_wallet_entries WHERE wallet_id=2").get().n,4000);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM invoices WHERE paid_amount=100 AND due_amount=0 AND status='paid'").get().n,3);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM payments WHERE applied_amount=amount AND payer_phone='01700000001' AND entered_customer_code='FIXTURE-001'").get().n,4);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM payment_settlements WHERE sender_number='01700000001'").get().n,4);
  console.log("PASS verified bKash/Nagad order settlement, cash ledger, partial/full renewal, replay and direct-POP merchant authorization");
 })().catch(e=>{console.error(e);process.exitCode=1;});

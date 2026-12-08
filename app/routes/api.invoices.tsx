@@ -6,6 +6,7 @@ import {captureFields,fieldWrites} from "../lib/ui-fields.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { editIssuedInvoice, invoiceCreationGuard, invoiceEditorFailure, invoicePeriod, profileInvoices } from "../lib/invoice-editor.server";
+import { ensureInvoiceAccountingSchema } from "../lib/payment-invoice-accounting.server";
 
 /**
  * Permission-checked invoice list/create API.
@@ -118,10 +119,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   });
   let result: D1Result;
   try {
+    await ensureInvoiceAccountingSchema(env.DB);
     const statements = await env.DB.batch([
       env.DB.prepare(`
-        INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period)
-        SELECT ?, c.id, ?, ?, 'unpaid', ?, ?, ?
+        INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period, paid_amount, due_amount)
+        SELECT ?, c.id, ?, ?, 'unpaid', ?, ?, ?, 0, ?
         FROM customers c
         WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active' ${scopeSql} AND ${createGuard.sql}
         ${billingPeriod ? "AND NOT EXISTS(SELECT 1 FROM invoices previous WHERE previous.customer_id=c.id AND COALESCE(previous.billing_period,substr(previous.issue_date,1,7))=?)" : ""}
@@ -130,7 +132,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
             EXISTS(SELECT 1 FROM staff WHERE id=? AND role IN ('admin','super_admin')) OR selected.is_active=1 AND selected_router.is_active=1 AND EXISTS(
               SELECT 1 FROM staff_branch_scopes target_scope WHERE target_scope.staff_id=? AND target_scope.branch_id=selected_router.branch_id
                 AND (target_scope.pop_id IS NULL OR target_scope.pop_id=selected_router.pop_id))))` : ""}
-      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, billingPeriod, customerId, ...scopeArgs, ...createGuard.values, ...(billingPeriod ? [billingPeriod] : []), ...(packageId ? [packageId, session.staffId, session.staffId] : [])),
+      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, billingPeriod, amount, customerId, ...scopeArgs, ...createGuard.values, ...(billingPeriod ? [billingPeriod] : []), ...(packageId ? [packageId, session.staffId, session.staffId] : [])),
       ...fieldWrites(env.DB,"billing",session.staffId,extra),
       env.DB.prepare(`
         INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)

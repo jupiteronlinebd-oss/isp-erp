@@ -7,6 +7,7 @@ import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
 import type { StaffSession } from "./auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+import { ensureInvoiceAccountingSchema } from "./payment-invoice-accounting.server";
 
 // Legacy trusted callers may omit a session. Request handlers must pass the
 // authenticated principal; an explicit null principal has no readable scope.
@@ -449,39 +450,12 @@ export async function createInvoice(db: D1Database, input: Record<string, unknow
   const customer = await db.prepare("SELECT id FROM customers WHERE id = ?").bind(customerId).first();
   if (!customer) throw new Error("Customer not found");
 
+  await ensureInvoiceAccountingSchema(db);
   const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   return db.prepare(`
-    INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
-    VALUES (?, ?, ?, ?, 'unpaid', ?, ?)
-  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null).run();
-}
-
-/**
- * Mark an invoice paid at most once. This is for verified/manual payments only;
- * gateway callbacks must verify with the provider before calling this helper.
- */
-export async function markInvoicePaid(db: D1Database, invoiceId: number, method: string) {
-  const id = Math.floor(Number(invoiceId));
-  const paymentMethod = String(method || "manual").trim().slice(0, 40);
-  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid invoice");
-  const invoice = await db.prepare(
-    "SELECT id, customer_id, amount, status FROM invoices WHERE id = ?"
-  ).bind(id).first<{ id: number; customer_id: number; amount: number; status: string }>();
-  if (!invoice) throw new Error("Invoice not found");
-  if (invoice.status === "paid") return { success: true, alreadyPaid: true };
-
-  const updated = await db.prepare(`
-    UPDATE invoices SET status = 'paid', paid_date = datetime('now'), payment_method = ?
-    WHERE id = ? AND status != 'paid'
-  `).bind(paymentMethod, id).run();
-
-  if (Number(updated.meta?.changes || 0) > 0) {
-    await db.prepare(`
-      INSERT INTO payments (invoice_id, customer_id, amount, payment_method)
-      VALUES (?, ?, ?, ?)
-    `).bind(id, invoice.customer_id, invoice.amount, paymentMethod).run();
-  }
-  return { success: true, alreadyPaid: Number(updated.meta?.changes || 0) === 0 };
+    INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes, paid_amount, due_amount)
+    VALUES (?, ?, ?, ?, 'unpaid', ?, ?, 0, ?)
+  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null, amount).run();
 }
 
 /** Create a support ticket with bounded, validated customer input. */

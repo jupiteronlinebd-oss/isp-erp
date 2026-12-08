@@ -71,6 +71,7 @@ function database(){
   assert.equal((await action("evidence","Ref1234")).status,201);assert.equal((await action("evidence","Ref1234")).status,409);assert.equal(sql.prepare("SELECT count(*) n FROM payments").get().n,0);
   local.blocks=[{...p.newBlock("voucher","promo"),enabled:true,provider:"SAVE10",value:"10"}];await save("pop:3",local,1);
   assert.equal((await action("promo","SAVE10")).status,200);assert.equal((await action("promo","SAVE10")).status,409);assert.equal(sql.prepare("SELECT amount FROM invoices WHERE id=2").get().amount,190);
+  assert.deepEqual({...sql.prepare("SELECT paid_amount,due_amount FROM invoices WHERE id=2").get()},{paid_amount:0,due_amount:190});
   local.blocks=[{...p.newBlock("grace","promise"),enabled:true,hours:2}];await save("pop:3",local,2);
   sql.exec("INSERT INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username) VALUES(2,'off','synced',1,'private-pop')");
   assert.equal((await action("promise","")).status,200);assert.equal(await p.dueForPortal(env,2),false);
@@ -83,5 +84,19 @@ function database(){
   assert.equal((await p.projectPortal(database().env,2,false)).identity.name,"Fixture ISP");
   await assert.rejects(p.projectPortal({...env,PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"other",PAYMENT_POLICY_DB:env.DB},2,false));
   assert.equal(sql.prepare("SELECT hits FROM billing_lookup_limits WHERE tenant_id='another-tenant'").get().hits,1);
+  // Voucher edits project the new invoice liability in the same transaction,
+  // and never erase unexplained opening cash from a legacy invoice.
+  for(const opening of [false,true]){
+    const fixture=database(),template=p.defaultTemplate();
+    template.blocks=[{...p.newBlock("voucher","full-voucher"),enabled:true,provider:"FULL",value:"200"}];
+    const form=new FormData();Object.entries({op:"template",scope:"tenant",template:JSON.stringify(template),revision:"0"}).forEach(([key,value])=>form.set(key,value));
+    await p.editorWrite(fixture.env,request,form,1);
+    if(opening)fixture.sql.exec("ALTER TABLE invoices ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;ALTER TABLE invoices ADD COLUMN due_amount REAL NOT NULL DEFAULT 0;UPDATE invoices SET paid_amount=50,due_amount=150 WHERE id=2");
+    const response=await p.submitPortalAction(fixture.env,new Request("https://portal.example.invalid/api/client/expired-portal",{method:"POST",headers:{Origin:"https://portal.example.invalid",Authorization:"Bearer "+"0".repeat(64)},body:new URLSearchParams({block:"full-voucher",value:"FULL"})}));
+    assert.equal(response.status,opening?409:200);
+    assert.deepEqual({...fixture.sql.prepare("SELECT amount,status,paid_amount,due_amount FROM invoices WHERE id=2").get()},opening?{amount:200,status:"unpaid",paid_amount:50,due_amount:150}:{amount:0,status:"paid",paid_amount:0,due_amount:0});
+    assert.equal(fixture.sql.prepare("SELECT count(*) AS n FROM payments").get().n,0);
+    assert.equal(fixture.sql.prepare("SELECT count(*) AS n FROM expired_portal_requests WHERE kind='voucher'").get().n,opening?0:1);
+  }
   console.log("PASS expired portal resolution, separate tenant databases, explicit merchant and manual scope, public proof and throttling, SSR field hiding, revisions, TrxID and voucher replay.");
 })().catch(e=>{console.error(e);process.exitCode=1});
