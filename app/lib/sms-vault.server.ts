@@ -337,3 +337,53 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
 }
+
+// Dormant worker-side review only. Never sends or claims a delivery. The
+// caller must resolve current actor/list/branch/POP permissions and consent
+// from trusted server state; this is not an HTTP/session impersonation API.
+type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;status:string};
+type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
+export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<HeldSmsReview|null>{
+  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
+  if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
+    typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
+  const readCurrent=async()=>{
+    const receipt=await env.DB.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
+      FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
+      WHERE q.tenant_id=? AND q.request_id=? AND q.status='held' AND q.due_at_ms<=?
+      AND c.archived_at IS NULL AND s.is_active=1
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
+      .bind(tenant,requestId,Date.now()).all<HeldSmsRow>();
+    if(receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
+    return receipt.results[0]??null;
+  };
+  try{
+    const row=await readCurrent();
+    if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!=="held"||
+      !Number.isSafeInteger(row.customer_id)||row.customer_id<1||!Number.isSafeInteger(row.staff_id)||row.staff_id<1||
+      !Number.isSafeInteger(row.authorized_at_ms)||row.authorized_at_ms<1||!Number.isSafeInteger(row.due_at_ms)||
+      row.due_at_ms-row.authorized_at_ms<60000||row.due_at_ms-row.authorized_at_ms>90*86400000||row.due_at_ms>Date.now()||
+      typeof row.encrypted_credentials!=="string"||typeof row.encryption_iv!=="string")return null;
+    const payload=await decryptMerchant({provider:"sms:scheduled_payload",branch_id:0,pop_id:null,environment:"held",
+      account_name:JSON.stringify([tenant,requestId,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms]),
+      encrypted_credentials:row.encrypted_credentials,encryption_iv:row.encryption_iv},root);
+    if(!payload||Object.keys(payload).length!==3||typeof payload.phone!=="string"||
+      normalizeSmsBangladeshMobile(payload.phone)!==payload.phone||normalizeSmsBangladeshMobile(row.stored_phone)!==payload.phone||
+      !isValidSmsMessage(payload.message)||(payload.provider!==""&&!smsProvider(payload.provider)))return null;
+    const review:HeldSmsReview=Object.freeze({requestId,customerId:row.customer_id,staffId:row.staff_id,
+      dueAtMs:row.due_at_ms,authorizedAtMs:row.authorized_at_ms,phone:payload.phone,message:payload.message,
+      ...(smsProvider(payload.provider)?{provider:payload.provider}:{})});
+    if(!await stillAuthorized(review)||!allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root)return null;
+    // A change during decryption or permission lookup invalidates the review.
+    // Compare the exact persisted envelope, metadata and current contact.
+    const fresh=await readCurrent();
+    if(!fresh||fresh.tenant_id!==row.tenant_id||fresh.request_id!==row.request_id||fresh.status!==row.status||
+      fresh.customer_id!==row.customer_id||fresh.staff_id!==row.staff_id||fresh.due_at_ms!==row.due_at_ms||
+      fresh.authorized_at_ms!==row.authorized_at_ms||fresh.encrypted_credentials!==row.encrypted_credentials||
+      fresh.encryption_iv!==row.encryption_iv||fresh.stored_phone!==row.stored_phone||
+      !allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root)return null;
+    // The review is not a send permit. A later consumer must atomically claim
+    // and reauthorize again before any provider I/O; never serialize this payload.
+    return review;
+  }catch{return null;}
+}

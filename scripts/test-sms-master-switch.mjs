@@ -2838,9 +2838,10 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     if(name==="./payment-merchant-vault.server")return merchant;
     throw Error(name);
   },fetch(){throw Error("Held SMS must not dispatch");}});
-  let ambiguous=false,writes=0;
+  let ambiguous=false,ambiguousRead=false,writes=0;
   const DB={prepare(q){const stmt=fixture.prepare(q);return {bind(...args){return {
     async first(){return stmt.get(...args)??null;},
+    async all(){return {success:!ambiguousRead,results:stmt.all(...args)};},
     async run(){writes++;const meta=stmt.run(...args);return {success:!ambiguous,meta:{changes:Number(meta.changes)}};}
   };}};}};
   const env={DB,PAYMENT_POLICY_MODE:"owner_standalone",SMS_VAULT_ROOT_KEY:"ab".repeat(32)};
@@ -2886,6 +2887,36 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await admit({requestId:make(32)}),"conflict");
   assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status<>'held'").get().n,0);
   assert.match(read("app/routes/api.sms-send.tsx"),/Scheduled custom SMS requires the durable background dispatcher/);
+  // Worker-side due review never claims, sends or exposes a payload through HTTP.
+  const due=make(90), dueAt=Date.now()-1000, authorizedAt=dueAt-120000;
+  const sealed=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider:""},
+    env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",due,11,7,dueAt,authorizedAt])]);
+  fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",due,11,7,dueAt,authorizedAt,sealed.encrypted_credentials,sealed.encryption_iv,"held");
+  const inspect=(policy=env,authorize=async()=>true,id=due)=>vault.reviewDueHeldCustomSms(policy,id,authorize);
+  assert.equal(await inspect(env,async()=>true,make(1)),null);
+  assert.equal(await inspect({...env,PAYMENT_POLICY_TENANT_ID:"other"}),null);
+  assert.equal(await inspect({...env,SMS_VAULT_ROOT_KEY:"cd".repeat(32)}),null);
+  assert.equal(await inspect(env,async()=>false),null);
+  ambiguousRead=true;assert.equal(await inspect(),null);ambiguousRead=false;
+  const beforeWrites=writes;
+  const review=await inspect(env,async r=>r.staffId===7&&r.customerId===11);
+  assert.equal(review.message,input.message);assert.equal(review.phone,input.phone);
+  assert.equal(Object.isFrozen(review),true);
+  assert.equal(writes,beforeWrites);
+  for(const [change,restore] of [
+    ["UPDATE settings SET value='0'","UPDATE settings SET value='1'"],
+    ["UPDATE staff SET is_active=0 WHERE id=7","UPDATE staff SET is_active=1 WHERE id=7"],
+    ["UPDATE customers SET phone='01900000000' WHERE id=11","UPDATE customers SET phone='01700000000' WHERE id=11"],
+    ["UPDATE scheduled_custom_sms SET status='cancelled' WHERE request_id='"+due+"'","UPDATE scheduled_custom_sms SET status='held' WHERE request_id='"+due+"'"],
+    ["UPDATE scheduled_custom_sms SET due_at_ms=due_at_ms-1 WHERE request_id='"+due+"'","UPDATE scheduled_custom_sms SET due_at_ms=due_at_ms+1 WHERE request_id='"+due+"'"]
+  ]){
+    assert.equal(await inspect(env,async()=>{fixture.exec(change);return true;}),null);
+    fixture.exec(restore);
+  }
+  fixture.prepare("UPDATE scheduled_custom_sms SET authorized_at_ms=authorized_at_ms-1 WHERE request_id=?").run(due);
+  assert.equal(await inspect(),null);
+  assert.equal(writes,beforeWrites);
+  assert.equal(fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE request_id=?").get(due).status,"held");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
 }
