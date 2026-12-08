@@ -2857,6 +2857,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await admit({},env,async()=>false),"unavailable");
   let checks=0;
   assert.equal(await admit({},env,async()=>++checks===1),"unavailable");
+  // Tenant, root and DB changes inside either awaited authorization must
+  // deny storage before any write or access to a replacement binding.
+  let foreignReads=0;
+  const foreignDB={prepare(){foreignReads++;throw Error("Foreign DB must not be accessed");}};
+  for(const at of [1,2])for(const patch of [{DB:foreignDB},{PAYMENT_POLICY_TENANT_ID:"other"},{SMS_VAULT_ROOT_KEY:"cd".repeat(32)}]){
+    const changing={...env};let calls=0;
+    assert.equal(await admit({},changing,async()=>{if(++calls===at)Object.assign(changing,patch);return true;}),"unavailable");
+  }
+  assert.equal(foreignReads,0);
   assert.equal(writes,0);
   assert.equal(await admit(),"held");
   assert.equal(await admit({staffId:8,customerId:12,phone:"8801900000000",storedPhone:"01900000000"}),"conflict");
@@ -2902,6 +2911,11 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const review=await inspect(env,async r=>r.staffId===7&&r.customerId===11);
   assert.equal(review.message,input.message);assert.equal(review.phone,input.phone);
   assert.equal(Object.isFrozen(review),true);
+  for(const patch of [{DB:foreignDB},{PAYMENT_POLICY_TENANT_ID:"other"},{SMS_VAULT_ROOT_KEY:"cd".repeat(32)}]){
+    const changing={...env};
+    assert.equal(await inspect(changing,async()=>{Object.assign(changing,patch);return true;}),null);
+  }
+  assert.equal(foreignReads,0);
   assert.equal(writes,beforeWrites);
   for(const [change,restore] of [
     ["UPDATE settings SET value='0'","UPDATE settings SET value='1'"],
@@ -3008,6 +3022,16 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   ambiguous=false;
   assert.equal(state(uncertainReservation),"sending");
   assert.equal(await reserve(uncertainReservation),"not_eligible");
+  // A binding change during the atomic write makes the receipt uncertain,
+  // even if the original database committed it. Never use the foreign DB.
+  const changedReservation=await prepareQueued(120);
+  const changingReservation={...env};
+  beforeRun=()=>{changingReservation.DB=foreignDB;};
+  assert.equal(await reserve(changedReservation,changingReservation),"unknown");
+  beforeRun=()=>{};
+  assert.equal(state(changedReservation),"sending");
+  assert.equal(await reserve(changedReservation),"not_eligible");
+  assert.equal(foreignReads,0);
   assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status='accepted'").get().n,0);
   console.log("PASS: dormant queued SMS reservation, concurrent one-shot claims, late conflicts and uncertain receipt; no dispatch.");
 
@@ -3039,6 +3063,11 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await discover("sending"),null);
   assert.equal(await discover("held",2,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),null);
   assert.equal(await discover("held",2,{...env,SMS_VAULT_ROOT_KEY:"bad"}),null);
+  const changingDiscovery={...env};let discoveryQueries=0;
+  changingDiscovery.DB={prepare(q){discoveryQueries++;const bound=DB.prepare(q);return {bind(...args){const stmt=bound.bind(...args);return {...stmt,async first(){const result=await stmt.first();changingDiscovery.DB=foreignDB;return result;}};}};}};
+  assert.equal(await discover("held",2,changingDiscovery),null);
+  assert.equal(discoveryQueries,1);
+  assert.equal(foreignReads,0);
   ambiguousRead=true;assert.equal(await discover(),null);ambiguousRead=false;
   fixture.exec("UPDATE settings SET value='0'");
   assert.equal(await discover(),null);
@@ -3064,7 +3093,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   ambiguous=false;
   assert.equal(state(parallel),"unknown");
   assert.equal(await quarantine(parallel),"not_eligible");
+  const changingQuarantine={...env};
+  beforeRun=()=>{changingQuarantine.PAYMENT_POLICY_TENANT_ID="other";};
+  assert.equal(await quarantine(changedReservation,changingQuarantine),"unknown");
+  beforeRun=()=>{};
+  assert.equal(state(changedReservation),"unknown");
+  assert.equal(await quarantine(changedReservation),"not_eligible");
+  assert.equal(foreignReads,0);
   assert.equal(state(make(133)),"accepted");
+  console.log("PASS: dormant SMS original binding pinned across authorization, discovery and uncertain write receipts.");
   console.log("PASS: dormant indexed SMS discovery, tenant/status/limit/OFF checks and terminal uncertainty quarantine; no dispatch.");
 
   fixture.close();

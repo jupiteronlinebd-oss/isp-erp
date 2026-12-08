@@ -300,12 +300,18 @@ export async function revealSmsGatewayCredentials(
 // independently reauthorize at execution, including revocation and consent.
 // Never manufacture a staff session or store a session token for background use.
 type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
+// Bind every dormant operation to its original isolated installation. An async
+// authorization callback, lookup or receipt must not redirect work to another DB
+// or make a changed vault/tenant policy appear to authorize the original row.
+function heldSmsBindingCurrent(env:HeldSmsEnv,db:D1Database,root:string|undefined):boolean{
+  return allowsLegacySmsInstallation(env)&&env.DB===db&&env.SMS_VAULT_ROOT_KEY===root;
+}
 type HeldSmsInput={
   requestId:string;customerId:number;staffId:number;dueAtMs:number;
   phone:string;storedPhone:string;message:string;provider?:SmsGatewayProvider;
 };
 export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,stillAuthorized:()=>Promise<boolean>):Promise<"held"|"conflict"|"unavailable">{
-  const tenant="owner_standalone",now=Date.now(),root=env.SMS_VAULT_ROOT_KEY;
+  const tenant="owner_standalone",now=Date.now(),root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||!/^[a-f0-9]{64}$/i.test(root)||root.length!==64)return "unavailable";
   const {requestId,customerId,staffId,dueAtMs,phone,storedPhone,message,provider}=input;
   if(typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)||
@@ -315,13 +321,13 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
     typeof storedPhone!=="string"||normalizeSmsBangladeshMobile(storedPhone)!==phone||
     !isValidSmsMessage(message)||(provider!==undefined&&!smsProvider(provider)))return "conflict";
   try{
-    if(!await isSmsModuleEnabled(env.DB)||!await stillAuthorized())return "unavailable";
+    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized()||!heldSmsBindingCurrent(env,db,root))return "unavailable";
     // Domain-separate from gateway credentials. Authenticate immutable row
     // metadata with the existing AES-256-GCM/HKDF codec; no plaintext in logs.
     const scope=["sms:scheduled_payload",0,null,"held",JSON.stringify([tenant,requestId,customerId,staffId,dueAtMs,now])];
     const envelope=await encryptMerchant({phone,message,provider:provider??""},root,scope);
-    if(!allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root||!await stillAuthorized()||dueAtMs-Date.now()<60000)return "unavailable";
-    const receipt=await env.DB.prepare(`INSERT INTO scheduled_custom_sms
+    if(!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized()||!heldSmsBindingCurrent(env,db,root)||dueAtMs-Date.now()<60000)return "unavailable";
+    const receipt=await db.prepare(`INSERT INTO scheduled_custom_sms
       (tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status)
       SELECT ?,?,c.id,?,?,?, ?,?,'held' FROM customers c
       WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
@@ -333,7 +339,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500`)
       .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
-    if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
+    if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
 }
@@ -344,17 +350,18 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
 async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
-  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
+  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
   const readCurrent=async()=>{
-    const receipt=await env.DB.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
+    if(!heldSmsBindingCurrent(env,db,root))return null;
+    const receipt=await db.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
       AND c.archived_at IS NULL AND s.is_active=1
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
-    if(receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
+    if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
   try{
@@ -373,7 +380,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     const review:HeldSmsReview=Object.freeze({requestId,customerId:row.customer_id,staffId:row.staff_id,
       dueAtMs:row.due_at_ms,authorizedAtMs:row.authorized_at_ms,phone:payload.phone,message:payload.message,
       ...(smsProvider(payload.provider)?{provider:payload.provider}:{})});
-    if(!await stillAuthorized(review)||!allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root)return null;
+    if(!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized(review)||!heldSmsBindingCurrent(env,db,root))return null;
     // A change during decryption or permission lookup invalidates the review.
     // Compare the exact persisted envelope, metadata and current contact.
     const fresh=await readCurrent();
@@ -381,7 +388,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       fresh.customer_id!==row.customer_id||fresh.staff_id!==row.staff_id||fresh.due_at_ms!==row.due_at_ms||
       fresh.authorized_at_ms!==row.authorized_at_ms||fresh.encrypted_credentials!==row.encrypted_credentials||
       fresh.encryption_iv!==row.encryption_iv||fresh.stored_phone!==row.stored_phone||
-      !allowsLegacySmsInstallation(env)||env.SMS_VAULT_ROOT_KEY!==root)return null;
+      !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
     return {row,review};
@@ -405,7 +412,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
   const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from);
   if(!candidate)return "not_eligible";
   const {row}=candidate;
-  if(!allowsLegacySmsInstallation(env)||env.DB!==db||env.SMS_VAULT_ROOT_KEY!==root)return "not_eligible";
+  if(!heldSmsBindingCurrent(env,db,root))return "not_eligible";
   try{
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
     // contact, require the current switch and active staff/customer, and
@@ -422,7 +429,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
       .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
         row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.request_id).run();
-    if(result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
+    if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     return result.meta.changes===1?"changed":"not_eligible";
   }catch{return "unknown";}
 }
@@ -455,13 +462,13 @@ export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued"
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     (status!=="held"&&status!=="queued")||!Number.isSafeInteger(limit)||limit<1||limit>25)return null;
   try{
-    if(!await isSmsModuleEnabled(db))return null;
+    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
     const now=Date.now();
     const receipt=await db.prepare(`SELECT request_id,due_at_ms FROM scheduled_custom_sms
       WHERE tenant_id=? AND status=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       ORDER BY due_at_ms,request_id LIMIT ?`).bind(tenant,status,now,limit).all<{request_id:string;due_at_ms:number}>();
-    if(receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length>limit)return null;
+    if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length>limit)return null;
     const ids:string[]=[];
     for(const row of receipt.results){
       if(!row||typeof row.request_id!=="string"||row.request_id.length!==36||
@@ -469,7 +476,7 @@ export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued"
         !Number.isSafeInteger(row.due_at_ms)||row.due_at_ms<1||row.due_at_ms>now||ids.includes(row.request_id))return null;
       ids.push(row.request_id);
     }
-    if(!await isSmsModuleEnabled(db)||!allowsLegacySmsInstallation(env)||env.DB!==db||env.SMS_VAULT_ROOT_KEY!==root)return null;
+    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
     return ids;
   }catch{return null;}
 }
@@ -481,14 +488,14 @@ export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued"
  * recording uncertainty after an earlier reservation. No provider I/O.
  */
 export async function quarantineReservedCustomSms(env:HeldSmsEnv,requestId:string):Promise<"recorded"|"not_eligible"|"unknown">{
-  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
+  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return "not_eligible";
   try{
-    const receipt=await env.DB.prepare(`UPDATE scheduled_custom_sms SET status='unknown'
+    const receipt=await db.prepare(`UPDATE scheduled_custom_sms SET status='unknown'
       WHERE tenant_id=? AND request_id=? AND status='sending' AND due_at_ms<=?`)
       .bind(tenant,requestId,Date.now()).run();
-    if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
+    if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
     return receipt.meta.changes===1?"recorded":"not_eligible";
   }catch{return "unknown";}
 }
