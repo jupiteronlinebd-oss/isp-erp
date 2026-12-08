@@ -180,18 +180,49 @@ destinations while enforcing the intended restriction.
 The migration creates only two operational tables and their constraints/indexes.
 It does not populate production policy, migrate the old customer population,
 rewrite historical invoices, invent missing transaction references or alter
-the original 411-table source manifest. Both tables belong with the ERP's
-operational control data; their placement and activation must be reviewed
-within the existing migration/cutover lane before a remote application.
+the original 411-table source manifest. Both tables stay with the ERP's
+operational control data in its existing `DB` binding. No binding switch or
+ten-D1 relocation is needed for this additive feature.
 
-PR #1004's existing migration hold is still effective. In particular, the
-recorded original wallet/invoice-trigger execution block is not bypassed by
-this additive migration. No Cloudflare build, Worker activation, remote D1
-write, router installation, merchant payment or service start is performed by
-the source/regression work.
+The canonical Oracle release planner, preflight and trusted installer now
+include only this exact additional migration, pinned to SHA-256
+`6b7824f5bff5be6fc634d83da0fa4ddd435bcb968d84f0a4427d1bdf62ada9d5`.
+They retain the nine prior entries, their hashes, the existing backup and
+rehearsal process, and the rejection of unreviewed SQL. The planner requires
+the canonical staff/customer/router/command primary keys and compares all
+created object definitions. Post-migration preflight also verifies physical
+lifecycle columns; a ledger row alone is insufficient. The source integration
+does not install this revised root-owned bundle on a host or apply any SQL.
 
-Before activation, complete the existing exact-commit QA, migration placement,
-backup and recovery gates. Then verify a selected Agent/profile/pool, provision
+PR #1004's separate data-relocation hold remains effective, including the
+recorded execution block on the original wallet/invoice triggers. This feature
+neither retries those operations nor depends on applying them to create its
+two nonfinancial tables through the properly reviewed existing release lane.
+No Cloudflare build, Worker activation, remote D1 write, router installation,
+merchant payment or service start is performed by the source/regression work.
+
+### Read-only activation snapshot — 8 December 2026, 17:34 Asia/Dhaka
+
+The live Worker was version 1352 with source `81b6fc7`, using the unchanged
+ERP database binding. There were no saved router expired-profile policies,
+no saved network guide and neither of the two lifecycle tables. The collector
+reported a heartbeat at 17:34:05 and advertised its existing deployment and
+service-control capabilities. That heartbeat establishes recent contact; it
+is not a listener installation, migration or router-profile acceptance receipt.
+
+Merchant inventory contained three draft bKash sandbox records, no verified
+live merchant and no Nagad merchant. These observed conditions leave provider
+activation dependent on the actual merchant setup. They do not require
+inventing a router/profile choice or enabling automation merely to publish the
+settings feature. The owner selects each router's exact profile/pool after
+release; every new control remains OFF until explicitly configured and
+accepted. This snapshot is dated evidence, not a permanent assertion about
+the production installation.
+
+Before application publication, complete the existing exact-commit QA,
+trusted bundle installation, backup, schema and recovery gates. Publication
+with automation OFF does not itself activate a merchant or restrict customers.
+For feature activation, verify a selected Agent/profile/pool, provision
 the optional listener if used, apply the approved network policy and observe a
 single test subscriber through restriction, reachable billing/payment, partial
 payment, full payment and router-confirmed restoration. Keep manual OFF and

@@ -275,6 +275,10 @@ jobs:
           env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B scripts/test-oracle-host.py
           node scripts/test-oracle-host-installer.mjs
           node scripts/test-oracle-setup-ui.cjs
+      - name: Reviewed Oracle schema bundle and expired-profile migration rehearsal
+        run: |
+          python3 scripts/test-oracle-release-migrations.py
+          python3 scripts/test-oracle-auto-deploy.py
       - name: Switch SNMP FIFO preservation and shared collector compatibility
         run: python scripts/test-network-discovery-switch-fifo.py
       - name: OLT and Switch shared delivery, counters and ACK contract

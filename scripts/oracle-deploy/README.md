@@ -25,10 +25,30 @@ After exact-commit Oracle QA, the timer checks the live binding, release ancestr
 7. `2026-12-03-vpn-node-authorities.sql`
 8. `2026-12-10-router-verification-clock.sql`
 9. `2026-12-06-unified-configuration.sql`
+10. `2026-12-08-expired-profile-lifecycle.sql`
 
 The router clock migration preserves the last configuration timestamp independently of Agent heartbeats. The schema service rehearses and backs up this addition along with the other reviewed migrations.
 
 The additions are pinned in the trusted installer, preflight and schema planner. They add the automatic-backup/host-alert storage, typed MikroTik operation/session metadata, and tenant-scoped VPN node registry, resource claims, one-use grants, encrypted certificate authorities and diagnostic receipts. They do not enable schedules, alerts, router operations or VPN services. The installer checks the committed bytes before replacing installed release tools. The schema service also compares every reviewed SQL file in the qualified commit against the root-installed bundle. Unreviewed pending SQL, changed historical migrations, incompatible parent tables, conflicting object definitions and duplicate unresolved host alerts hold the release. The post-migration readback checks the new VPN columns as well as the existing collector/session schema. See the login and recovery acceptance steps in [Ubuntu Collector operations](../../docs/ubuntu-collector-operations.md).
+
+The expired-profile addition creates only two operational control/history
+tables, two indexes and three history/state guards in the existing ERP D1
+binding. It requires the canonical staff, customer, router and command primary
+keys, preserves every existing row and starts with no enabled router policies.
+The exact migration bytes are pinned below; ordinary unreviewed SQL remains
+rejected. The publisher also checks the physical lifecycle columns after the
+schema service. This packaging does not apply the unrelated wallet/invoice
+trigger changes or authorize the ten-D1 relocation. Their existing execution
+hold remains unresolved.
+
+Updating the application alone does not update the root-installed migration
+bundle. Apply this reviewed installer through the existing trusted host process
+before requesting a release that contains the addition. Its normal backup,
+isolated restore, repeated rehearsal, submission and schema-readback gates
+remain mandatory. Application publication with the option OFF is separate
+from choosing each router's profile, enabling automation, provisioning the
+optional HTTP listener or activating a merchant account; those steps require
+their actual configuration and acceptance.
 
 | Added migration | Reviewed SHA-256 |
 | --- | --- |
@@ -36,6 +56,7 @@ The additions are pinned in the trusted installer, preflight and schema planner.
 | `2026-12-02-mikrotik-agent-operations.sql` | `692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd` |
 | `2026-12-06-unified-configuration.sql` | `73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a` |
 | `2026-12-10-router-verification-clock.sql` | `4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025` |
+| `2026-12-08-expired-profile-lifecycle.sql` | `6b7824f5bff5be6fc634d83da0fa4ddd435bcb968d84f0a4427d1bdf62ada9d5` |
 
 When changes are required, the service exports D1, encrypts and decrypts the export, verifies its digest, restores it into an isolated SQLite database and rehearses the plan twice on a second copy. It saves the encrypted snapshot and restore receipt under `/var/lib/jupiter-oracle-schema/`. Preserve the root-only `/etc/jupiter-oracle-deploy/schema-backup-key` in the installation's recovery storage. The service records a fresh Time Travel bookmark and submission intent before sending the reviewed schema changes and ledger inserts together as one D1 batch. It verifies the ledger and object definitions after the write. An already-migrated database skips the export and write.
 

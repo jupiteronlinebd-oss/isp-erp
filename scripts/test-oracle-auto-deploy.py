@@ -135,7 +135,8 @@ class ReviewedMigrationTests(unittest.TestCase):
     ORIGINAL=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql",
               "2026-12-09-collector-host-control.sql")
     ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
-               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql")
+               "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
+               "2026-12-08-expired-profile-lifecycle.sql")
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
     DATABASE="11111111-1111-1111-1111-111111111111"
@@ -226,6 +227,7 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.invoke()
         self.assertTrue(any("mikrotik_agent_command_metadata" in sql for sql in self.reads))
         self.assertTrue(any("vpn_node_host_reports" in sql for sql in self.reads))
+        self.assertTrue(any("billing_expired_profile_controls" in sql and "customer_expired_profile_leases" in sql for sql in self.reads))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
 
     def test_unreviewed_pending_sql_is_not_admitted(self):
@@ -279,6 +281,18 @@ class ReviewedMigrationTests(unittest.TestCase):
             self.invoke(before=True)
         with self.assertRaises(subprocess.CalledProcessError):
             self.invoke(before=True,live=self.candidate,candidate=self.live)
+
+    def test_expired_profile_ledger_requires_physical_tables_and_columns(self):
+        lifecycle="2026-12-08-expired-profile-lifecycle.sql"
+        self.apply([n for n in self.ADDITIONS if n!=lifecycle])
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(lifecycle,))
+        with self.assertRaisesRegex(sqlite3.OperationalError,"no such table: billing_expired_profile_controls"):
+            self.invoke()
+        self.db.executescript((SCRIPTS.parent/"migrations"/lifecycle).read_text())
+        self.invoke()
+        self.db.execute("ALTER TABLE billing_expired_profile_controls RENAME COLUMN scan_checked_at_ms TO missing_scan_clock")
+        with self.assertRaisesRegex(sqlite3.OperationalError,"no such column: c.scan_checked_at_ms"):
+            self.invoke()
 
     def test_installer_checks_pins_then_installs_only_fixed_bundle(self):
         installer=(SCRIPTS/"oracle-deploy/install.sh").read_text()

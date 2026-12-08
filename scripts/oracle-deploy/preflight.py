@@ -19,6 +19,7 @@ REVIEWED = (
     "2026-12-03-vpn-node-authorities.sql",
     "2026-12-10-router-verification-clock.sql",
     "2026-12-06-unified-configuration.sql",
+    "2026-12-08-expired-profile-lifecycle.sql",
 )
 REVIEWED_SHA256 = {
     "2026-12-06-unified-configuration.sql": "73183a55097fe53a1e9d6e5d8565700fae0f1004d208950d7e737b5e7215fe0a",
@@ -27,6 +28,7 @@ REVIEWED_SHA256 = {
     "2026-12-03-vpn-node-registry.sql": "1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
     "2026-12-03-vpn-node-authorities.sql": "1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c",
     "2026-12-10-router-verification-clock.sql": "4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025",
+    "2026-12-08-expired-profile-lifecycle.sql": "6b7824f5bff5be6fc634d83da0fa4ddd435bcb968d84f0a4427d1bdf62ada9d5",
 }
 
 def request(path, sql=None):
@@ -91,6 +93,8 @@ def main():
         request("/d1/database/"+db+"/query","SELECT connection_config_at FROM erp_mikrotik_routers LIMIT 0")
 
         request("/d1/database/"+db+"/query","SELECT p.vat_percent,p.assignment_mode,h.version FROM package_configuration_details p,configuration_seed_history h LIMIT 0")
+        request("/d1/database/"+db+"/query",
+                "SELECT c.enabled,c.revision,c.network_guide_json,c.scan_after_customer_id,c.scan_checked_at_ms,l.status,l.control_version,l.apply_command_id,l.restore_command_id,l.delivery_profile,l.delivery_enabled,l.receipt_guard FROM billing_expired_profile_controls c,customer_expired_profile_leases l LIMIT 0")
 
 if __name__ == "__main__":
     subprocess.run(["/usr/bin/bash", "/usr/local/lib/jupiter-oracle-deploy/design-gate.sh", "publish", sys.argv[3]], check=True)
