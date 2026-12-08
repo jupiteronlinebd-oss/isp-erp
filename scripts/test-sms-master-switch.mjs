@@ -3166,7 +3166,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("INSERT INTO customer_notification_consent VALUES(11,0)");
   assert.equal(await inspect(env,async()=>true,consentDue),null);
   fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11");
-  assert.equal(await inspect(env,async()=>{fixture.exec(\"UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11\");return true;},consentDue),null);
+  assert.equal(await inspect(env,async()=>{fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11");return true;},consentDue),null);
   fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11");
   beforeRun=()=>fixture.exec("DELETE FROM customer_notification_consent WHERE customer_id=11");
   assert.equal(await queue(consentDue),"not_eligible");
