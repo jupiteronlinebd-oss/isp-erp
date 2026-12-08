@@ -477,7 +477,8 @@ class HistoryStore:
                 tail_sha256 = self._state_cache[0]
                 operation = request["operation"]
                 if operation == "publish_window":
-                    response = self._publish(request, state)
+                    response, identities[self.tail] = self._publish(
+                        request, state, identities[self.tail], tail_sha256)
                 elif operation == "publisher_status":
                     response = self._publisher_status(request, state)
                 elif operation == "btrc_daily":
@@ -503,10 +504,8 @@ class HistoryStore:
                 # Keep one identity set across validation, query/ATTACH and the
                 # final pins. In particular, restoring A's pathname after
                 # opening B must not permit B's rows to use A's coverage.
-                if operation == "publish_window":
-                    # Publication intentionally changes tail bytes. Its own
-                    # SQLite write transaction still performs full validation.
-                    identities.pop(self.tail)
+                # Publication supplies the post-commit validated tail identity;
+                # reads retain their original pre-query identity.
                 same_file_identities(identities, "history_snapshot_changed")
                 # A commit begun before its deadline can still lose its HTTP
                 # response. The publisher must reconcile persisted coverage;
@@ -586,7 +585,7 @@ class HistoryStore:
             fail(400, "invalid_history_row")
         return tuple(values)
 
-    def _publish(self, request, state):
+    def _publish(self, request, state, validated_identity, validated_sha256):
         # An attempted transaction, including a duplicate or rolled-back write,
         # must be followed by full validation before a read cache can be reused.
         self._state_cache = None
@@ -619,8 +618,12 @@ class HistoryStore:
             try:
                 self._remaining()
                 db.execute("BEGIN IMMEDIATE")
+                same_file_identities({self.tail: validated_identity}, "history_snapshot_changed")
+                if self.stage.file_hash(self.tail) != validated_sha256:
+                    fail(503, "history_tail_mismatch")
                 if self._state(db) != state:
                     fail(409, "history_window_conflict")
+                same_file_identities({self.tail: validated_identity}, "history_snapshot_changed")
                 if duplicate:
                     actual = db.execute("SELECT " + names + " FROM " + table + " WHERE id>? AND id<=? ORDER BY id",
                                         (after, through)).fetchall()
@@ -650,6 +653,10 @@ class HistoryStore:
                     self._save_state(db, state)
                     self._state(db)
                 self._remaining()
+                # A legitimate write can change size, mtime and ctime. Keep
+                # stable inode/ownership/mode/link identity through commit.
+                if file_identity(self.tail)[:6] != validated_identity[:6]:
+                    fail(503, "history_snapshot_changed")
                 db.commit()
             except sqlite3.IntegrityError:
                 db.set_progress_handler(None, 0)
@@ -659,9 +666,21 @@ class HistoryStore:
                 db.set_progress_handler(None, 0)
                 db.rollback()
                 raise
-        return {key: value for key, value in request.items() if key != "rows"} | {
+        # After commit an unavailable response is uncertain, never proof of
+        # rollback. Verify the actual canonical file and entire intended state.
+        committed_identity = file_identity(self.tail)
+        if committed_identity[:6] != validated_identity[:6]:
+            fail(503, "history_snapshot_changed")
+        if duplicate and committed_identity != validated_identity:
+            fail(503, "history_snapshot_changed")
+        if self._validated_state() != state:
+            fail(503, "history_tail_mismatch")
+        same_file_identities({self.tail: committed_identity}, "history_snapshot_changed")
+        # Preserve the existing publication cache invalidation contract.
+        self._state_cache = None
+        return ({key: value for key, value in request.items() if key != "rows"} | {
             "success": True, "accepted_rows": len(rows), "duplicate": duplicate,
-            "coverage": self._coverage(state, [table])}
+            "coverage": self._coverage(state, [table])}, committed_identity)
 
     def _btrc(self, request, state, tail_sha256):
         if set(request) != COMMON | {"router_id", "interface", "from_date", "to_date", "minimum_through_id"}:

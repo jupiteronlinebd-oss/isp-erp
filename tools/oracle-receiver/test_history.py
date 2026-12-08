@@ -944,12 +944,50 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.assertIsNone(self.store._deadline)
         self.assertFalse(self.call(request)["duplicate"])
 
+    def test_publication_rejects_identical_file_replacement_before_write_open(self):
+        request = self.window("traffic")
+        before = self.tail_snapshot()
+        replacement = self.runtime / "publish-replacement.sqlite"
+        shutil.copy2(self.store.tail, replacement)
+        open_tail = self.store._tail_connection
+        calls = 0
+        def replace_at_write_open():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                os.replace(replacement, self.store.tail)
+            return open_tail()
+        with patch.object(self.store, "_tail_connection", side_effect=replace_at_write_open):
+            self.assert_error("history_snapshot_changed", request)
+        self.assertEqual(calls, 2)
+        self.assertEqual(self.tail_snapshot(), before)
+        self.assertIsNone(self.store._state_cache)
+
+    def test_publication_rejects_valid_previous_file_after_commit(self):
+        request = self.window("traffic")
+        before = self.tail_snapshot()
+        replacement = self.runtime / "publish-previous.sqlite"
+        committed = self.runtime / "publish-committed.sqlite"
+        shutil.copy2(self.store.tail, replacement)
+        original_publish = self.store._publish
+        def replace_after_commit(*args):
+            result = original_publish(*args)
+            os.replace(self.store.tail, committed)
+            os.replace(replacement, self.store.tail)
+            return result
+        with patch.object(self.store, "_publish", side_effect=replace_after_commit):
+            self.assert_error("history_snapshot_changed", request)
+        self.assertEqual(self.tail_snapshot(), before)
+        self.assertIsNone(self.store._state_cache)
+        with closing(sqlite3.connect(committed.as_uri()+"?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT id FROM network_traffic_samples").fetchall(), [(7,)])
+
     def test_postcommit_timeout_requires_status_reconciliation_and_idempotent_retry(self):
         request, clock = self.window("traffic"), [1000.0]
         signed = self.signed(request)
         original_publish = self.store._publish
-        def expire_after_commit(body, state):
-            response = original_publish(body, state)
+        def expire_after_commit(body, state, validated_identity, validated_sha256):
+            response = original_publish(body, state, validated_identity, validated_sha256)
             clock[0] += 9.0
             return response
         with patch.object(self.history.time, "monotonic", side_effect=lambda: clock[0]):
