@@ -1,3 +1,22 @@
+/* One canonical presentation-token source for all four Billing-reference list routes.
+ * Existing page-specific modes retain their accepted responsive sizes and authorized data.
+ * New shared visual changes belong here, not in one route override. */
+:where([data-billing-reference-workspace]){
+ --billing-reference-panel-radius:12px;
+ --billing-reference-mobile-panel-radius:9px;
+ --billing-reference-action-radius:7px;
+ --billing-reference-action-gap:6px;
+ --billing-reference-pill-radius:20px;
+ --billing-reference-header-ink:var(--color-text-main,var(--jos-ink,#1e293b));
+ --billing-reference-header-paper:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--ref-white,#fff));
+}
+/* Preserve Billing's existing 8px phone/tablet and 20px desktop quick-filter corners.
+ * Apply the same responsive token to every master-list subscriber at every width. */
+@media screen and (max-width:800px){
+ :where([data-billing-reference-workspace]){--billing-reference-pill-radius:8px;}
+}
+[data-billing-reference-workspace][data-billing-reference-master="billing"] .billing-reference-pills>a{border-radius:var(--billing-reference-pill-radius)!important}
+
 /* The reference screens use one staff shell. Tenant tokens still determine the palette. */
 @media screen {
 .j-shell[data-jupiter-brand] {--ref-line:var(--surface-border,#e2e8f0);--ref-white:var(--bg-surface,#fff);--ref-pad:clamp(9px,1.2vw,16px);--ref-muted:var(--jos-muted,#536479)}
@@ -99,6 +118,9 @@
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.erp-search-bar {grid-column:1!important}
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters>.ref-mobile-filter{display:block!important;grid-column:2;border:1px solid var(--ref-line);border-radius:8px;background:var(--ref-white);color:inherit}
  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters[data-filters-open=false]>select{display:none}
+  /* Prevent legacy Billing select grid-column:3/5 from creating implicit columns
+     and collapsing the search to ~19px when filters open on 360px phones. */
+  .j-shell[data-jupiter-brand] .bl-page .bl-main-filters[data-filters-open=true]>select{grid-column:1/-1!important;grid-row:auto!important;min-width:0;max-width:100%}
  .j-shell[data-jupiter-brand] .bl-period-note>span,.j-shell[data-jupiter-brand] .bl-head .bl-breadcrumb {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-card-toggle{display:inline-flex!important;align-items:center;min-height:26px;background:var(--ref-white);border:1px solid var(--ref-line);border-radius:7px;color:inherit;font:inherit;font-size:11px}
  .j-shell[data-jupiter-brand] #billing-list-table tr:has(>[data-roster-order="default"]) .ref-mobile-pay-actions{display:inline-flex!important;align-items:center;gap:3px;vertical-align:middle}
@@ -244,8 +266,8 @@
 .bl-page[data-reference-invoice=true] .bl-head .ref-bill-intro{grid-column:1;margin-left:46px}
 .j-shell[data-jupiter-brand] .bl-page .bl-stats{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px!important}
 .j-shell[data-jupiter-brand] .bl-page .bl-stat{padding:10px!important;min-height:75px}.bl-page .bl-stat strong{font-size:23px}.bl-page .bl-stat small{font-size:12px}
-.bl-page[data-reference-invoice=true] .bl-filter{position:relative;margin-top:36px;background:var(--ref-white);padding:9px 10px 5px;border:1px solid var(--ref-line);border-radius:12px 12px 0 0}
-.bl-page[data-reference-invoice=true] .bl-quickbar{position:absolute;left:0;bottom:calc(100% + 5px)}.bl-page .bl-quick-pills>a{border-radius:20px!important}
+.bl-page[data-reference-invoice=true] .bl-filter{position:relative;margin-top:36px;background:var(--ref-white);padding:9px 10px 5px;border:1px solid var(--ref-line);border-radius:var(--billing-reference-panel-radius,12px) var(--billing-reference-panel-radius,12px) 0 0}
+.bl-page[data-reference-invoice=true] .bl-quickbar{position:absolute;left:0;bottom:calc(100% + 5px)}.bl-page .bl-quick-pills>a{border-radius:var(--billing-reference-pill-radius,20px)!important}
 .bl-page[data-reference-invoice=true] .bl-filterbar{display:flex;align-items:center;gap:5px}.bl-page .bl-main-filters{flex:1;min-width:0}
 .bl-page[data-reference-invoice=true] .bl-roster-card{border-top:0;border-radius:0 0 12px 12px;padding:2px 8px 8px}
 .j-shell[data-jupiter-brand] #billing-list-table:has([data-roster-order=default]){width:100%;min-width:0!important;table-layout:fixed}
@@ -381,6 +403,7 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>:is(thead,tbody)>tr>:is(th,td){box-sizing:border-box;border:0!important;border-inline-end:1px solid var(--roster-rule)!important;border-bottom:1px solid var(--roster-rule)!important;align-self:stretch;align-content:center;vertical-align:middle}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr{border:0!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>thead>tr>th{background:color-mix(in srgb,var(--color-primary) 7%,var(--ref-white))!important;font-weight:650}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-master="billing"] :is(.client-roster-table,.left-card-table)>thead>tr>th{color:var(--billing-reference-header-ink)!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr:is(:hover,:focus-within)>td{background:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table,.ocm-page table) .billing-status-button{min-height:24px!important;max-width:100%;padding:1px 5px!important;font-size:10px!important}
 }
@@ -421,16 +444,10 @@
 }
 
 
-/* Preserve the independent observed-status width in Monitoring. */
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill){
- --connection-pill-width:40px;
-}
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line{
- box-sizing:border-box;width:var(--connection-pill-width);align-self:center;padding-inline:1px;gap:1px;border-radius:6px;
-}
-.j-shell.appearance-shell .j-content .ocm-page .connection-list-control:has(> .connection-pill) .connection-status-line>span:last-child{
- flex:0 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;
-}
+/* Monitoring uses the canonical connection control and its independent,
+   non-wrapping observed-status line. Do not replace the shared 88/98px
+   status width with a narrow route-specific override. The existing layout
+   reserves space for this control; switch appearance settings remain intact. */
 /* Extend the touch target vertically without adding horizontal scroll to the switch. */
 @media(pointer:coarse){.ocm-page .connection-list-control button.connection-pill::after{content:"";position:absolute;inset:min(0px,calc((var(--connection-pill-height) - 44px) / 2)) 0;border-radius:inherit}}
 
@@ -525,6 +542,16 @@
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=payment]{grid-area:date!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=status]{grid-area:status!important;align-self:end}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;justify-self:stretch;align-self:end}
+ /* Overlay-free compact Monitoring card: reserve the first row for the photo,
+    then span the frozen ON/OFF control across the two metadata rows. This avoids
+    adding its 83px timer height after an independent status/payment row. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]){grid-template-areas:"photo id more" "ctrl pkg status" "ctrl date status"!important;grid-template-rows:40px min-content min-content!important;row-gap:1px!important}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=control]{grid-area:ctrl!important;grid-column:1/2!important;justify-self:stretch;min-width:0!important}
+ /* Remove only the collapsed Monitoring cell's inherited 8px vertical padding.
+    Browser diagnostics: 360px row 159px; the same grid with zero padding is 143px.
+    Inner control, timer, payment action and accessibility semantics are untouched. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content #monitoring-list-table>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td:is([data-roster-group=control],[data-roster-group=package],[data-roster-group=payment]){padding-block:0!important}
+
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td[data-roster-group=actions]{grid-area:more!important;justify-self:end}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>td:is([data-roster-group=contact],[data-roster-group=network]){display:none!important}
  .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false])>.roster-select{position:absolute;inset:8px auto auto 62px}

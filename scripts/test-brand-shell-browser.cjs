@@ -145,6 +145,11 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     await controls.waitFor();const cols=controls.locator('.list-columns>summary');
     assert.ok(await cols.isVisible(),"Monitoring shares Billing-style visible column settings at "+width);
     await cols.click();assert.ok(await controls.locator(".list-column-options").isVisible(),"Monitoring column options open at "+width);
+    if(width===360){
+     const openedMenu=await controls.locator(".list-column-options").evaluate(el=>{const b=el.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight,position:getComputedStyle(el).position}});
+     assert.ok(openedMenu.left>=0&&openedMenu.right<=openedMenu.viewportWidth+1&&openedMenu.top>=0&&openedMenu.top<openedMenu.viewportHeight,"Monitoring mobile column menu stays inside the viewport "+JSON.stringify(openedMenu));
+    }
+
     const savedClient=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith("jupiter-list-columns:v4:clients:")).map(k=>[k,localStorage.getItem(k)]));
     const firstChoice=controls.locator(".list-column-options input[type=checkbox]").first(),wasChecked=await firstChoice.isChecked();
     await firstChoice.setChecked(!wasChecked);

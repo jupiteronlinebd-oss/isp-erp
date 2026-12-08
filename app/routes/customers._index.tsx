@@ -3,7 +3,7 @@ import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
 import {StaffSummaryCards} from "../components/StaffSummaryCards";
 import { StaffListTools } from "../components/StaffListTools";
-import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls } from "../components/BillingReferenceListFrame";
+import { BillingReferenceActions, BillingReferenceQuickFilters, BillingReferenceFilterControls, billingReferenceWorkspaceAttrs } from "../components/BillingReferenceListFrame";
 import {ReferenceIcon} from "../components/ReferenceDesign";
 import {ConfiguredBillingStatus} from "../components/ConfiguredBillingStatus";
 import {billingChoicesSql} from "../lib/configuration-options";
@@ -489,7 +489,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
   };
 
   return (
-    <div data-staff-list-root="clients" className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
+    <div data-staff-list-root="clients" {...billingReferenceWorkspaceAttrs("clients",true,filters.billingStatus)} className="customers-page customer-workspace" data-ref-filters={filterDrawer} data-erp-style="item:client-workspace">
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
@@ -677,7 +677,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div><ConfiguredBillingStatus options={filterOptions.billingStatuses} value={customer.billing_status} customerId={Number(customer.id)} canEdit={canBulk&&listView.items.some(item=>item.id==="edit")}/>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:null}</div></td>
                     <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={canShowPresence?customer.connection_status:undefined} connectionHistory={canShowPresence?customer.connection_history:undefined} onlineSince={canShowPresence?customer.online_since:undefined} offlineSince={canShowPresence?customer.offline_since:undefined} statusVisible={canShowPresence} statusSourceColumns={["c19","c20"]} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
-                    <td><ListActions rowDetails={referenceClient?<button type="button" className="ref-client-expand roster-details-item" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={event=>{const menu=event.currentTarget.closest("details");if(menu)menu.open=false;setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id]);}}>{expandedCards.includes(customer.id)?t("Hide details"):t("Details")}</button>:undefined} list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
+                    <td><ListActions rowDetails={<button type="button" className="ref-client-expand roster-details-item" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={event=>{const menu=event.currentTarget.closest("details");if(menu)menu.open=false;setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id]);}}>{expandedCards.includes(customer.id)?t("Hide details"):t("Details")}</button>} list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>
                 ))

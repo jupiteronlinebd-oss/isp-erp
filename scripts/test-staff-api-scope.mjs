@@ -202,6 +202,23 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
   }
 }
 principal=actor();
+// All ordinary Billing Status views use the existing scoped Client loader.
+// Test matching foreign customers, other statuses and the exclusive Left view.
+{
+ const saved=sqlite.prepare("SELECT id,billing_status FROM customers WHERE id IN (1,3,7,9)").all();
+ const set=sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=?");
+ try{
+  principal=actor();
+  for(const value of ["pending","active","free","personal","inactive"]){
+   set.run(value,1);set.run(value,3);set.run(value==="active"?"pending":"active",7);set.run("left",9);
+   const view=await customerPage.loader(args("/customers?billing_status="+value+"&limit=50"));
+   assert.deepEqual(ids(view.data),[1],value+" filter must not reveal another Branch/POP or Left client");
+   assert.equal(view.total,1,value+" count shares the scoped filter");
+  }
+  assert.equal((await customerPage.loader(args("/customers?billing_status=left"))).total,0,"Left stays on its exclusive history route");
+ }finally{for(const row of saved)set.run(row.billing_status,row.id);}
+}
+console.log("PASS all Billing Status views retain Client List data scope and exclusive Left classification");
 assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
 assert.deepEqual(ids((await customerPage.loader(args('/customers?router=1&branch=10&pop=1&zone=10&sub_zone=11&package=1'))).data),[1,7],'Primary filters compose before pagination');
 for(const query of ['router=3','branch=20','pop=3'])assert.equal((await customerPage.loader(args('/customers?'+query))).total,0,'Exact network filter cannot bypass staff scope');

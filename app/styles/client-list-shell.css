@@ -1,101 +1,16 @@
-/* The shell marks an untouched shipped palette, including a published default
-   snapshot. Real custom palettes and per-item appearance rules retain priority. */
-.j-shell[data-list-page][data-list-reference="true"] {
-  --jos-chrome-header: #0b46a0;
-  --jos-chrome-header-text: #fff;
-  --jos-chrome-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-chrome-selected-text: #fff;
-  --jos-chrome-accent: #1266ed;
-  --jos-sidebar-header: var(--jos-chrome-header);
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-selected: var(--jos-chrome-selected);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-focus: #1266ed;
-}
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"]) {
-  --erp-primary: #1266ed!important;
-  --erp-secondary: #0b46a0!important;
-  --erp-background: #f4f7fe!important;
-  --erp-header: #0b46a0!important;
-  --erp-headerText: #fff!important;
-  --erp-sidebar: #f6f9ff!important;
-  --erp-sidebarText: #142440!important;
-  --erp-buttonText: #fff!important;
-  --jos-mast: #0b46a0;
-  --jos-plum: #0b46a0;
-  --jos-cyan: #1266ed;
-  --jos-ink: #142440;
-  --jos-muted: #64748b;
-  --jos-paper: #fff;
-  --jos-canvas: #f4f7fe;
-  --jos-line: #dce5f1;
-  --jos-action: #1266ed;
-  --jos-action-text: #fff;
-  --jos-wash: #edf4ff;
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-nav-current: #0b46a0;
-  --jos-nav-active: #e7effe;
-  --jos-chrome-hover: #e7effe;
-  --jos-chrome-hover-text: #0b46a0;
-}
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"])>.j-sidebar {
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-sidebar-header: #0b46a0;
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-hover: #e7effe;
-  --jos-sidebar-hover-text: #0b46a0;
-  --jos-sidebar-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-guide: #dce5f1;
-  --jos-sidebar-footer: #f4f7fe;
-}
-.j-shell[data-list-page][data-list-reference="true"] .j-sidebar .j-nav a.active {
-  background:var(--jos-sidebar-selected)!important;
-  color:var(--jos-sidebar-selected-text)!important;
-  box-shadow:inset 3px 0 #69b6ff!important;
-}
-.j-shell[data-list-page][data-customized="yes"]:not([data-list-reference="true"]) {
-  --jos-action:var(--erp-primary);
-  --jos-action-text:var(--erp-buttonText);
-  --jos-ink:var(--erp-text);
-  --jos-muted:var(--erp-mutedText);
-  --jos-paper:var(--erp-card);
-  --jos-canvas:var(--erp-background);
-  --jos-line:var(--erp-border);
-  --jos-nav:var(--erp-sidebar);
-  --jos-nav-text:var(--erp-sidebarText);
-  --jos-chrome-header:var(--erp-header);
-  --jos-chrome-header-text:var(--erp-headerText);
-  --jos-chrome-selected:var(--erp-primary);
-  --jos-chrome-selected-text:var(--erp-buttonText);
-  --jos-chrome-accent:var(--erp-primary);
-  --jos-chrome-surface:var(--erp-card);
-  --jos-chrome-ink:var(--erp-text);
-  --jos-chrome-line:var(--erp-border);
-  --jos-sidebar-header:var(--erp-header);
-  --jos-sidebar-title:var(--erp-headerText);
-  --jos-sidebar-selected:var(--erp-primary);
-  --jos-sidebar-selected-text:var(--erp-buttonText);
-}
-.j-list-mobile-brand { display:none; }
-.j-shell[data-list-page] .j-topbar > .j-top-actions { margin-inline-start:auto; }
-@media(max-width:760px) {
-  .j-shell[data-list-page][data-theme] .j-main > .j-topbar {
-    display:flex!important; align-items:center; flex-wrap:nowrap; gap:6px;
-    width:100%; min-width:0; height:62px; min-height:62px; padding:8px 10px;
-  }
-  .j-shell[data-list-page][data-theme] .j-list-mobile-brand {
-    display:block; flex:1 1 auto; min-width:0; color:inherit;
-    font-size:14px; font-weight:800; letter-spacing:-.3px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-  }
-  .j-shell[data-list-page][data-theme] .j-topbar > .j-top-actions { flex:0 0 auto;width:auto;min-width:0;gap:4px;margin-inline-start:0;flex-wrap:nowrap }
-  .j-shell[data-list-page][data-theme] .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger) {flex:0 0 40px;width:40px;height:40px;min-height:40px}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button {width:40px!important;height:40px;min-height:40px;padding:0!important;font-size:0!important;gap:0}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button .j-staff-photo {display:block;width:24px;height:24px;margin:0}
-  .j-shell[data-list-page][data-theme] .j-topbar .j-account-button:not(:has(.j-staff-photo:not([hidden])))::before {content:'';display:block;width:22px;height:22px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z'/%3E%3C/svg%3E") center/contain no-repeat}
+/* Staff shell colour/gradient belongs to the central Appearance theme, not
+ * to individual list routes. Previous data-list-reference selectors forced a
+ * blue/light-only palette on Client/Billing/Monitoring/Left and caused the
+ * sidebar/header to jump when navigating to Dashboard or other workspaces.
+ * Do not redefine --erp-*, --jos-chrome-*, or --jos-sidebar-* here.
+ * Keep only shared directory/search layout rules below. */
+/* Keep the shared Top Header layout, height, search and account controls on
+ * every route. Directory pages must NOT activate their own 62px mobile header:
+ * Dashboard, Billing, Client, Monitoring and Left share the same shell. */
+.j-list-mobile-brand{display:none}
+@media(max-width:760px){
+  /* The two connection-control boundaries below are existing protected
+     presentation rules, not part of the route-specific Top Header override. */
   .j-shell[data-list-page] .connection-control [role="switch"] { min-height:36px; }
   .j-shell[data-list-page] .connection-sync-details > summary {
     min-height:24px; padding-block:4px; box-sizing:border-box;
@@ -127,3 +42,36 @@
 @media(max-width:1200px){.client-network-popover{position:fixed;inset:auto 12px 18px;width:auto;max-width:none;max-height:min(70vh,520px);overflow-y:auto;z-index:1200}.client-network-trigger{min-height:28px;font-size:11px}}
 
 .client-traffic-sparkline{display:block;width:100%;max-width:144px;height:26px;margin-top:3px;overflow:hidden}
+
+/* Resolve tenant appearance action colours through the shared shell on
+ * EVERY ERP route. The older list-only --jos-action override incorrectly
+ * disappeared when the hardcoded blue list palette was removed. Do not alter
+ * the default/reference palette or a user's custom Sidebar/Header colours. */
+.j-shell[data-customized="yes"][data-jupiter-brand="tenant"]{
+  --jos-action:var(--erp-primary);
+  --jos-action-text:var(--erp-buttonText);
+}
+
+/* On 360px phones, keep the primary Billing/ISP title readable in the shared
+ * Top Header. The descriptive platform subtitle is secondary information;
+ * it must not push the brand text into clipping or widen the header. */
+@media screen and (max-width:375px){
+  .j-shell .j-topbar .ref-mobile-title .ref-bill-platform{display:none!important}
+}
+
+/* 360px Billing header: hiding the tagline alone still left the localized
+ * company name in a nowrap inline <b>. Allow the *actual title text* to
+ * wrap within its allotted header slot instead of clipping/overrunning.
+ * Keep the shared header dimensions and all adjacent action controls. */
+@media screen and (max-width:375px){
+  .j-shell[data-list-page] .j-topbar > .ref-mobile-title:has(> b){
+    flex:1 1 0!important;min-width:0!important;max-width:100%!important;
+    white-space:normal!important;overflow-wrap:anywhere!important;
+    word-break:normal!important;font-size:11px!important;line-height:1.08!important;
+  }
+  .j-shell[data-list-page] .j-topbar > .ref-mobile-title > b{
+    display:block;min-width:0;max-width:100%;
+    white-space:normal!important;overflow-wrap:anywhere!important;
+    word-break:normal!important;line-height:1.08!important;
+  }
+}
