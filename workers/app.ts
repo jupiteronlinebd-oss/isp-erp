@@ -900,7 +900,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
-    await env.DB.prepare("UPDATE network_devices SET status=?,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
+    await env.DB.prepare("UPDATE network_devices SET status=CASE WHEN lower(coalesce(status,''))='archived' THEN status ELSE ? END,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
     await env.DB.prepare("INSERT INTO network_monitoring (device_id,status,latency_ms,checked_at) VALUES (?,?,?,datetime('now'))").bind(deviceId,status,latency).run();
   }
   return Response.json({success:true,accepted:true},{headers:{"Cache-Control":"no-store"}});

@@ -7202,5 +7202,133 @@
     "cross_role_groups": [],
     "production_ready": false,
     "relocation_authorized": false
+  },
+  "source_ci_retirement_review": {
+    "status": "source-only-local-qualification",
+    "base_commit": "6474a37c949041181da71e59031287d007e6876c",
+    "production_ready": false,
+    "relocation_authorized": false,
+    "historical_source_pins_preserved": true,
+    "existing_group_input_files_unchanged": true,
+    "existing_group_count": 232,
+    "existing_statement_instances": 2202,
+    "observed_parent_ci": {
+      "erp_build_run": 47970536646,
+      "erp_build_result": "failure",
+      "fast_erp_run": 47970536979,
+      "fast_erp_result": "failure",
+      "receiver_run": 47970536743,
+      "receiver_result": "success",
+      "browser_job": 147155197053,
+      "browser_result": "success",
+      "failure_reason": "Closed test-module loaders rejected new eager traffic/queue imports. Additional unfrozen fixtures lacked actual report dependencies or still asserted a projection in its previous source location."
+    },
+    "module_load_boundary": {
+      "base_commit": "6474a37c949041181da71e59031287d007e6876c",
+      "files": [
+        {
+          "file": "app/lib/mikrotik-collection.server.ts",
+          "before_blob": "5675ed739bcf452133fc04954d5981a3ee500e0a",
+          "after_blob": "d173baeaa4fea10d61d17e0bd160f90b7c8d0c74",
+          "exact_other_source_preserved_normalized_lf": true
+        },
+        {
+          "file": "app/lib/mikrotik-workspace.server.ts",
+          "before_blob": "2a9540ff25a7d1a485014c3278ba7a5aa0e8ca7d",
+          "after_blob": "8ee128c9c61497987a213d004eeced2f999a2807",
+          "exact_other_source_preserved_normalized_lf": true
+        }
+      ],
+      "scope": "Deferred module loading only. Historical schema-review source pins and line references remain historical; no SQL literal or binding changes are inferred from a line-number shift."
+    },
+    "unfrozen_fixture_pins": {
+      "scripts/test-collector-host-control.cjs": "f45522f14527b8dc91be0c55a576574ece8765f5",
+      "scripts/test-monitoring-source-diagnostics.mjs": "13a2dbe806318d92aab90bc2bd7bee0b5ac5f17f",
+      "scripts/test-phase2-network-queries.cjs": "2b334545e670c124d22b276292f6921716e491b0",
+      "scripts/test-packet-loss-custom-targets.mjs": "4daef87af336ce9e4f197fd69e5e99a1b166095b"
+    },
+    "fixture_scope": "Actual helper modules and canonical imports/calls remain checked. The network fixture executes real batched SELECTs inside a SQLite query_only transaction and verifies an attempted batch INSERT fails. No original assertion, protected test, frozen source or freeze-manifest coverage was removed.",
+    "retirement_guard": {
+      "scope": "Single actual device_status mutation only; not a whole handler transaction, physical routing or parent DELETE/key-immutability qualification. Existing 232-group/2202-statement input is unchanged.",
+      "source": {
+        "path": "workers/app.ts",
+        "git_blob": "110ce2582125058c35caaba274d33081ad86e256",
+        "function": "handleNetworkIngest"
+      },
+      "statement": {
+        "sql": "UPDATE network_devices SET status=CASE WHEN lower(coalesce(status,''))='archived' THEN status ELSE ? END,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?",
+        "binding_count": 2,
+        "sql_utf8_bytes": 168
+      },
+      "schema_only_validation": {
+        "sqlite_version": "3.53.1",
+        "source_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+        "source_inventory": {
+          "index": 343,
+          "table": 411,
+          "trigger": 166,
+          "view": 6
+        },
+        "original_fk_columns": 550,
+        "foreign_keys": true,
+        "recursive_triggers": true,
+        "query_only": true,
+        "trusted_schema": false,
+        "source_application_rows_loaded": 0,
+        "underlying_application_dml_executed": false,
+        "total_changes": 0,
+        "read_tables": [
+          "network_devices"
+        ],
+        "write_tables": [
+          "network_devices"
+        ],
+        "read_roles": [
+          "01"
+        ],
+        "write_roles": [
+          "01"
+        ],
+        "cross_role": false,
+        "compile_error": null,
+        "explain_opcode_count": 76
+      },
+      "test": {
+        "path": "scripts/test-nms-ingest-body.mjs",
+        "git_blob": "4ed138afc4c82bcb743d199454149122756327dc",
+        "actual_handler_retirement_cases": "pass",
+        "original_source_regression": "failed with archived changed to online"
+      },
+      "freeze_check": {
+        "command": "node scripts/test-mikrotik-pppoe-freeze.mjs",
+        "accepted_boundaries": 67,
+        "result": "pass"
+      }
+    },
+    "local_verification": {
+      "typecheck": "pass",
+      "build": "pass",
+      "built_source_map_matches_current_worker_helpers_and_readers": true,
+      "built_worker_navigation": "pass",
+      "original_migration_wrapper_and_frozen_operations": "pass",
+      "frozen_agent_schema_compatibility": "pass",
+      "actual_queue_traffic_and_network_queries": "pass",
+      "canonical_oracle_history_authorization_groups": 4,
+      "downstream_unique_commands_after_original_ci_failures": 32,
+      "downstream_commands_result": "pass",
+      "separate_oracle_host_bootstrap_block": "pass (32 Python tests, installer and UI checks)",
+      "security_lane_scripts": 31,
+      "security_lane_result": "pass",
+      "payment_capture_reproduction": "pass",
+      "accepted_freeze_boundaries": 67,
+      "freeze_result": "pass",
+      "independent_load_boundary_and_retirement_review": "no blocking findings",
+      "new_head_github_ci": "Read the later published commit run; local verification is not its result."
+    },
+    "limits": [
+      "The retirement statement is separately qualified; it does not change the existing 232-group/2202-statement inventory or claim a transaction around the complete ingest handler.",
+      "All eight physical cross-role parent DELETE families, 133 cross-role FK columns and 35 action columns remain. Existing original schemas/constraints and IDs/history are retained.",
+      "The twelve-trigger approval block, actual host acceptance, source/writer/binding transition, current capacity and independent recovery remain open. Both Oracle activation modes remain disabled."
+    ]
   }
 }

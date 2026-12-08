@@ -111,13 +111,14 @@ const monitorExports={};
 const monitorCode=ts.transpileModule(adminHelper+"\n"+worker.slice(monitorStart,monitorEnd)+"\nexports.handle=handleNetworkMonitoring;",{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText;
-const collectionExports={}, collectionModel={}, collectorPolicy={};
+const collectionExports={}, collectionModel={}, collectorPolicy={}, trafficRead={};
 runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/mikrotik-collection.ts",import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:collectionModel});
 runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/collector-policy.server.ts",import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:collectorPolicy,Response});
+runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/mikrotik-traffic-read.server.ts",import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:trafficRead});
 const collectionSource=readFileSync(new URL("../app/lib/mikrotik-collection.server.ts",import.meta.url),"utf8");
 runInNewContext(ts.transpileModule(collectionSource,{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
-}).outputText,{exports:collectionExports,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
+}).outputText,{exports:collectionExports,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;if(n==="./mikrotik-traffic-read.server")return trafficRead;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 let allFailed=false, collection=null, probes=0;
 const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
 const monitorDb={prepare(sql){return {bind(){return this},async all(){return {results:sql.includes("FROM erp_mikrotik_routers")

@@ -1,4 +1,3 @@
-import {prepareLegacyRouterTraffic,routerReadSenderSql} from "./mikrotik-traffic-read.server";
 import {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 export {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 import type {StaffSession} from "./auth.server";
@@ -70,6 +69,8 @@ export async function manageRouterCollection(db:D1Database,session:StaffSession,
 
 // routerAccess authorizes the inventory id before this query.
 export async function readRouterLiveReadings(db:D1Database,id:number,policy:CollectionPolicy,tenant:string){
+  // Agent policy callers do not need the live-reading module or its dependencies.
+  const {prepareLegacyRouterTraffic,routerReadSenderSql}=await import("./mikrotik-traffic-read.server");
   const sender=routerReadSenderSql;
   const trafficQueries=policy.graph?prepareLegacyRouterTraffic(db,tenant,id):null;
   const fresh="julianday(source_timestamp) BETWEEN julianday('now','-3 minutes') AND julianday('now') AND julianday(received_at) BETWEEN julianday('now','-3 minutes') AND julianday('now')";

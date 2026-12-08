@@ -16,11 +16,14 @@ for(const invalid of ["","https://example.com","not a host","example-.com","256.
 }
 
 const route=readFileSync(new URL("../workers/app.ts",import.meta.url),"utf8");
+const history=readFileSync(new URL("../workers/lib/packet-loss-history.ts",import.meta.url),"utf8");
 const page=readFileSync(new URL("../app/routes/network.packet-loss.tsx",import.meta.url),"utf8");
 assert.ok(route.includes("import { normalizePingTargetAddress } from \"../app/lib/network-ping-target-address\""));
 assert.ok(route.includes("const address=normalizePingTargetAddress(body?.address)"));
 assert.ok(route.includes("Valid domain, IPv4, or IPv6 address"));
-assert.ok(route.includes("wan_interfaces:Number(coverage?.wan_interfaces||0)"));
+assert.ok(route.includes('import { readPacketLossHistory } from "./lib/packet-loss-history";'));
+assert.ok(route.includes("const report=await readPacketLossHistory(env.DB,authorized,filters);"));
+assert.ok(history.includes("wan_interfaces:Number(coverage.wan_interfaces||0)"));
 assert.ok(page.includes("const normalized=normalizePingTargetAddress(address);return normalized&&(normalized.includes(\":\")"));
 assert.ok(page.includes("Domain, IPv4, or IPv6 address"));
 assert.ok(page.includes("sample.wan_interface||\"Not recorded\""));

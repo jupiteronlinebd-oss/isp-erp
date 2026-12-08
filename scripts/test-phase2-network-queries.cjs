@@ -5,9 +5,16 @@ require.extensions[".ts"]=(module,file)=>module._compile(ts.transpileModule(fs.r
 global.fetch=()=>{throw Error("Network query regression cannot contact routers or providers");};
 const {readRouterLiveReadings,routerCollection,parseCollection}=require("../app/lib/mikrotik-collection.server.ts"),{collectionPreset}=require("../app/lib/mikrotik-collection.ts");
 const {legacyPolicy,validPolicy}=require("../app/lib/mikrotik-workspace.ts"),{hardwareAccess}=require("../app/lib/hardware-permissions.server.ts"),{hardwareAllowed}=require("../app/lib/hardware-permissions.ts");
-const {tenantForWorkspace}=require("../app/lib/mikrotik-workspace.server.ts"),{hasPermission}=require("../app/lib/auth.server.ts");
+const {tenantForWorkspace}=require("../app/lib/mikrotik-workspace.server.ts"),{hasPermission,getStaffSession}=require("../app/lib/auth.server.ts");
+const {oracleHistoryEnabled,readOraclePacketLoss}=require("../app/lib/oracle-history.server.ts"),{readPacketLossHistory}=require("../workers/lib/packet-loss-history.ts");
 const sql=new DatabaseSync(":memory:"),queries=[],tenant="owner_standalone";
-const DB={prepare(query){const statement=sql.prepare(query),args=[];queries.push(query);return {bind(...values){args.splice(0,args.length,...values);return this;},async all(){return {results:statement.all(...args)};},async first(key){const row=statement.get(...args);return key?row?.[key]??null:row??null;},run(){throw Error("Read route attempted a write: "+query);}};},batch(){throw Error("Read route attempted a batch write");}};
+const DB={prepare(query){const statement=sql.prepare(query),args=[];queries.push(query);return {bind(...values){args.splice(0,args.length,...values);return this;},async all(){return {success:true,results:statement.all(...args)};},async first(key){const row=statement.get(...args);return key?row?.[key]??null:row??null;},run(){throw Error("Read route attempted a write: "+query);}};},async batch(statements){
+ // The actual history report batches SELECTs. SQLite still forbids a batch write.
+ sql.exec("PRAGMA query_only=ON; BEGIN");
+ try{const results=await Promise.all(statements.map(statement=>statement.all()));sql.exec("COMMIT");return results;}
+ catch(error){sql.exec("ROLLBACK");throw error;}
+ finally{sql.exec("PRAGMA query_only=OFF");}
+}};
 sql.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
  CREATE TABLE tenant_installation_state(tenant_id TEXT); INSERT INTO tenant_installation_state VALUES('owner_standalone');
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,host TEXT,port INTEGER,routeros_version TEXT,board_name TEXT,last_test_status TEXT,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
@@ -49,13 +56,15 @@ addTraffic.run(70,"aggregate",-5,0,stamp(-5),stamp());
 
 const source=fs.readFileSync("workers/app.ts","utf8"),tree=ts.createSourceFile("workers/app.ts",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const functions=["handleNetworkIngestStatus","handlePacketLossHistory","networkIsAdmin"].map(name=>{const node=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node,"Actual Worker function exists: "+name);return node.getText(tree);}).join("\n");
-const runtime={};vm.runInNewContext(ts.transpileModule(functions+"\nexport {handleNetworkIngestStatus,handlePacketLossHistory};",{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:runtime,Request,Response,URL,Date,Number,Map,Set,console,tenantForWorkspace,hardwareAccess,hardwareAllowed,hasPermission,routerCollection,parseCollection});
+const runtime={};vm.runInNewContext(ts.transpileModule(functions+"\nexport {handleNetworkIngestStatus,handlePacketLossHistory};",{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:runtime,Request,Response,URL,Date,Number,Map,Set,console,tenantForWorkspace,hardwareAccess,hardwareAllowed,hasPermission,getStaffSession,routerCollection,parseCollection,oracleHistoryEnabled,readOraclePacketLoss,readPacketLossHistory});
 const env={DB,PAYMENT_POLICY_MODE:"owner_standalone"},staff={staffId:41,role:"staff",permissions:["network.mikrotik.view"]},admin={staffId:1,role:"super_admin",permissions:["*"]};
 async function call(kind,params="",actor=staff,environment=env){
  try{const response=await runtime[kind==="live"?"handleNetworkIngestStatus":"handlePacketLossHistory"](new Request("https://erp.fixture.invalid/api/network-ingest/"+(kind==="live"?"status?view=ping&":"packet-loss?")+params),environment,actor);return {status:response.status,body:await response.json()};}
  catch(error){if(error instanceof Response)return {status:error.status,body:await error.json()};throw error;}
 }
 (async()=>{
+ await assert.rejects(DB.batch([DB.prepare("INSERT INTO settings(key,value) VALUES('fixture.batch.write','forbidden')")]),/readonly/i);
+ assert.equal(sql.prepare("SELECT value FROM settings WHERE key='fixture.batch.write'").get(),undefined,"Batched reads cannot mutate the fixture");
  const defaults=legacyPolicy([],false);assert(validPolicy(defaults));assert.equal(defaults.routes.length,6);assert(defaults.routes.every(route=>route.enabled),"Every absent mode defaults open");
  const selected=legacyPolicy([{mode_key:"api",enabled:0,priority:1},{mode_key:"api_ssl",enabled:1,priority:2}],"api_ssl");assert.equal(selected.routes[0].key,"api");assert.equal(selected.routes[0].enabled,false);assert(selected.routes.slice(1).every(route=>route.enabled),"Explicit OFF survives while absent modes remain open");
  const readings=await readRouterLiveReadings(DB,7,collectionPreset(true),tenant);

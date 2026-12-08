@@ -504,12 +504,41 @@ snapshotDb.exec(`
  CREATE TABLE network_traffic_samples(router_id INTEGER,event_id TEXT,interface_name TEXT,rx_bps REAL,tx_bps REAL,source_timestamp TEXT,UNIQUE(router_id,event_id));
  INSERT INTO network_ingest_routers VALUES(7,17,1,NULL),(8,18,1,NULL);
 `);
+// Use repository table definitions for retained inventory/history and the
+// incoming mapping/metric FKs exercised by device retirement.
+const snapshotTable=(file,table)=>{
+ const ddl=readFileSync(file,"utf8").match(new RegExp("CREATE TABLE IF NOT EXISTS "+table+" \\([\\s\\S]*?\\);"));
+ assert.ok(ddl,"Original table definition exists: "+table);return ddl[0];
+};
+snapshotDb.exec("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON");
+snapshotDb.exec(snapshotTable("schema.sql","network_devices"));
+snapshotDb.exec(snapshotTable("schema.sql","network_monitoring"));
+snapshotDb.exec(snapshotTable("migrations/0027_cloudflare_network_ingest.sql","network_ingest_device_map"));
+snapshotDb.exec("CREATE TABLE nms_agent_registrations(id INTEGER PRIMARY KEY)");
+snapshotDb.exec(snapshotTable("migrations/0144_nms_runtime_schema.sql","nms_metric_samples"));
+snapshotDb.exec(`
+ INSERT INTO network_devices(id,name,type,status,last_seen,updated_at) VALUES
+  (91,'Retired switch','switch','archived','2000-01-01','2000-01-01'),
+  (92,'Active switch','switch','unknown','2000-01-01','2000-01-01'),
+  (93,'Other router switch','switch','online','2000-01-01','2000-01-01'),
+  (94,'Unmapped switch','switch','online','2000-01-01','2000-01-01');
+ INSERT INTO network_ingest_device_map(router_id,device_id) VALUES(7,91),(7,92),(8,93);
+ INSERT INTO network_monitoring(id,device_id,status,latency_ms,checked_at) VALUES(1,91,'offline',2,'2000-01-01');
+ INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,source_timestamp)
+  VALUES(91,'device','device','cpu',4,'2000-01-01');
+`);
 const telemetryToken="c".repeat(64),agentToken="josmt_"+"d".repeat(64);
 snapshotDb.prepare("INSERT INTO network_ingest_credentials(router_id,token_hash) VALUES(7,?)").run(hash(telemetryToken));
-let snapshotsEnabled=true;
+let snapshotsEnabled=true,afterDeviceMappingRead=null;
 const snapshotWarnings=[],snapshotWrites=[];
 const snapshotStorage={prepare(sql){return {bind(...params){return {
- async first(){return snapshotDb.prepare(sql).get(...params)??null;},
+ async first(){
+  const row=snapshotDb.prepare(sql).get(...params)??null;
+  if(sql==="SELECT device_id FROM network_ingest_device_map WHERE router_id=? AND device_id=?"&&afterDeviceMappingRead){
+   const hook=afterDeviceMappingRead;afterDeviceMappingRead=null;hook();
+  }
+  return row;
+ },
  async run(){snapshotWrites.push(sql);return {meta:{changes:Number(snapshotDb.prepare(sql).run(...params).changes)}};}
 };}};}};
 const handleSnapshot=new Function("authenticateMikrotikAgentRequest","routerCollection","frozenIngressEnabled","console",
@@ -527,6 +556,11 @@ const snapshotState=()=>({
  traffic:snapshotDb.prepare("SELECT * FROM network_traffic_samples ORDER BY router_id,event_id").all(),
  credentials:snapshotDb.prepare("SELECT last_seen_at,updated_at FROM network_ingest_credentials").all(),
  routers:snapshotDb.prepare("SELECT id,last_seen_at FROM network_ingest_routers ORDER BY id").all(),
+ devices:snapshotDb.prepare("SELECT * FROM network_devices ORDER BY id").all(),
+ mappings:snapshotDb.prepare("SELECT * FROM network_ingest_device_map ORDER BY router_id,device_id").all(),
+ metrics:snapshotDb.prepare("SELECT * FROM nms_metric_samples ORDER BY id").all(),
+ monitoring:snapshotDb.prepare("SELECT * FROM network_monitoring ORDER BY id").all(),
+ events:snapshotDb.prepare("SELECT * FROM network_ingest_events ORDER BY router_id,event_id").all(),
 });
 async function sendSnapshot(changes={},options={}){
  const {method="POST",token=telemetryToken,id=7,headers={},raw}=options;
@@ -641,6 +675,59 @@ try{
  await rejectSnapshot({},429,undefined,{raw:"{"+privateBodyValue});
  const diagnostics=JSON.stringify(snapshotWarnings);
  for(const value of [sensitive,privateEnvelopeValue,privateBodyValue,privateReadError,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values, read errors or credentials");}
+ // Retirement is an administrative state, independent of a retained device's
+ // observed liveness. Exercise the actual handler with FK-backed child rows.
+ snapshotDb.exec("UPDATE network_ingest_rate_limits SET request_count=0 WHERE router_id=7");
+ const retained=()=>({
+  identities:snapshotDb.prepare("SELECT id,name,type FROM network_devices ORDER BY id").all(),
+  mappings:snapshotDb.prepare("SELECT * FROM network_ingest_device_map ORDER BY router_id,device_id").all(),
+  metrics:snapshotDb.prepare("SELECT * FROM nms_metric_samples ORDER BY id").all(),
+  oldMonitoring:snapshotDb.prepare("SELECT * FROM network_monitoring WHERE id=1").get(),
+ });
+ const retainedBefore=retained();
+ const deviceStatus=(id,event_id,status)=>({device_id:id,event_id,event_type:"device_status",status,latency_ms:3,packet_loss:0});
+ const acceptDevice=async(id,eventId,status,retirementStatus)=>{
+  const beforeEvents=snapshotDb.prepare("SELECT count(*) n FROM network_ingest_events WHERE device_id=?").get(id).n;
+  const beforeHistory=snapshotDb.prepare("SELECT count(*) n FROM network_monitoring WHERE device_id=?").get(id).n;
+  const response=await sendSnapshot(deviceStatus(id,eventId,status));
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{success:true,accepted:true});
+  const device=snapshotDb.prepare("SELECT id,status,last_seen,updated_at FROM network_devices WHERE id=?").get(id);
+  assert.equal(device.id,id);assert.equal(device.status,retirementStatus??status,"Telemetry cannot replace an archived parent state");
+  assert.notEqual(device.last_seen,"2000-01-01");assert.notEqual(device.updated_at,"2000-01-01","Accepted telemetry still updates liveness timestamps");
+  const receipt=snapshotDb.prepare("SELECT device_id,status,latency_ms,packet_loss FROM network_ingest_events WHERE router_id=7 AND event_id=?").get(eventId);
+  assert.deepEqual({...receipt},{device_id:id,status,latency_ms:3,packet_loss:0});
+  assert.equal(snapshotDb.prepare("SELECT count(*) n FROM network_ingest_events WHERE device_id=?").get(id).n,beforeEvents+1);
+  assert.equal(snapshotDb.prepare("SELECT count(*) n FROM network_monitoring WHERE device_id=?").get(id).n,beforeHistory+1);
+  assert.equal(snapshotDb.prepare("SELECT status FROM network_monitoring WHERE device_id=? ORDER BY id DESC LIMIT 1").get(id).status,status);
+  assert.deepEqual(retained(),retainedBefore,"Retirement and telemetry retain parent keys, child mappings and previous history");
+  assert.deepEqual(snapshotDb.prepare("PRAGMA foreign_key_check").all(),[]);
+ };
+ for(const status of ["online","offline"])await acceptDevice(91,"retired-device-"+status,status,"archived");
+ for(const status of ["online","offline"])await acceptDevice(92,"active-device-"+status,status);
+ const duplicateBefore=snapshotState();
+ assert.deepEqual(await (await sendSnapshot(deviceStatus(91,"retired-device-offline","offline"))).json(),{success:true,duplicate:true});
+ assert.deepEqual(snapshotState(),duplicateBefore,"A repeated device event does not append history or touch liveness");
+ // A real archive commits after mapping authorization but before the final
+ // status mutation. A read-time archived check alone would lose this race.
+ let archiveRaceFired=false;
+ afterDeviceMappingRead=()=>{
+  archiveRaceFired=true;
+  snapshotDb.prepare("UPDATE network_devices SET status='archived' WHERE id=92").run();
+ };
+ await acceptDevice(92,"device-archive-race","online","archived");
+ assert.equal(archiveRaceFired,true);assert.equal(afterDeviceMappingRead,null);
+ for(const [device,options,status] of [
+  [91,{token:null},401],[91,{token:"e".repeat(64)},401],
+  [91,{token:agentToken,id:8},401],[93,{},403],[94,{},403],
+ ])await rejectSnapshot(deviceStatus(device,"device-rejected-"+device,"online"),status,undefined,options);
+ const pausedBefore=snapshotState(),pausedWrites=snapshotWrites.length;
+ snapshotsEnabled=false;
+ assert.deepEqual(await (await sendSnapshot(deviceStatus(91,"retired-device-paused","online"))).json(),{success:true,accepted:false,paused:true});
+ assert.deepEqual(snapshotState(),pausedBefore);assert.equal(snapshotWrites.length,pausedWrites);
+ snapshotsEnabled=true;
+ assert.deepEqual(retained(),retainedBefore);
 }finally{snapshotDb.close();}
 console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata; fixed body/UTF-8/JSON/envelope diagnostics omit values and credentials; auth/linkage/method/size/rate gates, numeric checks, successful heartbeat and collection pause remain enforced");
 console.log("PASS: real traffic ingest rejects the former empty numeric JSON literal with400, accepts authenticated typed rates and measured zeros with200, preserves numeric storage and deduplicates retries");
+console.log("PASS: actual device telemetry preserves archived inventory at mutation time, including a mapping-read/archive race; active transitions, accepted history/liveness, stable IDs/FKs, duplicate, authorization/mapping and pause semantics remain intact");

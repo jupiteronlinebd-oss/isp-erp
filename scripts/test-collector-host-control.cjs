@@ -123,6 +123,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   mocks["./nms-ingest-body.server.mjs"] = await import("../app/lib/nms-ingest-body.server.mjs");
   mocks["./mikrotik-collection"] = compile("mikrotik-collection");
   mocks["./collector-policy.server"] = compile("collector-policy.server");
+  mocks["./mikrotik-traffic-read.server"] = compile("mikrotik-traffic-read.server");
   mocks["./mikrotik-collection.server"] = compile("mikrotik-collection.server");
   mocks["./collector-operations"] = compile("collector-operations");
   mocks["./mikrotik-workspace"] = compile("mikrotik-workspace");
