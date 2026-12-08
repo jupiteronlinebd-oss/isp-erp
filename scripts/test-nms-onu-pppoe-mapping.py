@@ -6,7 +6,7 @@ import sqlite3
 
 source = (Path(__file__).resolve().parents[1] / "app/routes/api.nms.ingest.tsx").read_text()
 assert 'confidence<>' + "'manual'" in source, "manual mapping must be protected"
-assert "NOT EXISTS (SELECT 1 FROM network_pppoe_sessions other" in source
+assert re.search(r"NOT EXISTS\s*\(SELECT 1 FROM network_pppoe_sessions other", source)
 assert "/^[0-9A-F]{12}$/.test(mac)" in source
 assert r'replace(/[:\-\s]/g,"")' in source, "ONU MAC must normalize separators and whitespace"
 

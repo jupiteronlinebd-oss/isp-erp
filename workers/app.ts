@@ -1416,7 +1416,10 @@ function securityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Keep the billing portal and payment replies' stricter privacy policy.
+  if (headers.get("Referrer-Policy")?.trim().toLowerCase() !== "no-referrer") {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
   // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.
@@ -1667,11 +1670,22 @@ export default {
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
     // and cannot fall through into the legacy ISP settlement path.
-    const commercialEnv=env as Env & {SAAS_PAYBILL_MODE?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_QUERY_ENVIRONMENT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string};
+    const commercialEnv=env as Env & {SAAS_PAYBILL_MODE?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_QUERY_ENVIRONMENT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string;PAYBILL_QUERY_AUTH_CONTRACT?:string;PAYBILL_PAYMENT_AUTH_CONTRACT?:string;PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string};
     const requestOrigin=new URL(request.url).origin;
+    const paybillRoute:"query"|"payment"|null=request.method==="GET"&&["/api/bkash-billquery","/api/nagad-billquery"].includes(path)?"query":
+      request.method==="POST"&&["/api/bkash-billpayment","/api/nagad-billpayment"].includes(path)?"payment":null;
     const commercialPaybillOnly=commercialEnv.SAAS_PAYBILL_MODE==="explicit-merchant-v1"&&new URL(request.url).protocol==="https:"&&Boolean(request.headers.get("Authorization"))&&(
-      request.method==="GET"&&["/api/bkash-billquery","/api/nagad-billquery"].includes(path)&&commercialEnv.PAYBILL_QUERY_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN||
-      request.method==="POST"&&["/api/bkash-billpayment","/api/nagad-billpayment"].includes(path)&&commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN
+      paybillRoute==="query"&&commercialEnv.PAYBILL_QUERY_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN||
+      paybillRoute==="payment"&&commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN
+    );
+    // A configured ISP merchant authenticates at its exact PayBill route.
+    // This bypasses only staff sessions; token/API key, merchant scope and
+    // payment verification remain authoritative inside the existing handlers.
+    // Dedicated SaaS ingress retains its separate no-ISP-fallback context.
+    const ispPaybillIngress=commercialEnv.SAAS_PAYBILL_MODE!=="explicit-merchant-v1"&&url.protocol==="https:"&&
+      /^[a-f0-9]{64}$/i.test(commercialEnv.PAYMENT_CREDENTIAL_ENCRYPTION_KEY||"")&&Boolean(request.headers.get("Authorization"))&&(
+      paybillRoute==="query"&&["sandbox","live"].includes(commercialEnv.PAYBILL_QUERY_ENVIRONMENT||"")&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN&&commercialEnv.PAYBILL_QUERY_AUTH_CONTRACT==="exact-header-and-api-key-v1"||
+      paybillRoute==="payment"&&["sandbox","live"].includes(commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT||"")&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN&&commercialEnv.PAYBILL_PAYMENT_AUTH_CONTRACT==="exact-header-v1"
     );
     const isPublicInvoice = path.startsWith("/invoice/view/");
     if(path==="/api/integrations/mikrotik/webhook" && request.method==="POST") return securityHeaders(await handleMikrotikWebhook(request,env));
@@ -1749,7 +1763,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!commercialPaybillOnly && !publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!commercialPaybillOnly && !ispPaybillIngress && !publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {

@@ -4775,5 +4775,244 @@
       ],
       "scope": "Static endpoint co-location constraints for all source CASCADE/SET action columns reachable from Business227; outgoing-parent closure additionally follows all FK parents. This is not a proposed move or data-size estimate and still violates the Oracle raw-history boundary."
     }
+  },
+  "current_payment_source_review": {
+    "status": "source-only-local-integration-qualification",
+    "production_ready": false,
+    "relocation_authorized": false,
+    "full_application_acceptance": false,
+    "migration_base_commit": "e16c6d3ea73c8f591bb4450bbe2b910e317a91dd",
+    "approved_payment_commit": "9a71756eb0dd366c727ab3a929445ca6c18fa59c",
+    "upstream_history_preserved": true,
+    "upstream_review_scope": "Every pre-existing field is retained exactly from e16c6d3. Its schema_only_validation and source captures describe that migration-only baseline, including the old five-payment-group input. This appended record qualifies the changed payment source without revising those historical results.",
+    "historical_payment_input": {
+      "file": "tools/disaster-recovery/payment_settlement_transaction_groups.before-paid-due.json",
+      "git_blob": "996d7796663ed7b6a13f5f62973a1eb682a06b73",
+      "groups": 5,
+      "statement_instances": 29,
+      "engine_git_blob": "f4c41af325f395d5234eb8567f75ff195f6b7a90"
+    },
+    "superseded_local_candidate": {
+      "migration_base_commit": "25298ec4fc4b7b7da0c63105fb78272d464004a2",
+      "payment_commit": "9a71756eb0dd366c727ab3a929445ca6c18fa59c",
+      "proposed_business_tables": 210,
+      "groups": 214,
+      "statement_instances": 2094,
+      "sqlite_versions": [
+        "3.46.1",
+        "3.53.1"
+      ],
+      "unresolved_groups": 0,
+      "published": false,
+      "production_ready": false,
+      "note": "Superseded after discovering the concurrent e16 migration source, updated atomic HR input and new metadata groups. These counts are not current integration qualification."
+    },
+    "source_receipt": {
+      "file": "tools/disaster-recovery/payment_transaction_groups_source_receipt.json",
+      "git_blob": "65d21816ea938b3f43f84200a0098e38b69f1108",
+      "sha256": "27ef75b8cc8459049c23437f4ce9e3af953975d7cb2d5f263165ebbd450c1358"
+    },
+    "current_engine": {
+      "git_blob": "e5ac5053516a032d89bc07ef4f500e036eaf7787",
+      "sha256_lf": "1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c",
+      "prior_paid_due_git_blob": "5c9d84f7a074d8f4fc9aab8a41ade3245d7ff8af",
+      "later_approved_scope": "Only the renewal-result positive-change test; SQL is unchanged. Both scoped approvals and all historical protections remain in the existing freeze manifest/guard. No new live acceptance is implied."
+    },
+    "current_inputs": [
+      {
+        "file": "tools/disaster-recovery/payment_settlement_transaction_groups.json",
+        "git_blob": "2f5d8f0477ac7d02596d089aac0f990f727409f7",
+        "sha256": "19d238e8c7a11046fe5018d9e5d095a44841859a0a8dec0b2928824b1d4520b0",
+        "groups": 131,
+        "statement_instances": 1406
+      },
+      {
+        "file": "tools/disaster-recovery/auth_control_transaction_groups.json",
+        "git_blob": "8f81d9b4c98575229f192498809b84b18bdf8d6c",
+        "sha256": "92ef42544eeded6ba9686c78a4abaf1f34560c71a970e1f1d315ba21a599fdc8",
+        "groups": 83,
+        "statement_instances": 690
+      },
+      {
+        "file": "tools/disaster-recovery/metadata_transaction_groups.json",
+        "git_blob": "7af27eca8afea9ed0e17c1d8a44e5ee7379f019e",
+        "sha256": "4c42ce06f6d7f9296915329a41385b0575168bad2a390f8d135c746b6c702ecb",
+        "groups": 14,
+        "statement_instances": 62
+      }
+    ],
+    "capture": {
+      "ordered_application_batches": 63,
+      "literal_ast_batches": 1,
+      "independent_read_groups": 63,
+      "standalone_order_writes": 4,
+      "statement_instances": 1406,
+      "distinct_sql_texts": 113,
+      "maximum_statement_bytes": 10995,
+      "maximum_bindings": 100,
+      "synthetic_fixture_application_dml_executed": true,
+      "original_application_rows_loaded": false,
+      "external_calls": 0,
+      "scope": "Actual canonical accounting, approval/reassignment and authenticated bKash/Nagad Mode A routes; independent reads, standalone order preparation and schema probes are not described as an application transaction. Private renewal SQL is literal AST extraction."
+    },
+    "schema_qualification": {
+      "sqlite_version": "3.46.1",
+      "source_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+      "source_inventory": {
+        "table": 411,
+        "trigger": 166,
+        "view": 6,
+        "index": 343
+      },
+      "source_index_schema_sha256": "69b12e0b9754a9687654b4dbb8de861243a2b371db37ffff8f76946dbf0389e1",
+      "representative_probes": 1240,
+      "unresolved_probes": 0,
+      "unreached_triggers": [],
+      "unresolved_view_triggers": [],
+      "current_payment_groups": 131,
+      "current_payment_statement_instances": 1406,
+      "current_payment_unresolved_groups": 0,
+      "current_payment_roles": [
+        "01"
+      ],
+      "current_payment_cross_role_groups": [],
+      "current_payment_multi_role_write_groups": [],
+      "current_payment_materialized_cte_groups": 25,
+      "upstream_auth_control_groups_recompiled": 83,
+      "upstream_auth_control_statement_instances": 690,
+      "upstream_metadata_groups_recompiled": 14,
+      "upstream_metadata_statement_instances": 62,
+      "combined_groups": 228,
+      "combined_statement_instances": 2158,
+      "combined_unresolved_groups": 0,
+      "combined_cross_role_groups": [
+        {
+          "group": "auth.installation.quota0",
+          "read_roles": [
+            "01",
+            "02",
+            "03",
+            "04",
+            "06",
+            "09",
+            "10"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        },
+        {
+          "group": "auth.installation.quota1",
+          "read_roles": [
+            "01",
+            "02",
+            "03",
+            "04",
+            "06",
+            "09",
+            "10"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        },
+        {
+          "group": "router.record.new1.collection0.enroll0",
+          "read_roles": [
+            "01",
+            "04"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        },
+        {
+          "group": "router.record.new1.collection0.enroll1",
+          "read_roles": [
+            "01",
+            "04",
+            "05",
+            "06",
+            "07"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        },
+        {
+          "group": "router.record.new1.collection1.enroll0",
+          "read_roles": [
+            "01",
+            "04"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        },
+        {
+          "group": "router.record.new1.collection1.enroll1",
+          "read_roles": [
+            "01",
+            "04",
+            "05",
+            "06",
+            "07"
+          ],
+          "write_roles": [
+            "01"
+          ]
+        }
+      ],
+      "combined_multi_role_write_groups": [],
+      "underlying_application_dml_executed": false,
+      "source_application_rows_loaded": false,
+      "total_changes": 0,
+      "foreign_keys_enabled": true,
+      "recursive_triggers_enabled": true,
+      "query_only_enabled": true,
+      "trusted_schema_enabled": false,
+      "production_ready": false,
+      "relocation_authorized": false,
+      "sqlite_versions": [
+        "3.46.1",
+        "3.53.1"
+      ],
+      "identical_dependency_results_across_verified_versions": true
+    },
+    "source_metadata_read_receipt": {
+      "table_trigger_view_definitions": 583,
+      "explicit_index_definitions": 343,
+      "rows_written": 0,
+      "changed_db": false,
+      "application_rows_fetched": 0,
+      "private_schema_in_repository": false
+    },
+    "review_tools": {
+      "checker_file": "tools/disaster-recovery/module_plan.py",
+      "checker_git_blob": "d0a1f9539ca14257f2a7c9a2b0068920b697f68e",
+      "extractor_file": "tools/disaster-recovery/extract_payment_transaction_groups.mjs",
+      "extractor_git_blob": "a34b9944476d4598f8b588329be53d6ac3739d69",
+      "reviewer_test_git_blob": "684f7461460a6006c02067cd917c217631395c46",
+      "reviewer_tests_passed_each_sqlite_version": 18,
+      "cte_scope": "Only a parsed single unquoted MATERIALIZED CTE, SQLite READ with no database or column, and successful statement compilation. Physical/temp/foreign reads, unknown modules and unsupported syntax remain conservative."
+    },
+    "existing_ci_gate": {
+      "workflow": ".github/workflows/fast-erp-checks.yml",
+      "job": "security-and-billing",
+      "commands": [
+        "node tools/disaster-recovery/extract_payment_transaction_groups.mjs",
+        "python3 -B tools/disaster-recovery/test_module_plan.py"
+      ],
+      "private_schema_required": false,
+      "runner_labels_unchanged": true,
+      "new_workflow": false
+    },
+    "remaining_limits": [
+      "The 227-table/91-move placement and active manifest are unchanged. No original constraints, triggers, views, data or live bindings are rewritten.",
+      "Six incoming-FK read groups, 150 cross-role FK columns, 43 CASCADE/SET action columns and nine cross-role DELETE families remain. The upstream splitter caller is still separate prechecks/DELETE/audit, not an atomic operation.",
+      "The existing approval/execution block for the 12 original wallet/invoice triggers is unchanged; EXPLAIN does not execute those application triggers.",
+      "Historical ancillary source pins, including the earlier invoice-editor capture, are retained as historical evidence. This bounded input is not complete coverage of all invoice edits, voucher writers, Router Agent ACK branches or other dynamic application paths.",
+      "The approved automatic-OFF renewal result correction does not implement the absent enabled restricted-profile consumer. Actual provider, router ACK, host, final parity, independent recovery, capacity and cutover acceptance remain separate."
+    ]
   }
 }

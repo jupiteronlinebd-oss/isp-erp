@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { hasPermission } from "../lib/auth.server";
+import { useUiLanguage } from "../lib/use-ui-language";
 import {
   importAccess,
   importFailure,
@@ -72,6 +73,7 @@ const fields = Object.keys(importFields) as Field[];
 
 export default function CustomerBulkImport() {
   const initial = useLoaderData<typeof loader>();
+  const { t } = useUiLanguage();
   const [settings, setSettings] = useState(initial.settings);
   const [wizard, setWizard] = useState(initial.wizard);
   const [draftPdf, setDraftPdf] = useState(!!settings.pdf_enabled);
@@ -221,7 +223,7 @@ export default function CustomerBulkImport() {
       const names = new Set<string>();
       const entries = table.rows.map((cells, i): Entry => {
         const { row, issues } = normalizeRow(mappedRow(cells, mapping));
-        const keys = [row.client_code, row.username]
+        const keys = [row.client_code, row.username, row.legacy_client_code]
           .filter((k): k is string => !!k)
           .map((k) => k.toLowerCase());
         if (issues.length)
@@ -386,7 +388,7 @@ export default function CustomerBulkImport() {
             href={
               "data:text/csv;charset=utf-8," +
               encodeURIComponent(
-                "PPPoE ID,Client Name,Customer Code,Mobile,Package,Expiry Date\r\n",
+                "PPPoE ID,Client Name,Customer Code,Legacy Client Code,Mobile,Package,Expiry Date\r\n",
               )
             }
           >
@@ -432,7 +434,10 @@ export default function CustomerBulkImport() {
             ID or client name. Zone, speed and outstanding balance are retained
             as source details.
           </p>
-          <div className="bulk-scroll">
+          <p>
+            {t("Map Old Customer ID to Legacy Client Code to keep old payment references linked to the imported client. Keep codes with leading zeros as text. Skip mode leaves existing clients and their old-code mappings unchanged.")}
+          </p>
+          <div className="bulk-scroll" tabIndex={0} aria-label={t("Column mapping table")}>
             <table>
               <thead>
                 <tr>
@@ -466,7 +471,7 @@ export default function CustomerBulkImport() {
                             value={f}
                             disabled={mapping.includes(f) && mapping[i] !== f}
                           >
-                            {importFields[f][0]}
+                            {t(importFields[f][0])}
                           </option>
                         ))}
                       </select>
@@ -515,13 +520,14 @@ export default function CustomerBulkImport() {
                   [
                     "username",
                     "client_code",
+                    "legacy_client_code",
                     "name",
                     "phone",
                     "package_id",
                   ] as const
                 ).map((field) => (
                   <label key={field}>
-                    {importFields[field][0]}
+                    {t(importFields[field][0])}
                     <input
                       value={
                         table.rows[editRow]?.[mapping.indexOf(field)] || ""
@@ -543,7 +549,7 @@ export default function CustomerBulkImport() {
             {preview.filter((e) => e.decision === "skip").length} skipped ·{" "}
             {preview.filter((e) => e.decision === "review").length} need review
           </p>
-          <div className="bulk-scroll">
+          <div className="bulk-scroll" tabIndex={0} aria-label={t("Import preview table")}>
             <table>
               <thead>
                 <tr>
@@ -551,6 +557,7 @@ export default function CustomerBulkImport() {
                   <th>PPPoE ID</th>
                   <th>Client name</th>
                   <th>Customer code</th>
+                  <th>{t("Legacy Client Code")}</th>
                   <th>Decision</th>
                 </tr>
               </thead>
@@ -558,11 +565,12 @@ export default function CustomerBulkImport() {
                 {preview.slice(page * 50, (page + 1) * 50).map((e) => (
                   <tr key={e.line}>
                     <td>{e.line}</td>
-                    <td>{e.value.username}</td>
+                    <td className="bulk-identifier">{e.value.username}</td>
                     <td>{e.value.name}</td>
-                    <td>{e.value.client_code}</td>
+                    <td className="bulk-identifier">{e.value.client_code}</td>
+                    <td className="bulk-identifier">{e.value.legacy_client_code}</td>
                     <td>
-                      {labels[e.decision]} {e.issues.join(" ")}
+                      {t(labels[e.decision])} {e.issues.map((issue) => t(issue)).join(" ")}
                     </td>
                   </tr>
                 ))}

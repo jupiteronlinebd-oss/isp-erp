@@ -32,6 +32,7 @@ async function load(file){
 async function namespace(file){const module=await load(path.resolve(file));if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 const route=await namespace('app/routes/api.invoices.tsx');
 const helper=await namespace('app/lib/invoice-editor.server.ts');
+const dbTools=await namespace('app/lib/db.ts');
 const layout=await namespace('app/lib/list-layout.ts');
 const token='d'.repeat(64),permissionKeys=['customers.view','billing.view','billing.create_invoice','billing.update_invoice','customers.update','network.mikrotik.manage','*'];
 const principal={staffId:100,name:'Editor',email:'editor@example.invalid',role:'manager',permissions:permissionKeys.slice(0,6)};
@@ -56,7 +57,7 @@ function fixture(){
     CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
-    CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER,invoice_number TEXT UNIQUE,package_id INTEGER,amount REAL,notes TEXT,status TEXT,issue_date TEXT DEFAULT CURRENT_TIMESTAMP,due_date TEXT,paid_date TEXT,billing_period TEXT,billing_run_id TEXT,archived_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
+    CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER,invoice_number TEXT UNIQUE,package_id INTEGER,amount REAL,notes TEXT,status TEXT,issue_date TEXT DEFAULT CURRENT_TIMESTAMP,due_date TEXT,paid_date TEXT,billing_period TEXT,billing_run_id TEXT,archived_at TEXT,access_token_hash TEXT,access_expires_at TEXT,paid_amount REAL NOT NULL DEFAULT 0,due_amount REAL NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX invoice_period ON invoices(customer_id,billing_period) WHERE billing_period IS NOT NULL;
     CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL DEFAULT 0,advance_amount REAL DEFAULT 0,payment_status TEXT,approved_at TEXT,approved_by INTEGER,reference TEXT);
     CREATE TABLE finance_ledger_entries(id INTEGER PRIMARY KEY,reference_id INTEGER,amount REAL);
@@ -123,7 +124,7 @@ if(process.argv.includes('--manual-create-sql')){
   assert.equal(result.status,201,JSON.stringify(result.body));
   const invoice=f.state.executed.find(statement=>/^\s*INSERT INTO invoices/.test(statement.sql));
   const audit=f.state.executed.find(statement=>/INSERT INTO erp_audit_logs/.test(statement.sql)&&statement.sql.includes('invoice.manual.create'));
-  assert.ok(invoice&&audit);assert.equal(invoice.args[0],result.body.invoice_number);assert.equal(invoice.args[6],1);
+  assert.ok(invoice&&audit);assert.equal(invoice.args[0],result.body.invoice_number);assert.equal(invoice.args[7],1);
   const names=['packages','erp_mikrotik_routers','customer_network_devices','staff','hrm_staff_account_controls','roles','permissions','role_permissions','staff_role_assignments','hrm_staff_permission_overrides','staff_branch_scopes','settings','erp_ui_publication','erp_ui_revisions','erp_ui_capabilities'];
   const tables=names.map(name=>({name,sql:f.sqlite.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name).sql,
     columns:f.sqlite.prepare('PRAGMA table_info('+name+')').all().map(column=>column.name),rows:f.sqlite.prepare('SELECT * FROM '+name).all().map(row=>Object.values(row))}));
@@ -157,11 +158,20 @@ for(const list of ['clients','billing']){
 // Creation persists the selected month, never changes service, and optional
 // notification suppression sends nothing. Existing callers retain their sends.
 {
+  const f=fixture(),before=preserved(f);
+  f.sqlite.exec('ALTER TABLE invoices DROP COLUMN paid_amount; ALTER TABLE invoices DROP COLUMN due_amount');
+  const created=await dbTools.createInvoice(f.db,{customer_id:1,amount:525});
+  const invoice=row(f,'invoices',created.meta.last_row_id);
+  assert.equal(invoice.amount,525);assert.equal(invoice.paid_amount,0);assert.equal(invoice.due_amount,525);
+  assert.deepEqual(preserved(f),before,'Legacy trusted create helper initializes the required fields without payment mutations');
+}
+{
   const f=fixture(),before=preserved(f),customer=rows(f,'customers'),calls=notifications;
   const payload={customer_id:1,package_id:2,amount:725.50,due_date:'2027-02-01',billing_period:'2027-01',notes:'New month',notify:false};
   const created=await invoke(f,request('POST',payload));assert.equal(created.status,201,JSON.stringify(created.body));
   assert.equal(created.body.customer_id,1);assert.ok(created.body.invoice_id>5);assert.equal(created.body.notifications_requested,false);
   const invoice=row(f,'invoices',created.body.invoice_id);assert.equal(invoice.billing_period,'2027-01');assert.equal(invoice.package_id,2);assert.equal(invoice.amount,725.50);
+  assert.equal(invoice.paid_amount,0);assert.equal(invoice.due_amount,725.50);
   assert.equal(notifications,calls);assert.equal(count(f,'invoice_notifications'),0);assert.deepEqual(preserved(f),before);assert.equal(rows(f,'customers'),customer);
   assert.equal((await invoke(f,request('POST',payload))).status,409,'Same customer/month cannot be issued twice');
   assert.equal((await invoke(f,request('POST',{...payload,billing_period:'2027-13'}))).status,400);
@@ -189,6 +199,7 @@ for(const [name,change,explicit] of [
   assert.equal(saved.body.customer_id,1);assert.equal(saved.body.invoice_id,1);assert.equal(saved.body.invoice.due,800);assert.equal(saved.body.invoice.status,'unpaid');
   assert.equal(saved.body.current_package_updated,false);assert.equal(saved.body.router_sync,'unchanged');
   assert.equal(row(f,'invoices',1).package_id,2);assert.equal(rows(f,'customers'),customer);assert.deepEqual(preserved(f),before);assert.equal(count(f,'mikrotik_agent_commands'),0);
+  assert.equal(row(f,'invoices',1).paid_amount,0);assert.equal(row(f,'invoices',1).due_amount,800);
   assert.equal((await invoke(f,request('PATCH',body))).status,409,'Stale revision cannot overwrite the saved bill');
   assert.equal((await invoke(f,request('PATCH',{...await editBody(f),invoice_id:5}))).status,404,'Exact customer/invoice binding');
   assert.equal((await invoke(f,request('PATCH',{...await editBody(f),package_id:3}))).status,404,'Foreign package is denied');
@@ -201,6 +212,7 @@ for(const [name,change,explicit] of [
   assert.equal((await invoke(f,request('PATCH',body))).status,409);
   const saved=await invoke(f,request('PATCH',{...body,amount:575,notes:'Reduced to reserved floor'}));assert.equal(saved.status,200,JSON.stringify(saved.body));
   assert.equal(saved.body.invoice.minimum_amount,575);assert.equal(saved.body.invoice.due,225);assert.equal(saved.body.invoice.reserved_balance,0);assert.equal(saved.body.invoice.status,'partial');
+  assert.equal(row(f,'invoices',2).paid_amount,300,'Only completed cash is persisted as paid');assert.equal(row(f,'invoices',2).due_amount,225,'Completed discount reduces due; pending remains due');
   assert.deepEqual(preserved(f),before);
 }
 for(const [name,sql] of [
@@ -216,6 +228,7 @@ for(const [name,sql] of [
 {
   const f=fixture(),before=preserved(f);const saved=await invoke(f,request('PATCH',await editBody(f,3,{amount:700,notes:'Approved service correction'})));
   assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.invoice.status,'partial');assert.equal(saved.body.invoice.due,200);assert.equal(saved.body.invoice.paid_date,null);
+  assert.equal(row(f,'invoices',3).paid_amount,450,'Separate advance and discount are not paid cash');assert.equal(row(f,'invoices',3).due_amount,200);
   assert.deepEqual(preserved(f),before,'Paid bill can reopen only by changing issued liability, never by rewriting settlement/receipt cash');
 }
 {
@@ -224,6 +237,24 @@ for(const [name,sql] of [
   assert.equal((await invoke(f,request('PATCH',{...body,package_id:2}))).status,409);
   const saved=await invoke(f,request('PATCH',{...body,notes:'Legacy receipt reviewed'}));assert.equal(saved.status,200);assert.equal(saved.body.invoice.status,'paid');assert.equal(saved.body.invoice.due,0);assert.equal(saved.body.invoice.financial_editable,false);
   assert.deepEqual(preserved(f),before);
+}
+
+// A stored opening paid value without matching completed allocations is held,
+// including a cache change racing the earlier editor snapshot. Remarks remain
+// available without overwriting financial history.
+{
+  const f=fixture();f.sqlite.exec('UPDATE invoices SET paid_amount=400,due_amount=600 WHERE id=1');
+  const before=rows(f,'invoices'),body=await editBody(f,1,{amount:1100});
+  assert.equal((await invoke(f,request('PATCH',body))).status,409);
+  assert.equal(rows(f,'invoices'),before);assert.equal(count(f,'erp_audit_logs'),0);
+  assert.equal((await invoke(f,request('PATCH',{...body,amount:1000,notes:'Opening balance needs reconciliation'}))).status,200);
+  assert.equal(row(f,'invoices',1).paid_amount,400);assert.equal(row(f,'invoices',1).due_amount,600);
+}
+{
+  const f=fixture(),body=await editBody(f,1,{amount:800});
+  f.state.beforeBatch=db=>db.exec('UPDATE invoices SET paid_amount=100,due_amount=900 WHERE id=1');
+  assert.equal((await invoke(f,request('PATCH',body))).status,409);
+  assert.equal(row(f,'invoices',1).amount,1000);assert.equal(row(f,'invoices',1).paid_amount,100);assert.equal(count(f,'erp_audit_logs'),0);
 }
 
 // Same-statement ledger, actor, policy and scope guards close preflight races.

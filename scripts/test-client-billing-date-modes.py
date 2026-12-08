@@ -134,7 +134,7 @@ class ClientBillingDateTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.executescript("""
           CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
-          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
+          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,paid_amount REAL NOT NULL DEFAULT 0,due_amount REAL NOT NULL DEFAULT 0,UNIQUE(customer_id,billing_period));
           INSERT INTO customers VALUES
             (1,1,100,'active',NULL,5,'2026-11'),
             (2,1,200,'active',NULL,15,'2026-11'),
@@ -159,13 +159,14 @@ class ClientBillingDateTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.executescript("""
           CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
-          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
+          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,paid_amount REAL NOT NULL DEFAULT 0,due_amount REAL NOT NULL DEFAULT 0,UNIQUE(customer_id,billing_period));
           INSERT INTO customers VALUES(1,1,100,'active',NULL,31,'2026-12'),(2,1,200,'inactive',NULL,5,'2026-11');
         """)
         db.execute(invoice_insert_sql("monthly_fixed_date"),
                    ("2026-11","2026-11-01","2026-11-30","fixed-1",10,1))
         self.assertEqual(db.execute("SELECT customer_id,issue_date,due_date FROM invoices").fetchall(),
                          [(1,"2026-11-01","2026-11-30")])
+        self.assertEqual(db.execute("SELECT amount,paid_amount,due_amount FROM invoices").fetchone(), (100, 0, 100))
         db.close()
 
     def test_fixed_mode_issue_date_is_configured_and_month_end_clamped(self):

@@ -3,7 +3,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from module_plan import assess, dependency_review, view_trigger_operation, ROLES
+from module_plan import assess, dependency_review, view_trigger_operation, leading_materialized_cte, ROLES
 
 class ModulePlanTest(unittest.TestCase):
     def test_read_only_report(self):
@@ -193,6 +193,92 @@ class ModulePlanTest(unittest.TestCase):
                     self.assertEqual(probe['unresolved_objects'], [])
                 else:
                     self.assertEqual(probe['unresolved_objects'], ['Json_Each'])
+
+    def test_materialized_cte_count_preserves_real_authority_and_trigger_dependencies(self):
+        sql = '''CREATE TABLE payments(id INTEGER PRIMARY KEY,amount INTEGER);
+            CREATE TABLE authority(id INTEGER PRIMARY KEY,allowed INTEGER);
+            CREATE TABLE audit(id INTEGER);
+            CREATE TRIGGER payment_audit AFTER UPDATE ON payments
+              BEGIN INSERT INTO audit VALUES(new.id); END;
+            INSERT INTO payments VALUES(1,10); INSERT INTO authority VALUES(1,1);'''
+        statement = '''WITH eligible AS MATERIALIZED
+            (SELECT p.id FROM payments p JOIN authority a ON a.id=p.id WHERE a.allowed=1)
+            UPDATE payments SET amount=amount+1 WHERE id IN (SELECT id FROM eligible)
+              AND (SELECT COUNT(*) FROM eligible)=1'''
+        report = self.memory_review(sql, {'payments':'01','authority':'10','audit':'10'},
+            [{'name':'approval','statements':[{'sql':statement,'bind_count':0}]}])
+        review = report['transaction_groups']
+        self.assertEqual(review['unresolved_groups'], 0)
+        group = review['groups'][0]
+        self.assertEqual(group['materialized_cte_reads'], ['eligible'])
+        self.assertIn('authority', group['read_tables'])
+        self.assertEqual(group['write_tables'], ['audit','payments'])
+        self.assertIn('payment_audit', group['expanded_objects'])
+        self.assertEqual(group['roles'], ['01','10'])
+        self.assertTrue(group['cross_role_writes'])
+        self.assertFalse(group['review_complete'])
+
+    def test_materialized_cte_does_not_exempt_same_named_persisted_table(self):
+        sql = 'CREATE TABLE records(id INTEGER); CREATE TABLE "Eligible"(id INTEGER);'
+        statement = 'WITH eligible AS MATERIALIZED (SELECT id FROM main."Eligible") SELECT COUNT(*) FROM eligible'
+        for assigned in (False, True):
+            with self.subTest(assigned=assigned):
+                assignments = {'records':'01', **({'Eligible':'10'} if assigned else {})}
+                result = self.memory_review(sql, assignments,
+                    [{'name':'shadow','statements':[{'sql':statement,'bind_count':0}]}])['transaction_groups']
+                group = result['groups'][0]
+                self.assertEqual(group['materialized_cte_reads'], ['eligible'])
+                self.assertEqual(result['unresolved_groups'], 0 if assigned else 1)
+                if assigned:
+                    self.assertEqual(group['read_tables'], ['Eligible'])
+                    self.assertEqual(group['roles'], ['10'])
+
+    def test_materialized_cte_foreign_temp_and_unknown_relations_remain_unresolved(self):
+        sql = '''CREATE TABLE records(id INTEGER); ATTACH ':memory:' AS outside;
+            CREATE TABLE outside.eligible(id INTEGER); CREATE TEMP TABLE eligible(id INTEGER);'''
+        statements = [
+            'WITH eligible AS MATERIALIZED (SELECT id FROM outside.eligible) SELECT COUNT(*) FROM eligible',
+            'WITH eligible AS MATERIALIZED (SELECT id FROM temp.eligible) SELECT COUNT(*) FROM eligible',
+            "WITH eligible AS MATERIALIZED (SELECT * FROM pragma_table_info('records')) SELECT COUNT(*) FROM eligible",
+            'WITH eligible AS MATERIALIZED (SELECT id FROM absent_table) SELECT COUNT(*) FROM eligible',
+            'WITH eligible AS MATERIALIZED (SELECT id FROM records) UPDATE eligible SET id=1',
+            'SELECT COUNT(*) FROM eligible',
+        ]
+        groups = [{'name':'denied.'+str(i),'statements':[{'sql':statement,'bind_count':0}]}
+                  for i, statement in enumerate(statements)]
+        result = self.memory_review(sql, {'records':'01'}, groups)['transaction_groups']
+        self.assertEqual(result['unresolved_groups'], len(groups))
+        for group in result['groups']:
+            self.assertEqual(group['unresolved_statement_indices'], [0])
+
+    def test_materialized_cte_unsupported_headers_and_bad_binds_fail_closed(self):
+        sql = 'CREATE TABLE records(id INTEGER);'
+        statements = [
+            ('WITH "eligible" AS MATERIALIZED (SELECT id FROM records) SELECT COUNT(*) FROM "eligible"', 0),
+            ('WITH RECURSIVE eligible AS MATERIALIZED (SELECT id FROM records) SELECT COUNT(*) FROM eligible', 0),
+            ('WITH eligible(id) AS MATERIALIZED (SELECT id FROM records) SELECT COUNT(*) FROM eligible', 0),
+            ('WITH eligible AS MATERIALIZED (SELECT id FROM records), other AS MATERIALIZED (SELECT id FROM records) SELECT COUNT(*) FROM eligible', 0),
+            ('WITH eligible AS MATERIALIZED (SELECT id FROM records WHERE id=?) SELECT COUNT(*) FROM eligible', 0),
+        ]
+        groups = [{'name':'unsupported.'+str(i),'statements':[{'sql':statement,'bind_count':count}]}
+                  for i, (statement, count) in enumerate(statements)]
+        result = self.memory_review(sql, {'records':'01'}, groups)['transaction_groups']
+        self.assertEqual(result['unresolved_groups'], len(groups))
+        self.assertFalse(result['production_ready'])
+
+    def test_materialized_cte_header_ignores_misleading_comments_and_literals(self):
+        for statement in [
+            "SELECT 'WITH eligible AS MATERIALIZED (SELECT 1)'",
+            '/* WITH eligible AS MATERIALIZED ( */ SELECT 1',
+            '-- WITH eligible AS MATERIALIZED (\nSELECT 1',
+            'WITH "eligible AS MATERIALIZED (" AS (SELECT 1) SELECT 1',
+            'WITH eligible AS MATERIALIZED (SELECT 1',
+        ]:
+            with self.subTest(statement=statement):
+                self.assertEqual(leading_materialized_cte(statement), set())
+        self.assertEqual(leading_materialized_cte(
+            "WITH eligible AS MATERIALIZED (SELECT ')' AS value /* ) */) SELECT COUNT(*) FROM eligible"),
+            {'eligible'})
 
     def test_case_variant_json_view_shadow_expands_real_dependencies(self):
         sql = '''CREATE TABLE records(id INTEGER PRIMARY KEY);

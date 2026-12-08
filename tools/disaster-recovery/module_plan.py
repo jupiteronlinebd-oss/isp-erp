@@ -60,6 +60,43 @@ def view_trigger_operation(sql):
         return None
     return token[1].lower()
 
+def leading_materialized_cte(sql):
+    """Recognize only the existing simple WITH name AS MATERIALIZED ( header.
+
+    SQLite can report COUNT(*) over this ephemeral CTE as a READ with no
+    database/column. It is not a persisted relation. Do not exempt names in a
+    real schema, arbitrary unresolved reads, recursive/multiple/quoted CTE
+    declarations, or a statement that fails to compile. Underlying reads and
+    trigger/FK effects still come from the authorizer, never this header.
+    """
+    tokens = ((match.lastgroup, match.group())
+              for match in _TRIGGER_TOKEN.finditer(sql) if match.lastgroup != 'space')
+    def keyword(value):
+        token = next(tokens, None)
+        return token is not None and token[0] == 'word' and token[1].upper() == value
+    if not keyword('WITH'):
+        return set()
+    name = next(tokens, None)
+    if (name is None or name[0] != 'word'
+            or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name[1]) is None
+            or not keyword('AS') or not keyword('MATERIALIZED')
+            or next(tokens, None) != ('other', '(')):
+        return set()
+    depth = 1
+    while depth:
+        token = next(tokens, None)
+        if token is None:
+            return set()
+        if token == ('other', '('):
+            depth += 1
+        elif token == ('other', ')'):
+            depth -= 1
+    following = next(tokens, None)
+    if (following is None or following[0] != 'word'
+            or following[1].upper() not in {'SELECT','INSERT','UPDATE','DELETE','REPLACE'}):
+        return set()
+    return {name[1].casefold()}
+
 def transaction_groups_review(groups, compile_probe, assignments):
     """Union exact statement dependencies across a reviewed application batch.
 
@@ -79,7 +116,7 @@ def transaction_groups_review(groups, compile_probe, assignments):
                 or not isinstance(statements, list) or not statements):
             raise ValueError('Invalid transaction group name or statements')
         names.add(name)
-        reads, writes, expanded, table_functions, failures = set(), set(), set(), set(), []
+        reads, writes, expanded, table_functions, cte_reads, failures = set(), set(), set(), set(), set(), []
         for index, item in enumerate(statements):
             if not isinstance(item, dict) or set(item) != {'sql', 'bind_count'}:
                 raise ValueError('Invalid transaction statement')
@@ -93,6 +130,7 @@ def transaction_groups_review(groups, compile_probe, assignments):
             writes.update(probe['write_tables'])
             expanded.update(probe['expanded_objects'])
             table_functions.update(probe.get('table_functions', ()))
+            cte_reads.update(probe.get('materialized_cte_reads', ()))
             if probe['compile_error'] or probe['unresolved_objects']:
                 failures.append(index)
         tables = reads | writes
@@ -100,7 +138,8 @@ def transaction_groups_review(groups, compile_probe, assignments):
         read_roles = sorted({assignments[t] for t in reads})
         write_roles = sorted({assignments[t] for t in writes})
         reports.append({'group':name, 'read_tables':sorted(reads), 'write_tables':sorted(writes),
-                        'expanded_objects':sorted(expanded), 'table_functions':sorted(table_functions), 'roles':roles,
+                        'expanded_objects':sorted(expanded), 'table_functions':sorted(table_functions),
+                        'materialized_cte_reads':sorted(cte_reads), 'roles':roles,
                         'read_roles':read_roles, 'write_roles':write_roles,
                         'cross_role_writes':len(write_roles)>1,
                         'unresolved_statement_indices':failures,
@@ -159,6 +198,7 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
 
     def compile_probe(name, operation, statement, parameters=(), record=True):
         reads, writes, expanded, unresolved, table_functions = set(), set(), set(), set(), set()
+        declared_ctes, cte_reads = leading_materialized_cte(statement), set()
 
         def authorize(action, arg1, arg2, database, origin):
             if origin in triggers or origin in views:
@@ -166,7 +206,10 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
             if action == sqlite3.SQLITE_ATTACH or action == sqlite3.SQLITE_DETACH:
                 return sqlite3.SQLITE_DENY
             if action in access and arg1:
-                if database not in ('main', None):
+                if (action == sqlite3.SQLITE_READ and database is None and arg2 in (None, '')
+                        and arg1.casefold() in declared_ctes):
+                    cte_reads.add(arg1.casefold())
+                elif database not in ('main', None):
                     unresolved.add(arg1)
                 elif arg1 in assignments:
                     (reads if access[action] == 'read' else writes).add(arg1)
@@ -198,6 +241,7 @@ def dependency_review(db, schema, assignments, transaction_groups=None):
         probe = {'object': name, 'operation': operation,
                         'read_tables': sorted(reads), 'write_tables': sorted(writes),
                         'expanded_objects': sorted(expanded), 'table_functions': sorted(table_functions), 'roles': roles,
+                        'materialized_cte_reads': sorted(cte_reads),
                         'cross_role': len(roles) > 1,
                         'read_roles': read_roles, 'write_roles': write_roles,
                         'cross_role_writes': len(write_roles) > 1,

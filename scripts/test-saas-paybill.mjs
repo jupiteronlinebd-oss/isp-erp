@@ -16,7 +16,7 @@ const deny=()=>{throw Error("Commercial payment fell through to ISP engine")};
 const policy=load("app/lib/payment-tenant-policy.server.ts");
 const verifier=load("app/lib/payment-provider-verification.server.ts");
 const vault=load("app/lib/payment-merchant-vault.server.ts");
-const engine=load("app/lib/payment-settlement.server.ts",{"./payment-tenant-policy.server":policy,"./auth.server":{hasPermission:deny},"./customer-connection.server":{linkedCustomerRouter:deny},"./payment-settlement.constants":load("app/lib/payment-settlement.constants.ts")});
+const engine=load("app/lib/payment-settlement.server.ts",{"./payment-invoice-accounting.server":load("app/lib/payment-invoice-accounting.server.ts"),"./payment-tenant-policy.server":policy,"./auth.server":{hasPermission:deny},"./customer-connection.server":{linkedCustomerRouter:deny},"./payment-settlement.constants":load("app/lib/payment-settlement.constants.ts")});
 const limited={...engine,resolvePaybillOutstandingInvoices:deny,resolvePaybillCustomerCode:deny,getPaymentSettlementScope:deny};
 const adapter=load("app/lib/saas-paybill.server.ts",{"./payment-settlement.server":limited});
 const common={"../lib/payment-tenant-policy.server":policy,"../lib/payment-merchant-vault.server":vault,"../lib/payment-settlement.server":limited,"../lib/saas-paybill.server":adapter};

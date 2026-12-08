@@ -47,6 +47,12 @@ jobs:
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
+      - name: Verify merchant statement review and Ubuntu runner controls in Chromium
+        run: |
+          export BROWSER_BIN="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          PAYMENT_PREVIEW_DIR=artifacts/client-roster/payment-statement node scripts/test-payment-statement-browser.mjs
+          COLLECTOR_PREVIEW_DIR=artifacts/client-roster/collector-operations node scripts/test-collector-workspace-browser.mjs
+          CLIENT_IMPORT_PREVIEW_DIR=artifacts/client-roster/client-import node scripts/test-client-import-ui-browser.mjs
       - name: Render actual four-list Billing-reference matrix at 8 widths in both themes
         run: node scripts/test-billing-reference-cross-list-browser.cjs
       - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
@@ -115,17 +121,40 @@ jobs:
         run: npm run typecheck
       - name: Settings optional navigation and payment logo authorization
         run: node scripts/test-payment-logo-security.mjs
+      - name: Merchant statement reconciliation and signed fixed-IP transport
+        run: |
+          node scripts/test-payment-statement.mjs
+          node scripts/test-payment-relay-transport.mjs
+          python3 -B scripts/test-payment-relay.py
+      - name: Cumulative payment accounting and legacy customer-code ownership
+        run: |
+          node scripts/test-payment-invoice-accounting.mjs
+          node scripts/test-payment-partial-accounting.mjs
+          node scripts/test-payment-approval-accounting.mjs
+          node scripts/test-paybill-payment-accounting.mjs
+          node scripts/test-client-bulk-import.mjs
+          node scripts/test-phase1-api-baseline.mjs
+          node tools/disaster-recovery/extract_payment_transaction_groups.mjs
+          python3 -B tools/disaster-recovery/test_module_plan.py
+      - name: Ubuntu runner identity, busy-state controls and host isolation
+        run: |
+          node scripts/test-collector-host-control.cjs
+          python3 -B scripts/test-collector-node.py
+          python3 -B scripts/test-collector-runner.py
       - name: Native passkey and recovery-code tenant isolation
         run: node scripts/test-native-staff-passkey.mjs
       - name: Public billing mask and expired PPPoE portal
-        run: node scripts/test-expired-portal.cjs
+        run: |
+          node scripts/test-expired-portal.cjs
+          node scripts/test-nms-agent-config.mjs
       - name: Double-entry accounting, immutable corrections, VAT and POP wallet fixtures
         run: |
           python scripts/test-accounting-journal.py
           node scripts/test-accounting-corrections.mjs
           python scripts/test-reseller-wallets.py
-      - name: SaaS settlement, trials, demo access and retention isolation
+      - name: PayBill ingress, SaaS settlement, trials, demo access and retention isolation
         run: |
+          node scripts/test-paybill-worker-ingress.mjs
           node scripts/test-saas-paybill.mjs
           node scripts/test-phase2-business.mjs
       - name: POP authorization and scope

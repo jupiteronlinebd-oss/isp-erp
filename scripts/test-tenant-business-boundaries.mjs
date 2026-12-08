@@ -23,6 +23,7 @@ const auth=loadTs("app/lib/auth.server.ts");
 const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
 const policy=loadTs("app/lib/payment-tenant-policy.server.ts");
 const payment=loadTs("app/lib/payment-settlement.server.ts",{
+ "./payment-invoice-accounting.server":loadTs("app/lib/payment-invoice-accounting.server.ts"),
  "./auth.server":auth,
  "./payment-tenant-policy.server":policy,
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
@@ -36,7 +37,7 @@ const agents=loadTs("workers/lib/mikrotik-agent.ts",{
  "../../app/lib/mikrotik-workspace":loadTs("app/lib/mikrotik-workspace.ts"),
  "../../app/lib/payment-tenant-policy.server":policy,
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},
- "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts",{"./mikrotik-collection":loadTs("app/lib/mikrotik-collection.ts"),"./collector-policy.server":loadTs("app/lib/collector-policy.server.ts")}),
+ "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts",{"./mikrotik-collection":loadTs("app/lib/mikrotik-collection.ts"),"./collector-policy.server":loadTs("app/lib/collector-policy.server.ts"),"./mikrotik-traffic-read.server":loadTs("app/lib/mikrotik-traffic-read.server.ts")}),
  "../../app/lib/router-maintenance.server":{routerMaintenance:deny},
  "../../app/lib/mikrotik-cascade.server":{modesFor:deny},
  "../../app/lib/onu-bridge.server":{recordBridgeObservations:deny},

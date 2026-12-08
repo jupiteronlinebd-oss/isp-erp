@@ -56,6 +56,7 @@
 .bulk-client table {
   border-collapse: collapse;
   width: 100%;
+  min-width: 40rem;
 }
 .bulk-client th,
 .bulk-client td {
@@ -63,6 +64,15 @@
   padding: 0.45rem;
   border-bottom: 1px solid #8896a844;
   overflow-wrap: anywhere;
+}
+.bulk-client th,
+.bulk-client .bulk-identifier {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.bulk-client td:last-child {
+  min-width: 10rem;
+  overflow-wrap: normal;
 }
 .bulk-client [role="alert"] {
   font-weight: 600;

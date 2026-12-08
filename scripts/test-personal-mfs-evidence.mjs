@@ -22,7 +22,7 @@ const auth={
 };
 const policy=compile("app/lib/payment-tenant-policy.server.ts");
 const vault=compile("app/lib/payment-merchant-vault.server.ts");
-const settlement=compile("app/lib/payment-settlement.server.ts",{"./auth.server":auth,"./customer-connection.server":{},"./payment-settlement.constants":{SETTLEMENT_GATEWAYS:["bkash","nagad","rocket","sslcommerz","cash","manual_send_money"]},"./payment-tenant-policy.server":policy});
+const settlement=compile("app/lib/payment-settlement.server.ts",{"./payment-invoice-accounting.server":compile("app/lib/payment-invoice-accounting.server.ts"),"./auth.server":auth,"./customer-connection.server":{},"./payment-settlement.constants":{SETTLEMENT_GATEWAYS:["bkash","nagad","rocket","sslcommerz","cash","manual_send_money"]},"./payment-tenant-policy.server":policy});
 const {ingestMfsPersonal,manageMfs,loadMfsManagement,classifyMfsEvidence}=compile("app/lib/mfs-personal-evidence.server.ts",{"./auth.server":auth,"./payment-tenant-policy.server":policy,"./payment-merchant-vault.server":vault,"./payment-settlement.server":settlement,"./mfs-personal-parser.mjs":parser});
 
 let checks=0;const eq=(a,b)=>{assert.deepEqual(a,b);checks++};
