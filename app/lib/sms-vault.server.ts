@@ -443,3 +443,52 @@ export async function reserveQueuedCustomSms(env:HeldSmsEnv,requestId:string,sti
   const result=await transitionDueCustomSms(env,requestId,stillAuthorized,"queued");
   return result==="changed"?"reserved":result;
 }
+
+/** Dormant dispatcher discovery: use the existing due index, return only
+ * bounded request identities, never decrypt, reserve or send. A discovered
+ * identity is not a permit; the caller must independently reauthorize and
+ * compare-and-set each item. Sending/terminal items are never discovered.
+ * Null indicates unavailable/ambiguous state, not an empty queue.
+ */
+export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued",limit:number):Promise<string[]|null>{
+  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
+  if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
+    (status!=="held"&&status!=="queued")||!Number.isSafeInteger(limit)||limit<1||limit>25)return null;
+  try{
+    if(!await isSmsModuleEnabled(db))return null;
+    const now=Date.now();
+    const receipt=await db.prepare(`SELECT request_id,due_at_ms FROM scheduled_custom_sms
+      WHERE tenant_id=? AND status=? AND due_at_ms<=?
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      ORDER BY due_at_ms,request_id LIMIT ?`).bind(tenant,status,now,limit).all<{request_id:string;due_at_ms:number}>();
+    if(receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length>limit)return null;
+    const ids:string[]=[];
+    for(const row of receipt.results){
+      if(!row||typeof row.request_id!=="string"||row.request_id.length!==36||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.request_id)||
+        !Number.isSafeInteger(row.due_at_ms)||row.due_at_ms<1||row.due_at_ms>now||ids.includes(row.request_id))return null;
+      ids.push(row.request_id);
+    }
+    if(!await isSmsModuleEnabled(db)||!allowsLegacySmsInstallation(env)||env.DB!==db||env.SMS_VAULT_ROOT_KEY!==root)return null;
+    return ids;
+  }catch{return null;}
+}
+
+/** Dormant trusted-worker recovery primitive for a known uncertain reservation.
+ * Never call from HTTP or from a periodic timeout alone: an in-flight provider
+ * call could still be running. This records uncertainty only, never acceptance,
+ * and cannot return a row to the queue. The master switch must not prevent
+ * recording uncertainty after an earlier reservation. No provider I/O.
+ */
+export async function quarantineReservedCustomSms(env:HeldSmsEnv,requestId:string):Promise<"recorded"|"not_eligible"|"unknown">{
+  const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
+  if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
+    typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return "not_eligible";
+  try{
+    const receipt=await env.DB.prepare(`UPDATE scheduled_custom_sms SET status='unknown'
+      WHERE tenant_id=? AND request_id=? AND status='sending' AND due_at_ms<=?`)
+      .bind(tenant,requestId,Date.now()).run();
+    if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
+    return receipt.meta.changes===1?"recorded":"not_eligible";
+  }catch{return "unknown";}
+}

@@ -3010,6 +3010,57 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await reserve(uncertainReservation),"not_eligible");
   assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status='accepted'").get().n,0);
   console.log("PASS: dormant queued SMS reservation, concurrent one-shot claims, late conflicts and uncertain receipt; no dispatch.");
+
+  // Discovery returns only request IDs in bounded deterministic due order.
+  // Oldest synthetic rows ensure ordering is independent of wall-clock timing.
+  const insertDiscovery=(tenant,id,at,status)=>fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)")
+    .run(tenant,id,11,7,at,at-1,"fixture-only","fixture-only",status);
+  insertDiscovery("owner_standalone",make(130),1001,"held");
+  insertDiscovery("owner_standalone",make(129),1001,"held");
+  insertDiscovery("owner_standalone",make(128),1002,"held");
+  insertDiscovery("owner_standalone",make(131),1001,"queued");
+  insertDiscovery("other",make(127),1000,"held");
+  insertDiscovery("owner_standalone",make(132),1000,"sending");
+  insertDiscovery("owner_standalone",make(133),1000,"accepted");
+  insertDiscovery("owner_standalone",make(134),Date.now()+3600000,"held");
+  const discover=(status="held",limit=2,policy=env)=>vault.discoverDueCustomSms(policy,status,limit);
+  const discoveryWrites=writes;
+  assert.deepEqual(await discover(),[make(129),make(130)]);
+  assert.deepEqual(await discover("queued",1),[make(131)]);
+  const batch=await discover("held",25);
+  assert.ok(batch.length<=25&&!batch.includes(make(127))&&!batch.includes(make(132))&&!batch.includes(make(133))&&!batch.includes(make(134)));
+  for(const limit of [0,26,1.5,NaN])assert.equal(await discover("held",limit),null);
+  assert.equal(await discover("sending"),null);
+  assert.equal(await discover("held",2,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),null);
+  assert.equal(await discover("held",2,{...env,SMS_VAULT_ROOT_KEY:"bad"}),null);
+  ambiguousRead=true;assert.equal(await discover(),null);ambiguousRead=false;
+  fixture.exec("UPDATE settings SET value='0'");
+  assert.equal(await discover(),null);
+  fixture.exec("UPDATE settings SET value='1'");
+  insertDiscovery("owner_standalone","malformed",999,"held");
+  assert.equal(await discover(),null);
+  assert.equal(writes,discoveryWrites);
+  // Quarantine a known uncertain reservation even if the master switch is off.
+  // No acceptance, requeue, provider call, or cross-tenant change is possible.
+  const quarantine=(id,policy=env)=>vault.quarantineReservedCustomSms(policy,id);
+  assert.equal(await quarantine(uncertainReservation,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
+  assert.equal(await quarantine(heldOnly),"not_eligible");
+  assert.equal(await quarantine(make(133)),"not_eligible");
+  fixture.exec("UPDATE settings SET value='0'");
+  assert.equal(await quarantine(uncertainReservation),"recorded");
+  assert.equal(state(uncertainReservation),"unknown");
+  assert.equal(await quarantine(uncertainReservation),"not_eligible");
+  fixture.exec("UPDATE settings SET value='1'");
+  assert.equal(await reserve(uncertainReservation),"not_eligible");
+  assert.equal(await queue(uncertainReservation),"not_eligible");
+  ambiguous=true;
+  assert.equal(await quarantine(parallel),"unknown");
+  ambiguous=false;
+  assert.equal(state(parallel),"unknown");
+  assert.equal(await quarantine(parallel),"not_eligible");
+  assert.equal(state(make(133)),"accepted");
+  console.log("PASS: dormant indexed SMS discovery, tenant/status/limit/OFF checks and terminal uncertainty quarantine; no dispatch.");
+
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
