@@ -1,0 +1,36 @@
+[Unit]
+Description=Optional Bill Due HTTP landing listener
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/jupiter-billing-landing/config.json
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+DynamicUser=yes
+LoadCredential=config.json:/etc/jupiter-billing-landing/config.json
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/jupiter-billing-landing/listener.py
+UMask=0077
+Restart=on-failure
+RestartSec=15
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=64M
+TasksMax=40
+LimitNOFILE=128
+TimeoutStopSec=10
+
+# No Install section: trusted provisioning and the existing ERP-authorized
+# host control must explicitly start this optional service. No auto-enable.

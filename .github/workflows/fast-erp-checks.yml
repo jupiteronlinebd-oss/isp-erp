@@ -53,6 +53,7 @@ jobs:
           PAYMENT_PREVIEW_DIR=artifacts/client-roster/payment-statement node scripts/test-payment-statement-browser.mjs
           COLLECTOR_PREVIEW_DIR=artifacts/client-roster/collector-operations node scripts/test-collector-workspace-browser.mjs
           CLIENT_IMPORT_PREVIEW_DIR=artifacts/client-roster/client-import node scripts/test-client-import-ui-browser.mjs
+          EXPIRED_ACCESS_PREVIEW_DIR=artifacts/client-roster/expired-access node scripts/test-expired-access-browser.mjs
       - name: Render actual four-list Billing-reference matrix at 8 widths in both themes
         run: node scripts/test-billing-reference-cross-list-browser.cjs
       - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
@@ -141,6 +142,7 @@ jobs:
           node scripts/test-collector-host-control.cjs
           python3 -B scripts/test-collector-node.py
           python3 -B scripts/test-collector-runner.py
+          python3 -B scripts/test-billing-landing.py
       - name: Atomic isolated installation and signed package rollback
         run: node scripts/test-tenant-first-installation.mjs
       - name: Native passkey and recovery-code tenant isolation
@@ -148,6 +150,8 @@ jobs:
       - name: Public billing mask and expired PPPoE portal
         run: |
           node scripts/test-expired-portal.cjs
+          node scripts/test-expired-profile-lifecycle.mjs
+          node scripts/test-turbo-boost.mjs
           node scripts/test-nms-agent-config.mjs
       - name: Double-entry accounting, immutable corrections, VAT and POP wallet fixtures
         run: |

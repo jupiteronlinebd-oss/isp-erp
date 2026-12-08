@@ -82,7 +82,7 @@ async function settingsActionChecks(p){
       ...(method==="POST"?{body:new URLSearchParams(form)}:{})
     });
     const invoke=(form,options={},bindings={})=>p.settingsAction({request:request(form,options),params:{},context:{cloudflare:{env:{...env,...bindings}}}});
-    const state=()=>Object.fromEntries(["billing_portal_preferences","billing_expired_access","billing_hosted_links","erp_audit_logs","customer_connection_control","customers","invoices","payments"].map(table=>[table,sql.prepare("SELECT * FROM "+table+" ORDER BY rowid").all().map(row=>({...row}))]));
+    const state=()=>Object.fromEntries(["billing_portal_preferences","billing_expired_access","billing_hosted_links","erp_audit_logs","customer_connection_control","customers","invoices","payments","billing_expired_profile_controls","customer_expired_profile_leases"].filter(table=>sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).map(table=>[table,sql.prepare("SELECT * FROM "+table+" ORDER BY rowid").all().map(row=>({...row}))]));
     const rejected=async(form,status,options={},bindings={})=>{
       const before=state();await assert.rejects(()=>invoke(form,options,bindings),error=>error instanceof Response&&error.status===status);
       assert.deepEqual(state(),before,"Rejected settings request cannot persist settings, audit or financial/network state");
@@ -115,6 +115,7 @@ async function settingsActionChecks(p){
     assert.deepEqual({...sql.prepare("SELECT * FROM erp_audit_logs ORDER BY rowid DESC LIMIT 1").get()},{actor_staff_id:1,action:"billing.portal.update",module:"billing",entity_type:"access",entity_id:"1",after_json:'{"tenant":"owner_standalone"}'});
     const loaded=await p.settingsLoader({request:request({}, {method:"GET"}),params:{},context:{cloudflare:{env}}});
     assert.equal(loaded.redirect,true);assert.equal(loaded.lookup,false);
+    assert.equal(loaded.automation.ready,false,"Missing optional migration keeps profile automation unavailable");
     assert.equal(loaded.profiles.some(row=>row.id===3||row.remote_address==="192.0.2.1"),false);
     assert.deepEqual(loaded.saved.map(row=>({...row})),[{router_id:1,profile_name:"expired-main",pool_name:"expired-pool",radius_enabled:0,hotspot_enabled:0}]);
 
@@ -141,6 +142,74 @@ async function settingsActionChecks(p){
     assert.equal(sql.prepare("SELECT count(*) AS count FROM billing_expired_access").get().count,1,"Updating a router policy preserves its single scoped row");
     assert.deepEqual(await invoke(access),{saved:true});
     assert.deepEqual({...sql.prepare("SELECT radius_enabled,hotspot_enabled FROM billing_expired_access").get()},{radius_enabled:0,hotspot_enabled:0});
+
+    // The real settings route owns activation, not an existing saved profile.
+    // Local network review is an explicit operator attestation; no router or
+    // listener is contacted or reported as physically verified by this fixture.
+    const automation={op:"automation",router:"1",profile:"expired-main",pool:"expired-pool",revision:"0",enabled:"on",network_reviewed:"on"};
+    await rejected(automation,409);
+    const guide={op:"network",list:"expired-fixture",probe:"192.0.2.10",incoming:"80",listener:"192.0.2.20",port:"8088"};
+    assert.deepEqual(await invoke(guide),{saved:true});
+    automation.network_snapshot=sql.prepare("SELECT guide_json FROM expired_portal_network WHERE tenant_id='owner_standalone'").get().guide_json;
+    await rejected(automation,503);
+    const lifecycle=fs.readFileSync("migrations/2026-12-08-expired-profile-lifecycle.sql","utf8");sql.exec(lifecycle);sql.exec(lifecycle);
+    sql.exec(`
+      ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT DEFAULT 'router_agent';
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,is_active INTEGER,agent_version TEXT,last_seen_at TEXT);
+      INSERT INTO mikrotik_router_agent_tokens VALUES(1,1,'1.24',datetime('now'));
+      CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER);
+      CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+    `);
+    await rejected(automation,401,{staff:0});await rejected(automation,403,{staff:2});await rejected(automation,403,{staff:3});
+    await rejected({...automation,network_reviewed:""},409);
+    await rejected({...automation,network_snapshot:""},409);
+    await rejected({...automation,network_snapshot:JSON.stringify({...JSON.parse(automation.network_snapshot),listener:"192.0.2.21"})},409);
+    await rejected({...automation,pool:"wrong-pool"},409);
+    sql.exec("UPDATE erp_mikrotik_routers SET connection_mode='direct_api' WHERE id=1");await rejected(automation,409);
+    sql.exec("UPDATE erp_mikrotik_routers SET connection_mode='router_agent' WHERE id=1; UPDATE mikrotik_router_agent_tokens SET last_seen_at='2000-01-01' WHERE router_id=1");await rejected(automation,409);
+    sql.exec("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now') WHERE router_id=1; INSERT INTO mikrotik_managed_routers VALUES(1,'foreign-tenant')");await rejected(automation,409);
+    sql.exec("DELETE FROM mikrotik_managed_routers");
+    assert.deepEqual(await invoke(automation),{saved:true});
+    const enabled=sql.prepare("SELECT * FROM billing_expired_profile_controls WHERE tenant_id='owner_standalone' AND router_id=1").get();
+    assert.equal(enabled.enabled,1);assert.equal(enabled.revision,1);
+    const evidence=JSON.parse(sql.prepare("SELECT after_json FROM erp_audit_logs WHERE action='billing.expired-profile.control' ORDER BY rowid DESC LIMIT 1").get().after_json);
+    assert.equal(evidence.network_reviewed,true);assert.equal(evidence.physical_test_performed,false);
+    await rejected(automation,409);
+    const enabledView=await p.settingsLoader({request:request({}, {method:"GET"}),params:{},context:{cloudflare:{env}}});
+    assert.equal(enabledView.automation.ready,true);assert.equal(enabledView.automation.controls[0].enabled,1);
+    assert.equal(enabledView.automation.networkSnapshot,automation.network_snapshot,"Confirmation is bound to the exact rendered network configuration");
+    // The owner selects the exact expired profile separately for each router.
+    // Persisting and switching router 2 must leave router 1's policy/control intact.
+    const firstPolicy={...sql.prepare("SELECT * FROM billing_expired_access WHERE router_id=1").get()};
+    const secondAccess={op:"access",router:"2",profile:"expired-pop",pool:"pop-expired-pool"};
+    assert.deepEqual(await invoke(secondAccess),{saved:true});
+    assert.deepEqual({...sql.prepare("SELECT * FROM billing_expired_access WHERE router_id=1").get()},firstPolicy);
+    await rejected({...secondAccess,profile:"expired-main",pool:"expired-pool"},400);
+    sql.exec("INSERT INTO mikrotik_router_agent_tokens VALUES(2,1,'1.24',datetime('now'))");
+    const secondAutomation={...automation,router:"2",profile:"expired-pop",pool:"pop-expired-pool"};
+    assert.deepEqual(await invoke(secondAutomation),{saved:true});
+    assert.deepEqual({...sql.prepare("SELECT * FROM billing_expired_profile_controls WHERE router_id=1").get()},{...enabled});
+    assert.deepEqual(await invoke({...secondAutomation,revision:"1",enabled:"",network_reviewed:""}),{saved:true});
+    const perRouter=await p.settingsLoader({request:request({}, {method:"GET"}),params:{},context:{cloudflare:{env}}});
+    assert.deepEqual(perRouter.saved.map(row=>[row.router_id,row.profile_name,row.pool_name]).sort((a,b)=>a[0]-b[0]),[[1,"expired-main","expired-pool"],[2,"expired-pop","pop-expired-pool"]]);
+    assert.deepEqual(perRouter.automation.controls.map(row=>[row.router_id,row.enabled]),[[1,1],[2,0]],"Each router has independent profile automation");
+    assert.deepEqual({...sql.prepare("SELECT * FROM billing_expired_profile_controls WHERE router_id=1").get()},{...enabled});
+    console.log("PASS per-router expired profile/pool selection and independent automation: two real saved policies, wrong-router profile rejection and router 2 OFF preserving router 1 ON.");
+    assert.deepEqual(await invoke({...guide,listener:"192.0.2.21"}),{saved:true});
+    await rejected({...automation,revision:"1"},409);
+    assert.deepEqual(["queued_count","restricted_count","restoring_count","review_count"].map(key=>enabledView.automation.controls[0][key]),[0,0,0,0]);
+    const disable={...automation,revision:"1",enabled:"",network_reviewed:""};
+    for(const kind of ["ABORT","IGNORE"]){
+      sql.exec("CREATE TEMP TRIGGER fixture_refuse_profile_audit BEFORE INSERT ON erp_audit_logs WHEN NEW.action='billing.expired-profile.control' BEGIN SELECT RAISE("+kind+(kind==="ABORT"?",'fixture profile audit unavailable'":"")+"); END;");
+      const before=state();await assert.rejects(()=>invoke(disable));assert.deepEqual(state(),before,"Missing required audit cannot persist profile activation or deactivation");
+      sql.exec("DROP TRIGGER fixture_refuse_profile_audit");
+    }
+    // An unavailable router/profile cannot prevent disabling future execution.
+    sql.exec("UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=1; DELETE FROM billing_expired_access WHERE router_id=1; DELETE FROM expired_portal_network");
+    assert.deepEqual(await invoke(disable),{saved:true});
+    assert.equal(sql.prepare("SELECT enabled FROM billing_expired_profile_controls WHERE router_id=1").get().enabled,0);
+    assert.equal(sql.prepare("SELECT count(*) n FROM customer_expired_profile_leases").get().n,0,"Saving an execution policy does not manufacture a router receipt");
+    console.log("PASS actual profile automation settings: default OFF/missing migration, network attestation, Agent-only readiness, stale revision/foreign ownership denial, ABORT/IGNORE audit rollback and deactivation despite unavailable router/profile; no physical acceptance claim.");
     await p.destroyStaffSession(env,request(visible));await rejected(visible,401);
     assert.equal(sql.prepare("SELECT count(*) AS count FROM customer_connection_control").get().count,0);
     assert.equal(sql.prepare("SELECT count(*) AS count FROM payments").get().count,0);

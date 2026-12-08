@@ -28,6 +28,26 @@ const approved=[
   {id:accountingCandidateId,quote:"হ্যাঁ, এই সীমিত পরিবর্তনের অনুমতি দিলাম",candidate:accountingCandidate},
   {id:candidateId,quote:"হ্যাঁ, এই সীমিত সংশোধন করো",candidate},
 ];
+// Independent pin for the separately approved test-loader exception and the
+// changed freeze guard itself. No historical descriptor or baseline is reset.
+const loaderCandidateId="protected-test-loaders-2026-12-08";
+const loaderRecordDigest="e16ff2ae2458dcbd79b7a501c66ca1aea0cd5bdf063cb8cc179ccd58f484e082";
+const loaderCandidates=[
+  {id:"typed-operation-regressions",path:"scripts/test-mikrotik-agent-operations.mjs",previous_sha256:"5b78e6b1c54cf7084eaeda079487688a7423e57249bea6ac552c01b63182aa7b",sha256:"90840305b82c760d7b7c173eb66216bcb732da074590ef14a2c49f5ba1235728",state:"approved_candidate_awaiting_live_acceptance"},
+  {id:"agent-schema-compat-regressions",path:"scripts/test-router-agent-schema-compat.mjs",previous_sha256:"d6608f6c9db2918413183652d49e38e0d22e4c342afb35043a54495d3af557c2",sha256:"1672fe20e957b4e50e3d9b64662107659f6d4cbf7371c2c9852f157c0abce4ad",state:"approved_candidate_awaiting_live_acceptance"},
+  {id:"freeze-guard",path:"scripts/test-mikrotik-pppoe-freeze.mjs",previous_sha256:"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b",state:"approved_candidate_awaiting_live_acceptance",sha256:"1fd5f97591a59d508be400fdc268fe9750bcadddb94630af7534222f5b58c272"},
+];
+function validateLoaderRecord(record){
+  assert.equal(record.owner_unfreeze_records.length,14,"Only the exact preceding approvals and loader exception are authorized.");
+  assert.equal(hash(JSON.stringify(record.owner_unfreeze_records.slice(0,-1))),"133945592045e0b6bf9d3ecd81a84b4808151f9626cec7c1829785320216fd2d","A historical approval record changed.");
+  assert.equal(hash(JSON.stringify(record.protected)),"3ce8ae38b03fe128c5dbdc7b93785901224b3547ea8105f178547806f91d893a","Original protected descriptors or hashes changed.");
+  const exception=record.owner_unfreeze_records.at(-1);
+  assert.equal(exception.record_id,loaderCandidateId);
+  assert.equal(exception.owner_approval_quote,"হ্যাঁ, শুধু এই সীমিত test ও integrity-record সংশোধনের অনুমতি দিলাম");
+  assert.equal(hash(JSON.stringify(exception)),loaderRecordDigest,"The exact approved loader record changed.");
+  assert.deepEqual(exception.protected_candidates,loaderCandidates,"Unapproved loader test or freeze guard candidate.");
+  return loaderCandidates;
+}
 function validate(record){
   const accepted=record.owner_confirmed_baseline;
   assert.equal(accepted?.confirmed_live_commit,"2044cc42f499555cc7bee646e24a92b6d878ce38");
@@ -54,6 +74,8 @@ function verify(record,read){
     const expected=entry.path===candidate.path?candidate.sha256:entry.sha256;
     assert.equal(hash(read(entry.path).replace(/\r\n/g,"\n")),expected,`Owner-locked Phase 1 source changed: ${entry.path}`);
   }
+  for(const entry of validateLoaderRecord(record))
+    assert.equal(hash(read(entry.path).replace(/\r\n/g,"\n")),entry.sha256,`Approved loader or freeze guard candidate changed: ${entry.path}`);
 }
 const read=path=>readFileSync(resolve(root,path),"utf8");
 verify(manifest,read);
@@ -65,10 +87,25 @@ for(const change of [
     record=>{record.owner_unfreeze_records.find(entry=>entry.record_id===id).phase1_candidate.path="app/lib/payment-provider-verification.server.ts";},
   ]),
   record=>{record.owner_confirmed_baseline.additional_frozen_files[0].sha256="f".repeat(64);},
+  record=>{record.owner_unfreeze_records.pop();},
+  record=>{record.owner_unfreeze_records.push(structuredClone(record.owner_unfreeze_records.at(-1)));},
+  record=>{record.owner_unfreeze_records.push({...record.owner_unfreeze_records.at(-1),record_id:"unapproved-extra"});},
+  record=>{record.owner_unfreeze_records.at(-1).record_id="unknown-candidate";},
+  record=>{record.owner_unfreeze_records.at(-1).owner_approval_quote="unapproved";},
+  record=>{record.owner_unfreeze_records[0].reason+=" changed";},
+  record=>{record.protected[0].sha256="f".repeat(64);},
+  ...[0,1,2].flatMap(index=>[
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates.splice(index,1);},
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates.push(structuredClone(record.owner_unfreeze_records.at(-1).protected_candidates[index]));},
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates[index].sha256="f".repeat(64);},
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates[index].previous_sha256="f".repeat(64);},
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates[index].path="app/unapproved.ts";},
+    record=>{record.owner_unfreeze_records.at(-1).protected_candidates[index].state="accepted";},
+  ]),
 ]){
   const changed=structuredClone(manifest);change(changed);
   assert.throws(()=>verify(changed,read),assert.AssertionError);
 }
-for(const entry of manifest.owner_confirmed_baseline.additional_frozen_files)
+for(const entry of [...manifest.owner_confirmed_baseline.additional_frozen_files,...loaderCandidates])
   assert.throws(()=>verify(manifest,path=>read(path)+(path===entry.path?"\n// unapproved drift":"")),assert.AssertionError);
-console.log("PASS Phase 1 historical owner baseline and all 67 boundaries retained; 13 additional files unchanged; both individually approved payment records preserved and current exact candidate verified. Missing/duplicate/unknown candidates and all protected source drift rejected. Live acceptance remains pending.");
+console.log("PASS Phase 1 historical owner baseline and all 67 original boundaries retained; 13 additional files unchanged; both payment approvals preserved; exact loader tests, freeze guard and complete new record independently pinned. Missing/duplicate/unknown/extra candidates and all protected source drift rejected. Live acceptance remains pending.");

@@ -30,7 +30,8 @@ APP = Path("/usr/local/lib/jupiter-collector-node")
 UNIT = "jupiter-collector-node.service"
 USER = "jupiter-collector-node"
 SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service",
-            "messaging-bridge": "jupiter-collector-bridge.service"}
+            "messaging-bridge": "jupiter-collector-bridge.service",
+            "billing-landing": "jupiter-billing-landing.service"}
 VAULT = {"vault-sync":"jupiter-collector-vault-backup.service","vault-restore-drill":"jupiter-collector-vault-restore.service"}
 PROFILES = ("syslog", "messaging", "radius")
 LIFECYCLE = ("create", "start", "stop", "remove")

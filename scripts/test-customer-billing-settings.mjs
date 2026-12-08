@@ -28,7 +28,7 @@ async function ns(file){const mod=await load(path.resolve(file));if(mod.status!=
 const route=await ns('app/routes/customer-billing-date.tsx'),layouts=await ns('app/lib/list-layout.ts');
 const grace=await ns('app/lib/customer-grace.ts'),autoOff=await ns('app/lib/scheduled-auto-off.server.ts');
 const token='a'.repeat(64),now=Date.now(),day=delta=>new Date(now+6*3600000+delta*86400000).toISOString().slice(0,10);
-function fixture(){
+function fixture({includeTriggerChanges=false}={}){
  const sql=new DatabaseSync(':memory:');
  sql.exec(`
  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,client_code TEXT,username TEXT,package_id INTEGER,mikrotik_router_id INTEGER,expire_date TEXT,is_vip INTEGER,special_note TEXT,notes TEXT,updated_at TEXT,archived_at TEXT,status TEXT DEFAULT 'active',billing_status TEXT DEFAULT 'active',protocol_type TEXT DEFAULT 'pppoe',mikrotik_profile TEXT,pppoe_secret_ciphertext TEXT);
@@ -79,8 +79,14 @@ function fixture(){
  sql.exec("ALTER TABLE roles ADD COLUMN role_key TEXT; UPDATE roles SET role_key='manager' WHERE id=10");
  sql.exec(readFileSync('migrations/2026-12-01-staff-grace.sql','utf8'));
  sql.exec(readFileSync('migrations/2026-11-13_customer_connection_queue.sql','utf8'));
- const state={writes:0,beforeBatch:null,beforeRun:null};
- function statement(query,args=[]){return {query,args,bind(...values){return statement(query,values);},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){if(state.beforeRun)state.beforeRun(query,sql);const result=sql.prepare(query).run(...args);state.writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};}
+ const state={writes:0,beforeBatch:null,beforeRun:null,controlWrites:[]};
+ function statement(query,args=[]){return {query,args,bind(...values){return statement(query,values);},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){
+  if(state.beforeRun)state.beforeRun(query,sql);
+  const before=sql.prepare('SELECT total_changes() n').get().n,result=sql.prepare(query).run(...args);
+  const changes=includeTriggerChanges?Number(sql.prepare('SELECT total_changes() n').get().n-before):Number(result.changes);
+  if(query.includes('INSERT OR IGNORE INTO customer_connection_control'))state.controlWrites.push({directChanges:Number(result.changes),changes});
+  state.writes++;return {success:true,meta:{changes,last_row_id:Number(result.lastInsertRowid)}};
+ }};}
  const db={prepare:statement,async batch(statements){if(state.beforeBatch){const before=state.beforeBatch;state.beforeBatch=null;before(sql);}sql.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sql.exec('COMMIT');return results;}catch(error){sql.exec('ROLLBACK');throw error;}}};
  const env={PAYMENT_POLICY_MODE:"owner_standalone",DB:db,CACHE:{async get(key){return key==='auth:session:'+token?JSON.stringify({staffId:100,createdAt:now-1000}):null;},async delete(){},async put(){}}};
  return {sql,db,env,state};
@@ -177,15 +183,58 @@ for(const mutation of ["UPDATE invoices SET status='paid'","UPDATE customers SET
 }
 console.log('PASS: role and staff grace limits, calendar boundary, hours, cycle count, append-only audit and debt recheck');
 
+// Execute the canonical queue helpers unchanged; unrelated agent IO is outside this fixture.
+const agentSource=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
+const agentAst=ts.createSourceFile('workers/lib/mikrotik-agent.ts',agentSource,ts.ScriptTarget.Latest,true);
+const queueNames=['prepareMikrotikAgentCommand','enqueueMikrotikAgentCommand'];
+const queueNodes=queueNames.map(name=>{
+ const found=agentAst.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);
+ assert.equal(found.length,1,'Canonical queue helper must resolve once: '+name);return found[0].getText(agentAst);
+});
+const queue={};vm.runInNewContext(ts.transpileModule(queueNodes.join('\n'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:queue});
+
+// Real request audit triggers contribute to D1 meta.changes. Both insertion and
+// an eligible retry must enqueue once; an intervening manual request must win.
+const autoOffEvidence=[];
+for(const kind of ['insert','retry','manual-race']){
+ const f=fixture({includeTriggerChanges:true}),money=financial(f),when=new Date(day(0)+'T18:05:00Z');
+ f.sql.exec("INSERT INTO settings(key,value) VALUES('auto_off_enabled','true'),('auto_off_time_dhaka','00:05'),('auto_off_grace_days','0'); ALTER TABLE mikrotik_agent_commands ADD COLUMN operation TEXT; CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER)");
+ if(kind!=='insert')f.sql.exec("INSERT INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id,last_error) VALUES(1,'off','failed',3,NULL,NULL,'Auto OFF cancelled: no longer eligible')");
+ if(kind==='manual-race')f.state.beforeRun=(query,sql)=>{
+  if(query.includes('INSERT OR IGNORE INTO customer_connection_control')){
+   f.state.beforeRun=null;sql.exec("UPDATE customer_connection_control SET desired_state='on',sync_state='pending',version=4,requested_pppoe_username='selected',requested_by_staff_id=100,last_error=NULL WHERE customer_id=1");
+  }
+ };
+ const result=await autoOff.runScheduledAutoOff(f.db,when,queue.enqueueMikrotikAgentCommand),accepted=kind!=='manual-race';
+ assert.equal(result.eligible,1,kind);assert.equal(result.errors,0,kind);
+ assert.equal(result.queued,accepted?1:0,kind);assert.equal(result.skipped,accepted?0:1,kind);
+ assert.deepEqual(f.state.controlWrites,[{directChanges:accepted?1:0,changes:accepted?2:0}],kind);
+ const control={...f.sql.prepare('SELECT desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id,last_synced_at,last_synced_state FROM customer_connection_control WHERE customer_id=1').get()};
+ assert.deepEqual(control,{desired_state:accepted?'off':'on',sync_state:'pending',version:kind==='insert'?1:4,requested_pppoe_username:'selected',requested_by_staff_id:accepted?null:100,last_synced_at:null,last_synced_state:null},kind);
+ const commands=f.sql.prepare('SELECT router_id,customer_id,operation,status,attempt_count FROM mikrotik_agent_commands').all().map(v=>({...v}));
+ assert.deepEqual(commands,accepted?[{router_id:10,customer_id:1,operation:'sync',status:'pending',attempt_count:0}]:[],kind);
+ const requests=f.sql.prepare('SELECT version,actor_staff_id,desired_state,action FROM customer_connection_control_audit ORDER BY id').all().map(v=>({...v}));
+ assert.equal(requests.length,kind==='insert'?1:2,kind);
+ assert.deepEqual(requests.at(-1),{version:kind==='insert'?1:4,actor_staff_id:accepted?null:100,desired_state:accepted?'off':'on',action:'requested'},kind);
+ const beforeReplay=f.sql.prepare('SELECT total_changes() n').get().n;
+ const replay=await autoOff.runScheduledAutoOff(f.db,when,queue.enqueueMikrotikAgentCommand);
+ assert.equal(replay.eligible,0,kind);assert.equal(replay.queued,0,kind);assert.equal(replay.errors,0,kind);
+ assert.equal(f.sql.prepare('SELECT total_changes() n').get().n,beforeReplay,'Repeated cron must not write another request, audit, log or command: '+kind);
+ assert.equal(financial(f),money,kind);assert.equal(row(f).status,'active',kind);
+ autoOffEvidence.push({kind,write:f.state.controlWrites[0],queued:result.queued,commandCount:commands.length,routerExecuted:false});
+ f.sql.close();
+}
+console.log(JSON.stringify({source:'actual scheduled auto-OFF and canonical queue helpers',audit:'actual connection queue migration',findings:autoOffEvidence}));
+console.log('PASS: automatic OFF insert/retry with audit-trigger metadata, manual-race zero-change rejection, cron replay and unchanged financial/observed state');
+
 // The real auto-OFF candidate may become VIP after read; the final INSERT must recheck.
 for(const protect of ['vip','grace','none']){
- const f=fixture(),when=new Date(day(0)+'T18:05:00Z'),autoDate=new Date(when.getTime()+6*3600000).toISOString().slice(0,10);let queued=0;
+ const f=fixture({includeTriggerChanges:true}),when=new Date(day(0)+'T18:05:00Z'),autoDate=new Date(when.getTime()+6*3600000).toISOString().slice(0,10);let queued=0;
  f.sql.exec("INSERT INTO settings(key,value) VALUES('auto_off_enabled','true'),('auto_off_time_dhaka','00:05'),('auto_off_grace_days','0')");
  if(protect!=='none')f.state.beforeRun=(query,sql)=>{if(query.includes('INSERT OR IGNORE INTO customer_connection_control')){f.state.beforeRun=null;if(protect==='vip')sql.exec('UPDATE customers SET is_vip=1 WHERE id=1');else sql.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(grace.graceKey(1),autoDate);}};
  const result=await autoOff.runScheduledAutoOff(f.db,when,async()=>{queued++;});assert.equal(result.eligible,1);assert.equal(queued,protect==='none'?1:0);assert.equal(result.queued,protect==='none'?1:0);assert.equal(f.sql.prepare('SELECT count(*) n FROM customer_connection_control').get().n,protect==='none'?1:0);
 }
 // Execute the actual command-delivery block with SQLite; unrelated telemetry is outside this fixture.
-const agentSource=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
 const deliverySource=agentSource.slice(agentSource.indexOf('  const commands: any[] = [];'),agentSource.indexOf('  let accountingRows:'));
 assert.ok(deliverySource.includes('automaticOff')&&deliverySource.includes('controlValid'));
 const deliveryCode=ts.transpileModule('async function deliver(env,pending,identity){const supportsProfileWarning=true,supportsDefaultProfile=false,operation=null;'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;

@@ -7,6 +7,7 @@ import {permitsFeature,readPaymentPolicy} from "../lib/payment-tenant-policy.ser
 
 import {editorData,editorWrite} from "../lib/expired-portal-admin.server";
 import {ExpiredPortalEditor} from "../components/ExpiredPortalEditor";
+import {expiredProfileLifecycleReady,expiredProfileControls,saveExpiredProfileControl} from "../lib/expired-profile-lifecycle.server";
 const failure=(text:string,status:number):never=>{throw new Response(text,{status,headers:billingHeaders})};
 async function access(env:BillingPortalEnv,request:Request){
   const staff=await getStaffSession(env,request,false,{throwOnError:true});
@@ -15,7 +16,7 @@ async function access(env:BillingPortalEnv,request:Request){
   return staff;
 }
 export async function loader({context,request}:LoaderFunctionArgs){
-  const env=context.cloudflare.env as BillingPortalEnv;await access(env,request);const prefs=await billPreferences(env);
+  const env=context.cloudflare.env as BillingPortalEnv,staff=await access(env,request);const prefs=await billPreferences(env);
   const [profiles,saved,merchants,policy]=await Promise.all([
     env.DB.prepare("SELECT r.id,r.name,p.profile_name,p.remote_address FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1 WHERE trim(coalesce(p.remote_address,''))<>'' ORDER BY r.name,p.profile_name").all<{id:number;name:string;profile_name:string;remote_address:string}>(),
     env.DB.prepare("SELECT router_id,profile_name,pool_name,radius_enabled,hotspot_enabled FROM billing_expired_access WHERE tenant_id=?").bind(prefs.tenant).all<{router_id:number;profile_name:string;pool_name:string;radius_enabled:number;hotspot_enabled:number}>(),
@@ -23,14 +24,37 @@ export async function loader({context,request}:LoaderFunctionArgs){
     readPaymentPolicy(env)
   ]);
   const editor=await editorData(env,request);
-  return {editor,redirect:prefs.redirect,lookup:prefs.lookup,profiles:profiles.results.filter(p=>poolName(p.remote_address)),saved:saved.results,merchants:permitsFeature(policy,"configure_credentials")?merchants.results:[],bindings:{radius:!!env.EXPIRED_RADIUS,hotspot:!!env.EXPIRED_HOTSPOT},landing:new URL("/internet-expired",editor.template.identity.domain?"https://"+editor.template.identity.domain:request.url).href};
+  const automationReady=await expiredProfileLifecycleReady(env.DB);
+  const networkSnapshot=(await env.DB.prepare("SELECT guide_json FROM expired_portal_network WHERE tenant_id=?").bind(prefs.tenant).first<{guide_json:string}>())?.guide_json??"";
+  const automation={ready:automationReady,canConfigure:hasPermission(staff,"network.mikrotik.manage"),networkSnapshot,controls:automationReady?await expiredProfileControls(env.DB,prefs.tenant):[]};
+  return {editor,automation,redirect:prefs.redirect,lookup:prefs.lookup,profiles:profiles.results.filter(p=>poolName(p.remote_address)),saved:saved.results,merchants:permitsFeature(policy,"configure_credentials")?merchants.results:[],bindings:{radius:!!env.EXPIRED_RADIUS,hotspot:!!env.EXPIRED_HOTSPOT},landing:new URL("/internet-expired",editor.template.identity.domain?"https://"+editor.template.identity.domain:request.url).href};
 }
 function poolName(v:string){return !!v&&v.length<=128&&!/^[\d.:/,-]+$/.test(v)&&!/[\x00-\x1f]/.test(v)}
+function validNetworkGuide(raw:unknown){
+  if(typeof raw!=="string"||raw.length>4096)return false;
+  try{
+    const v=JSON.parse(raw),ip=(s:unknown)=>typeof s==="string"&&s.split(".").length===4&&s.split(".").every(p=>/^(0|[1-9]\d{0,2})$/.test(p)&&Number(p)<=255);
+    const port=(s:unknown)=>typeof s==="string"&&/^\d{1,5}$/.test(s)&&Number(s)>0&&Number(s)<=65535&&Number(s)!==443;
+    return !!v&&typeof v==="object"&&!Array.isArray(v)&&/^[\w-]{1,64}$/.test(v.list)&&ip(v.probe)&&ip(v.listener)&&port(v.incoming)&&port(v.port);
+  }catch{return false}
+}
 export async function action({context,request}:ActionFunctionArgs){
   const env=context.cloudflare.env as BillingPortalEnv,staff=await access(env,request);
   if(request.method!=="POST"||!isSameOrigin(request))return failure("Invalid request",403);
   const {tenant}=await billPreferences(env),form=await request.formData(),on=(k:string)=>form.get(k)==="on"?1:0,op=form.get("op");
   if(["template","review","assign","network"].includes(String(op)))return editorWrite(env,request,form,staff.staffId);
+  if(op==="automation"){
+    if(!hasPermission(staff,"network.mikrotik.manage"))return failure("MikroTik management permission required",403);
+    const enabled=on("enabled")===1,networkReviewed=on("network_reviewed")===1,expectedNetworkGuideJson=String(form.get("network_snapshot")??"");
+    if(enabled){
+      const guide=await env.DB.prepare("SELECT guide_json FROM expired_portal_network WHERE tenant_id=?").bind(tenant).first<{guide_json:string}>();
+      if(!networkReviewed||!validNetworkGuide(guide?.guide_json))return failure("Save the HTTP landing configuration and confirm access from the expired pool before enabling automation",409);
+      if(expectedNetworkGuideJson!==guide?.guide_json)return failure("The saved network configuration changed. Reload and verify it before enabling automation",409);
+    }
+    const result=await saveExpiredProfileControl(env,{routerId:Number(form.get("router")),profileName:String(form.get("profile")??""),poolName:String(form.get("pool")??""),enabled,expectedRevision:Number(form.get("revision")),actorStaffId:staff.staffId,networkReviewed,expectedNetworkGuideJson});
+    if(!result.ok)return failure(result.error,result.status);
+    return {saved:true};
+  }
   let write:D1PreparedStatement,entity=tenant;
   if(op==="visibility")write=env.DB.prepare("INSERT INTO billing_portal_preferences(tenant_id,redirect_enabled,lookup_enabled) VALUES(?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET redirect_enabled=excluded.redirect_enabled,lookup_enabled=excluded.lookup_enabled").bind(tenant,on("redirect"),on("lookup"));
   else if(op==="access"){
@@ -56,6 +80,7 @@ export async function action({context,request}:ActionFunctionArgs){
 export default function ExpiredAccessSettings(){
   const d=useLoaderData<typeof loader>(),result=useActionData<typeof action>(),[router,setRouter]=useState(String(d.profiles[0]?.id??"")),[profile,setProfile]=useState(""),[copy,setCopy]=useState("");
   const routers=Array.from(new Map(d.profiles.map(p=>[p.id,p.name]))),rows=d.profiles.filter(p=>p.id===Number(router)),saved=d.saved.find(s=>s.router_id===Number(router));
+  const automation=d.automation.controls.find(s=>s.router_id===Number(router));
   const chosen=rows.find(p=>p.profile_name===(profile||saved?.profile_name))??rows[0];
   const [nat,setNat]=useState({list:"",probe:"",incoming:"",listener:"",port:"",...d.editor.network});
   const ipv4=(v:string)=>v.split(".").length===4&&v.split(".").every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&Number(n)<=255);
@@ -74,6 +99,20 @@ export default function ExpiredAccessSettings(){
     <ExpiredPortalEditor key={d.editor.scope+":"+d.editor.revision} data={d.editor}/><h2>Expired profile and pool</h2>{rows.length>0?<Form method="post"><input type="hidden" name="op" value="access"/><label>Router<select name="router" value={router} onChange={e=>{setRouter(e.target.value);setProfile("")}}>{routers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     <label>Expired PPPoE profile<select name="profile" value={chosen.profile_name} onChange={e=>setProfile(e.target.value)}>{rows.map(p=><option key={p.profile_name}>{p.profile_name}</option>)}</select></label><label>Expired IP pool<select name="pool" value={chosen.remote_address} onChange={e=>setProfile(rows.find(p=>p.remote_address===e.target.value)!.profile_name)}>{[...new Set(rows.map(p=>p.remote_address))].map(pool=><option key={pool}>{pool}</option>)}</select></label>
     <fieldset key={router}><legend>Optional access systems</legend><label><input type="checkbox" name="radius" disabled={!d.bindings.radius} defaultChecked={!!saved?.radius_enabled&&d.bindings.radius}/> Captive Portal / RADIUS</label><label><input name="hotspot" type="checkbox" disabled={!d.bindings.hotspot} defaultChecked={!!saved?.hotspot_enabled&&d.bindings.hotspot}/> MikroTik Hotspot Redirect</label></fieldset><button>Save router policy</button></Form>:<p>Sync a PPPoE profile that uses a named IP pool to select it here. Captive Portal / RADIUS and MikroTik Hotspot default to OFF.</p>}
+    <h2>Automatic expired profile</h2>
+    <p>For a supported Router Agent, overdue customers whose automatic Internet ON was confirmed by the router can use the saved expired profile. Customers without that confirmation keep the existing Auto OFF behavior. Full payment, valid grace or turning this off restores the current normal profile. A profile change reconnects the PPPoE session; staff ON/OFF overrides remain in control.</p>
+    {!d.automation.ready?<p>The reviewed expired-profile database update is required before enabling this option.</p>:!d.automation.canConfigure?<p>MikroTik management permission is required to change automatic profile control.</p>:saved?<Form method="post" key={JSON.stringify([router,automation?.revision??0,saved.profile_name,saved.pool_name,d.automation.networkSnapshot])}>
+      <input type="hidden" name="op" value="automation"/><input type="hidden" name="router" value={router}/><input type="hidden" name="profile" value={saved.profile_name}/><input type="hidden" name="pool" value={saved.pool_name}/><input type="hidden" name="revision" value={automation?.revision??0}/>
+      <input type="hidden" name="network_snapshot" value={d.automation.networkSnapshot}/>
+      <label><input type="checkbox" name="enabled" defaultChecked={automation?.enabled===1}/>Automatically apply the saved expired profile</label>
+      <label><input type="checkbox" name="network_reviewed"/>I tested DNS, this billing page and the approved payment sites from this expired pool</label>
+      <p>Network access confirmation is required when enabling. It records your verification; router profile acknowledgments are shown separately.</p><button>Save automatic profile control</button>
+    </Form>:<p>Save a synchronized router profile and pool first. Automatic profile changes are off by default.</p>}
+    {d.automation.controls.length>0&&<section aria-label="Expired profile execution status"><h3>Configured routers</h3>{d.automation.controls.map(control=><div key={control.router_id} style={{overflowWrap:"anywhere"}}>
+      <p><strong>{routers.find(([id])=>id===control.router_id)?.[1]??"Router "+control.router_id}</strong> · {control.enabled===1?"Automation ON":"Automation OFF"} · {control.profile_name}</p>
+      <p role="status">Pending: {control.queued_count} · Router confirmed expired profile: {control.restricted_count} · Restoring: {control.restoring_count} · Needs review: {control.review_count}</p>
+      {d.automation.canConfigure&&control.enabled===1&&<Form method="post"><input type="hidden" name="op" value="automation"/><input type="hidden" name="router" value={control.router_id}/><input type="hidden" name="profile" value={control.profile_name}/><input type="hidden" name="pool" value={control.pool_name}/><input type="hidden" name="revision" value={control.revision}/><button>Turn off automation for this router</button></Form>}
+    </div>)}<p>Turning automation off requests restoration where the original router and PPPoE identity still match. Unavailable routers or changed identities remain visible for review until verified.</p></section>}
     <h2>RouterOS HTTP redirect guide</h2><p>Use the ISP’s own HTTP probe and landing listener. The listener issues the fixed HTTPS redirect and discards the incoming request. HTTPS traffic stays end-to-end encrypted.</p><Form method="post"><input type="hidden" name="op" value="network"/><fieldset><legend>Local NAT values</legend>{([["list","Expired subscriber address list"],["probe","ISP HTTP probe IPv4"],["incoming","HTTP probe port"],["listener","HTTP landing listener IPv4"],["port","HTTP listener port"]] as const).map(([key,text])=><label key={key}>{text}<input name={key} value={nat[key]} onChange={e=>setNat({...nat,[key]:e.target.value})}/></label>)}</fieldset><button disabled={!ready}>Save guide values</button></Form><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{guide}</pre><button onClick={()=>void navigator.clipboard.writeText(guide).then(()=>setCopy("Copied"),()=>setCopy("Select and copy the guide above"))}>Copy NAT guide</button> <span role="status">{copy}</span><p><a href="https://help.mikrotik.com/docs/spaces/ROS/pages/3211299/NAT" rel="noreferrer">MikroTik NAT reference</a></p>
     <h2>Hotspot walled-garden reference</h2><pre>{"/ip hotspot walled-garden add dst-host="+new URL(d.landing).hostname+" disabled=yes"}</pre><button onClick={()=>void navigator.clipboard.writeText("/ip hotspot walled-garden add dst-host="+new URL(d.landing).hostname+" disabled=yes").then(()=>setCopy("Copied"),()=>setCopy("Select and copy the guide above"))}>Copy Hotspot guide</button>
     <h2>Approved hosted payment links</h2>{d.merchants.length?d.merchants.map(m=><Form method="post" key={m.id}><input type="hidden" name="op" value="link"/><input type="hidden" name="merchant" value={m.id}/><label>Approved HTTPS payment origin<input type="url" name="origin" defaultValue={m.approved_origin??""}/></label><label>{m.provider} · {m.account_name}<input type="url" name="url" defaultValue={m.hosted_url??""} placeholder="Approved merchant-hosted payment URL"/></label><button>Save link</button></Form>):<p>Verified live PayBill merchants appear here.</p>}{result?.saved&&<p role="status">Settings saved</p>}

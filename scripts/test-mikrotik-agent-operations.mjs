@@ -18,7 +18,7 @@ function load(path,imports={},suffix=""){
 }
 const model=load("app/lib/mikrotik-workspace.ts"),collectionModel=load("app/lib/mikrotik-collection.ts");
 const collector=load("app/lib/collector-policy.server.ts");
-const collection=load("app/lib/mikrotik-collection.server.ts",{"./collector-policy.server":collector,"./mikrotik-collection":collectionModel});
+const collection=load("app/lib/mikrotik-collection.server.ts",{"./collector-policy.server":collector,"./mikrotik-collection":collectionModel,"./mikrotik-traffic-read.server":load("app/lib/mikrotik-traffic-read.server.ts")});
 const grace=load("app/lib/customer-grace.ts");
 const operationSchema=load("app/lib/mikrotik-agent-operations-schema.server.ts");
 let featureOn=true;
@@ -29,7 +29,8 @@ const maintenance={routerMaintenance:async(db,id)=>(await db.prepare("SELECT pau
 const workspace=load("app/lib/mikrotik-workspace.server.ts",{
  "./router-card":{},"./mikrotik-neighbors":{},"./mikrotik-native.server":{},"./installation-identity.server":installation,"./auth.server":{},
  "./hardware-permissions.server":{},"./hardware-permissions":{},"./mikrotik-workspace":model,"./mikrotik-cascade.server":modes,
- "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema
+ "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema,
+ "./mikrotik-queue-read.server":load("app/lib/mikrotik-queue-read.server.ts")
 });
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,

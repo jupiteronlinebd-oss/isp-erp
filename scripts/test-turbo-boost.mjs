@@ -43,6 +43,12 @@ const getCustomer=()=>({...sqlite.prepare(`SELECT c.*,c.mikrotik_router_id AS ro
 const sandbox={Response,crypto,console,Date,digestHex:async value=>createHash('sha256').update(value).digest('hex'),hasPermission:()=>true,currentStaffPermissions:async()=>['*'],canSchedule:()=>true,
  schedulerCustomer:async()=>getCustomer(),schedulerEligibility:()=>null,schedulerPackages:async()=>sqlite.prepare('SELECT * FROM packages').all(),schedulerSnapshotKey:async()=>'snapshot',schedulerSourceAccess:async()=>({allowed:true}),
  featureEnabled:async()=>feature,installationTenant:async()=>tenant};
+// Load the real optional billing facade in its own module scope. This fixture
+// has no expired-profile migration, so existing boost behavior must be unchanged.
+const lifecycleSandbox={Response,crypto,console,Date,installationTenant:async()=>tenant};
+const lifecycleSource=stripTypeScriptTypes(readFileSync('app/lib/expired-profile-lifecycle.server.ts','utf8').replace(/^import .*;\n/gm,'')).replaceAll('export async function','async function');
+runInNewContext(lifecycleSource+'\nglobalThis.lifecycle={expiredProfileDelivery,acknowledgeExpiredProfile};',lifecycleSandbox);
+Object.assign(sandbox,lifecycleSandbox.lifecycle);
 const declarations=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,'')).replaceAll('export async function','async function').replaceAll('export function','function');
 runInNewContext(scopeSource+'\n'+declarations+'\nglobalThis.api={createTurboBoost,turboDeliveryProfile,acknowledgeTurboBoost,reconcileTurboBoosts,turboInvalidReason,turboFasterRate,turboRateFingerprint,cancelTurboBoost};',sandbox);
 const agent=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
@@ -143,6 +149,6 @@ for(const race of ['rate','cancel','off']){
  assert.equal(sqlite.prepare('SELECT status FROM customer_turbo_boosts WHERE id=?').get(raceId).status,'restored');
 }
 // Optional migration must not interrupt a canonical command on an older installation.
-const oldDB={prepare:()=>({bind:()=>({first:async()=>{throw Error('D1_ERROR: no such table: customer_turbo_boosts');}})})};
+const oldDB={prepare:sql=>sql.includes('sqlite_master')?{first:async()=>({n:0})}:{bind:()=>({first:async()=>{throw Error('D1_ERROR: no such table: customer_turbo_boosts');}})}};
 assert.equal(await api.turboDeliveryProfile({DB:oldDB},getCustomer(),1,3,'base'),'base');
 console.log('Turbo Boost: immutable request/rate fingerprints, final-write race fencing, no billing mutation, verified ACK and bounded restoration retries');

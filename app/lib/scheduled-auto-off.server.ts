@@ -94,7 +94,7 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
         WHERE requested_by_staff_id IS NULL AND desired_state='off' AND sync_state='failed' AND requested_pppoe_username IS NULL
           AND last_error='Auto OFF cancelled: no longer eligible'
       `).bind(customer.username,customer.id,date).run();
-      if(Number(saved.meta?.changes)!==1){result.skipped++;continue;}
+      if(!(Number(saved.meta?.changes)>0)){result.skipped++;continue;}
       // Use the same versioned Router Agent command as the manual ON/OFF switch.
       await enqueue(db,customer.router_id,customer.id);
       result.queued++;

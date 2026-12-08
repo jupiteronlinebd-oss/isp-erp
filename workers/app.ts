@@ -1997,6 +1997,12 @@ export default {
         console.error("Turbo Boost restoration unavailable",error);
       }
       try {
+        const {reconcileExpiredProfiles}=await import("../app/lib/expired-profile-lifecycle.server");
+        await reconcileExpiredProfiles(env,prepareMikrotikAgentCommand,event.scheduledTime);
+      }catch(error){
+        console.error("Expired profile reconciliation unavailable",error);
+      }
+      try {
         const result=await runScheduledAutoOff(env.DB,new Date(event.scheduledTime),enqueueMikrotikAgentCommand);
         if(result.queued||result.errors)console.info("Scheduled PPPoE OFF queue",result);
       }catch(error){

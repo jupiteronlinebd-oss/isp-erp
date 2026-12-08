@@ -260,7 +260,7 @@ PayBill ingress contract or expired RADIUS/Hotspot adapter binding. An anonymous
 GET to the live `/internet-expired` page returned 200 and the customer sign-in
 link, without a staff-login redirect.
 
-There is also an implementation gap in the reviewed shipping source: no
+The shipping source reviewed at `6474a37c` had an implementation gap: no
 consumer applies the exported `expired-pppoe-policy`. The existing five-minute
 automatic billing action requests the connection OFF; its desired state uses
 the normal package profile with `enabled=false`, and the Router Agent disables
@@ -272,13 +272,20 @@ interfaces without a shipping implementation or binding. The disabled manual
 NAT guide does not provision a listener or establish reachable payment pages.
 Saving the profile/pool policy alone cannot complete this network path.
 
-Consequently, the application flow is reproducibly verified, while the live
-router-to-provider-to-restored-connection path is not activated or established.
-It requires the missing network enforcement and restoration implementation to
-be reviewed within the existing protected Router Agent/settlement boundaries,
-then the selected router/profile/pool, an applied and observed redirect policy,
-reachable approved payment destinations, a verified live merchant contract and
-an authenticated router restore acknowledgment.
+The subsequent candidate adds an optional, disabled-by-default profile
+lifecycle through the existing effective-profile and acknowledgment hooks,
+plus a bounded HTTP landing listener managed through the existing Ubuntu host
+controls. The implementation, exact eligibility, regression evidence and
+activation procedure are recorded in [Expired access lifecycle](expired-access-lifecycle.md).
+It uses the existing five-minute reconciliation and canonical Router Agent
+queue; the protected RouterOS programs, poll protocol and ACK contract are
+unchanged. A queued command is never a claim that the profile was applied.
+
+The application flow is reproducibly verified, while the live
+router-to-provider-to-restored-connection path remains unactivated. Live
+acceptance still needs the selected router/profile/pool, an applied and
+observed redirect policy, reachable approved payment destinations, a verified
+live merchant contract and an authenticated router restore acknowledgment.
 No production customer, router configuration or payment was modified to obtain
 this evidence.
 
@@ -304,9 +311,9 @@ command. Manual override and a concurrent stale version produce no ON command;
 replaying the receipt duplicates no cash, expiry or network command. The prior
 OFF acknowledgment is explicitly seeded synthetic evidence, and the test
 never changes observed service state to ON or claims physical device success.
-This fixes status reporting for the existing automatic OFF/ON path. The
-restricted-profile/portal network implementation described above is still
-absent. The new candidate SHA256 is
+This fixes status reporting for the existing automatic OFF/ON path. The later
+restricted-profile lifecycle is separately documented above; it does not
+change this protected settlement implementation. The payment candidate SHA256 is
 `1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c`;
 the original baseline and preceding accounting approval are preserved.
 
@@ -397,6 +404,8 @@ node scripts/test-payment-approval-accounting.mjs
 node scripts/test-paybill-payment-accounting.mjs
 node scripts/test-paybill-worker-ingress.mjs
 node scripts/test-expired-portal.cjs
+node scripts/test-expired-profile-lifecycle.mjs
+node scripts/test-turbo-boost.mjs
 node scripts/test-nms-agent-config.mjs
 node scripts/test-bill-advance.mjs
 node scripts/test-invoice-editor.mjs
@@ -404,6 +413,7 @@ node scripts/test-billing-proration.mjs
 node scripts/test-client-bulk-import.mjs
 node scripts/test-payment-statement.mjs
 python3 -B scripts/test-payment-relay.py
+python3 -B scripts/test-billing-landing.py
 node scripts/test-payment-relay-transport.mjs
 python3 -B scripts/test-collector-node.py
 python3 -B scripts/test-collector-runner.py
@@ -411,6 +421,7 @@ node scripts/test-collector-host-control.cjs
 BROWSER_BIN=/path/to/chromium node scripts/test-collector-workspace-browser.mjs
 BROWSER_BIN=/path/to/chromium node scripts/test-payment-statement-browser.mjs
 BROWSER_BIN=/path/to/chromium node scripts/test-client-import-ui-browser.mjs
+BROWSER_BIN=/path/to/chromium node scripts/test-expired-access-browser.mjs
 node scripts/test-mikrotik-pppoe-freeze.mjs
 node scripts/test-phase1-api-baseline.mjs
 npm run typecheck

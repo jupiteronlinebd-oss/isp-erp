@@ -335,6 +335,47 @@
         "state": "approved_candidate_awaiting_live_acceptance"
       },
       "acceptance_evidence": "The new actual-engine regression first failed: automatic OFF evidence produced one persisted ON/pending version and one command, but returned SKIPPED_MANUAL_BLOCK. Installed Miniflare local D1 independently reproduced metadata changes=2 versus SQL changes()=1 with one audit trigger. The same real-migration fixture checks manual override, concurrent stale version and replay. No physical router ACK is manufactured. The scoped candidate remains subject to final regression, exact-head QA, coordinated #524 release gates and owner post-live acceptance; it is not a replacement lifetime baseline. After the owner-approved one-line correction, the real-engine case passes with PENDING_ACK/version 8 and one command; manual override and stale version enqueue none, and replay leaves all financial/expiry/command records unchanged. The Phase 1 and 67-boundary guards pass, preserving every original record and all thirteen other protected files."
+    },
+    {
+      "record_id": "protected-test-loaders-2026-12-08",
+      "owner_approval_date": "2026-12-08",
+      "owner_approval_quote": "হ্যাঁ, শুধু এই সীমিত test ও integrity-record সংশোধনের অনুমতি দিলাম",
+      "owner_approval": "2026-12-08 Asia/Dhaka. After the Hard Warning naming the two protected regression loaders, this manifest, the frozen freeze guard and the independent Phase 1 guard, the owner explicitly approved only the limited test and integrity-record correction. Load the real dependencies in these same test import maps; preserve strict unknown-import rejection, all assertions and every production boundary.",
+      "reason": "The real Oracle CI jobs fail before exercising their assertions because test dependency maps omit mikrotik-traffic-read.server. Applying that exact proposal exposes the same missing-map problem for mikrotik-queue-read.server inside the operations fixture. Both real read helpers are explicitly whitelisted within the same approved loader correction, without stubs, catch-all imports or product edits.",
+      "previous_baseline": "Source 6474a37c949041181da71e59031287d007e6876c; prior manifest SHA256 08b95495c4b7106984ca5fc5f6389872adcdbb6b778ab233b09620a52ef095ae. Preserve all 67 original descriptor hashes, historical owner-confirmed live commit 2044cc42f499555cc7bee646e24a92b6d878ce38, and all thirteen preceding unfreeze records including both exact payment approvals.",
+      "affected_boundaries": [
+        "typed-operation-regressions",
+        "agent-schema-compat-regressions",
+        "freeze-guard",
+        "scripts/test-phase1-api-baseline.mjs"
+      ],
+      "protected_candidates": [
+        {
+          "id": "typed-operation-regressions",
+          "path": "scripts/test-mikrotik-agent-operations.mjs",
+          "previous_sha256": "5b78e6b1c54cf7084eaeda079487688a7423e57249bea6ac552c01b63182aa7b",
+          "sha256": "90840305b82c760d7b7c173eb66216bcb732da074590ef14a2c49f5ba1235728",
+          "state": "approved_candidate_awaiting_live_acceptance"
+        },
+        {
+          "id": "agent-schema-compat-regressions",
+          "path": "scripts/test-router-agent-schema-compat.mjs",
+          "previous_sha256": "d6608f6c9db2918413183652d49e38e0d22e4c342afb35043a54495d3af557c2",
+          "sha256": "1672fe20e957b4e50e3d9b64662107659f6d4cbf7371c2c9852f157c0abce4ad",
+          "state": "approved_candidate_awaiting_live_acceptance"
+        },
+        {
+          "id": "freeze-guard",
+          "path": "scripts/test-mikrotik-pppoe-freeze.mjs",
+          "previous_sha256": "d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b",
+          "state": "approved_candidate_awaiting_live_acceptance",
+          "sha256": "1fd5f97591a59d508be400fdc268fe9750bcadddb94630af7534222f5b58c272"
+        }
+      ],
+      "original_protected_descriptor_sha256": "3ce8ae38b03fe128c5dbdc7b93785901224b3547ea8105f178547806f91d893a",
+      "preceding_unfreeze_records_sha256": "133945592045e0b6bf9d3ecd81a84b4808151f9626cec7c1829785320216fd2d",
+      "initial_traffic_only_operations_proposal_sha256": "28a64af94cc2b12876b819444c0195029cacb46ab22cfa1af7e11a8f43b9bd20",
+      "acceptance_evidence": "Owner permission was recorded before protected edits. The complete local operations suite passes including 5,201 accounts, 5,100 sessions, typed ACK and mapping/tenant/token/version/pause races; optional-schema compatibility and the existing Python migration wrapper also pass. Strict import denial and every original test assertion remain intact. The guard retains exact original descriptor and approval digests, permits only these three explicit candidate hashes, and rejects missing/duplicate/unknown/extra records, changed scope or arbitrary source drift. The independent Phase 1 check pins the complete new record and changed guard source. Exact integrated CI, coordinated migration/release gates and owner post-live acceptance remain separate and pending; no physical router execution, new accepted baseline or production change is implied."
     }
   ],
   "protected": [

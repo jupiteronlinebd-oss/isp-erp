@@ -4,6 +4,7 @@ export const nodeServices = [
   "messaging-bridge",
   "github-runner",
   "payment-relay",
+  "billing-landing",
 ] as const;
 export const nodeServiceLabels: Record<(typeof nodeServices)[number], string> =
   {
@@ -12,6 +13,7 @@ export const nodeServiceLabels: Record<(typeof nodeServices)[number], string> =
     "messaging-bridge": "WhatsApp / SMS bridge",
     "github-runner": "GitHub Actions runner",
     "payment-relay": "Fixed-IP payment relay",
+    "billing-landing": "Bill Due HTTP landing listener",
   };
 export const instanceProfiles = ["radius", "syslog", "messaging"] as const;
 export const hostOperations = [

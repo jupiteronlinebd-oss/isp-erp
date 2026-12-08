@@ -215,6 +215,35 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):node.execute({"operation":"restart","target":"ssh"},{},Path("."))
             self.assertEqual(call.call_count,3)
 
+    def test_billing_landing_uses_installed_whitelisted_service_and_observed_state(self):
+        unit="jupiter-billing-landing.service"
+        self.assertEqual(node.SERVICES["billing-landing"],unit)
+        self.assertIn(unit,node.rules())
+        self.assertNotIn('"billing-landing.service":',node.rules())
+        for operation,active in (("start","active"),("restart","active"),("stop","inactive")):
+            calls=[]
+            def command(argv,**_):
+                calls.append(argv)
+                self.assertEqual(argv[-1],unit)
+                return types.SimpleNamespace(returncode=0,stdout="loaded" if argv[1]=="show" else active)
+            with patch.object(node,"command",side_effect=command):
+                self.assertEqual(node.execute({"operation":operation,"target":"billing-landing"},{},Path(".")),(True,"service state "+active))
+            self.assertEqual(calls,[[node.SYSTEMCTL,"show","-p","LoadState","--value",unit],
+                                    [node.SYSTEMCTL,"--no-ask-password",operation,unit],
+                                    [node.SYSTEMCTL,"is-active",unit]])
+        with patch.object(node,"command",return_value=types.SimpleNamespace(returncode=0,stdout="not-found")) as call:
+            self.assertNotIn("billing-landing",node.installed_targets({}))
+            with self.assertRaisesRegex(ValueError,"not installed"):
+                node.execute({"operation":"start","target":"billing-landing"},{},Path("."))
+            self.assertFalse(any("--no-ask-password" in item.args[0] for item in call.call_args_list))
+        with patch.object(node,"unit_state",return_value="not-installed"):
+            snapshot=node.operations_snapshot({})
+        self.assertEqual(next(s for s in snapshot["services"] if s["target"]=="billing-landing"),
+                         {"target":"billing-landing","state":"not-installed"})
+        self.assertFalse(snapshot["relay"]["ready"])
+        with self.assertRaises(ValueError):
+            node.execute({"operation":"restart","target":"jupiter-billing-landing.service"},{},Path("."))
+
     def test_restore_after_view_and_no_live_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
