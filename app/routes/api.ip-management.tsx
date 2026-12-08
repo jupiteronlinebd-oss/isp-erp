@@ -3,7 +3,7 @@ import {featureEnabled} from "../lib/enterprise-controls.server";
 import {installationTenant} from "../lib/installation-identity.server";
 import type {PaymentPolicyEnv} from "../lib/payment-tenant-policy.server";
 import {manageIpamAddress} from "../lib/ipam-address.server";
-import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,unrestricted} from "../lib/ipam.server";
+import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,sourceSql,unrestricted} from "../lib/ipam.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 
@@ -24,6 +24,61 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if(view==="map"||view==="summary"){
     const id=Number(params.get("router_id"));
     if(!Number.isSafeInteger(id)||id<=0)return json({error:"Select a registered router."},400);
+    const historyEnv=env as Env & import("../lib/oracle-history.server").OracleHistoryEnv;
+    if(view==="map"&&historyEnv.ORACLE_HISTORY_MODE&&historyEnv.ORACLE_HISTORY_MODE!=="disabled"){
+      try{
+        const {oracleHistoryEnabled}=await import("../lib/oracle-history.server");
+        oracleHistoryEnabled(historyEnv);
+        const {readOracleIpamProbes}=await import("../lib/oracle-live-history.server");
+        const {routerCollection}=await import("../lib/mikrotik-collection.server");
+        const {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix}=await import("../lib/collector-policy.server");
+        const scope=async()=>{
+          const current=await getStaffSession(env,new Request(request));
+          if(!current||current.staffId!==session.staffId||current.role!==session.role||
+            JSON.stringify([...current.permissions].sort())!==JSON.stringify([...session.permissions].sort())||!hasPermission(current,"network.view"))
+            throw json({error:"IPAM history access changed."},403);
+          const tenant=await installationTenant(env);
+          const [source,mapping,targets,policy]=await Promise.all([
+            env.DB.prepare(sourceSql+" AND t.id=?").bind(...scopeArgs(current),id).first<{id:number;inventory_id:number|null;enabled:number}>(),
+            env.DB.prepare(`SELECT t.id,t.mikrotik_router_id,r.branch_id,r.pop_id FROM network_ingest_routers t
+              LEFT JOIN erp_mikrotik_routers r ON r.id=t.mikrotik_router_id
+              JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+              WHERE t.id=? AND t.is_active=1 AND (t.mikrotik_router_id IS NULL OR r.is_active=1)
+              AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`)
+              .bind(tenant,id).first<{id:number;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>(),
+            env.DB.prepare("SELECT id,target_key,name,address,updated_at FROM network_ping_targets WHERE is_enabled=1 ORDER BY id LIMIT 257")
+              .all<{id:number;target_key:string;name:string;address:string;updated_at:string}>(),
+            routerCollection(env.DB,"telemetry",id)
+          ]);
+          if(!source||!mapping)throw json({error:"Router unavailable in your Branch/POP."},404);
+          if(!Array.isArray(targets.results)||targets.results.length>256)throw json({error:"Recorded history is temporarily unavailable."},503);
+          const revisions=await env.DB.prepare("SELECT (SELECT value FROM settings WHERE key=?) AS master,(SELECT value FROM settings WHERE key=?) AS device")
+            .bind(collectorPolicyRevisionKey(collectorControlKey),collectorPolicyRevisionKey(collectorDevicePrefix+
+              (source.inventory_id===null?"telemetry."+id:"inventory."+source.inventory_id))).first<{master:string|null;device:string|null}>();
+          if(!revisions)throw json({error:"Recorded history is temporarily unavailable."},503);
+          return {tenant,source:{id:source.id,inventory_id:source.inventory_id,enabled:source.enabled},mapping,targets:targets.results,policy,revisions};
+        };
+        const before=await scope(),fingerprint=JSON.stringify(before);
+        const probes:import("../lib/ipam.server").IpamProbeReader=async cutoff=>{
+          const tables=["network_router_ping_samples","network_custom_ping_samples"] as const;
+          const latest=await Promise.all(tables.map(table=>env.DB.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
+          if(latest.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))throw json({error:"Recorded history is temporarily unavailable."},503);
+          return readOracleIpamProbes(historyEnv,{tenant:before.tenant,routerId:id,targets:before.targets,cutoff,
+            minimum:{network_router_ping_samples:latest[0]!.through_id,network_custom_ping_samples:latest[1]!.through_id}});
+        };
+        let result:Response;
+        try{result=await readIpam(env.DB,session,id,params,true,probes);}
+        catch(error){
+          if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))result=await readIpam(env.DB,session,id,params,false,probes);
+          else throw error;
+        }
+        if(JSON.stringify(await scope())!==fingerprint)return json({error:"IPAM history scope changed; reload."},409);
+        return result;
+      }catch(error){
+        if(error instanceof Response)return error;
+        return json({error:"Recorded history is temporarily unavailable."},503);
+      }
+    }
     try{return await readIpam(env.DB,session,id,params);}
     catch(error){if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return readIpam(env.DB,session,id,params,false);
       if(/no such (table|column).*ipam/i.test(String(error)))return json({error:"IPAM schema pending."},503);throw error;}

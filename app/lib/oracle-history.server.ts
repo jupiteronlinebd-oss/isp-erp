@@ -99,8 +99,8 @@ export function requestOracleHistoryPublication(env: OracleHistoryEnv, tenant: s
 /** Internal recorded traffic adapter. Current tenant and authorized router
  * scope must be resolved by the caller, then rechecked after remote IO. */
 export function requestOracleHistoryRead(env: OracleHistoryEnv, tenant: string,
-  operation: "traffic_series", scope: JsonObject): Promise<JsonObject> {
-  if (operation !== "traffic_series") return unavailable();
+  operation: "traffic_series"|"router_live"|"ipam_probes"|"ingest_status", scope: JsonObject): Promise<JsonObject> {
+  if (!["traffic_series","router_live","ipam_probes","ingest_status"].includes(operation)) return unavailable();
   return requestHistory(env, tenant, operation, scope);
 }
 

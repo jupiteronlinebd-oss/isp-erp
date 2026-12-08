@@ -12,7 +12,7 @@ flock -n 9 || { echo "Another receiver deploy is running"; exit 1; }
 [[ "$STAGE" =~ ^/tmp/jupiterbd-receiver-stage-[A-Za-z0-9._-]+$ ]] || { echo "Unexpected staging directory"; exit 1; }
 [[ -d "$STAGE" && ! -L "$STAGE" && -d "$STAGE/recovery" && ! -L "$STAGE/recovery" ]] || { echo "Invalid staged source directory"; exit 1; }
 [[ -d "$APP" && ! -L "$APP" ]] || { echo "Existing receiver app directory missing"; exit 1; }
-SOURCES=(receiver.py backup.py history.py history_series.py recovery/module_stage.py recovery/module_reconcile.py recovery/module_plan.py recovery/snapshot.py)
+SOURCES=(receiver.py backup.py history.py history_series.py history_live.py recovery/module_stage.py recovery/module_reconcile.py recovery/module_plan.py recovery/snapshot.py)
 for source in "${SOURCES[@]}"; do
   [[ -f "$STAGE/$source" && ! -L "$STAGE/$source" ]] || { echo "Missing or invalid staged source: $source"; exit 1; }
   if [[ -e "$APP/$source" || -L "$APP/$source" ]]; then

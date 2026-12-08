@@ -305,6 +305,11 @@ jobs:
         run: node scripts/test-oracle-history-publish.mjs
       - name: Oracle traffic series and canonical graph authorization
         run: node scripts/test-oracle-traffic-series.mjs
+      - name: Oracle workspace IPAM and complete ingest status scope
+        run: |
+          node scripts/test-oracle-live-history.cjs
+          node scripts/test-oracle-live-callers.cjs
+          node scripts/test-oracle-network-status.cjs
       - name: Command Center routes and preservation
         run: node scripts/test-command-center-v3.mjs
       - name: Immutable Worker release identification

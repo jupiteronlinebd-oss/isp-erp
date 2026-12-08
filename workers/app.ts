@@ -315,6 +315,11 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
 
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const historyEnv=env as Env & OracleHistoryEnv;
+  if(historyEnv.ORACLE_HISTORY_MODE&&historyEnv.ORACLE_HISTORY_MODE!=="disabled"){
+    const {handleOracleNetworkIngestStatus}=await import("./lib/oracle-network-status");
+    return handleOracleNetworkIngestStatus(request,historyEnv,session);
+  }
   const url=new URL(request.url),pingOnly=url.searchParams.get("view")==="ping",selected=url.searchParams.get("router_id");
   if(selected!==null&&!/^[1-9][0-9]*$/.test(selected))return Response.json({success:false,error:"Invalid router selection."},{status:400});
   const selectedId=selected===null?null:Number(selected);

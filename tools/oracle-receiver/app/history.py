@@ -490,6 +490,8 @@ class HistoryStore:
                     response = self._ping_target_acks(request, state, tail_sha256)
                 elif operation == "traffic_series":
                     response = self._traffic_series(request, state, tail_sha256)
+                elif operation in ("router_live", "ipam_probes", "ingest_status"):
+                    response = self._live_readings(request, state, tail_sha256)
                 else:
                     fail(400, "invalid_history_operation")
                 # Match Handler.reply's actual JSON encoding, including escaped
@@ -517,6 +519,18 @@ class HistoryStore:
         finally:
             self._deadline = previous_deadline
             self.lock.release()
+
+    def _live_readings(self, request, state, tail_sha256):
+        module = getattr(self, "_live_module", None)
+        if module is None:
+            path = Path(__file__).resolve().with_name("history_live.py")
+            spec = importlib.util.spec_from_file_location("jupiter_history_live", path)
+            if spec is None or spec.loader is None:
+                fail(503, "history_code_unavailable")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self._live_module = module
+        return module.read_live(self, request, state, COMMON, fail, tail_sha256=tail_sha256)
 
     def _traffic_series(self, request, state, tail_sha256):
         # Resolve only the adjacent deployed code after authentication and state

@@ -202,6 +202,9 @@ error produces an unavailable response; it never substitutes incomplete D1 data.
 | `traffic_series` | `app/routes/api.traffic-graphs.tsx` | MikroTik interface discovery, measured interfaces, raw/hourly/daily/custom/lifetime series, CSV and recorded-interface discovery before graph configuration. |
 | `gateway_sla` | `app/routes/settings.upstream-failover.tsx` | Original 24-hour gateway grouping, availability, online-only latency, mean loss and latest recorded sample; installation-admin and active-router scope revalidated after IO. |
 | `ping_target_acks` | `workers/app.ts`, `handleNetworkPingTargets` GET/HEAD | Current target versions and complete active-router set, original configured-address and received-time evidence, current permission/target/router revalidation. |
+| `router_live` | `app/routes/api.mikrotik.workspace.ts`, recorded readings | Original current ping/aggregate traffic and last-hour graph SQL, configured unknown targets, real zero/null values, freshness and ordering; current session, mapping, policy and revision rechecks. |
+| `ipam_probes` | `app/routes/api.ip-management.tsx`, map probe callback | Original latest gateway/custom destination latency, lexical lower cutoff and destination matching, without inventing an upper time bound. |
+| `ingest_status` | `workers/lib/oracle-network-status.ts` through the original Worker handler | Original ping-only and full status measurements, policy filtering after the full-mode global history limit, and 24-hour traffic with boundary predecessors. |
 
 Canonical ERP data supplies tenant identity, current router IDs/names and the
 minimum required source through-IDs. The remote archive never supplies current
@@ -209,6 +212,26 @@ permissions. Report callers re-read session and scope after remote IO; BTRC shar
 tenant ownership and selected packet inventory active state are checked again.
 Returned packet data is projected to the existing report fields, excluding raw
 payloads. Equal numeric IDs in the two ping families remain separate records.
+
+The new status operation retains the original status fields, including its raw
+ping evidence, within the current canonical scope. It pages large replies using
+one fixed set of source IDs, an unchanged query time and exact per-array counts.
+Later publication can advance receiver coverage without entering this fixed
+result. The ERP validates scope, binary UTF-8 ordering, identities, counts,
+offset advancement and completion before returning any measurements. Missing,
+changed or oversized pages fail the whole read. Original limits remain 500
+ping-only rows, 100 recent ping-history rows and 2,881 traffic samples per
+router/interface; the last limit still includes the original predecessor logic.
+The assembled status read is additionally bounded to 32 MiB and 128 pages.
+These bounds and the request deadlines require real-host performance acceptance.
+
+IPAM's original latest-row SQL lacks an ID tie-break. An ambiguous tied latest
+observation that could affect a displayed IP is unavailable rather than assigned
+an invented winner. Stale, filtered or NULL-destination observations do not create
+a false competing IP update. The caller continues to ignore unknown destination
+IPs. Existing collection revision keys detect a pause followed by a return to the
+same saved value during remote work. Heartbeat and connection-status advances do
+not themselves invalidate the status authorization snapshot.
 
 The generic MikroTik series operation computes over the disjoint raw prefix and
 tail while holding the same publication lock. It preserves the original limits:
@@ -261,10 +284,10 @@ access or removing any source table. This change does not enable source pruning.
 | File / function | Remaining source dependency |
 | --- | --- |
 | `app/routes/api.traffic-graphs.tsx`: OLT/switch branches and disabled-mode MikroTik path | OLT uses its original sample table; switch collection remains explicitly unconnected. The Oracle adapter covers the MikroTik history branch only. |
-| `workers/app.ts`: `handleNetworkIngestStatus` | Latest pings, recent ping history and 24-hour traffic including boundary predecessors. |
-| `app/lib/mikrotik-collection.server.ts`: `readRouterLiveReadings` | Current workspace ping and traffic readings. |
-| `app/lib/mikrotik-traffic-read.server.ts`: `trafficQueries`, `prepareLegacyRouterTraffic` | Fresh readings and one-hour graph history. The separate split-D1 candidate is not an Oracle reader. |
-| `app/lib/ipam.server.ts`: `readIpam` | Latest gateway/custom ping latency. |
+| `workers/app.ts`: disabled `handleNetworkIngestStatus` path | Original measurements remain while disabled; the enabled path reads canonical source MAX IDs and mutable inventory/telemetry/link state. |
+| `app/lib/mikrotik-collection.server.ts`: `readRouterLiveReadings` | Original four-argument helper remains for the disabled workspace path; enabled recorded readings use `router_live`. |
+| `app/lib/mikrotik-traffic-read.server.ts`: `trafficQueries`, `prepareLegacyRouterTraffic` | Legacy workspace helper dependency; its historical separate split-D1 candidate remains unactivated. |
+| `app/lib/ipam.server.ts`: `readIpam` | Original probe SQL remains for disabled mode; the enabled map injects `ipam_probes`, retaining source MAX coverage and canonical IPAM data. |
 | `app/routes/settings.upstream-failover.tsx`: disabled-mode `loader` | Original gateway SLA path remains while Oracle is disabled; enabled reads still require the canonical source watermark. |
 | `workers/app.ts`: `allRouterPingConfigAcked`, `handleNetworkPingTargets` writes/ingest and disabled reads | Original mutation/ingest acknowledgment predicate remains; enabled GET/HEAD reads use Oracle but still require the canonical source watermark. |
 | `workers/lib/packet-loss-history.ts`: `readPacketLossHistory` | Intentional original path while Oracle reads are disabled. |
@@ -273,3 +296,28 @@ The ten-D1 business relocation remains governed by
 [`MODULE_PLAN.md`](../disaster-recovery/MODULE_PLAN.md). Its proposal is still
 review-only. The recorded 12-trigger approval/execution blocker and cross-store
 dependency problems are not resolved by deploying a history reader.
+
+## Durable producer handoff remains required
+
+The current source tables are also the durable ingress queue and duplicate-ID
+authority. `handleNetworkIngest` inserts traffic or ping rows; the separate
+`handleMikrotikAgentPing` inserts its one-to-six built-in pings in a D1 batch.
+They retain AUTOINCREMENT IDs and `UNIQUE(router_id,event_id)` with the original
+`INSERT OR IGNORE` semantics. Metadata/liveness and custom target ACK updates
+follow these writes. The generic telemetry sender and Agent ping sender do not
+have a durable exact-payload retry spool; their timestamp admission windows are
+five and three minutes respectively. Sending directly to Oracle and returning
+an outage response therefore cannot replace the existing durable admission.
+
+The publisher still validates original schema, sequence, retained prefix count
+and source MAX IDs in `env.DB`; it sends at most 512 rows per family per five-minute
+tick. Its current receiver coverage is not a producer watermark. Keep the source
+tables until a stable ID/dedup handoff, durable accepted-event receipt, retained
+history, retry and recovery behavior are qualified. The dormant five-year traffic
+cleanup has no current caller; raw sample parent CASCADE constraints still exist.
+None of this reader work enables pruning or changes the publisher's source.
+
+A bounded read-only source observation on 8 December 2026, 18:22:14–18:23:47
+Asia/Dhaka, found 15 new router-ping, two custom-ping and two traffic rows in about
+93 seconds. The two provider reads consumed 22 rows and wrote zero rows. This is
+one short arrival observation, not peak throughput, catch-up or host acceptance.

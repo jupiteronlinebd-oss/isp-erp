@@ -161,7 +161,8 @@ function present(row:StoredRow,cutoff:number,graph:boolean):MapRow{
   }
   return result;
 }
-export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URLSearchParams,managed=true){
+export type IpamProbeReader=(cutoff:string)=>Promise<{destination_ip:string|null;latency_ms:number;source_timestamp:string}[]>;
+export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URLSearchParams,managed=true,readProbes?:IpamProbeReader){
   const source=await db.prepare(sourceSql+" AND t.id=?").bind(...scopeArgs(s),id).first<IpamSource>();
   if(!source)return ipamJson({error:"Router unavailable in your Branch/POP."},404);
   const policy=await routerCollection(db,"telemetry",id);
@@ -241,7 +242,7 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
   const hidden = managed && !removed && range && source.inventory_id!==null ? new Set((await db.prepare("SELECT ip_number FROM ipam_managed_addresses WHERE router_id=? AND removed=1 AND ip_number BETWEEN ? AND ?").bind(id,range.low,range.high).all<{ip_number:number}>()).results.map(row=>row.ip_number)) : new Set<number>();
   if(policy.ping&&source.enabled&&policy.discovery&&rows.length){
     // Reuse the existing gateway and operator-selected probe samples without scheduling any extra ping.
-    const probes=await db.prepare(`WITH latest AS (
+    const probes=readProbes?{results:await readProbes(new Date(cutoff).toISOString())}:await db.prepare(`WITH latest AS (
       SELECT destination_ip,latency_ms,source_timestamp FROM network_router_ping_samples WHERE id=(
        SELECT id FROM network_router_ping_samples WHERE router_id=? AND target_key='gateway' ORDER BY source_timestamp DESC LIMIT 1)
       UNION ALL SELECT p.destination_ip,p.latency_ms,p.source_timestamp FROM network_ping_targets t JOIN network_custom_ping_samples p ON p.id=(
@@ -250,7 +251,7 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
       SELECT * FROM latest WHERE source_timestamp>=? AND latency_ms IS NOT NULL ORDER BY source_timestamp`)
       .bind(id,id,new Date(cutoff).toISOString()).all<{destination_ip:string;latency_ms:number}>();
     const byIp=new Map(rows.map(r=>[r.ip,r]));
-    for(const p of probes.results){const r=byIp.get(p.destination_ip);if(r)r.latency=p.latency_ms;}
+    for(const p of probes.results){const r=p.destination_ip===null?undefined:byIp.get(p.destination_ip);if(r)r.latency=p.latency_ms;}
   }
   if(source.inventory_id!==null){
     const ips=new Set(rows.map(r=>r.ip));

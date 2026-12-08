@@ -28,7 +28,7 @@ class HistoryRuntimeTests(unittest.TestCase):
         cls.app.mkdir()
         (cls.app / "recovery").mkdir()
         source = Path(__file__).resolve().parent
-        for name in ("receiver.py", "history.py", "history_series.py"):
+        for name in ("receiver.py", "history.py", "history_series.py", "history_live.py"):
             shutil.copyfile(source / "app" / name, cls.app / name)
         for name in ("module_stage.py", "module_reconcile.py", "module_plan.py", "snapshot.py"):
             shutil.copyfile(source.parent / "disaster-recovery" / name, cls.app / "recovery" / name)
