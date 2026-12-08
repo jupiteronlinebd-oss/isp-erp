@@ -342,7 +342,7 @@ async function queueVerifiedPaymentRenewal(db:D1Database,customerId:number,invoi
       AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
    .bind(routerId,customerId,paymentKey,customerId,next,routerId,customerId)
  ]);
- if(Number(result[0]?.meta?.changes||0)!==1)return {state:"SKIPPED_MANUAL_BLOCK" as const};
+ if(!(Number(result[0]?.meta?.changes||0)>0))return {state:"SKIPPED_MANUAL_BLOCK" as const};
  // Never manufacture an ACK. Only the authenticated agent may transition
  // this exact command version to synced. Pending is a successful enqueue,
  // not a promise that the customer's router is already enabled.

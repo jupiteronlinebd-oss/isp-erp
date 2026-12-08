@@ -22,8 +22,10 @@ The implementation reuses the existing Payment Settings, financial tables,
 settlement engine and installation D1 binding. Conditional schema compatibility
 adds invoice `paid_amount` and `due_amount` only when absent. It does not backfill
 historical balances. The owner explicitly approved the narrow payment-core
-exception after the required warning; the historical freeze baseline, thirteen
-other protected files and all 67 RouterOS/PPPoE/UI boundaries remain enforced.
+accounting exception after the required warning, followed by a separately
+approved one-line renewal-result correction. Both approval records and the
+historical freeze baseline remain intact; thirteen other protected files and
+all 67 RouterOS/PPPoE/UI boundaries remain enforced.
 
 Only the existing exact GET bill-query and POST bill-payment paths receive the
 ISP merchant ingress exception. It requires the configured HTTPS origin,
@@ -258,13 +260,55 @@ PayBill ingress contract or expired RADIUS/Hotspot adapter binding. An anonymous
 GET to the live `/internet-expired` page returned 200 and the customer sign-in
 link, without a staff-login redirect.
 
+There is also an implementation gap in the reviewed shipping source: no
+consumer applies the exported `expired-pppoe-policy`. The existing five-minute
+automatic billing action requests the connection OFF; its desired state uses
+the normal package profile with `enabled=false`, and the Router Agent disables
+the PPPoE secret and removes its active sessions. Approved payment renewal can
+reenable an acknowledged automatic billing OFF. It does not implement an
+enabled, restricted-profile lifecycle or restore a connection from that
+unimplemented state. `EXPIRED_RADIUS` and `EXPIRED_HOTSPOT` are optional
+interfaces without a shipping implementation or binding. The disabled manual
+NAT guide does not provision a listener or establish reachable payment pages.
+Saving the profile/pool policy alone cannot complete this network path.
+
 Consequently, the application flow is reproducibly verified, while the live
 router-to-provider-to-restored-connection path is not activated or established.
-That remaining check needs the selected router/profile/pool, an applied and
-observed redirect policy, reachable approved payment destinations, a verified
-live merchant contract and an authenticated router restore acknowledgment.
+It requires the missing network enforcement and restoration implementation to
+be reviewed within the existing protected Router Agent/settlement boundaries,
+then the selected router/profile/pool, an applied and observed redirect policy,
+reachable approved payment destinations, a verified live merchant contract and
+an authenticated router restore acknowledgment.
 No production customer, router configuration or payment was modified to obtain
 this evidence.
+
+### Correct renewal status with audit-trigger writes
+
+The combined automatic-OFF-to-payment regression exposed a separate existing
+status-reporting defect. One successful guarded connection update also writes
+one audit row through the real migration trigger. D1 metadata therefore counts
+two changes, while SQLite `changes()` still reports the one direct update.
+The installed Miniflare local D1 runtime independently reproduced 2/1 with an
+isolated table/trigger fixture.
+
+The engine already committed ON/pending, the next version, one sync command and
+its renewal audit, but its `meta.changes !== 1` check returned
+`SKIPPED_MANUAL_BLOCK`. After a new explicit Hard Warning, the owner approved
+only replacing that return-status comparison with a positive-change check,
+plus the exact candidate/guard record. All SQL predicates, the SQL
+`changes() = 1` audit condition, command deduplication and exact-version ACK
+lookup remain unchanged.
+
+The new real-engine test now passes with `PENDING_ACK`, version 8 and one
+command. Manual override and a concurrent stale version produce no ON command;
+replaying the receipt duplicates no cash, expiry or network command. The prior
+OFF acknowledgment is explicitly seeded synthetic evidence, and the test
+never changes observed service state to ON or claims physical device success.
+This fixes status reporting for the existing automatic OFF/ON path. The
+restricted-profile/portal network implementation described above is still
+absent. The new candidate SHA256 is
+`1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c`;
+the original baseline and preceding accounting approval are preserved.
 
 ## Runner and relay operations
 

@@ -316,6 +316,25 @@
         "state": "approved_candidate_awaiting_live_acceptance"
       },
       "acceptance_evidence": "Owner approval was recorded before implementation. The exact reviewed candidate synchronizes cash/due, preserves payer/code metadata and optional applied-cash compatibility, and refuses unexplained legacy balances and concurrent financial changes. Actual-engine isolated SQLite regression passes all eight previously failing persisted-total cases, cumulative receipts, distinct/replayed references, discount/advance semantics, missing-column compatibility, payer metadata, amount/method/invoice/cancellation/customer/cache races and receipt/VIP renewal behavior. Shared accounting and existing verified tariff-renewal suites pass; statements stay within D1 limits. Historical owner_confirmed_baseline and all thirteen unaffected additional-file hashes remain unchanged. Integrated final-head QA remains required. No production financial repair, merchant activation, deployment or post-live lifetime acceptance is implied. The #524 migration/release hold remains applicable."
+    },
+    {
+      "record_id": "payment-renewal-result-2026-12-08",
+      "owner_approval_date": "2026-12-08",
+      "owner_approval_quote": "হ্যাঁ, এই সীমিত সংশোধন করো",
+      "owner_approval": "2026-12-08 Asia/Dhaka. After the explicit AI_RULES.md Hard Warning, the owner approved only replacing the exact-one D1 metadata comparison in queueVerifiedPaymentRenewal with a positive-change check and adding its specific freeze candidate/guard record. The earlier accounting/metadata approval and all original acceptance records remain intact.",
+      "reason": "A real connection-control audit trigger makes one successful guarded ON transition report two D1 metadata changes. Preserve the already-queued transition and report PENDING_ACK instead of incorrectly reporting SKIPPED_MANUAL_BLOCK. The SQL predicates, SQL changes() audit condition, command deduplication and exact-version authenticated ACK semantics remain unchanged.",
+      "previous_baseline": "Historical owner-confirmed live commit 2044cc42f499555cc7bee646e24a92b6d878ce38 and original settlement SHA256 e56cce4fbd5cc6e78315650dac16be3af4955f1077f3dcbf72b9eecd8b5002cc retained. Immediately preceding owner-approved accounting candidate SHA256 e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5; prior manifest SHA256 6e6d9bb9a457303437973b888ddc24d0af7d2e1946adfa6e42bae50989e8ab35",
+      "affected_boundaries": [
+        "app/lib/payment-settlement.server.ts",
+        "scripts/test-phase1-api-baseline.mjs"
+      ],
+      "phase1_candidate": {
+        "path": "app/lib/payment-settlement.server.ts",
+        "previous_sha256": "e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5",
+        "sha256": "1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c",
+        "state": "approved_candidate_awaiting_live_acceptance"
+      },
+      "acceptance_evidence": "The new actual-engine regression first failed: automatic OFF evidence produced one persisted ON/pending version and one command, but returned SKIPPED_MANUAL_BLOCK. Installed Miniflare local D1 independently reproduced metadata changes=2 versus SQL changes()=1 with one audit trigger. The same real-migration fixture checks manual override, concurrent stale version and replay. No physical router ACK is manufactured. The scoped candidate remains subject to final regression, exact-head QA, coordinated #524 release gates and owner post-live acceptance; it is not a replacement lifetime baseline. After the owner-approved one-line correction, the real-engine case passes with PENDING_ACK/version 8 and one command; manual override and stale version enqueue none, and replay leaves all financial/expiry/command records unchanged. The Phase 1 and 67-boundary guards pass, preserving every original record and all thirteen other protected files."
     }
   ],
   "protected": [

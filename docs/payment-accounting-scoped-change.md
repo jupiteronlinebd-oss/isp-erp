@@ -212,3 +212,35 @@ No production migration, credential activation or deployment is included in this
 8. Full relevant existing regression gates and freeze guard pass with the historical baseline/digest and all thirteen unaffected additional-file hashes intact. The one exact approved settlement candidate is accepted only through its appended scoped unfreeze record; unknown, duplicate and missing candidates fail the guard.
 
 The current verified auto-settlement path should remain immediate when merchant identity, origin/auth contract, policy, order binding, invoice selection, reference uniqueness and configured auto mode all pass. Missing production activation evidence/configuration remains a separate, explicit blocker; this accounting patch does not bypass it.
+
+## 10. Separately approved renewal-result correction
+
+On 8 December 2026 the expired-access verification added the missing combined
+fixture: a synthetically acknowledged automatic billing OFF followed by the
+actual verified-payment engine. The real queue migration's audit trigger makes
+one successful ON transition return two D1 metadata changes. The engine had
+already queued ON but incorrectly returned `SKIPPED_MANUAL_BLOCK` because it
+required exactly one metadata change.
+
+After a new Hard Warning naming the protected core, candidate record and guard,
+the owner explicitly replied: **“হ্যাঁ, এই সীমিত সংশোধন করো”**. This second
+permission covers only the following return-result comparison in
+`queueVerifiedPaymentRenewal`:
+
+```diff
+-if(Number(result[0]?.meta?.changes||0)!==1)return {state:"SKIPPED_MANUAL_BLOCK" as const};
++if(!(Number(result[0]?.meta?.changes||0)>0))return {state:"SKIPPED_MANUAL_BLOCK" as const};
+```
+
+The guarded SQL, SQL `changes()=1` audit predicate, deduplicated command and
+exact-version ACK check are unchanged. The positive case now reports
+`PENDING_ACK`, never an invented acknowledgment. Manual override, stale version
+and replay remain blocked by their existing checks.
+
+The manifest appends `payment-renewal-result-2026-12-08`, chaining the preceding
+accounting candidate `e6008ba35f9c55dbae025548f6e97a377d0a95adc048de0502228df30d4439a5`
+to `1074ed9c0d1ae0ee6a30a6b5b0bf8bb0cb45389ac4d99c86f2145f9b4863581c`.
+The guard pins both approvals, the complete previous accounting record and the
+original owner-confirmed baseline. This is candidate integrity with local
+regression evidence; coordinated release, physical router acceptance and
+post-live confirmation remain separate requirements.
