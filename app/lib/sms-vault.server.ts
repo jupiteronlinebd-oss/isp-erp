@@ -359,7 +359,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 // Dormant worker-side review only. Never sends or claims a delivery. The
 // caller must resolve current actor/list/branch/POP permissions and consent
 // from trusted server state; this is not an HTTP/session impersonation API.
-type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;status:string};
+type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;staff_role:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
 async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
@@ -367,7 +367,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
   const readCurrent=async()=>{
     if(!heldSmsBindingCurrent(env,db,root))return null;
-    const receipt=await db.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
+    const receipt=await db.prepare(`SELECT q.*,s.role AS staff_role,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
       LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
@@ -384,6 +384,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     const row=await readCurrent();
     if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!==expectedStatus||
       !Number.isSafeInteger(row.customer_id)||row.customer_id<1||!Number.isSafeInteger(row.staff_id)||row.staff_id<1||
+      typeof row.staff_role!=="string"||!row.staff_role.trim()||
       !Number.isSafeInteger(row.authorized_at_ms)||row.authorized_at_ms<1||!Number.isSafeInteger(row.due_at_ms)||
       row.due_at_ms-row.authorized_at_ms<60000||row.due_at_ms-row.authorized_at_ms>90*86400000||row.due_at_ms>Date.now()||
       typeof row.encrypted_credentials!=="string"||typeof row.encryption_iv!=="string")return null;
@@ -398,12 +399,13 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       ...(smsProvider(payload.provider)?{provider:payload.provider}:{})});
     if(!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized(review)||!heldSmsBindingCurrent(env,db,root))return null;
     // A change during decryption or permission lookup invalidates the review.
-    // Compare the exact persisted envelope, metadata and current contact.
+    // Compare the exact persisted envelope, metadata, current contact and role.
+    // A role transition invalidates a permission review even if Branch/POP scope still permits access.
     const fresh=await readCurrent();
     if(!fresh||fresh.tenant_id!==row.tenant_id||fresh.request_id!==row.request_id||fresh.status!==row.status||
       fresh.customer_id!==row.customer_id||fresh.staff_id!==row.staff_id||fresh.due_at_ms!==row.due_at_ms||
       fresh.authorized_at_ms!==row.authorized_at_ms||fresh.encrypted_credentials!==row.encrypted_credentials||
-      fresh.encryption_iv!==row.encryption_iv||fresh.stored_phone!==row.stored_phone||
+      fresh.encryption_iv!==row.encryption_iv||fresh.stored_phone!==row.stored_phone||fresh.staff_role!==row.staff_role||
       !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
@@ -443,13 +445,13 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
         AND (scope_actor.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=scheduled_custom_sms.customer_id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
-        WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1
+        WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1 AND s.role=?
         AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
       .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
-        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.request_id).run();
+        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     return result.meta.changes===1?"changed":"not_eligible";
   }catch{return "unknown";}

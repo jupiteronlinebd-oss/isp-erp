@@ -3247,6 +3247,25 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await reserve(demoted),"not_eligible");
   fixture.exec("ALTER TABLE missing_scope_fixture RENAME TO enterprise_staff_scopes");
   console.log("PASS: dormant scheduled SMS canonical Branch/POP scope, active mapping, role downgrade and atomic revocation checks; no dispatch.");
+  // A role transition must invalidate the reviewed authorization even when
+  // the actor retains a valid Branch/POP assignment under both roles.
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  const roleChangedDue=await seedDue(209);
+  assert.ok(await inspect(env,async()=>true,roleChangedDue));
+  assert.equal(await inspect(env,async()=>{fixture.exec("UPDATE staff SET role='admin' WHERE id=7");return true;},roleChangedDue),null);
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  beforeRun=()=>fixture.exec("UPDATE staff SET role='admin' WHERE id=7");
+  assert.equal(await queue(roleChangedDue),"not_eligible");
+  assert.equal(state(roleChangedDue),"held");
+  beforeRun=()=>{};
+  const roleChangedQueued=await prepareQueued(210);
+  beforeRun=()=>fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  assert.equal(await reserve(roleChangedQueued),"not_eligible");
+  assert.equal(state(roleChangedQueued),"queued");
+  beforeRun=()=>{};
+  assert.ok(await inspect(env,async()=>true,roleChangedDue));
+  assert.equal(await reserve(roleChangedQueued),"reserved");
+  console.log("PASS: dormant SMS rejects role changes during review and both atomic transitions, even with valid Branch/POP scope; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
