@@ -299,6 +299,10 @@ export async function revealSmsGatewayCredentials(
 // branch/POP, list permission and recipient review, and the consumer must
 // independently reauthorize at execution, including revocation and consent.
 // Never manufacture a staff session or store a session token for background use.
+// Match the existing staff account control semantics at admission, review and
+// CAS: disabled login or revocation at/after authorization denies the item.
+// Missing account-control schema fails closed. Re-enabling login does not
+// override an existing revocation timestamp; RBAC/consent checks remain required.
 type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
 // Bind every dormant operation to its original isolated installation. An async
 // authorization callback, lookup or receipt must not redirect work to another DB
@@ -331,14 +335,15 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       (tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status)
       SELECT ?,?,c.id,?,?,?, ?,?,'held' FROM customers c
       WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
-      AND EXISTS(SELECT 1 FROM staff WHERE id=? AND is_active=1)
+      AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
+        WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500`)
-      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
@@ -357,8 +362,10 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     if(!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
+      LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
       AND c.archived_at IS NULL AND s.is_active=1
+      AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
@@ -423,7 +430,9 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM customers c WHERE c.id=scheduled_custom_sms.customer_id
         AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?)
-      AND EXISTS(SELECT 1 FROM staff s WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1)
+      AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
+        WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1
+        AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)

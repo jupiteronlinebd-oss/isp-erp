@@ -2825,6 +2825,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const fixture=new DatabaseSync(":memory:");
   fixture.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
     CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER);
+    CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
     CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT,mobile_number TEXT,archived_at TEXT);
     CREATE TABLE system_logs(category TEXT,message TEXT);
     INSERT INTO settings VALUES('sms_module_enabled','1');
@@ -2867,6 +2868,13 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   }
   assert.equal(foreignReads,0);
   assert.equal(writes,0);
+  fixture.exec("INSERT INTO hrm_staff_account_controls VALUES(7,0,0)");
+  assert.equal(await admit(),"conflict");
+  fixture.exec("UPDATE hrm_staff_account_controls SET login_enabled=1");
+  beforeRun=()=>fixture.prepare("UPDATE hrm_staff_account_controls SET revoked_after_ms=? WHERE staff_id=7").run(Date.now());
+  assert.equal(await admit(),"conflict");
+  beforeRun=()=>{};fixture.exec("DELETE FROM hrm_staff_account_controls");
+  assert.equal(n(),0);
   assert.equal(await admit(),"held");
   assert.equal(await admit({staffId:8,customerId:12,phone:"8801900000000",storedPhone:"01900000000"}),"conflict");
   const row=fixture.prepare("SELECT * FROM scheduled_custom_sms").get();
@@ -3103,6 +3111,39 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(make(133)),"accepted");
   console.log("PASS: dormant SMS original binding pinned across authorization, discovery and uncertain write receipts.");
   console.log("PASS: dormant indexed SMS discovery, tenant/status/limit/OFF checks and terminal uncertainty quarantine; no dispatch.");
+
+  // Account controls also invalidate a previously authorized item, including
+  // changes between the final read and atomic state transition.
+  const disabledDue=await seedDue(201);
+  fixture.exec("INSERT INTO hrm_staff_account_controls VALUES(7,0,0)");
+  assert.equal(await inspect(env,async()=>true,disabledDue),null);
+  assert.equal(await queue(disabledDue),"not_eligible");
+  fixture.exec("UPDATE hrm_staff_account_controls SET login_enabled=1");
+  const revokedAt=fixture.prepare("SELECT authorized_at_ms FROM scheduled_custom_sms WHERE request_id=?").get(disabledDue).authorized_at_ms;
+  fixture.prepare("UPDATE hrm_staff_account_controls SET revoked_after_ms=?").run(revokedAt);
+  assert.equal(await inspect(env,async()=>true,disabledDue),null);
+  assert.equal(await queue(disabledDue),"not_eligible");
+  fixture.prepare("UPDATE hrm_staff_account_controls SET revoked_after_ms=?").run(revokedAt-1);
+  assert.ok(await inspect(env,async()=>true,disabledDue));
+  beforeRun=()=>fixture.prepare("UPDATE hrm_staff_account_controls SET revoked_after_ms=?").run(revokedAt);
+  assert.equal(await queue(disabledDue),"not_eligible");
+  assert.equal(state(disabledDue),"held");
+  beforeRun=()=>{};fixture.exec("DELETE FROM hrm_staff_account_controls");
+  const disabledQueued=await prepareQueued(202);
+  beforeRun=()=>fixture.exec("INSERT INTO hrm_staff_account_controls VALUES(7,0,0)");
+  assert.equal(await reserve(disabledQueued),"not_eligible");
+  assert.equal(state(disabledQueued),"queued");
+  beforeRun=()=>{};
+  assert.equal(await reserve(disabledQueued),"not_eligible");
+  fixture.exec("UPDATE hrm_staff_account_controls SET login_enabled=1");
+  const queuedAuth=fixture.prepare("SELECT authorized_at_ms FROM scheduled_custom_sms WHERE request_id=?").get(disabledQueued).authorized_at_ms;
+  beforeRun=()=>fixture.prepare("UPDATE hrm_staff_account_controls SET revoked_after_ms=?").run(queuedAuth);
+  assert.equal(await reserve(disabledQueued),"not_eligible");
+  beforeRun=()=>{};
+  assert.equal(await reserve(disabledQueued),"not_eligible");
+  assert.equal(state(disabledQueued),"queued");
+  fixture.exec("DELETE FROM hrm_staff_account_controls");
+  console.log("PASS: dormant SMS login disable and revocation fence at admission, review, queue and reservation; no dispatch.");
 
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
