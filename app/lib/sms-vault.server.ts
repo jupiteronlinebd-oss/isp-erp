@@ -343,23 +343,23 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 // from trusted server state; this is not an HTTP/session impersonation API.
 type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
   const readCurrent=async()=>{
     const receipt=await env.DB.prepare(`SELECT q.*,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
-      WHERE q.tenant_id=? AND q.request_id=? AND q.status='held' AND q.due_at_ms<=?
+      WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
       AND c.archived_at IS NULL AND s.is_active=1
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
-      .bind(tenant,requestId,Date.now()).all<HeldSmsRow>();
+      .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
     if(receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
   try{
     const row=await readCurrent();
-    if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!=="held"||
+    if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!==expectedStatus||
       !Number.isSafeInteger(row.customer_id)||row.customer_id<1||!Number.isSafeInteger(row.staff_id)||row.staff_id<1||
       !Number.isSafeInteger(row.authorized_at_ms)||row.authorized_at_ms<1||!Number.isSafeInteger(row.due_at_ms)||
       row.due_at_ms-row.authorized_at_ms<60000||row.due_at_ms-row.authorized_at_ms>90*86400000||row.due_at_ms>Date.now()||
@@ -398,10 +398,11 @@ export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,sti
  * and a separate atomic queued-to-sending transition. Never replay an
  * ambiguous receipt or infer delivery from the queued state.
  */
-export async function queueDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<"queued"|"not_eligible"|"unknown">{
+async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,from:"held"|"queued"):Promise<"changed"|"not_eligible"|"unknown">{
+  const to=from==="held"?"queued":"sending";
   const root=env.SMS_VAULT_ROOT_KEY;
   const db=env.DB;
-  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized);
+  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from);
   if(!candidate)return "not_eligible";
   const {row}=candidate;
   if(!allowsLegacySmsInstallation(env)||env.DB!==db||env.SMS_VAULT_ROOT_KEY!==root)return "not_eligible";
@@ -409,8 +410,8 @@ export async function queueDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stil
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
     // contact, require the current switch and active staff/customer, and
     // refuse any already-recorded immediate/bulk request with this ID.
-    const result=await db.prepare(`UPDATE scheduled_custom_sms SET status='queued'
-      WHERE tenant_id=? AND request_id=? AND status='held'
+    const result=await db.prepare(`UPDATE scheduled_custom_sms SET status=?
+      WHERE tenant_id=? AND request_id=? AND status=?
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM customers c WHERE c.id=scheduled_custom_sms.customer_id
@@ -419,9 +420,26 @@ export async function queueDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stil
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
-      .bind(row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
+      .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
         row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.request_id).run();
     if(result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
-    return result.meta.changes===1?"queued":"not_eligible";
+    return result.meta.changes===1?"changed":"not_eligible";
   }catch{return "unknown";}
+}
+
+export async function queueDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<"queued"|"not_eligible"|"unknown">{
+  const result=await transitionDueCustomSms(env,requestId,stillAuthorized,"held");
+  return result==="changed"?"queued":result;
+}
+
+/** Dormant one-shot reservation for a previously queued item. Re-decrypts
+ * and re-reviews the current row, never returns its plaintext, never sends.
+ * "reserved" only describes the persisted sending state, NOT permission to
+ * call a provider. An uncertain reservation must not be retried or reset to
+ * queued automatically. The integrated worker still needs trusted permission,
+ * consent, cross-mode deduplication and terminal reconciliation before use.
+ */
+export async function reserveQueuedCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<"reserved"|"not_eligible"|"unknown">{
+  const result=await transitionDueCustomSms(env,requestId,stillAuthorized,"queued");
+  return result==="changed"?"reserved":result;
 }

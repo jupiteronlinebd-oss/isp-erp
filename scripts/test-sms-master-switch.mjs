@@ -2965,6 +2965,51 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(uncertain),"queued");
   assert.equal(await queue(uncertain),"not_eligible");
   assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status IN ('sending','accepted')").get().n,0);
+  // Reservation independently rechecks a queued item. No provider I/O or payload return.
+  const reserve=(id,policy=env,authorize=async()=>true)=>vault.reserveQueuedCustomSms(policy,id,authorize);
+  const prepareQueued=async n=>{const id=await seedDue(n);assert.equal(await queue(id),"queued");return id;};
+  const heldOnly=await seedDue(110);
+  assert.equal(await reserve(heldOnly),"not_eligible");
+  assert.equal(state(heldOnly),"held");
+  const reservable=await prepareQueued(111);
+  assert.equal(await reserve(reservable,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
+  assert.equal(await reserve(reservable,{...env,SMS_VAULT_ROOT_KEY:"cd".repeat(32)}),"not_eligible");
+  assert.equal(await reserve(reservable,env,async()=>false),"not_eligible");
+  assert.equal(state(reservable),"queued");
+  assert.equal(await reserve(reservable,env,async r=>r.staffId===7&&r.customerId===11&&r.message===input.message),"reserved");
+  assert.equal(state(reservable),"sending");
+  assert.equal(await reserve(reservable),"not_eligible");
+  assert.equal(await queue(reservable),"not_eligible");
+  const parallel=await prepareQueued(112);
+  assert.deepEqual((await Promise.all([reserve(parallel),reserve(parallel)])).sort(),["not_eligible","reserved"]);
+  for(const [i,change,restore] of [
+    [113,"UPDATE settings SET value='0'","UPDATE settings SET value='1'"],
+    [114,"UPDATE staff SET is_active=0 WHERE id=7","UPDATE staff SET is_active=1 WHERE id=7"],
+    [115,"UPDATE customers SET phone='01900000000' WHERE id=11","UPDATE customers SET phone='01700000000' WHERE id=11"],
+    [116,"UPDATE customers SET archived_at='fixture' WHERE id=11","UPDATE customers SET archived_at=NULL WHERE id=11"]
+  ]){
+    const id=await prepareQueued(i);
+    beforeRun=()=>fixture.exec(change);
+    assert.equal(await reserve(id),"not_eligible");
+    assert.equal(state(id),"queued");
+    beforeRun=()=>{};fixture.exec(restore);
+  }
+  const stale=await prepareQueued(117);
+  beforeRun=()=>fixture.prepare("UPDATE scheduled_custom_sms SET encryption_iv='changed' WHERE request_id=?").run(stale);
+  assert.equal(await reserve(stale),"not_eligible");assert.equal(state(stale),"queued");
+  beforeRun=()=>{};
+  const lateReceipt=await prepareQueued(118);
+  beforeRun=()=>fixture.prepare("INSERT INTO system_logs VALUES('sms',?)").run(JSON.stringify({request_id:lateReceipt.toUpperCase()}));
+  assert.equal(await reserve(lateReceipt),"not_eligible");assert.equal(state(lateReceipt),"queued");
+  beforeRun=()=>{};
+  const uncertainReservation=await prepareQueued(119);
+  ambiguous=true;
+  assert.equal(await reserve(uncertainReservation),"unknown");
+  ambiguous=false;
+  assert.equal(state(uncertainReservation),"sending");
+  assert.equal(await reserve(uncertainReservation),"not_eligible");
+  assert.equal(fixture.prepare("SELECT COUNT(*) AS n FROM scheduled_custom_sms WHERE status='accepted'").get().n,0);
+  console.log("PASS: dormant queued SMS reservation, concurrent one-shot claims, late conflicts and uncertain receipt; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
