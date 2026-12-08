@@ -90,8 +90,13 @@ function reset(){actor={staffId:1,role:'super_admin'};afterRemote=()=>{};corrupt
  assert(queries.some(query=>query.includes('network_accounting_events')));assert(queries.every(query=>!families.some(table=>query.includes(table))));
  // Preserve SQLite BINARY, empty/NULL and arbitrary timestamps, not JS UTF-16
  // ordering or a newly imposed date/freshness parser.
+ for(const value of ['a\0z','a\0y'])assert.equal(sql.prepare('SELECT hex(?) AS value').get(value).value,
+  Buffer.from(value,'utf8').toString('hex').toUpperCase(),'SQLite binding must preserve embedded NUL bytes');
  for(const left of [null,'','1900-01-01','2099-01-01','z-legacy','\uE000','\u{10000}','a\0z'])for(const right of [null,'','2000-01-01','z-legacy','\uE000','\u{10000}','a\0y']){
-  const expected=sql.prepare("SELECT NULLIF(max(coalesce(?,''),coalesce(?,'')),'') AS value").get(left,right).value;
+  // Read the original SQL result as bytes: Node 22 TEXT extraction can truncate
+  // embedded NUL, unlike D1 and newer Node versions. Keep NULL distinct.
+  const bytes=sql.prepare("SELECT CAST(NULLIF(max(coalesce(?,''),coalesce(?,'')),'') AS BLOB) AS value").get(left,right).value;
+  const expected=bytes===null?null:Buffer.from(bytes).toString('utf8');
   assert.equal(adapter.mergeCollectionEvidenceTimestamp(left,right),expected,JSON.stringify([left,right]));
  }
  for(const [canonical,recorded] of [[null,''],['1900-01-01','1800-01-01'],['2035-01-01','2099-01-01'],['\uE000','\u{10000}'],['\u{10000}','\uE000'],['not-an-ISO-time','z-legacy']]){
