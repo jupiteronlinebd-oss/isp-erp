@@ -235,6 +235,119 @@ def compare_family(source, archive, tables, *, expected_source_sha256, expected_
             'production_ready':False,'pruning_authorized':False,'live_final_delta_verified':False}
 
 
+def compare_history_union(source, staged, archive, tables, *, expected_hashes, kind):
+    """Verify three private offline files without merging conflicting identities.
+
+    A staged-only row is evidence requiring independent provenance, not automatic
+    authority to restore a deleted row. Mutable overlapping differences are never
+    resolved by timestamps. Only BINARY, non-NULL integer/text/blob PKs qualify.
+    This function does not authorize cutover, writes, or pruning.
+    """
+    from contextlib import ExitStack
+    from heapq import merge
+    from itertools import groupby
+    from struct import pack
+    paths = tuple(pathlib.Path(p).resolve(strict=True) for p in (source, staged, archive))
+    permitted = {'monitoring': MONITORING, 'regulatory': REGULATORY}.get(kind)
+    if (not permitted or not isinstance(tables, (list, tuple)) or not tables
+            or len(tables) != len(set(tables)) or not set(tables) <= permitted
+            or any(a.samefile(b) for i, a in enumerate(paths) for b in paths[i+1:])):
+        raise ValueError('Expected distinct private files and one reviewed history class')
+    def identity(path):
+        stat = path.stat()
+        if stat.st_mode & 0o077 or any(pathlib.Path(str(path)+s).exists() for s in ('-wal','-shm','-journal')):
+            raise ValueError('Private quiescent snapshot required')
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    before = tuple(map(identity, paths))
+    if (not isinstance(expected_hashes, (list, tuple)) or len(expected_hashes) != 3
+            or any(not isinstance(h,str) or not re.fullmatch(r'[0-9a-f]{64}',h) for h in expected_hashes)
+            or tuple(map(file_hash, paths)) != tuple(expected_hashes)):
+        raise ValueError('Exact source/staged/archive pins required')
+    def typed(value):
+        if value is None: return ('null', b'')
+        if type(value) is int: return ('integer', str(value).encode('ascii'))
+        if type(value) is float: return ('real', pack('>d', value if value != 0 else 0.0))
+        if type(value) is str: return ('text', value.encode('utf-8'))
+        if type(value) is bytes: return ('blob', value)
+        raise ValueError('Unsupported SQLite value')
+    def pk_shape(db, table, columns, rid):
+        primary = [c[0] for c in sorted((c for c in columns if c[3]),key=lambda c:c[3])]
+        if not primary: raise ValueError('Explicit primary key required')
+        indexes = [r[1] for r in db.execute('PRAGMA main.index_list('+quote(table)+')') if r[3]=='pk']
+        if indexes:
+            if len(indexes)!=1: raise ValueError('Ambiguous primary key')
+            fields = [r for r in db.execute('PRAGMA main.index_xinfo('+quote(indexes[0])+')') if r[5]]
+            if [r[2] for r in fields]!=primary or any(r[4]!='BINARY' for r in fields):
+                raise ValueError('Non-BINARY or expression primary key')
+        elif not (rid and len(primary)==1 and any(c[0]==primary[0] and c[1].upper()=='INTEGER' for c in columns)):
+            raise ValueError('Unsupported primary-key identity')
+        return primary
+    def stream(db, table, columns, rid, primary, origin):
+        names = ([rid] if rid else [])+[c[0] for c in columns]
+        offsets = [names.index(n) for n in primary]
+        order = ','.join('typeof('+quote(n)+') COLLATE BINARY,'+quote(n)+' COLLATE BINARY' for n in primary)
+        previous = None
+        for row in db.execute('SELECT '+','.join(map(quote,names))+' FROM '+quote(table)+' ORDER BY '+order):
+            values = [row[i] for i in offsets]
+            if any(type(v) not in (int,str,bytes) for v in values):
+                raise ValueError('NULL/REAL or unsupported key requires separate review')
+            key = tuple((typed(v)[0],v) for v in values)
+            if previous is not None and key <= previous: raise ValueError('Ambiguous or unordered identity')
+            previous = key
+            yield key,origin,tuple(map(typed,row))
+    def ddl(db,table):
+        return list(db.execute("SELECT type,name,sql FROM main.sqlite_schema WHERE tbl_name=? AND type IN ('table','index') ORDER BY type,name",(table,)))
+    def seq(db,table,rid):
+        rows=[s for n,s in sequences(db) if n==table]
+        if len(rows)>1 or any(type(s) is not int or s<0 for s in rows): raise ValueError('Invalid sequence')
+        if rows and (not rid or db.execute('SELECT COALESCE(MAX('+quote(rid)+'),0) FROM '+quote(table)).fetchone()[0]>rows[0]):
+            raise ValueError('Sequence below retained identity')
+        return rows[0] if rows else None
+    reports=[]
+    with ExitStack() as stack:
+        dbs=[stack.enter_context(closing(open_snapshot(p))) for p in paths]
+        if not all(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)] and db.execute('PRAGMA foreign_key_check').fetchone() is None for db in dbs):
+            raise ValueError('Snapshot integrity/FK check failed')
+        archive_tables={name for k,name,_,_ in schema_rows(dbs[2]) if k=='table' and name!='sqlite_sequence'}
+        other=sorted((archive_tables & SCOPE)-set(tables))
+        if other: raise ValueError('Unrelated named history/state/business families in archive')
+        for table in sorted(tables):
+            columns=[signature(db,table) for db in dbs]
+            rids=[rowid_name(db,table,c) for db,c in zip(dbs,columns)]
+            keys=[pk_shape(db,table,c,rid) for db,c,rid in zip(dbs,columns,rids)]
+            if not(columns[0]==columns[1]==columns[2] and rids[0]==rids[1]==rids[2] and keys[0]==keys[1]==keys[2] and ddl(dbs[0],table)==ddl(dbs[2],table)):
+                raise ValueError('Original archive DDL or typed identity differs')
+            counts=dict(source_only=0,staged_only=0,overlap_equal=0,overlap_conflict=0,archive_missing=0,archive_extra=0,archive_value_mismatch=0)
+            inputs=[stream(db,table,c,rid,key,i) for i,(db,c,rid,key) in enumerate(zip(dbs,columns,rids,keys))]
+            for _,group in groupby(merge(*inputs,key=lambda row:row[0]),key=lambda row:row[0]):
+                values={}
+                for _,origin,row in group:
+                    if origin in values: raise ValueError('Duplicate identity')
+                    values[origin]=row
+                a,b,c=(values.get(i) for i in range(3))
+                if a is None and b is None: counts['archive_extra']+=1; continue
+                if a is None: counts['staged_only']+=1
+                elif b is None: counts['source_only']+=1
+                elif a==b: counts['overlap_equal']+=1
+                else: counts['overlap_conflict']+=1
+                if c is None: counts['archive_missing']+=1
+                elif any(x is not None and x!=c for x in (a,b)): counts['archive_value_mismatch']+=1
+            ss=[seq(db,table,rid) for db,rid in zip(dbs,rids)]
+            expected=max((s for s in ss[:2] if s is not None),default=None)
+            auto=any(k=='table' and re.search(r'\bAUTOINCREMENT\b',sql or '',re.I) for k,_,sql in ddl(dbs[0],table))
+            sequence_ok=ss[2]==expected and (auto or all(s is None for s in ss))
+            if auto:
+                for db,s in zip(dbs,ss):
+                    if s is None and db.execute('SELECT 1 FROM '+quote(table)+' LIMIT 1').fetchone(): sequence_ok=False
+            reports.append({'table':table,**counts,'sequence_union_equal':sequence_ok})
+    stable=tuple(map(identity,paths))==before and tuple(map(file_hash,paths))==tuple(expected_hashes) and tuple(map(identity,paths))==before
+    exact=stable and all(r['sequence_union_equal'] and not any(r[k] for k in ('overlap_conflict','archive_missing','archive_extra','archive_value_mismatch')) for r in reports)
+    return {'class':kind,'tables':reports,'snapshots_unchanged':stable,'union_matches':exact,
+            'staged_only_provenance_required':any(r['staged_only'] for r in reports),
+            'extra_archive_tables_requiring_independent_review':sorted(archive_tables-set(tables)),
+            'archive_scope_verified':False,'live_final_delta_verified':False,'production_ready':False,'pruning_authorized':False}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot',type=pathlib.Path)

@@ -550,3 +550,35 @@ merely a passing schema-only review. Existing root design/release gates and
 unresolved wallet/invoice trigger execution block remain unchanged. All review
 flags remain false. No source/target D1 changes, pruning, binding switch or
 deployment is authorized by this receipt.
+
+
+### Offline source/staged/archive union evidence (no activation)
+
+The expanded review now includes `compare_history_union`: streaming comparison
+of three independently pinned private SQLite snapshots, retaining typed values,
+implicit rowids, BINARY composite PKs and the highest original/staged
+AUTOINCREMENT sequence. Exact overlaps count once; source-only and staged-only
+rows are distinguished. A staged-only row requires separate provenance: it
+might be a retired/expired row rather than a newly accepted observation.
+Conflicting overlapping mutable values, rowid/type drift, missing/extra
+archive rows, ambiguous keys and sequence regression cannot pass. The
+comparison rejects unrelated named history/state/business families in an
+archive, reports unknown auxiliary tables for independent review and checks
+snapshot file identity, SHA-256, integrity and FK consistency. Original
+archive table/index DDL must match. Different projected DDL requires explicit
+qualification, not automatic normalization. It does not merge, copy, prune or
+change any database, certify staged-only rows, qualify extra archive tables,
+prove final writer quiescence or change the active role allocation.
+
+Local Python 3.13.5 / SQLite 3.46.1: 20 isolated synthetic file tests PASS on
+the exact new comparison fragment (Git `076f18d327149821def06c96df02999e7cfa9f48`)
+and exact new test class fragment (Git `9471786a37aa6c98069a9e368ae92325bb87e03d`),
+using excerpts of existing snapshot/schema/rowid/sequence helpers. Covers
+overlap deduplication, staged-only provenance, source-only rows, mutable alerts,
+switch composite keys, WITHOUT ROWID rollup keys, TEXT/BLOB/NUL and rowid
+drift, missing/extra/archive mismatch, sequence advancement/regression, NULL
+keys, mixed/regulatory exclusion, pin/alias/sidecar/private-file rejection and
+ordered numeric/Unicode keys. The complete repository suite and actual owner
+snapshots have not run. No new production-ready or pruning flags, no provider
+mutation or history cutover. This adds a final reconciliation component, not
+multi-family admission or runtime writer/read/retention closure.
