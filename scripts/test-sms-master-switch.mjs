@@ -1058,8 +1058,9 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   async function run(failAt,offAt,ordinaryAt,receiptAt,receiptStatus,httpStatus,malformed=false){
     const calls=[];let gates=0;
     const reviews=new Map([1,2,3].map(id=>[id,{staffId:7,phone:"fixture-"+id,storedPhone:"fixture-"+id,message:"fixture"}]));
-    const result=await exports.run([1,2,3],{message:'fixture'},{DB:{}},{},undefined,'fixture',async()=>++gates!==offAt,crypto,TextEncoder,async(_input,b,_selected,review)=>{
+    const result=await exports.run([1,2,3],{message:'fixture'},{DB:{}},{},undefined,'fixture',async()=>++gates!==offAt,crypto,TextEncoder,async(_input,b,_selected,review,internalBatchId)=>{
       assert.equal(review,reviews.get(b.customer_id));
+      assert.equal(internalBatchId,'fixture');
       calls.push(b.customer_id);
       if(b.customer_id===failAt)throw Error('synthetic audit failure');
       if(b.customer_id===receiptAt){
@@ -2823,6 +2824,23 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await exports.claim(adapter,7,historicalIndividual,[other]),"conflict");
   assert.equal(await exports.claim(adapter,7,make(41),[batch]),"conflict");
   assert.equal(await exports.claim(adapter,7,make(42),[make(42)]),"unknown");
+  // A reserved but not yet dispatched child blocks any other batch or direct
+  // request, even from the same staff member. The internal batch argument is
+  // not derived from the HTTP body.
+  assert.equal(await exports.claim(adapter,7,child,[other]),"conflict");
+  assert.equal(await exports.claim(adapter,8,make(43),[child]),"conflict");
+  const childGuard=route.split("\n").find(line=>line.includes("AND NOT EXISTS(SELECT 1 FROM system_logs reserved")&&line.includes("lower(child.value)=?"));
+  assert.ok(childGuard);
+  const eligible=db.prepare("SELECT 1 AS allowed WHERE 1=1 "+childGuard.trim());
+  assert.equal(eligible.get(child,null,7,null),undefined);
+  assert.equal(eligible.get(child,batch,8,batch),undefined);
+  assert.equal(eligible.get(child,make(43),7,make(43)),undefined);
+  assert.equal(eligible.get(child,batch,7,batch).allowed,1);
+  assert.equal(eligible.get(other,null,7,null).allowed,1);
+  db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-bulk',?,7)").run("malformed");
+  assert.equal(eligible.get(other,null,7,null).allowed,1);
+  db.prepare("DELETE FROM system_logs WHERE message='malformed'").run(); // synthetic fixture only
+  assert.ok(route.includes("selected,review,batchId);"));
   db.exec("UPDATE settings SET value='0'");
   assert.equal(await exports.claim(adapter,7,make(3),[other]),"conflict");
   db.exec("UPDATE settings SET value='1'");
@@ -2832,11 +2850,11 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await exports.claim(adapter,7,make(4),[other]),"unknown");
   envelope=null;
   assert.equal(await exports.claim(adapter,7,make(4),[other]),"conflict","Ambiguous committed receipt must block replay");
-  for(let n=5;n<=32;n++)assert.equal(await exports.claim(adapter,7,make(n),[other]),"claimed");
-  assert.equal(await exports.claim(adapter,7,make(33),[other]),"conflict");
+  for(let n=5;n<=32;n++)assert.equal(await exports.claim(adapter,7,make(n),[make(n+100)]),"claimed");
+  assert.equal(await exports.claim(adapter,7,make(33),[make(133)]),"conflict");
   const rows=db.prepare("SELECT message FROM system_logs WHERE category='sms-bulk'").all();
   assert.equal(rows.length,30);
-  assert.ok(rows.every(row=>Object.keys(JSON.parse(row.message)).sort().join(",")==="action,recipient_count,request_id,status"));
+  assert.ok(rows.every(row=>Object.keys(JSON.parse(row.message)).sort().join(",")==="action,child_request_ids,recipient_count,request_id,status"));
   const bulk=route.slice(route.indexOf('if(mode==="bulk"){'),route.indexOf("async function sendIndividual"));
   assert.ok(bulk.indexOf("await claimCustomerSmsBatch")<bulk.indexOf("await sendIndividual"));
   assert.match(bulk,/if\(admission!=="claimed"\)/);
