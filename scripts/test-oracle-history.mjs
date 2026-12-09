@@ -304,9 +304,9 @@ packetDb.exec(`
  INSERT INTO network_router_ping_samples VALUES(10);
  INSERT INTO network_custom_ping_samples VALUES(8);
 `);
-let currentBranch=1, packetSession={...principal,permissions:["network.mikrotik.view"]}, legacyReads=0,packetRawReads=0;
+let currentBranch=1, packetSession={...principal,permissions:["network.mikrotik.view"]}, legacyReads=0,packetRawReads=0,packetScopeFailure=false;
 const packetD1={prepare(sql){if(/FROM network_(router|custom)_ping_samples/.test(sql))packetRawReads++;const q=packetDb.prepare(sql);let params=[];return{
-  bind(...values){params=values;return this;},async all(){return{success:true,results:q.all(...params)};},async first(){return q.get(...params)||null;}
+  bind(...values){params=values;return this;},async all(){if(packetScopeFailure&&sql.includes("FROM network_ingest_routers r LEFT JOIN"))return{success:false,results:[]};return{success:true,results:q.all(...params)};},async first(){return q.get(...params)||null;}
 };}};
 const packetExports={};
 runInNewContext(handlerCode,{exports:packetExports,module:{exports:packetExports},Request,Response,URL,Date,console,
@@ -374,6 +374,26 @@ const packetBeforePrimary=packetRawReads;
 transport=async(_url,o)=>Response.json(await primaryPacketReply(o));
 const sealedPacket=await invokePacket("",packetPrimaryEnv);
 assert.equal(sealedPacket.status,200);assert.equal((await sealedPacket.json()).rows[0].router_name,"Canonical Router");
+const beforeScopeFailure=requests;packetScopeFailure=true;
+assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+assert.equal(requests,beforeScopeFailure,"Failed scope SELECT cannot become an empty authorized report");
+packetScopeFailure=false;
+transport=async(_url,o)=>{const result=await primaryPacketReply(o);packetScopeFailure=true;return Response.json(result);};
+assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+packetScopeFailure=false;
+// Changing the canonical mapping within the same allowed Branch must still
+// revoke an in-flight history read rather than silently authorize old data.
+packetDb.exec("INSERT INTO erp_mikrotik_routers VALUES(71,1,10,1);INSERT INTO mikrotik_managed_routers VALUES(71,'owner_standalone')");
+for(const mutation of ["UPDATE network_ingest_routers SET mikrotik_router_id=71 WHERE id=7","UPDATE erp_mikrotik_routers SET pop_id=11 WHERE id=70"]){
+  transport=async(_url,o)=>{const result=await primaryPacketReply(o);packetDb.exec(mutation);return Response.json(result);};
+  assert.equal((await invokePacket("",packetPrimaryEnv)).status,403);
+  packetDb.exec("UPDATE network_ingest_routers SET mikrotik_router_id=70 WHERE id=7;UPDATE erp_mikrotik_routers SET pop_id=10 WHERE id=70");
+}
+transport=async(_url,o)=>{const result=await primaryPacketReply(o);packetDb.exec("UPDATE network_ingest_routers SET name='Renamed Router' WHERE id=7");return Response.json(result);};
+const renamedPacket=await invokePacket("",packetPrimaryEnv);
+assert.equal(renamedPacket.status,200);assert.equal((await renamedPacket.json()).rows[0].router_name,"Renamed Router");
+packetDb.exec("UPDATE network_ingest_routers SET name='Canonical Router' WHERE id=7");
+
 for(const alter of [r=>r.coverage.network_router_ping_samples.through_id=9,r=>r.coverage.network_custom_ping_samples.row_count=7,
   r=>r.coverage.network_custom_ping_samples.source_sequence=9,r=>r.report.rows[0].router_id=8]){
   transport=async(_url,o)=>Response.json(await primaryPacketReply(o,alter));

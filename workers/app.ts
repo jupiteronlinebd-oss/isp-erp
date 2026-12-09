@@ -583,8 +583,21 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
   const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
   if(!selected||!hardwareAllowed(access,"mikrotik.view",selected.branch_id,selected.pop_id))return Response.json({success:false,error:"Router outside your permissions"},{status:403});
  }
- const routers=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=m.id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
- const accessible=(routers.results||[]).filter(r=>(r.mikrotik_router_id==null?access.head:hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)));
+ const readRouters=async()=>{
+  const result=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=r.mikrotik_router_id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
+  if(result.success!==true||!Array.isArray(result.results))throw Error("Router scope unavailable");
+  const seen=new Set<number>();
+  const positiveId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
+  for(const r of result.results){
+   if(!r||!positiveId(r.id)||seen.has(r.id)||typeof r.name!=="string"||
+      [r.mikrotik_router_id,r.branch_id,r.pop_id].some(value=>value!==null&&!positiveId(value)))throw Error("Invalid router scope");
+   seen.add(r.id);
+  }
+  return result.results;
+ };
+ let routerRows:any[];
+ try{routerRows=await readRouters();}catch{return Response.json({success:false,error:"Router scope is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+ const accessible=routerRows.filter(r=>(r.mikrotik_router_id==null?access.head:hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)));
  if(routerFilter&&!accessible.some(r=>Number(r.id)===routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});
  const ids:number[]=accessible.filter(r=>!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter).map(r=>Number(r.id));
  const emptyMeta={records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0};
@@ -598,7 +611,10 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
  // The report consumes only current server-authorized router IDs/names.
  // Keep the existing binding until the separate Monitoring role is qualified.
- const authorized=accessible.filter(r=>ids.includes(Number(r.id))).map(r=>({id:Number(r.id),name:r.name}));
+ const authorizedRows=accessible.filter(r=>ids.includes(Number(r.id)));
+ const authorized=authorizedRows.map(r=>({id:Number(r.id),name:r.name}));
+ const mappingKey=(r:{mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null})=>JSON.stringify([r.mikrotik_router_id,r.branch_id,r.pop_id]);
+ const pinnedMappings=new Map(authorizedRows.map(r=>[Number(r.id),mappingKey(r)]));
  const filters={routerId:routerFilter,target,fromMs,toMs,limit,offset};
  const unavailable=()=>Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
  let mode:ReturnType<typeof oracleRecordedHistoryMode>;
@@ -614,11 +630,12 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
     const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
     if(!selected||!hardwareAllowed(currentAccess,"mikrotik.view",selected.branch_id,selected.pop_id))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
    }
-   const currentRouters=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=r.mikrotik_router_id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
-   const currentAuthorized=(currentRouters.results||[]).filter(r=>(r.mikrotik_router_id==null?currentAccess.head:hardwareAllowed(currentAccess,"mikrotik.view",r.branch_id,r.pop_id))&&(!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter));
+   const currentRouters=await readRouters();
+   const currentAuthorized=currentRouters.filter(r=>(r.mikrotik_router_id==null?currentAccess.head:hardwareAllowed(currentAccess,"mikrotik.view",r.branch_id,r.pop_id))&&(!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter));
    const currentNames=new Map<number,string>(currentAuthorized.map(r=>[Number(r.id),String(r.name)]));
    if(ids.some(id=>!currentNames.has(id)))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
-   if(mode==="primary"&&currentNames.size!==new Set(ids).size)throw Response.json({success:false,error:"Router access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   if(currentAuthorized.some(r=>pinnedMappings.has(Number(r.id))&&pinnedMappings.get(Number(r.id))!==mappingKey(r))||
+      (mode==="primary"&&currentNames.size!==pinnedMappings.size))throw Response.json({success:false,error:"Router access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
    return currentNames;
   };
   try{
