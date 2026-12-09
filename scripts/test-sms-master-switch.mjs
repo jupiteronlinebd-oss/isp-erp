@@ -2802,6 +2802,14 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const legacyBatch=make(2),legacyChild=await exports.child(legacyBatch,11);
   db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms',?,7)").run(JSON.stringify({request_id:legacyChild.toUpperCase(),status:"accepted"}));
   assert.equal(await exports.claim(adapter,7,legacyBatch,[legacyChild,await exports.child(legacyBatch,12)]),"conflict");
+  // Batch and child IDs share the existing durable receipt namespace. A
+  // historical individual ID cannot be reused as a batch, and an existing
+  // batch ID cannot be reused as a new child. No provider calls are involved.
+  const historicalIndividual=make(40);
+  db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms',?,7)").run(JSON.stringify({request_id:historicalIndividual.toUpperCase(),status:"accepted"}));
+  assert.equal(await exports.claim(adapter,7,historicalIndividual,[other]),"conflict");
+  assert.equal(await exports.claim(adapter,7,make(41),[batch]),"conflict");
+  assert.equal(await exports.claim(adapter,7,make(42),[make(42)]),"unknown");
   db.exec("UPDATE settings SET value='0'");
   assert.equal(await exports.claim(adapter,7,make(3),[other]),"conflict");
   db.exec("UPDATE settings SET value='1'");

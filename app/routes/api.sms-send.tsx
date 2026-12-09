@@ -93,7 +93,7 @@ async function bulkChildRequestId(batchId:string,id:number):Promise<string>{
 // text or recipient phone numbers. Each customer still requires its own claim.
 async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[]):Promise<"claimed"|"conflict"|"unknown">{
   if(!Number.isSafeInteger(staffId)||staffId<1||!smsRequestIdPattern.test(batchId)||
-    childIds.length<1||childIds.length>5||new Set(childIds).size!==childIds.length||
+    childIds.length<1||childIds.length>5||new Set(childIds).size!==childIds.length||childIds.includes(batchId)||
     childIds.some(id=>!smsRequestIdPattern.test(id)))return "unknown";
   const path="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
   const audit=JSON.stringify({action:"customer_sms_bulk",request_id:batchId,recipient_count:childIds.length,status:"claimed"});
@@ -101,8 +101,7 @@ async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string
     const receipt=await db.prepare(`INSERT INTO system_logs(level,category,message,staff_id)
       SELECT 'info','sms-bulk',?,?
       WHERE EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
-      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms-bulk' AND ${path}=?)
-      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms' AND ${path} IN (${childIds.map(()=>"?").join(",")}))
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${path} IN (?,${childIds.map(()=>"?").join(",")}))
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms-bulk' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
       .bind(audit,staffId,batchId,...childIds,staffId).run();
     if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
