@@ -1070,5 +1070,47 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.assertEqual(captured.exception.code, "history_primary_receipt_invalid")
 
 
+    def test_primary_reconciliation_requires_exact_authenticated_anchor(self):
+        key=b"fixture-only-key-"+b"a"*40
+        before=[[5,3,7],[2,2,2],[0,0,0]]
+        after=[[9,4,9],[2,2,3],[1,1,1]]
+        seal="a"*64
+        predecessor="b"*64
+        scope=[key,"tenant","source","generation",seal]
+        receipt=self.history.primary_receipt(*scope,predecessor,"12345678-1234-4abc-8def-123456789abc","c"*64,before,after,[[0,0],[0,1],[1,0],[2,1]])
+        digest=receipt["receipt_digest"]
+        self.assertEqual(digest,"7a961bf4fb049c65cdd587db19e050a27427cfa9601e36939d7330633493bde5")
+        for name,cd,cv,ld,lv,p,action in [
+            ("initial",predecessor,before,predecessor,before,None,"ready"),
+            ("committed",digest,after,digest,after,None,"ready"),
+            ("lost before D1 CAS",predecessor,before,digest,after,receipt,"replay_pending"),
+            ("lost after D1 CAS",digest,after,digest,after,receipt,"acknowledge_pending"),
+            ("restore before commit",digest,after,predecessor,before,None,None),
+            ("same numeric vector fork",digest,after,"d"*64,after,None,None),
+            ("same digest wrong vector",digest,before,digest,after,None,None),
+            ("wrong predecessor vector",predecessor,after,digest,after,receipt,None),
+            ("unrelated anchor","d"*64,before,digest,after,receipt,None),
+            ("pending local mismatch",predecessor,before,digest,before,receipt,None),
+            ("missing pending",predecessor,before,digest,after,None,None),
+            ("tampered MAC",predecessor,before,digest,after,{**receipt,"receipt_mac":"0"*64},None),
+            ("tampered digest",predecessor,before,digest,after,{**receipt,"receipt_digest":"0"*64},None),
+            ("noncanonical payload",predecessor,before,digest,after,{**receipt,"receipt_payload":" "+receipt["receipt_payload"]},None),
+            ("invalid vector",predecessor,[[5,True,7],[2,2,2],[0,0,0]],digest,after,receipt,None),
+            ("extra pending field",predecessor,before,digest,after,{**receipt,"extra":True},None),
+        ]:
+            with self.subTest(name=name):
+                args=[*scope,cd,cv,ld,lv,p]
+                if action is None:
+                    with self.assertRaises(self.history.HistoryError):
+                        self.history.primary_reconciliation(*args)
+                else:
+                    self.assertEqual(self.history.primary_reconciliation(*args),action)
+        for i in range(1,5):
+            other=scope[:]
+            other[i]="d"*64
+            with self.subTest(scope=i),self.assertRaises(self.history.HistoryError):
+                self.history.primary_reconciliation(*other,predecessor,before,digest,after,receipt)
+
+
 if __name__ == "__main__":
     unittest.main()

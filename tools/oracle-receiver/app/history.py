@@ -214,6 +214,59 @@ def primary_receipt(key, tenant, source, generation, seal, predecessor,
             "receipt_digest": hashlib.sha256(signed).hexdigest()}
 
 
+def primary_reconciliation(key, tenant, source, generation, seal,
+                           canonical_digest, canonical_vector,
+                           local_digest, local_vector, pending):
+    """Classify a validated local tail against a fresh authenticated D1 anchor.
+
+    The caller must obtain both vectors from independently validated state,
+    keep the existing serialized writer lock, and bind the request to the
+    accepted handoff seal. This function neither changes state nor authorizes
+    admission. Replay returns the exact pending receipt only; clearing pending
+    requires a separate durable transaction before another write is admitted.
+    """
+    def vector(value):
+        return (type(value) is list and len(value) == 3 and
+                all(type(row) is list and len(row) == 3 and
+                    all(integer(item) for item in row) and row[1] <= row[0] <= row[2]
+                    for row in value))
+    if (not isinstance(key, bytes) or not 32 <= len(key) <= 256
+            or not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+                       for value in (tenant, source, generation))
+            or not all(pin(value) for value in (seal, canonical_digest, local_digest))
+            or not vector(canonical_vector) or not vector(local_vector)):
+        fail(503, "history_primary_anchor_invalid")
+    matches_local = (hmac.compare_digest(canonical_digest, local_digest)
+                     and canonical_vector == local_vector)
+    if pending is None:
+        if not matches_local:
+            fail(409, "history_primary_anchor_conflict")
+        return "ready"
+    if (type(pending) is not dict or set(pending) != {"receipt_payload", "receipt_mac", "receipt_digest"}
+            or not isinstance(pending["receipt_payload"], str) or len(pending["receipt_payload"]) > 16384
+            or not pin(pending["receipt_mac"]) or not pin(pending["receipt_digest"])):
+        fail(503, "history_primary_receipt_invalid")
+    try:
+        data = strict_json(pending["receipt_payload"])
+    except (ValueError, UnicodeError, TypeError):
+        fail(503, "history_primary_receipt_invalid")
+    if (type(data) is not list or len(data) != 11 or type(data[0]) is not int
+            or data[:5] != [1, tenant, source, generation, seal]):
+        fail(503, "history_primary_receipt_invalid")
+    verified = primary_receipt(key, *data[1:])
+    if (verified["receipt_payload"] != pending["receipt_payload"]
+            or not hmac.compare_digest(verified["receipt_mac"], pending["receipt_mac"])
+            or not hmac.compare_digest(verified["receipt_digest"], pending["receipt_digest"])
+            or not hmac.compare_digest(verified["receipt_digest"], local_digest)
+            or data[9] != local_vector):
+        fail(503, "history_primary_receipt_invalid")
+    if matches_local:
+        return "acknowledge_pending"
+    if hmac.compare_digest(data[5], canonical_digest) and data[8] == canonical_vector:
+        return "replay_pending"
+    fail(409, "history_primary_anchor_conflict")
+
+
 class HistoryStore:
     """Single-process serialized publisher and reader of private history files."""
     def __init__(self, config_file, clock=time.time, *, configuration=None):
