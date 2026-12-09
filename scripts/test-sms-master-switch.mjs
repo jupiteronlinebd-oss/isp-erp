@@ -3461,6 +3461,44 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("INSERT INTO system_logs VALUES('sms-bulk','not json')");
   assert.equal(await reserve(childDue),"reserved");
   console.log("PASS: dormant scheduled SMS rejects bulk child reservations at admission, review, queue and sending reservation; no dispatch.");
+  // Imported case aliases are ambiguous even when they are terminal or
+  // belong to a different staff member. Tenant boundaries remain independent.
+  const aliasAdmission="abcdef02-0000-4000-8000-000000000224";
+  const aliasDue="abcdef03-0000-4000-8000-000000000225";
+  const insertAlias=(tenant,id)=>fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)")
+    .run(tenant,id.toUpperCase(),11,8,Date.now()+3600000,Date.now(),"fixture-only","fixture-only","unknown");
+  const removeAlias=(tenant,id)=>fixture.prepare("DELETE FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").run(tenant,id.toUpperCase());
+  insertAlias("other",aliasAdmission);
+  insertAlias("owner_standalone",aliasAdmission);
+  assert.equal(await admit({staffId:8,requestId:aliasAdmission}),"conflict");
+  removeAlias("owner_standalone",aliasAdmission);
+  beforeRun=()=>insertAlias("owner_standalone",aliasAdmission);
+  assert.equal(await admit({staffId:8,requestId:aliasAdmission}),"conflict");
+  beforeRun=()=>{};removeAlias("owner_standalone",aliasAdmission);
+  assert.equal(await admit({staffId:8,requestId:aliasAdmission}),"held");
+  const aliasAt=Date.now()-1000,aliasAuthorized=aliasAt-120000;
+  const aliasPayload=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider:""},
+    env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",aliasDue,11,7,aliasAt,aliasAuthorized])]);
+  fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",aliasDue,11,7,aliasAt,aliasAuthorized,aliasPayload.encrypted_credentials,aliasPayload.encryption_iv,"held");
+  insertAlias("other",aliasDue);
+  assert.ok(await inspect(env,async()=>true,aliasDue));
+  insertAlias("owner_standalone",aliasDue);
+  assert.equal(await inspect(env,async()=>true,aliasDue),null);
+  assert.equal(await queue(aliasDue),"not_eligible");
+  removeAlias("owner_standalone",aliasDue);
+  assert.equal(await inspect(env,async()=>{insertAlias("owner_standalone",aliasDue);return true;},aliasDue),null);
+  removeAlias("owner_standalone",aliasDue);
+  beforeRun=()=>insertAlias("owner_standalone",aliasDue);
+  assert.equal(await queue(aliasDue),"not_eligible");
+  assert.equal(state(aliasDue),"held");
+  beforeRun=()=>{};removeAlias("owner_standalone",aliasDue);
+  assert.equal(await queue(aliasDue),"queued");
+  beforeRun=()=>insertAlias("owner_standalone",aliasDue);
+  assert.equal(await reserve(aliasDue),"not_eligible");
+  assert.equal(state(aliasDue),"queued");
+  beforeRun=()=>{};removeAlias("owner_standalone",aliasDue);
+  assert.equal(await reserve(aliasDue),"reserved");
+  console.log("PASS: dormant scheduled SMS case-alias admission, review, atomic queue/reservation and tenant separation; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");

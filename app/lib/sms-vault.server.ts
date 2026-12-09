@@ -373,7 +373,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
         AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
         AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
-      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=? COLLATE NOCASE)
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND ${scheduledSmsUnreservedChildSql("?")}
@@ -401,6 +401,8 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
       LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
+      -- Legacy/imported case aliases must not authorize a second reservation.
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=q.tenant_id AND other.request_id=q.request_id COLLATE NOCASE AND other.request_id<>q.request_id)
       AND c.archived_at IS NULL AND s.is_active=1
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
@@ -473,6 +475,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
     // refuse any already-recorded immediate/bulk request with this ID.
     const result=await db.prepare(`UPDATE scheduled_custom_sms SET status=?
       WHERE tenant_id=? AND request_id=? AND status=?
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM customers c JOIN staff scope_actor ON scope_actor.id=scheduled_custom_sms.staff_id
