@@ -482,13 +482,32 @@ def stage_reviewed_history(source, staged, output, tables, *, expected_source_sh
                 'production_ready':False,'pruning_authorized':False,'writer_sealed':False}
 
 
-def main():
+def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot',type=pathlib.Path)
-    parser.add_argument('--manifest',type=pathlib.Path,default=pathlib.Path(__file__).with_name('module_roles.json'))
+    parser.add_argument('--manifest',type=pathlib.Path,help='Module allocation manifest (default: adjacent module_roles.json)')
     parser.add_argument('--provider-objects',type=pathlib.Path,help='Private exact provider schema tuples JSON')
-    parser.add_argument('--sql-capture',type=pathlib.Path,help='Private JSON with exact schema pin, explicit read/write allowlists and captured groups')
-    args=parser.parse_args()
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--sql-capture',type=pathlib.Path,help='Private JSON with exact schema pin, explicit read/write allowlists and captured groups')
+    modes.add_argument('--stage-output',type=pathlib.Path,help='Create a new private offline monitoring archive; never activates a writer')
+    parser.add_argument('--staged-snapshot',type=pathlib.Path)
+    parser.add_argument('--archive-table',action='append',help='Explicit reviewed monitoring table; repeat for each table')
+    parser.add_argument('--source-sha256')
+    parser.add_argument('--staged-sha256')
+    parser.add_argument('--schema-sha256')
+    args=parser.parse_args(argv)
+    stage_inputs=(args.staged_snapshot,args.archive_table,args.source_sha256,args.staged_sha256,args.schema_sha256)
+    if args.stage_output is not None:
+        if args.manifest is not None or args.provider_objects is not None or not all(stage_inputs):
+            parser.error('Archive staging requires --staged-snapshot, --archive-table, and all three independent SHA-256 pins; do not combine with inventory inputs')
+        result=stage_reviewed_history(args.snapshot,args.staged_snapshot,args.stage_output,args.archive_table,
+            expected_source_sha256=args.source_sha256,expected_staged_sha256=args.staged_sha256,
+            expected_schema_sha256=args.schema_sha256,kind='monitoring')
+        print(json.dumps(result,indent=2,sort_keys=True))
+        return
+    if any(value is not None for value in stage_inputs):
+        parser.error('Archive staging inputs require --stage-output')
+    manifest=args.manifest if args.manifest is not None else pathlib.Path(__file__).with_name('module_roles.json')
     before=file_hash(args.snapshot)
     with closing(open_snapshot(args.snapshot)) as db:
         if args.sql_capture:
@@ -496,7 +515,7 @@ def main():
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA recursive_triggers=ON')
             db.execute('BEGIN')
-        result=inventory(db,json.loads(args.manifest.read_text()),provider_objects=json.loads(args.provider_objects.read_text()) if args.provider_objects else ())
+        result=inventory(db,json.loads(manifest.read_text()),provider_objects=json.loads(args.provider_objects.read_text()) if args.provider_objects else ())
         if args.sql_capture:
             capture=json.loads(args.sql_capture.read_text())
             if set(capture)!={'groups','expected_schema_sha256','allowed_reads','allowed_writes'}:

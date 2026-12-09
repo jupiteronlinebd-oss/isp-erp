@@ -295,4 +295,40 @@ class TestStage(unittest.TestCase):
     def test_rowid_mismatch(self):
         self.sql(self.b,'UPDATE '+SW+' SET rowid=99');self.assertRaises(ValueError,self.stage)
 
+
+    def cli_args(self):
+        with closing(open_snapshot(self.a)) as db: pin=schema_pin(db)
+        return [str(self.a),'--stage-output',str(self.c),'--staged-snapshot',str(self.b),
+                '--archive-table',SW,'--archive-table',RAW,'--source-sha256',file_hash(self.a),
+                '--staged-sha256',file_hash(self.b),'--schema-sha256',pin]
+    def test_cli_creates_private_archive(self):
+        import io
+        from contextlib import redirect_stdout
+        pins=list(map(file_hash,(self.a,self.b)))
+        with redirect_stdout(io.StringIO()) as out: main(self.cli_args())
+        receipt=json.loads(out.getvalue())
+        self.assertEqual(receipt['archive_sha256'],file_hash(self.c))
+        self.assertEqual(set(receipt['tables']),{SW,RAW})
+        self.assertFalse(receipt['production_ready'])
+        self.assertFalse(receipt['pruning_authorized'])
+        self.assertFalse(receipt['writer_sealed'])
+        self.assertEqual(pins,list(map(file_hash,(self.a,self.b))))
+    def test_cli_requires_explicit_staging_contract(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        for flag,extra in [('--staged-snapshot',[]),('--source-sha256',[]),('--staged-sha256',[]),
+                           ('--schema-sha256',[]),('--archive-table',[]),('--stage-output',[]),
+                           (None,['--sql-capture','capture.json']),(None,['--manifest','roles.json']),
+                           (None,['--provider-objects','provider.json'])]:
+            args=self.cli_args()
+            while flag is not None and flag in args:
+                i=args.index(flag);del args[i:i+2]
+            with self.subTest(flag=flag,extra=extra):
+                with patch('telemetry_history_review.stage_reviewed_history') as stage, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught: main(args+extra)
+                    self.assertEqual(caught.exception.code,2)
+                    stage.assert_not_called()
+                self.assertFalse(self.c.exists())
+
 if __name__=='__main__':unittest.main()
