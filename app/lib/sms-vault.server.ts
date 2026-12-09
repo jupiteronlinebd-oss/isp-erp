@@ -307,7 +307,9 @@ export async function revealSmsGatewayCredentials(
 // requires an explicit current opt-in in the canonical customer consent table;
 // The canonical customer Branch/POP predicate also runs inside each SQL
 // read/write, using the current database staff role (never caller role claims).
-// This is not a substitute for current role/list grants or a later dispatch-time check.
+// Enforce the same two base permissions as the existing individual/bulk
+// SMS endpoint in every SQL admission/read/transition. List-specific
+// message grants and the final provider-time recheck are still required.
 type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
 // Bind every dormant operation to its original isolated installation. An async
 // authorization callback, lookup or receipt must not redirect work to another DB
@@ -315,6 +317,19 @@ type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database
 function heldSmsBindingCurrent(env:HeldSmsEnv,db:D1Database,root:string|undefined):boolean{
   return allowsLegacySmsInstallation(env)&&env.DB===db&&env.SMS_VAULT_ROOT_KEY===root;
 }
+// SQL mirror of currentStaffPermissions/hasPermission for an atomic guard.
+// A callback alone cannot close the race with a role assignment, role
+// disable or staff-specific override change. Require the current role
+// lifecycle schema: this dormant path must not fall back to legacy grants.
+const SCHEDULED_SMS_BASE_PERMISSION_SQL = ["customers.view","billing.create_invoice"].map(key =>
+  `EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN ('${key}','*') AND (
+    EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=s.id AND ov.permission_id=perm.id AND ov.allowed=1)
+    OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=s.id AND ov.permission_id=perm.id)
+      AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles r ON r.id=sa.role_id AND r.is_active=1
+        JOIN role_permissions rp ON rp.role_id=r.id AND rp.permission_id=perm.id AND rp.allowed=1
+        WHERE sa.staff_id=s.id))))`
+).join(" AND ");
+const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = `(s.role IN ('admin','super_admin') OR (${SCHEDULED_SMS_BASE_PERMISSION_SQL}))`;
 type HeldSmsInput={
   requestId:string;customerId:number;staffId:number;dueAtMs:number;
   phone:string;storedPhone:string;message:string;provider?:SmsGatewayProvider;
@@ -343,6 +358,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?
+        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
         AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
@@ -374,6 +390,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND c.archived_at IS NULL AND s.is_active=1
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
+      AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
       AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL.replace("scoped_staff.staff_id=?", "scoped_staff.staff_id=q.staff_id")})
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
@@ -446,6 +463,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=scheduled_custom_sms.customer_id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1 AND s.role=?
+        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
         AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')

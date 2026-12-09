@@ -2836,6 +2836,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
     CREATE TABLE enterprise_staff_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+    CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE NOT NULL);
+    CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER NOT NULL);
+    CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER,PRIMARY KEY(staff_id,role_id));
+    CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
+    CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(staff_id,permission_id));
+    INSERT INTO permissions VALUES(1,'customers.view'),(2,'billing.create_invoice'),(3,'*');
+    INSERT INTO roles VALUES(81,1);
+    INSERT INTO staff_role_assignments VALUES(7,81);
+    INSERT INTO role_permissions VALUES(81,1,1),(81,2,1);
     INSERT INTO erp_mikrotik_routers VALUES(41,1,51,61),(42,1,52,62);
     INSERT INTO enterprise_staff_scopes VALUES(7,51,61);
     CREATE TABLE customer_notification_consent(customer_id INTEGER PRIMARY KEY,sms_opt_in INTEGER);
@@ -3266,6 +3275,67 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.ok(await inspect(env,async()=>true,roleChangedDue));
   assert.equal(await reserve(roleChangedQueued),"reserved");
   console.log("PASS: dormant SMS rejects role changes during review and both atomic transitions, even with valid Branch/POP scope; no dispatch.");
+  // Independently compare base grants against the canonical interactive
+  // permission resolver, including role lifecycle, wildcard and overrides.
+  const auth=load("app/lib/auth.server.ts");
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  const permissionDue=await seedDue(211);
+  const canonicalAllows=async()=>{
+    const permissions=await auth.currentStaffPermissions(DB,7,"staff");
+    const actor={staffId:7,role:"staff",name:"Fixture",email:"",permissions};
+    return auth.hasPermission(actor,"customers.view")&&auth.hasPermission(actor,"billing.create_invoice");
+  };
+  const rightsCases=[
+    ["UPDATE role_permissions SET allowed=0 WHERE role_id=81 AND permission_id=1","UPDATE role_permissions SET allowed=1 WHERE role_id=81 AND permission_id=1"],
+    ["UPDATE roles SET is_active=0 WHERE id=81","UPDATE roles SET is_active=1 WHERE id=81"],
+    ["DELETE FROM staff_role_assignments WHERE staff_id=7 AND role_id=81","INSERT INTO staff_role_assignments VALUES(7,81)"],
+    ["INSERT INTO hrm_staff_permission_overrides VALUES(7,2,0)","DELETE FROM hrm_staff_permission_overrides WHERE staff_id=7 AND permission_id=2"]
+  ];
+  assert.equal(await canonicalAllows(),true);
+  assert.ok(await inspect(env,async()=>true,permissionDue));
+  for(const [deny,restore] of rightsCases){
+    fixture.exec(deny);
+    assert.equal(await canonicalAllows(),false);
+    assert.equal(await inspect(env,async()=>true,permissionDue),null);
+    assert.equal(await queue(permissionDue),"not_eligible");
+    fixture.exec(restore);
+    assert.equal(await canonicalAllows(),true);
+    beforeRun=()=>fixture.exec(deny);
+    assert.equal(await queue(permissionDue),"not_eligible");
+    assert.equal(state(permissionDue),"held");
+    beforeRun=()=>{};fixture.exec(restore);
+  }
+  assert.equal(await queue(permissionDue),"queued");
+  beforeRun=()=>fixture.exec("UPDATE roles SET is_active=0 WHERE id=81");
+  assert.equal(await reserve(permissionDue),"not_eligible");
+  assert.equal(state(permissionDue),"queued");
+  beforeRun=()=>{};
+  // An explicit allow is effective without the disabled assigned role.
+  fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,1,1),(7,2,1)");
+  assert.equal(await canonicalAllows(),true);
+  assert.equal(await reserve(permissionDue),"reserved");
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides; UPDATE roles SET is_active=1 WHERE id=81; UPDATE role_permissions SET allowed=0 WHERE role_id=81; INSERT INTO role_permissions VALUES(81,3,1)");
+  const wildcardDue=await seedDue(212);
+  assert.equal(await canonicalAllows(),true);
+  assert.ok(await inspect(env,async()=>true,wildcardDue));
+  fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,3,0)");
+  assert.equal(await canonicalAllows(),false);
+  assert.equal(await inspect(env,async()=>true,wildcardDue),null);
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides; DELETE FROM role_permissions WHERE permission_id=3; UPDATE role_permissions SET allowed=1 WHERE role_id=81");
+  // Reset only synthetic held rows to exercise admission below its quota.
+  fixture.exec("DELETE FROM scheduled_custom_sms WHERE request_id<'00000000-0000-4000-8000-000000000090'");
+  const deniedAdmission=make(213);
+  beforeRun=()=>fixture.exec("UPDATE role_permissions SET allowed=0 WHERE role_id=81 AND permission_id=2");
+  assert.equal(await admit({requestId:deniedAdmission}),"conflict");
+  assert.equal(fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE request_id=?").get(deniedAdmission),undefined);
+  beforeRun=()=>{};fixture.exec("UPDATE role_permissions SET allowed=1 WHERE role_id=81 AND permission_id=2");
+  // Missing lifecycle or override schema must fail closed, not grant legacy access.
+  fixture.exec("ALTER TABLE hrm_staff_permission_overrides RENAME TO missing_permission_fixture");
+  assert.equal(await inspect(env,async()=>true,wildcardDue),null);
+  assert.equal(await admit({requestId:deniedAdmission}),"unavailable");
+  fixture.exec("ALTER TABLE missing_permission_fixture RENAME TO hrm_staff_permission_overrides");
+  assert.equal(await admit({requestId:deniedAdmission}),"held");
+  console.log("PASS: dormant SMS atomic base RBAC, active role lifecycle, grants/overrides and wildcard; canonical resolver comparison; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
