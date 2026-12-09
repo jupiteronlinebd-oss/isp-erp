@@ -143,4 +143,156 @@ class TestUnion(unittest.TestCase):
             for j in (10,2,-3):self.sql(i,f'INSERT INTO {NMS} VALUES(?,?,?)',(j,'é',0))
         self.assertTrue(self.compare()['union_matches'])
 
+
+SW='switch_snmp_traffic_samples'; RAW='nms_metric_samples'; H='nms_metric_hourly'; D='nms_metric_daily'; IP='ipam_daily_presence'
+DDL='''CREATE TABLE network_devices(id INTEGER PRIMARY KEY, secret TEXT);
+CREATE TABLE nms_agent_registrations(id INTEGER PRIMARY KEY, secret TEXT);
+INSERT INTO network_devices VALUES(1,'private'),(2,'unused'); INSERT INTO nms_agent_registrations VALUES(9,'private'),(10,'unused');
+CREATE TABLE IF NOT EXISTS switch_snmp_traffic_samples (
+ device_id INTEGER NOT NULL REFERENCES network_devices(id),
+ if_index INTEGER NOT NULL,
+ source_timestamp TEXT NOT NULL,
+ rx_bytes INTEGER,
+ tx_bytes INTEGER,
+ rx_bps INTEGER,
+ tx_bps INTEGER,
+ PRIMARY KEY(device_id,if_index,source_timestamp)
+);
+CREATE INDEX IF NOT EXISTS idx_switch_traffic_retention ON switch_snmp_traffic_samples(source_timestamp);
+CREATE INDEX IF NOT EXISTS idx_switch_traffic_device_time ON switch_snmp_traffic_samples(device_id,source_timestamp DESC);
+CREATE TABLE IF NOT EXISTS switch_snmp_fifo_state (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  max_samples INTEGER NOT NULL DEFAULT 160000 CHECK (max_samples BETWEEN 100 AND 160000),
+  sample_count INTEGER NOT NULL DEFAULT 0 CHECK (sample_count >= 0)
+);
+CREATE TRIGGER IF NOT EXISTS switch_snmp_fifo_after_delete
+AFTER DELETE ON switch_snmp_traffic_samples
+BEGIN
+  UPDATE switch_snmp_fifo_state
+  SET sample_count=MAX(0,sample_count-1)
+  WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS switch_snmp_fifo_after_insert
+AFTER INSERT ON switch_snmp_traffic_samples
+BEGIN
+  UPDATE switch_snmp_fifo_state SET sample_count=sample_count+1 WHERE id=1;
+  DELETE FROM switch_snmp_traffic_samples
+  WHERE rowid IN (
+    SELECT rowid FROM switch_snmp_traffic_samples
+    ORDER BY source_timestamp ASC, rowid ASC
+    LIMIT (
+      SELECT MAX(0,sample_count-max_samples)
+      FROM switch_snmp_fifo_state WHERE id=1
+    )
+  );
+END;
+CREATE TABLE IF NOT EXISTS nms_metric_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id INTEGER NOT NULL REFERENCES network_devices(id) ON DELETE CASCADE,
+  entity_kind TEXT NOT NULL CHECK (entity_kind IN ('device','interface','vlan','pon','onu')),
+  entity_key TEXT NOT NULL,
+  metric_key TEXT NOT NULL,
+  metric_value REAL,
+  metric_text TEXT,
+  source_timestamp TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT (datetime('now')),
+  agent_id INTEGER REFERENCES nms_agent_registrations(id) ON DELETE SET NULL,
+  UNIQUE(device_id, entity_kind, entity_key, metric_key, source_timestamp)
+);
+CREATE TABLE IF NOT EXISTS nms_metric_hourly (
+  device_id INTEGER NOT NULL REFERENCES network_devices(id) ON DELETE CASCADE,
+  entity_kind TEXT NOT NULL,
+  entity_key TEXT NOT NULL,
+  metric_key TEXT NOT NULL,
+  bucket_at TEXT NOT NULL,
+  avg_value REAL,
+  min_value REAL,
+  max_value REAL,
+  sample_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(device_id, entity_kind, entity_key, metric_key, bucket_at)
+);
+CREATE TABLE IF NOT EXISTS nms_metric_daily (
+  device_id INTEGER NOT NULL REFERENCES network_devices(id) ON DELETE CASCADE,
+  entity_kind TEXT NOT NULL,
+  entity_key TEXT NOT NULL,
+  metric_key TEXT NOT NULL,
+  bucket_date TEXT NOT NULL,
+  avg_value REAL,
+  min_value REAL,
+  max_value REAL,
+  sample_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(device_id, entity_kind, entity_key, metric_key, bucket_date)
+);
+CREATE TABLE IF NOT EXISTS ipam_daily_presence (
+  router_id INTEGER NOT NULL,
+  day INTEGER NOT NULL,
+  block INTEGER NOT NULL,
+  hosts TEXT NOT NULL,
+  last_seen INTEGER NOT NULL,
+  PRIMARY KEY(router_id,block,day)
+);
+CREATE INDEX IF NOT EXISTS idx_ipam_presence_day ON ipam_daily_presence(router_id,day);
+CREATE INDEX IF NOT EXISTS idx_ipam_presence_expiry ON ipam_daily_presence(last_seen);
+INSERT INTO switch_snmp_fifo_state VALUES(1,100,0);
+INSERT INTO switch_snmp_traffic_samples(rowid,device_id,if_index,source_timestamp,rx_bytes,tx_bytes,rx_bps,tx_bps) VALUES(44,1,2,'2026-01-01',9007199254740993,NULL,0,50);
+INSERT INTO nms_metric_samples(id,device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,received_at,agent_id) VALUES(10,1,'onu','অ','optical',-21.5,NULL,'2026-01-01','2026-01-01',9),(11,1,'device','a','uptime',0,'','2026-01-01','2026-01-01',NULL);
+UPDATE sqlite_sequence SET seq=15 WHERE name='nms_metric_samples';
+INSERT INTO nms_metric_hourly VALUES(1,'onu','অ','optical','2026-01-01 00:00:00',-21.5,-21.5,-21.5,1);
+INSERT INTO nms_metric_daily VALUES(1,'onu','অ','optical','2026-01-01',-21.5,-21.5,-21.5,1);
+INSERT INTO ipam_daily_presence VALUES(1,20260101,3,'[1,2]',123);
+CREATE TABLE invoices(id INTEGER PRIMARY KEY, amount INTEGER); INSERT INTO invoices VALUES(1,1000);
+'''
+class TestStage(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.root=pathlib.Path(self.tmp.name)
+        self.a,self.b,self.c=[self.root/x for x in ('a.sqlite','b.sqlite','c.sqlite')]
+        for p in (self.a,self.b):
+            p.touch(mode=0o600)
+            with closing(sqlite3.connect(p)) as db:
+                db.executescript('PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;'+DDL)
+    def tearDown(self): self.tmp.cleanup()
+    def sql(self,p,stmt,args=()):
+        with closing(sqlite3.connect(p)) as db:
+            db.execute(stmt,args);db.commit()
+    def stage(self,tables=(SW,RAW,H,D,IP),**kwargs):
+        with closing(open_snapshot(self.a)) as db: pin=schema_pin(db)
+        opts=dict(expected_source_sha256=file_hash(self.a),expected_staged_sha256=file_hash(self.b),expected_schema_sha256=pin,kind='monitoring');opts.update(kwargs)
+        return stage_reviewed_history(self.a,self.b,self.c,tables,**opts)
+    def test_actual_schema_and_rows(self):
+        hashes=list(map(file_hash,(self.a,self.b))); r=self.stage(); self.assertEqual(hashes,list(map(file_hash,(self.a,self.b))))
+        self.assertEqual(r['projected_parent_counts'],{'network_devices':1,'nms_agent_registrations':1});self.assertEqual(len(r['tables'][SW]['source_trigger_names']),2)
+        self.assertFalse(r['production_ready']);self.assertFalse(r['writer_sealed']);self.assertEqual(r['archive_sha256'],file_hash(self.c))
+        with closing(open_snapshot(self.c)) as db:
+            self.assertEqual(db.execute('SELECT rowid,rx_bytes,tx_bytes FROM '+SW).fetchone(),(44,9007199254740993,None))
+            self.assertEqual(db.execute("SELECT seq FROM sqlite_sequence WHERE name=?",(RAW,)).fetchone(),(15,))
+            self.assertEqual(db.execute('SELECT metric_value,metric_text,agent_id FROM '+RAW+' ORDER BY id').fetchall(),[(-21.5,None,9),(0.0,'',None)])
+            self.assertEqual(db.execute('SELECT id FROM network_devices').fetchall(),[(1,)])
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type='trigger' OR name IN ('invoices','switch_snmp_fifo_state')").fetchall(),[])
+        self.assertEqual(self.c.stat().st_mode&0o777,0o600)
+    def test_source_only(self):
+        self.sql(self.b,'DELETE FROM '+SW);r=self.stage([SW]);self.assertEqual(r['parity']['tables'][0]['source_only'],1)
+    def test_staged_only(self):
+        self.sql(self.b,'INSERT INTO '+SW+" VALUES(1,3,'2026-01-02',1,2,3,4)");self.assertRaises(ValueError,self.stage);self.assertFalse(self.c.exists())
+    def test_mutable_conflict(self):
+        self.sql(self.b,'UPDATE '+IP+" SET hosts='[3]'");self.assertRaises(ValueError,self.stage);self.assertFalse(self.c.exists())
+    def test_sequence_ahead(self):
+        self.sql(self.b,"UPDATE sqlite_sequence SET seq=16 WHERE name=?",(RAW,));self.assertRaises(ValueError,self.stage);self.assertFalse(self.c.exists())
+    def test_wrong_pin(self):self.assertRaises(ValueError,self.stage,expected_source_sha256='0'*64)
+    def test_wrong_schema_pin(self):self.assertRaises(ValueError,self.stage,expected_schema_sha256='0'*64)
+    def test_no_legacy_archive_repeat(self):self.assertRaises(ValueError,self.stage,['network_router_ping_samples'])
+    def test_mixed_and_regulatory(self):
+        for t in ('invoices','bandwidth_usage','network_flow_records'):self.assertRaises(ValueError,self.stage,[t])
+        self.assertRaises(ValueError,self.stage,kind='regulatory')
+    def test_existing_output(self):
+        self.c.write_bytes(b'old');self.assertRaises(FileExistsError,self.stage);self.assertEqual(self.c.read_bytes(),b'old')
+    def test_sidecar(self):
+        pathlib.Path(str(self.b)+'-wal').touch();self.assertRaises(ValueError,self.stage)
+    def test_foreign_key_failure(self):
+        self.sql(self.a,'UPDATE '+SW+' SET device_id=999');self.assertRaises(ValueError,self.stage);self.assertFalse(self.c.exists())
+    def test_zero_rows(self):
+        for p in (self.a,self.b):self.sql(p,'DELETE FROM '+SW)
+        r=self.stage([SW]);self.assertEqual(r['projected_parent_counts'],{'network_devices':0})
+    def test_rowid_mismatch(self):
+        self.sql(self.b,'UPDATE '+SW+' SET rowid=99');self.assertRaises(ValueError,self.stage)
+
 if __name__=='__main__':unittest.main()

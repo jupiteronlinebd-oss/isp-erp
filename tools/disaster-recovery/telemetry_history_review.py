@@ -348,6 +348,140 @@ def compare_history_union(source, staged, archive, tables, *, expected_hashes, k
             'archive_scope_verified':False,'live_final_delta_verified':False,'production_ready':False,'pruning_authorized':False}
 
 
+def stage_reviewed_history(source, staged, output, tables, *, expected_source_sha256,
+                           expected_staged_sha256, expected_schema_sha256, kind):
+    """Build a new private offline Oracle archive, never a live writer or seal.
+
+    The final quiescent original is the authority. A staged-only row, changed
+    overlapping row, or advanced staged sequence stops publication. The three
+    existing integer-ID archive families are excluded; their receipts are reused.
+    Key-only parents are explicitly limited to the reviewed integer IDs below.
+    Source triggers are evidence, not executed during copy or installed on archive.
+    """
+    import os
+    import tempfile
+    from raw_history_source import private_output
+    source, staged = (pathlib.Path(p).resolve(strict=True) for p in (source, staged))
+    output = private_output(output)
+    supported = {'switch_snmp_traffic_samples', 'nms_metric_samples',
+                 'nms_metric_hourly', 'nms_metric_daily', 'ipam_daily_presence'}
+    if (kind != 'monitoring' or not isinstance(tables, (list, tuple)) or not tables
+            or len(set(tables)) != len(tables) or not set(tables) <= supported
+            or source.samefile(staged)):
+        raise ValueError('Expected reviewed nonlegacy monitoring families')
+    pins = (expected_source_sha256, expected_staged_sha256)
+    if any(not isinstance(p, str) or not re.fullmatch(r'[0-9a-f]{64}', p) for p in (*pins, expected_schema_sha256)):
+        raise ValueError('Expected exact independent snapshot and schema pins')
+    def identity(p):
+        s = p.stat()
+        if s.st_mode & 0o077 or any(pathlib.Path(str(p)+x).exists() for x in ('-wal','-shm','-journal')):
+            raise ValueError('Private quiescent snapshot required')
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+    before = tuple(map(identity, (source, staged)))
+    def verify_inputs():
+        if (tuple(map(identity, (source, staged))) != before
+                or tuple(map(file_hash, (source, staged))) != pins
+                or tuple(map(identity, (source, staged))) != before):
+            raise ValueError('Snapshot changed or pin mismatch')
+    verify_inputs()
+    refs = {'switch_snmp_traffic_samples': {('network_devices','device_id','id')},
+            'nms_metric_samples': {('network_devices','device_id','id'), ('nms_agent_registrations','agent_id','id')},
+            'nms_metric_hourly': {('network_devices','device_id','id')},
+            'nms_metric_daily': {('network_devices','device_id','id')},
+            'ipam_daily_presence': set()}
+    keys = {'switch_snmp_traffic_samples': ['device_id','if_index','source_timestamp'],
+            'nms_metric_samples': ['id'],
+            'nms_metric_hourly': ['device_id','entity_kind','entity_key','metric_key','bucket_at'],
+            'nms_metric_daily': ['device_id','entity_kind','entity_key','metric_key','bucket_date'],
+            'ipam_daily_presence': ['router_id','block','day']}
+    with tempfile.TemporaryDirectory(prefix='.expanded-history-', dir=output.parent) as work:
+        dest = pathlib.Path(work)/'archive.sqlite'
+        dest.touch(mode=0o600, exist_ok=False)
+        with closing(open_snapshot(source)) as src, closing(sqlite3.connect(dest)) as db:
+            if schema_pin(src) != expected_schema_sha256 or src.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or src.execute('PRAGMA foreign_key_check').fetchone():
+                raise ValueError('Original schema or integrity mismatch')
+            definitions, columns, parent_keys, triggers = {}, {}, {}, {}
+            seq_rows = sequences(src)
+            for table in sorted(tables):
+                cols = signature(src, table)
+                primary = [c[0] for c in sorted((c for c in cols if c[3]), key=lambda c:c[3])]
+                fk = list(src.execute('PRAGMA foreign_key_list('+quote(table)+')'))
+                if (primary != keys[table] or any(c[4] for c in cols)
+                        or any(r[1] != 0 for r in fk) or len(fk) != len(refs[table])
+                        or {r[2:5] for r in fk} != refs[table]):
+                    raise ValueError('Unqualified key, column or parent contract')
+                definitions[table] = list(src.execute("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type DESC,name",(table,)))
+                if sum(k=='table' and n==table for k,n,_ in definitions[table]) != 1:
+                    raise ValueError('Missing original table DDL')
+                columns[table] = cols
+                triggers[table] = list(src.execute("SELECT name,sql FROM sqlite_schema WHERE tbl_name=? AND type='trigger' ORDER BY name",(table,)))
+                for parent,child,key in refs[table]:
+                    if not any(c[0]==key and c[1].upper()=='INTEGER' and c[3]==1 for c in signature(src,parent)):
+                        raise ValueError('Unqualified integer parent')
+                    parent_keys.setdefault(parent, set())
+                    for (value,) in src.execute('SELECT DISTINCT '+quote(child)+' FROM '+quote(table)+' WHERE '+quote(child)+' IS NOT NULL'):
+                        if type(value) is not int:
+                            raise ValueError('Invalid projected key type')
+                        parent_keys[parent].add(value)
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA synchronous=FULL')
+            db.execute('BEGIN IMMEDIATE')
+            for parent, values in sorted(parent_keys.items()):
+                db.execute('CREATE TABLE '+quote(parent)+' (id INTEGER PRIMARY KEY)')
+                db.executemany('INSERT INTO '+quote(parent)+' VALUES(?)', ((v,) for v in sorted(values)))
+            report = {}
+            for table in sorted(tables):
+                defs, cols = definitions[table], columns[table]
+                db.execute(next(sql for k,n,sql in defs if k=='table'))
+                rid = rowid_name(src,table,cols)
+                if signature(db,table) != cols or rowid_name(db,table,cols) != rid:
+                    raise ValueError('Archive column/rowid drift')
+                fields = ([rid] if rid else [])+[c[0] for c in cols]
+                names = ','.join(map(quote,fields))
+                insert = 'INSERT INTO '+quote(table)+'('+names+') VALUES('+','.join('?' for _ in fields)+')'
+                cursor = src.execute('SELECT '+names+' FROM '+quote(table))
+                while batch := cursor.fetchmany(256):
+                    db.executemany(insert,batch)
+                for k,n,sql in defs:
+                    if k=='index': db.execute(sql)
+                seq = [s for n,s in seq_rows if n==table]
+                if len(seq)>1 or any(type(s) is not int or s<0 for s in seq):
+                    raise ValueError('Invalid original sequence')
+                if seq:
+                    changed=db.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?',(seq[0],table)).rowcount
+                    if changed==0: db.execute('INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)',(table,seq[0]))
+                    elif changed!=1: raise ValueError('Ambiguous sequence')
+                if [s for n,s in sequences(db) if n==table] != seq:
+                    raise ValueError('Archive sequence drift')
+                report[table] = {'source_trigger_names':[n for n,_ in triggers[table]],
+                    'trigger_sql_sha256':hashlib.sha256(json.dumps(triggers[table],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()}
+            db.commit()
+        verify_inputs()
+        # Independent read-only three-file verification; never resurrect old staged-only data.
+        archive_pin=file_hash(dest)
+        parity=compare_history_union(source,staged,dest,list(tables),expected_hashes=(*pins,archive_pin),kind=kind)
+        if not parity['union_matches'] or parity['staged_only_provenance_required']:
+            raise ValueError('Source/staged/archive parity or staged provenance failed')
+        if parity['extra_archive_tables_requiring_independent_review'] != sorted(parent_keys):
+            raise ValueError('Unexpected archive parent inventory')
+        with closing(open_snapshot(dest)) as check:
+            for parent, values in parent_keys.items():
+                if {r[0] for r in check.execute('SELECT id FROM '+quote(parent))} != values or signature(check,parent) != [('id','INTEGER',0,1,0)]:
+                    raise ValueError('Projected parent parity failed')
+        verify_inputs()
+        if file_hash(dest)!=archive_pin:
+            raise ValueError('Archive changed after verification')
+        with dest.open('rb') as stream: os.fsync(stream.fileno())
+        os.link(dest,output,follow_symlinks=False)
+        fd=os.open(output.parent,os.O_RDONLY | os.O_DIRECTORY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+        return {'archive_sha256':archive_pin,'archive_bytes':output.stat().st_size,'tables':report,
+                'parity':parity,'projected_parent_counts':{p:len(v) for p,v in parent_keys.items()},
+                'production_ready':False,'pruning_authorized':False,'writer_sealed':False}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot',type=pathlib.Path)

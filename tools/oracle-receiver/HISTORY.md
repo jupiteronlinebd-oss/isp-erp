@@ -582,3 +582,44 @@ ordered numeric/Unicode keys. The complete repository suite and actual owner
 snapshots have not run. No new production-ready or pruning flags, no provider
 mutation or history cutover. This adds a final reconciliation component, not
 multi-family admission or runtime writer/read/retention closure.
+
+### Offline archive construction for the next five reviewed families (not activated)
+
+`telemetry_history_review.stage_reviewed_history` now materializes a new private
+offline SQLite archive for an explicitly selected subset of
+`switch_snmp_traffic_samples`, `nms_metric_samples`, `nms_metric_hourly`,
+`nms_metric_daily` and `ipam_daily_presence`. Use one exact source/staged
+snapshot pair per physical staged destination; do not combine unrelated
+staged resources or claim this covers the remaining history families.
+The final quiescent source is authoritative: a conflicting overlap,
+staged-only row (unresolved historical provenance), or staged sequence ahead
+of the original fails closed before the archive pathname is published.
+The original and staged inputs are read-only, private, independently pinned
+files without sidecars; original schema, typed columns, exact composite keys,
+rowids, table/index DDL, sequences, and FK integrity are checked. Original
+switch FIFO triggers remain untouched on the source; their names and SQL
+digest are reported, but they are not executed or installed on the offline
+archive. Key-only parents are restricted to reviewed network device and NMS
+agent registration integer IDs, with no device/agent metadata or secrets.
+Independent three-file typed union verification and exact projected key
+readback precede fsync and non-overwriting hardlink publication. Existing
+three-family archive receipts are reused, not recreated. Mixed, regulatory
+and other unreviewed families are rejected.
+
+Local isolated Python/SQLite 3.46.1: 14/14 new physical-file tests passed,
+including the five original selected table DDLs and switch FIFO trigger DDL
+from the existing SQL contract fixture, a 64-bit counter beyond JS's safe
+integer range, NULL/zero/empty/Unicode, rowid and original sequence gaps,
+source-only and zero-row copies, staged-only/mutable/rowid conflicts,
+advanced staged sequence, wrong pins, existing output, source FK failure,
+sidecars and protected/mixed/regulatory rejection. The unchanged union
+helper's exact tested fragment is 076f18d327149821def06c96df02999e7cfa9f48;
+new archive function fragment e644ea7e94f16902f9b58e8bfff28f3de4ae2f0c
+and standalone synthetic test fragment 076bfe84eb20f09e03f44340fef55929f4ce9897.
+Existing read-only helper excerpts were used locally; full repository/actual
+host suite, actual source/staged snapshots, real capacity and recovery have
+not been run. Parent-key collection and repeated full hashes still need
+real size and throughput qualification. This is an offline archive builder,
+not a receiver writer/reader, regulatory archive, durable producer spool,
+exclusive seal, active role routing, or deletion authorization. Do not
+publish an intermediate PR head or dispatch another build for this component.
