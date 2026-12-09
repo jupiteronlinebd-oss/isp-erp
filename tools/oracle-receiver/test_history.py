@@ -393,9 +393,26 @@ class HistoryRuntimeTests(unittest.TestCase):
     @contextmanager
     def history_http(self):
         receiver = self.receiver
+        completed = {}
+        completed_lock = threading.Lock()
+
         class QuietHandler(receiver.Handler):
             def log_message(self, *_args):
                 pass
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    # HTTP Content-Length can reach the caller before the
+                    # handler releases HISTORY_ADMISSION in its finally block.
+                    # Observe completion of this connection only; never wait
+                    # for the global gate or retry an intentional busy reply.
+                    with completed_lock:
+                        done = completed.get(self.client_address)
+                    if done is not None:
+                        done.set()
+
         server = receiver.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
         thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
         thread.start()
@@ -404,14 +421,28 @@ class HistoryRuntimeTests(unittest.TestCase):
             if invalid_signature:
                 signature = "0" * 64
             connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            address = None
+            done = threading.Event()
             try:
+                connection.connect()
+                address = connection.sock.getsockname()
+                with completed_lock:
+                    if address in completed:
+                        raise AssertionError("Duplicate fixture connection")
+                    completed[address] = done
                 connection.request("POST", "/history/v1", raw, {
                     "Content-Type": "application/json", "X-Jupiter-History-Timestamp": timestamp,
                     "X-Jupiter-History-Nonce": nonce, "X-Jupiter-History-Signature": signature})
                 response = connection.getresponse()
-                return response.status, json.loads(response.read())
+                result = response.status, json.loads(response.read())
+                if not done.wait(2):
+                    raise AssertionError("History fixture handler did not finish")
+                return result
             finally:
                 connection.close()
+                if address is not None:
+                    with completed_lock:
+                        completed.pop(address, None)
         try:
             yield post
         finally:
@@ -910,6 +941,37 @@ class HistoryRuntimeTests(unittest.TestCase):
             self.assertTrue(self.nonce_exists(second_signed[2]))
             self.assertEqual(self.tail_snapshot(), after_first)
 
+    def test_http_response_body_precedes_admission_release(self):
+        sent, release = threading.Event(), threading.Event()
+        original_reply = self.receiver.Handler.reply
+        request = self.window("traffic")
+        second_signed = self.signed(request)
+
+        def hold_after_response(handler, status, obj):
+            original_reply(handler, status, obj)
+            if status == 200 and not sent.is_set():
+                sent.set()
+                if not release.wait(5):
+                    raise AssertionError("Fixture did not release first response")
+
+        with self.history_http() as post, patch.dict(os.environ, {"HISTORY_CONFIG": str(self.config_file)}):
+            with patch.object(self.receiver.Handler, "reply", hold_after_response):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    first = pool.submit(post, request)
+                    try:
+                        self.assertTrue(sent.wait(2))
+                        self.assertEqual(post(request, signed=second_signed),
+                                         (503, {"success": False, "error": "history_busy"}))
+                        self.assertFalse(first.done())
+                        self.assertFalse(self.nonce_exists(second_signed[2]))
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(timeout=2)[0], 200)
+            status, report = post(request, signed=second_signed)
+            self.assertEqual(status, 200, report)
+            self.assertTrue(report["duplicate"])
+            self.assertTrue(self.nonce_exists(second_signed[2]))
+
     def test_expired_validation_and_precommit_roll_back_rows_sequence_and_coverage(self):
         request = self.window("traffic")
         before = self.tail_snapshot()
@@ -1041,7 +1103,7 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.assertIsNone(receiver.HISTORY_SERVICE)
                 self.assertEqual(post(self.window("traffic"))[0], 200)
                 status, report = post(self.graph())
-                self.assertEqual(status, 200)
+                self.assertEqual(status, 200, report)
                 self.assertEqual(report["rows"][0]["samples"], 2)
                 self.assertNotIn(str(self.root), json.dumps(report))
 
