@@ -1543,7 +1543,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(exports.check(review,{...review,...patch}),expected);
   const individual=route.slice(route.indexOf("async function sendIndividual"));
   assert.ok(individual.indexOf("if(review&&")>=0&&individual.indexOf("if(review&&")<individual.indexOf("INSERT INTO system_logs"));
-  assert.ok(route.includes("request_id:requestId},selected,review)"));
+  assert.ok(route.includes("request_id:requestId},selected,review,batchId)"));
   console.log("PASS: bulk preflight snapshot is bound to the individual send.");
 }
 
