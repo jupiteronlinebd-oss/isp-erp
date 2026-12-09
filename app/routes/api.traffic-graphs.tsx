@@ -1,7 +1,7 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
 import { installationTenant } from "../lib/installation-identity.server";
-import { oracleHistoryEnabled, type OracleHistoryEnv } from "../lib/oracle-history.server";
+import { oracleRecordedHistoryMode, pinOraclePrimaryReader, type OracleHistoryEnv } from "../lib/oracle-history.server";
 import { readOracleTrafficSeries } from "../lib/oracle-traffic-series.server";
 
 type DeviceType = "mikrotik" | "olt" | "switch";
@@ -122,20 +122,32 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
 async function oracleSeries(env:AuthEnv & OracleHistoryEnv,request:Request,s:StaffSession,id:number,port:string,window:GraphWindow,need?:string){
  const tenant=await installationTenant(env);
  if(!(await devices(env.DB,s,"mikrotik",tenant)).some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
- const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
- const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
-   ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
- const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
- if(!latest)throw Error("History coverage unavailable");
- const result=await readOracleTrafficSeries(env,{tenant,routerId:id,interfaceName:port,window,minimumThroughId:latest.through_id});
- // Copy method/headers into a distinct request without cloning a consumed POST
- // body. Session verification uses canonical session/IP headers, never that body.
- const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
- if(!current||current.staffId!==s.staffId||!canView(current,"mikrotik")||
-   need&&!isAdmin(current)&&!hasPermission(current,need))throw respond({success:false,error:"Graph access is no longer available"},403);
- if(await installationTenant(env)!==tenant)throw respond({success:false,error:"Installation identity changed"},403);
- const scoped=await devices(env.DB,current,"mikrotik",tenant);
- if(!scoped.some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
+ const checkScope=async()=>{
+   // Copy method/headers into a distinct request without cloning a consumed POST
+   // body. Session verification uses canonical session/IP headers, never that body.
+   const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
+   if(!current||current.staffId!==s.staffId||!canView(current,"mikrotik")||
+     need&&!isAdmin(current)&&!hasPermission(current,need))throw respond({success:false,error:"Graph access is no longer available"},403);
+   if(await installationTenant(env)!==tenant)throw respond({success:false,error:"Installation identity changed"},403);
+   const scoped=await devices(env.DB,current,"mikrotik",tenant);
+   if(!scoped.some(d=>Number(d.id)===id))throw respond({success:false,error:"Device unavailable or out of scope"},403);
+   return {current,scoped};
+ };
+ const mode=oracleRecordedHistoryMode(env);
+ if(mode==="disabled")throw Error("History coverage unavailable");
+ const primary=mode==="primary"?await pinOraclePrimaryReader(env,env.DB,tenant,async()=>{await checkScope();}):undefined;
+ let minimumThroughId:number;
+ if(primary)minimumThroughId=primary.throughIds.network_traffic_samples;
+ else{
+   const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+   const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+     ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+   const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+   if(!latest)throw Error("History coverage unavailable");
+   minimumThroughId=latest.through_id;
+ }
+ const result=await readOracleTrafficSeries(env,{tenant,routerId:id,interfaceName:port,window,minimumThroughId},primary);
+ const {current,scoped}=await checkScope();
  // SQLite performs the same binary UNION ordering/limit as the original query;
  // current link state and archived-only interfaces retain their discovery rules.
  const links=await env.DB.prepare("SELECT interface_name AS name FROM network_router_link_state WHERE router_id=? AND link_type='interface' UNION SELECT CAST(value AS TEXT) AS name FROM json_each(?) ORDER BY name LIMIT 300").bind(id,JSON.stringify(result.interfaces)).all<{name:string}>();
@@ -152,7 +164,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const url=new URL(request.url),type=getType(url.searchParams.get("type"))||allowed[0];
  if(!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
  let useOracle=false;
- try{useOracle=type==="mikrotik"&&oracleHistoryEnabled(env);}catch{return respond({success:false,error:"Recorded history is temporarily unavailable"},503);}
+ try{useOracle=type==="mikrotik"&&oracleRecordedHistoryMode(env)!=="disabled";}catch{return respond({success:false,error:"Recorded history is temporarily unavailable"},503);}
  const tenant=useOracle?await installationTenant(env):undefined;
  let allDevices=await devices(env.DB,s,type,tenant);
  const deviceId=validId(url.searchParams.get("device_id"));
@@ -264,7 +276,7 @@ export async function action({context,request}:ActionFunctionArgs){
   if(!device)return respond({success:false,error:"Device not accessible in your Branch/POP"},403);
   let discovered:string[],measured:MeasuredInterface[];
   try{
-   if(type==="mikrotik"&&oracleHistoryEnabled(env as AuthEnv & OracleHistoryEnv)){
+   if(type==="mikrotik"&&oracleRecordedHistoryMode(env as AuthEnv & OracleHistoryEnv)!=="disabled"){
     const result=await oracleSeries(env as AuthEnv & OracleHistoryEnv,request,s,deviceId,"",{range:"day",group:"raw"},"network.graphs.configure");
     device=result.devices.find(d=>Number(d.id)===deviceId)!;
     discovered=result.knownPorts;measured=result.measuredInterfaces;

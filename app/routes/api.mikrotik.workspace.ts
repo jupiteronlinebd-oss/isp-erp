@@ -56,10 +56,9 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }
   if(tab==="routers"&&url.searchParams.get("readings")==="1"){
     const historyEnv=env as AuthEnv & import("../lib/oracle-history.server").OracleHistoryEnv;
-    if(!historyEnv.ORACLE_HISTORY_MODE||historyEnv.ORACLE_HISTORY_MODE==="disabled")
-      return response(await readRouterLiveReadings(db,id,collection,tenant));
-    const {oracleHistoryEnabled}=await import("../lib/oracle-history.server");
-    oracleHistoryEnabled(historyEnv);
+    const {oracleRecordedHistoryMode,pinOraclePrimaryReader}=await import("../lib/oracle-history.server");
+    const historyMode=oracleRecordedHistoryMode(historyEnv);
+    if(historyMode==="disabled")return response(await readRouterLiveReadings(db,id,collection,tenant));
     const {readOracleWorkspaceLive}=await import("../lib/oracle-live-history.server");
     const {routerReadSenderSql}=await import("../lib/mikrotik-traffic-read.server");
     const {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix}=await import("../lib/collector-policy.server");
@@ -77,29 +76,39 @@ export async function loader({request,context}:LoaderFunctionArgs){
     };
     const before=await sourceScope();
     const fingerprint=JSON.stringify({tenant,router,off,policy,revision,collection,...before});
+    const recheck=async()=>{
+      // Remote history never grants access: resolve current canonical permissions
+      // and configuration again before returning the recorded measurements.
+      const current=await getStaffSession(env,new Request(request));
+      if(!current||current.staffId!==staff.staffId)return unavailable(403,"Router history access changed.");
+      const latest=await routerAccess(env,current,id),latestOff=await deviceOverrides(db,latest.tenant,current.role);
+      const latestStored=await workspacePolicy(db,latest.tenant,id),latestPolicy=effectiveRouterPolicy(latestStored.policy,latestOff);
+      if(latestOff.includes("family.mikrotik"))unavailable(403,"Router history access changed.");
+      requireTab(latestPolicy,"routers");
+      const latestCollection=await routerCollection(db,"inventory",id);
+      if(JSON.stringify({tenant:latest.tenant,router:latest.router,off:latestOff,policy:latestPolicy,revision:latestStored.revision,
+        collection:latestCollection,...await sourceScope()})!==fingerprint)unavailable(409,"Router history scope changed; reload.");
+    };
     let readings:Awaited<ReturnType<typeof readOracleWorkspaceLive>>={...(collection.ping?{pings:[]}:{}),...(collection.graph?{traffic:null,history:[]}:{})};
     if(before.routerIds.length&&(collection.ping||collection.graph)){
-      const tables=["network_router_ping_samples","network_custom_ping_samples","network_traffic_samples"] as const;
-      const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
-      const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
-        ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
-      const cutoffs=await Promise.all(tables.map(table=>rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
-      if(cutoffs.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))unavailable(503,"Recorded history is temporarily unavailable.");
+      const primary=historyMode==="primary"?await pinOraclePrimaryReader(historyEnv,db,tenant,recheck):undefined;
+      let minimum:import("../lib/oracle-live-history.server").OracleLiveMinimum;
+      if(historyMode==="primary"){
+        if(!primary)return unavailable(503,"Recorded history is temporarily unavailable.");
+        minimum=primary.throughIds;
+      }else{
+        const tables=["network_router_ping_samples","network_custom_ping_samples","network_traffic_samples"] as const;
+        const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+        const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+          ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+        const cutoffs=await Promise.all(tables.map(table=>rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
+        if(cutoffs.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))unavailable(503,"Recorded history is temporarily unavailable.");
+        minimum={network_router_ping_samples:cutoffs[0]!.through_id,network_custom_ping_samples:cutoffs[1]!.through_id,network_traffic_samples:cutoffs[2]!.through_id};
+      }
       readings=await readOracleWorkspaceLive(historyEnv,{tenant,routerIds:before.routerIds,targets:before.targets,
-        minimum:{network_router_ping_samples:cutoffs[0]!.through_id,network_custom_ping_samples:cutoffs[1]!.through_id,network_traffic_samples:cutoffs[2]!.through_id},
-        asOfMs:Date.now(),ping:collection.ping,graph:collection.graph});
+        minimum,asOfMs:Date.now(),ping:collection.ping,graph:collection.graph},primary);
     }
-    // Remote history never grants access: resolve current canonical permissions
-    // and configuration again before returning the recorded measurements.
-    const current=await getStaffSession(env,new Request(request));
-    if(!current||current.staffId!==staff.staffId)return unavailable(403,"Router history access changed.");
-    const latest=await routerAccess(env,current,id),latestOff=await deviceOverrides(db,latest.tenant,current.role);
-    const latestStored=await workspacePolicy(db,latest.tenant,id),latestPolicy=effectiveRouterPolicy(latestStored.policy,latestOff);
-    if(latestOff.includes("family.mikrotik"))unavailable(403,"Router history access changed.");
-    requireTab(latestPolicy,"routers");
-    const latestCollection=await routerCollection(db,"inventory",id);
-    if(JSON.stringify({tenant:latest.tenant,router:latest.router,off:latestOff,policy:latestPolicy,revision:latestStored.revision,
-      collection:latestCollection,...await sourceScope()})!==fingerprint)unavailable(409,"Router history scope changed; reload.");
+    await recheck();
     return response(readings);
   }
   if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));

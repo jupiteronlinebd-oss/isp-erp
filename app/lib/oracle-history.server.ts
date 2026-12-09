@@ -8,6 +8,9 @@ export type OracleHistoryEnv = {
   ORACLE_HISTORY_SOURCE_ID?: string;
   ORACLE_HISTORY_PUBLISH_MODE?: string;
   ORACLE_HISTORY_PRIMARY_MODE?: string;
+  ORACLE_HISTORY_PRIMARY_GENERATION_ID?: string;
+  ORACLE_HISTORY_PRIMARY_SEAL?: string;
+  RAW_HISTORY_SOURCE_MODE?: string;
 };
 export type BtrcHistorySample = {
   period: string; samples: number; average_rx_bps: number; average_tx_bps: number;
@@ -25,6 +28,10 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 const unavailable = (): never => { throw new Error("Oracle history unavailable"); };
 
 export function oracleHistoryEnabled(env: OracleHistoryEnv): boolean {
+  // Legacy callers must not interpret an enabled primary mode as permission
+  // to fall back to raw D1. Converted callers use the sealed transport directly.
+  if ((env.ORACLE_HISTORY_PRIMARY_MODE && env.ORACLE_HISTORY_PRIMARY_MODE !== "disabled") ||
+      env.ORACLE_HISTORY_PRIMARY_GENERATION_ID!==undefined || env.ORACLE_HISTORY_PRIMARY_SEAL!==undefined) return unavailable();
   if (!env.ORACLE_HISTORY_MODE || env.ORACLE_HISTORY_MODE === "disabled") return false;
   if (env.ORACLE_HISTORY_MODE !== "pinned-v1") return unavailable();
   return true;
@@ -34,7 +41,8 @@ function configuration(env: OracleHistoryEnv, publication = false, primary = fal
   const disabled = (mode: string | undefined) => !mode || mode === "disabled";
   if ((primary ? env.ORACLE_HISTORY_PRIMARY_MODE !== "sealed-v1" ||
         !disabled(env.ORACLE_HISTORY_MODE) || !disabled(env.ORACLE_HISTORY_PUBLISH_MODE)
-      : publication ? env.ORACLE_HISTORY_PUBLISH_MODE !== "verified-append-only-v1" : !oracleHistoryEnabled(env)) ||
+      : !disabled(env.ORACLE_HISTORY_PRIMARY_MODE) || env.ORACLE_HISTORY_PRIMARY_GENERATION_ID!==undefined ||
+        env.ORACLE_HISTORY_PRIMARY_SEAL!==undefined || (publication ? env.ORACLE_HISTORY_PUBLISH_MODE !== "verified-append-only-v1" : !oracleHistoryEnabled(env))) ||
       !validIdentity(env.ORACLE_HISTORY_SOURCE_ID)) return unavailable();
   const key = env.ORACLE_HISTORY_HMAC_KEY;
   if (typeof key !== "string" || encoder.encode(key).length < 32 || encoder.encode(key).length > 256) return unavailable();
@@ -65,11 +73,14 @@ async function readJson(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
 }
 
+function historyRequestBody(source:string,tenant:string,operation:string,scope:JsonObject):JsonObject {
+  if (!validIdentity(tenant) || ["version","operation","tenant_id","source_db_id"].some(name=>name in scope)) return unavailable();
+  return {version:1, operation, tenant_id:tenant, source_db_id:source, ...scope};
+}
 async function requestHistory(env: OracleHistoryEnv, tenant: string, operation: string, scope: JsonObject): Promise<JsonObject> {
   const publication = operation === "publisher_status" || operation === "publish_window";
-  const config = configuration(env, publication, operation === "primary_reconcile");
-  if (!validIdentity(tenant) || ["version","operation","tenant_id","source_db_id"].some(name=>name in scope)) return unavailable();
-  const body = {version:1, operation, tenant_id:tenant, source_db_id:config.source, ...scope};
+  const config = configuration(env, publication, operation === "primary_reconcile" || operation === "primary_admit" || operation === "primary_read");
+  const body = historyRequestBody(config.source,tenant,operation,scope);
   const raw = JSON.stringify(body), timestamp = String(Math.floor(Date.now()/1000)), nonce = crypto.randomUUID();
   if (encoder.encode(raw).byteLength > MAX_RESPONSE_BYTES) return unavailable();
   const key = await crypto.subtle.importKey("raw", encoder.encode(config.key), {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
@@ -83,9 +94,13 @@ async function requestHistory(env: OracleHistoryEnv, tenant: string, operation: 
     const result = await readJson(response);
     if (!object(result) || result.success !== true) return unavailable();
     for (const [name, value] of Object.entries(body)) {
-      if (operation === "publish_window" && name === "rows") continue;
+      if ((operation === "publish_window" || operation === "primary_admit") && name === "rows") continue;
       if (JSON.stringify(result[name]) !== JSON.stringify(value)) return unavailable();
     }
+    if (operation === "primary_admit" && (Object.hasOwn(result,"rows") ||
+        Object.keys(result).length!==Object.keys(body).length+1 || !object(result.receipt))) return unavailable();
+    if (operation === "primary_read")
+      return await verifyPrimaryRead(config.key, result, body, raw, timestamp, nonce);
     if (operation === "primary_reconcile")
       return await verifyPrimaryReconciliation(config.key, result, body, raw, timestamp, nonce);
     return result;
@@ -490,23 +505,358 @@ async function verifyPrimaryReconciliation(keyText:string,result:JsonObject,body
   return {action,digest,vector,pendingReceipt:receipt};
 }
 
+// Proposed source-only continuation for oracle-history.server.ts; not installed.
+// The existing transport, authenticated receipt verifier and CAS remain the authority.
+type PrimaryRecoveryScope = {tenant:string;source:string;generation:string;seal:string};
+type PrimaryRecoveryAnchor = {digest:string;vector:PrimaryHistoryVector};
+const samePrimaryRecoveryAnchor = (left:PrimaryRecoveryAnchor,right:PrimaryRecoveryAnchor) =>
+  left.digest===right.digest && JSON.stringify(left.vector)===JSON.stringify(right.vector);
+function copyPrimaryRecoveryAnchor(value:unknown):PrimaryRecoveryAnchor {
+  if(!object(value)||!primaryPin(value.digest)||!primaryVector(value.vector))return unavailable();
+  return {digest:value.digest,vector:value.vector.map(row=>[row[0],row[1],row[2]])};
+}
+
 /** Source-only recovery caller. No route invokes this helper, and no
  * migration provisions the frontier. Never adopt a remote anchor blindly or
- * acknowledge one derived from MAX. This helper does not CAS a pending
- * receipt; callers must resolve the returned replay before new admission.
+ * acknowledge one derived from MAX. An optional required anchor binds the
+ * request to a particular operation, rather than acknowledging whatever
+ * newer frontier happens to be read. This does not CAS a pending receipt.
  * On timeout or ambiguous response, re-read canonical state and reconcile. */
-export async function reconcileOraclePrimaryFrontier(env:OracleHistoryEnv,db:D1Database,scope:{
-  tenant:string;source:string;generation:string;seal:string;
-},acknowledge=false):Promise<JsonObject>{
-  const config=configuration(env,false,true);
-  if(typeof acknowledge!=="boolean"||scope.source!==config.source)return unavailable();
-  const expected={...scope};
+export async function reconcileOraclePrimaryFrontier(env:OracleHistoryEnv,db:D1Database,
+  scope:PrimaryRecoveryScope,acknowledge=false,required?:PrimaryRecoveryAnchor):Promise<JsonObject> {
+  const config=configuration(env,false,true),expected={...scope};
+  const anchor=required===undefined?undefined:copyPrimaryRecoveryAnchor(required);
+  if(typeof acknowledge!=="boolean"||expected.source!==config.source)return unavailable();
   const before=await readOraclePrimaryFrontier(db,expected);
+  if(anchor&&!samePrimaryRecoveryAnchor(before,anchor))return unavailable();
   const result=await requestHistory(env,expected.tenant,"primary_reconcile",{
     generation:expected.generation,seal:expected.seal,canonical_digest:before.digest,
     canonical_vector:before.vector,acknowledge
   });
-  const after=await readOraclePrimaryFrontier(db,expected);
-  if(JSON.stringify(before)!==JSON.stringify(after))return unavailable();
+  if(!samePrimaryRecoveryAnchor(await readOraclePrimaryFrontier(db,expected),before))return unavailable();
   return result;
+}
+
+/** Resolve at most one global pending operation. This is not a device receipt,
+ * an admission, a binding initializer or permission to activate. The caller
+ * must supply a trusted canonical scope check, and actual admission must still
+ * compare the returned anchor at mutation time. Unknown outcomes fail closed;
+ * another invocation must reconcile from a fresh canonical primary read. */
+export async function recoverOraclePrimaryFrontier(env:OracleHistoryEnv,db:D1Database,
+  scope:PrimaryRecoveryScope,recheck:()=>Promise<void>):Promise<PrimaryRecoveryAnchor> {
+  const config=configuration(env,false,true),expected={...scope};
+  if(expected.source!==config.source||typeof recheck!=="function")return unavailable();
+  // Keep transport mode, identity and secret consistent for this bounded call.
+  const pinnedEnv:OracleHistoryEnv={ORACLE_HISTORY_PRIMARY_MODE:env.ORACLE_HISTORY_PRIMARY_MODE,
+    ORACLE_HISTORY_MODE:env.ORACLE_HISTORY_MODE,ORACLE_HISTORY_PUBLISH_MODE:env.ORACLE_HISTORY_PUBLISH_MODE,
+    ORACLE_HISTORY_SOURCE_ID:env.ORACLE_HISTORY_SOURCE_ID,ORACLE_HISTORY_HMAC_KEY:env.ORACLE_HISTORY_HMAC_KEY,
+    ORACLE_HISTORY_URL:env.ORACLE_HISTORY_URL};
+  await recheck();
+  const before=copyPrimaryRecoveryAnchor(await readOraclePrimaryFrontier(db,expected));
+  const status=await reconcileOraclePrimaryFrontier(pinnedEnv,db,expected,false,before);
+  const remote=copyPrimaryRecoveryAnchor({digest:status.digest,vector:status.vector});
+  let accepted=before;
+  if(status.action==="ready"){
+    if(status.pendingReceipt!==null||!samePrimaryRecoveryAnchor(remote,before))return unavailable();
+  }else{
+    if(status.action==="replay_pending"){
+      // The transport already verified the status and receipt. The CAS helper
+      // independently verifies the exact receipt again against OUR old anchor.
+      const receipt=status.pendingReceipt;
+      if(!object(receipt)||typeof receipt.receipt_payload!=="string"||receipt.receipt_payload.length>16384)return unavailable();
+      const payload:unknown=JSON.parse(receipt.receipt_payload);
+      if(!Array.isArray(payload)||payload.length!==11||!Array.isArray(payload[10])||
+         !payload[10].every(row=>Array.isArray(row)&&row.length===2))return unavailable();
+      const request:PrimaryHistoryExpected={...expected,predecessor:before.digest,before:before.vector,
+        operationId:payload[6],requestDigest:payload[7],families:payload[10].map(row=>row[0])};
+      await recheck();
+      const adopted=await adoptOraclePrimaryReceipt(db,config.key,receipt,request);
+      accepted=copyPrimaryRecoveryAnchor({digest:adopted.digest,vector:adopted.after});
+      if(!samePrimaryRecoveryAnchor(accepted,remote))return unavailable();
+    }else if(status.action==="acknowledge_pending"){
+      if(!samePrimaryRecoveryAnchor(remote,before)||!object(status.pendingReceipt))return unavailable();
+    }else return unavailable();
+    await recheck();
+    const ack=await reconcileOraclePrimaryFrontier(pinnedEnv,db,expected,true,accepted);
+    if(ack.action!=="ready"||ack.pendingReceipt!==null||
+       !samePrimaryRecoveryAnchor(copyPrimaryRecoveryAnchor({digest:ack.digest,vector:ack.vector}),accepted))return unavailable();
+  }
+  await recheck();
+  if(!samePrimaryRecoveryAnchor(await readOraclePrimaryFrontier(db,expected),accepted))return unavailable();
+  return accepted;
+}
+
+// Proposed continuation of existing oracle-history.server.ts; no activation.
+// Callers supply canonical normalized fields and an exact, trusted scope recheck.
+type PrimaryAdmissionFamily = typeof primaryFamilies[number];
+type PrimaryAdmissionRow = readonly [PrimaryAdmissionFamily,Readonly<JsonObject>];
+type PrimaryAdmissionScope = {tenant:string;source:string;generation:string;seal:string};
+type PrimaryAdmissionAnchor = {digest:string;vector:PrimaryHistoryVector};
+const primaryAdmissionSame = (a:PrimaryAdmissionAnchor,b:PrimaryAdmissionAnchor) =>
+  a.digest===b.digest && JSON.stringify(a.vector)===JSON.stringify(b.vector);
+const primaryAdmissionString = (v:unknown):v is string => typeof v==="string" &&
+  new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(encoder.encode(v))===v;
+const primaryAdmissionReal = (v:unknown):v is number => typeof v==="number"&&Number.isFinite(v);
+const primaryAdmissionTextFields=["event_id","source_timestamp"] as const;
+const primaryAdmissionPingFields=["target_key","target_label","status"] as const;
+const primaryAdmissionPingNullable=["target_address","raw_payload","source_ip","destination_ip","wan_interface","gateway_ip"] as const;
+
+/** Snapshot and validate the exact original raw INSERT fields. Neither a device
+ * nor a caller can supply a new row ID, received_at, SQL, arbitrary columns or
+ * a different router under the same accepted request. */
+function primaryAdmissionRows(input:unknown):readonly PrimaryAdmissionRow[]{
+  if(!Array.isArray(input)||input.length<1||input.length>512)return unavailable();
+  const rows:PrimaryAdmissionRow[]=[];
+  let bytes=0;
+  for(const item of input){
+    if(!Array.isArray(item)||item.length!==2||!primaryFamilies.includes(item[0])||!object(item[1]))return unavailable();
+    const family:PrimaryAdmissionFamily=item[0],original=item[1];
+    const traffic=family==="traffic";
+    const fields=["router_id",...primaryAdmissionTextFields,...(traffic?["interface_name","rx_bps","tx_bps"]:
+      [...primaryAdmissionPingFields,...primaryAdmissionPingNullable,"latency_ms","packet_loss"])];
+    if(Object.keys(original).length!==fields.length||!fields.every(f=>Object.hasOwn(original,f)))return unavailable();
+    const descriptors=Object.getOwnPropertyDescriptors(original);
+    if(fields.some(f=>!descriptors[f]||!Object.hasOwn(descriptors[f],"value")))return unavailable();
+    const row=Object.freeze(Object.fromEntries(fields.map(f=>[f,descriptors[f].value])));
+    if(!integer(row.router_id,1)||!primaryAdmissionString(row.event_id)||!row.event_id.length||
+       !primaryAdmissionString(row.source_timestamp))return unavailable();
+    if(traffic){
+      if(!primaryAdmissionString(row.interface_name)||!primaryAdmissionReal(row.rx_bps)||row.rx_bps<0||
+         !primaryAdmissionReal(row.tx_bps)||row.tx_bps<0)return unavailable();
+    }else{
+      if(!primaryAdmissionString(row.target_key)||!primaryAdmissionString(row.target_label)||
+         (row.status!=="online"&&row.status!=="offline")||
+         (family==="router_ping"&&!['google','facebook','youtube','whatsapp','imo','cloudflare','gateway'].includes(row.target_key))||
+         primaryAdmissionPingNullable.some(f=>row[f]!==null&&!primaryAdmissionString(row[f]))||
+         [row.latency_ms,row.packet_loss].some(v=>v!==null&&!primaryAdmissionReal(v)))return unavailable();
+    }
+    // Fixed field order, primitive values only. Avoid retaining caller-owned
+    // objects across async authorization, network IO or the canonical CAS.
+    const entry=Object.freeze([family,row] as const);
+    bytes+=encoder.encode(JSON.stringify(entry)).byteLength+1;
+    if(bytes>MAX_RESPONSE_BYTES)return unavailable();
+    rows.push(entry);
+  }
+  return Object.freeze(rows);
+}
+
+/** A source-only admission coordinator. The approved generation and exclusive
+ * writer handoff must exist before any route can invoke this helper. There is
+ * no provisioning, activation, legacy fallback or arbitrary SQL in this code.
+ * A failure is uncertain: the next invocation must reconcile first. */
+export async function admitOraclePrimaryHistory(env:OracleHistoryEnv,db:D1Database,
+  scope:PrimaryAdmissionScope,input:unknown,
+  recheck:(scope:Readonly<PrimaryAdmissionScope>,rows:readonly PrimaryAdmissionRow[])=>Promise<void>):Promise<{
+    digest:string;after:PrimaryHistoryVector;changes:readonly number[];
+  }>{
+  const pinnedEnv:OracleHistoryEnv=Object.freeze({ORACLE_HISTORY_PRIMARY_MODE:env.ORACLE_HISTORY_PRIMARY_MODE,
+    ORACLE_HISTORY_MODE:env.ORACLE_HISTORY_MODE,ORACLE_HISTORY_PUBLISH_MODE:env.ORACLE_HISTORY_PUBLISH_MODE,
+    ORACLE_HISTORY_SOURCE_ID:env.ORACLE_HISTORY_SOURCE_ID,ORACLE_HISTORY_HMAC_KEY:env.ORACLE_HISTORY_HMAC_KEY,
+    ORACLE_HISTORY_URL:env.ORACLE_HISTORY_URL});
+  const config=configuration(pinnedEnv,false,true),expected=Object.freeze({...scope});
+  if(!validIdentity(expected.tenant)||!validIdentity(expected.generation)||!primaryPin(expected.seal)||
+     expected.source!==config.source||typeof recheck!=="function")return unavailable();
+  const rows=primaryAdmissionRows(input);
+  const check=()=>recheck(expected,rows);
+  // Recovery may settle an older unrelated global pending operation. It is
+  // not a successful receipt for the current device request.
+  const before=await recoverOraclePrimaryFrontier(pinnedEnv,db,expected,check);
+  const operationId=crypto.randomUUID();
+  const families=rows.map(([family])=>primaryFamilies.indexOf(family));
+  const request={generation:expected.generation,seal:expected.seal,predecessor:before.digest,
+    before:before.vector,operation_id:operationId,rows};
+  await check();
+  if(!primaryAdmissionSame(await readOraclePrimaryFrontier(db,expected),before))return unavailable();
+  // The receiver must compare this exact predecessor at its mutation boundary.
+  // It may only return a receipt for the exact signed request bytes.
+  const raw=JSON.stringify(historyRequestBody(config.source,expected.tenant,"primary_admit",request));
+  if(encoder.encode(raw).byteLength>MAX_RESPONSE_BYTES)return unavailable();
+  const requestDigest=primaryHex(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(raw))));
+  const receiptExpectation:PrimaryHistoryExpected={...expected,predecessor:before.digest,before:before.vector,
+    operationId,requestDigest,families};
+  await check();
+  if(!primaryAdmissionSame(await readOraclePrimaryFrontier(db,expected),before))return unavailable();
+  let receipt:unknown;
+  try{
+    receipt=(await requestHistory(pinnedEnv,expected.tenant,"primary_admit",request)).receipt;
+    await verifyOraclePrimaryReceipt(config.key,receipt,receiptExpectation);
+  }catch{
+    // Ambiguous reply is never a rollback. One authenticated reconciliation
+    // may recover THIS operation, but never adopt an unrelated pending receipt
+    // as evidence for it or send a second primary_admit automatically.
+    await check();
+    const status=await reconcileOraclePrimaryFrontier(pinnedEnv,db,expected,false,before);
+    if(status.action!=="replay_pending")return unavailable();
+    receipt=status.pendingReceipt;
+  }
+  const verified=await verifyOraclePrimaryReceipt(config.key,receipt,receiptExpectation);
+  await check();
+  const adopted=await adoptOraclePrimaryReceipt(db,config.key,receipt,receiptExpectation);
+  const accepted={digest:verified.digest,vector:verified.after};
+  if(!primaryAdmissionSame({digest:adopted.digest,vector:adopted.after},accepted)||
+     JSON.stringify(adopted.changes)!==JSON.stringify(verified.changes))return unavailable();
+  await check();
+  const ack=await reconcileOraclePrimaryFrontier(pinnedEnv,db,expected,true,accepted);
+  if(ack.action!=="ready"||ack.pendingReceipt!==null||!primaryAdmissionSame({digest:ack.digest as string,vector:ack.vector as PrimaryHistoryVector},accepted))return unavailable();
+  await check();
+  if(!primaryAdmissionSame(await readOraclePrimaryFrontier(db,expected),accepted))return unavailable();
+  return verified;
+}
+
+const primaryReadOperations = ["btrc_daily","packet_loss","gateway_sla","ping_target_observations",
+  "traffic_series","router_live","ipam_probes","ingest_status","collection_evidence"] as const;
+type PrimaryReadOperation = typeof primaryReadOperations[number];
+
+const primaryReadTables = ["network_router_ping_samples","network_custom_ping_samples","network_traffic_samples"] as const;
+const primaryReadFamilies:Record<PrimaryReadOperation,readonly number[]> = {
+  btrc_daily:[2], packet_loss:[0,1], gateway_sla:[0], ping_target_observations:[1],
+  traffic_series:[2], router_live:[0,1,2], ipam_probes:[0,1], ingest_status:[0,1,2], collection_evidence:[0,2]
+};
+const primaryReadScalar = (operation:PrimaryReadOperation)=>
+  operation==="btrc_daily"||operation==="gateway_sla"||operation==="ping_target_observations"||operation==="traffic_series";
+const primaryReadHasSnapshot = (operation:PrimaryReadOperation)=>
+  operation==="router_live"||operation==="ipam_probes"||operation==="ingest_status"||operation==="collection_evidence";
+function primaryReadExactKeys(value:unknown,keys:readonly string[]):value is JsonObject {
+  return object(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+}
+function primaryReadThrough(vector:PrimaryHistoryVector,indices:readonly number[]):JsonObject {
+  return Object.fromEntries(indices.map(i=>[primaryReadTables[i],vector[i][0]]));
+}
+function primaryReadSameMap(value:unknown,expected:JsonObject):boolean {
+  return primaryReadExactKeys(value,Object.keys(expected))&&Object.entries(expected).every(([key,v])=>value[key]===v);
+}
+/** Primary callers must derive the minimum from the pinned lifetime vector,
+ * not MAX(id) or a sequence read from the retired D1 raw source. Reject old
+ * minima rather than quietly allowing the caller to change its snapshot. */
+function validatePrimaryReadQuery(operation:PrimaryReadOperation,query:JsonObject,vector:PrimaryHistoryVector):void {
+  if(!primaryVector(vector)||!Object.hasOwn(primaryReadFamilies,operation))return unavailable();
+  const indices=primaryReadFamilies[operation];
+  if(primaryReadScalar(operation)){
+    if(!Object.hasOwn(query,"minimum_through_id")||query.minimum_through_id!==vector[indices[0]][0]||
+       Object.hasOwn(query,"minimum_through_ids"))return unavailable();
+  }else if(Object.hasOwn(query,"minimum_through_id")||!primaryReadSameMap(query.minimum_through_ids,primaryReadThrough(vector,indices)))return unavailable();
+  if(operation==="ingest_status"){
+    if(!integer(query.offset)||!Object.hasOwn(query,"snapshot")||
+       (query.snapshot===null?query.offset!==0:!primaryReadSameMap(query.snapshot,primaryReadThrough(vector,[0,1,2]))))return unavailable();
+  }
+}
+/** Validate the actual returned report coverage against the authenticated
+ * lifetime vector. A valid response MAC alone does not establish exact
+ * report coverage or that a paginated report used the pinned snapshot. */
+function validatePrimaryReadCoverage(operation:PrimaryReadOperation,result:JsonObject,vector:PrimaryHistoryVector):void {
+  if(!primaryVector(vector)||!Object.hasOwn(primaryReadFamilies,operation))return unavailable();
+  const indices=primaryReadFamilies[operation];
+  const exact=(value:unknown,index:number)=>primaryReadExactKeys(value,["through_id","row_count","source_sequence"])&&
+    value.through_id===vector[index][0]&&value.row_count===vector[index][1]&&value.source_sequence===vector[index][2];
+  if(primaryReadScalar(operation)){
+    if(!exact(result.coverage,indices[0]))return unavailable();
+  }else{
+    const evidence=result.coverage;
+    if(!primaryReadExactKeys(evidence,indices.map(i=>primaryReadTables[i]))||
+       !indices.every(i=>exact(evidence[primaryReadTables[i]],i)))return unavailable();
+  }
+  if(primaryReadHasSnapshot(operation)&&!primaryReadSameMap(result.snapshot_through_ids,primaryReadThrough(vector,[0,1,2])))return unavailable();
+}
+
+async function verifyPrimaryRead(keyText:string,result:JsonObject,body:JsonObject,
+  raw:string,timestamp:string,nonce:string):Promise<JsonObject>{
+  if(typeof result.read_payload!=="string"||typeof result.read_proof!=="string"||
+     result.read_proof.length>16384||encoder.encode(result.read_payload).byteLength>MAX_RESPONSE_BYTES||
+     !primaryPin(result.read_mac)||!object(body.read)||
+     Object.keys(result).length!==Object.keys(body).length+4)return unavailable();
+  const proof=result.read_proof,payload=result.read_payload;
+  const key=await crypto.subtle.importKey("raw",encoder.encode(keyText),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  if(!await crypto.subtle.verify("HMAC",key,primaryUnhex(result.read_mac),
+      encoder.encode("jupiter-history-primary-read-v1\n"+proof)))return unavailable();
+  const hash=async(value:string)=>primaryHex(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(value))));
+  const expected=[1,body.tenant_id,body.source_db_id,body.generation,body.seal,await hash(raw),
+    timestamp,nonce,body.canonical_digest,body.canonical_vector,await hash(payload)];
+  if(proof!==JSON.stringify(expected))return unavailable();
+  const read:unknown=JSON.parse(payload);
+  const inner={version:1,tenant_id:body.tenant_id,source_db_id:body.source_db_id,...body.read};
+  if(!object(read)||read.success!==true||Object.entries(inner).some(([name,value])=>
+    JSON.stringify(read[name])!==JSON.stringify(value)))return unavailable();
+  return read;
+}
+
+/** Internal sealed read transport; callers still resolve original per-report
+ * scope, field validation, pagination and permission checks. No write recovery
+ * or legacy D1 fallback occurs here. The outer authenticated proof binds
+ * the exact response and independently observed canonical frontier. */
+export async function requestOraclePrimaryRead(env:OracleHistoryEnv,db:D1Database,
+  scope:PrimaryRecoveryScope,operation:PrimaryReadOperation,query:JsonObject,
+  required:PrimaryRecoveryAnchor,recheck:()=>Promise<void>):Promise<JsonObject>{
+  if(!primaryReadOperations.includes(operation)||!object(query)||typeof recheck!=="function"||
+     ["version","operation","tenant_id","source_db_id"].some(name=>name in query))return unavailable();
+  const pinnedEnv:OracleHistoryEnv=Object.freeze({ORACLE_HISTORY_PRIMARY_MODE:env.ORACLE_HISTORY_PRIMARY_MODE,
+    ORACLE_HISTORY_MODE:env.ORACLE_HISTORY_MODE,ORACLE_HISTORY_PUBLISH_MODE:env.ORACLE_HISTORY_PUBLISH_MODE,
+    ORACLE_HISTORY_SOURCE_ID:env.ORACLE_HISTORY_SOURCE_ID,ORACLE_HISTORY_HMAC_KEY:env.ORACLE_HISTORY_HMAC_KEY,
+    ORACLE_HISTORY_URL:env.ORACLE_HISTORY_URL});
+  const expected=Object.freeze({...scope}),config=configuration(pinnedEnv,false,true);
+  if(!validIdentity(expected.tenant)||!validIdentity(expected.generation)||!primaryPin(expected.seal)||
+     expected.source!==config.source)return unavailable();
+  const read:unknown=JSON.parse(JSON.stringify({operation,...query}));
+  if(!object(read)||read.operation!==operation||["version","tenant_id","source_db_id"].some(name=>name in read))return unavailable();
+  const pinned=copyPrimaryRecoveryAnchor(required);
+  validatePrimaryReadQuery(operation,read,pinned.vector);
+  await recheck();
+  const before=copyPrimaryRecoveryAnchor(await readOraclePrimaryFrontier(db,expected));
+  if(!samePrimaryRecoveryAnchor(pinned,before))return unavailable();
+  await recheck();
+  if(!samePrimaryRecoveryAnchor(before,await readOraclePrimaryFrontier(db,expected)))return unavailable();
+  const result=await requestHistory(pinnedEnv,expected.tenant,"primary_read",{
+    generation:expected.generation,seal:expected.seal,canonical_digest:before.digest,
+    canonical_vector:before.vector,read});
+  validatePrimaryReadCoverage(operation,result,before.vector);
+  await recheck();
+  if(!samePrimaryRecoveryAnchor(before,await readOraclePrimaryFrontier(db,expected)))return unavailable();
+  return result;
+}
+
+// Trusted deployment pins only; there is no request-supplied generation/seal,
+// provisioning, mode activation or proof of an accepted physical handoff here.
+export function oracleRecordedHistoryMode(env:OracleHistoryEnv):"disabled"|"legacy"|"primary" {
+  if(!env.ORACLE_HISTORY_PRIMARY_MODE||env.ORACLE_HISTORY_PRIMARY_MODE==="disabled")
+    return oracleHistoryEnabled(env)?"legacy":"disabled";
+  configuration(env,false,true);
+  if(!validIdentity(env.ORACLE_HISTORY_PRIMARY_GENERATION_ID)||!primaryPin(env.ORACLE_HISTORY_PRIMARY_SEAL)||
+     (env.RAW_HISTORY_SOURCE_MODE&&env.RAW_HISTORY_SOURCE_MODE!=="disabled"))return unavailable();
+  return "primary";
+}
+
+export type OraclePrimaryReadSession = Readonly<{
+  tenant:string;
+  throughIds:Readonly<Record<typeof primaryReadTables[number],number>>;
+  read:(operation:PrimaryReadOperation,query:JsonObject)=>Promise<JsonObject>;
+}>;
+
+/** Pin one canonical snapshot for the entire caller, including any pages.
+ * The scope callback must check current canonical authority, not history rows.
+ * The receiver still authenticates the exact sealed generation on every read.
+ * Missing pins/state, conflicting modes or drift cannot select a legacy path. */
+export async function pinOraclePrimaryReader(env:OracleHistoryEnv,db:D1Database,
+  tenant:string,recheck:()=>Promise<void>):Promise<OraclePrimaryReadSession>{
+  const pinnedEnv:OracleHistoryEnv=Object.freeze({
+    ORACLE_HISTORY_MODE:env.ORACLE_HISTORY_MODE,ORACLE_HISTORY_PUBLISH_MODE:env.ORACLE_HISTORY_PUBLISH_MODE,
+    ORACLE_HISTORY_PRIMARY_MODE:env.ORACLE_HISTORY_PRIMARY_MODE,ORACLE_HISTORY_PRIMARY_GENERATION_ID:env.ORACLE_HISTORY_PRIMARY_GENERATION_ID,
+    ORACLE_HISTORY_PRIMARY_SEAL:env.ORACLE_HISTORY_PRIMARY_SEAL,RAW_HISTORY_SOURCE_MODE:env.RAW_HISTORY_SOURCE_MODE,
+    ORACLE_HISTORY_SOURCE_ID:env.ORACLE_HISTORY_SOURCE_ID,ORACLE_HISTORY_HMAC_KEY:env.ORACLE_HISTORY_HMAC_KEY,
+    ORACLE_HISTORY_URL:env.ORACLE_HISTORY_URL
+  });
+  if(oracleRecordedHistoryMode(pinnedEnv)!=="primary"||!validIdentity(tenant)||typeof recheck!=="function")return unavailable();
+  const config=configuration(pinnedEnv,false,true);
+  const generation=pinnedEnv.ORACLE_HISTORY_PRIMARY_GENERATION_ID,seal=pinnedEnv.ORACLE_HISTORY_PRIMARY_SEAL;
+  if(!validIdentity(generation)||!primaryPin(seal))return unavailable();
+  const scope=Object.freeze({tenant,source:config.source,generation,seal});
+  await recheck();
+  const anchor=copyPrimaryRecoveryAnchor(await readOraclePrimaryFrontier(db,scope));
+  await recheck();
+  if(!samePrimaryRecoveryAnchor(anchor,await readOraclePrimaryFrontier(db,scope)))return unavailable();
+  const throughIds=Object.freeze({
+    network_router_ping_samples:anchor.vector[0][0],
+    network_custom_ping_samples:anchor.vector[1][0],
+    network_traffic_samples:anchor.vector[2][0]
+  });
+  return Object.freeze({tenant,throughIds,
+    read:(operation:PrimaryReadOperation,query:JsonObject)=>requestOraclePrimaryRead(pinnedEnv,db,scope,operation,query,anchor,recheck)});
 }

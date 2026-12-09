@@ -2,7 +2,7 @@
  * ERP callers resolve current scope and source watermarks, then recheck current
  * permissions, inventory, targets and collection policy after the complete IO.
  */
-import {requestOracleHistoryRead,type OracleHistoryEnv,type HistoryCoverage} from "./oracle-history.server";
+import {oracleRecordedHistoryMode,requestOracleHistoryRead,type OracleHistoryEnv,type HistoryCoverage,type OraclePrimaryReadSession} from "./oracle-history.server";
 
 export type OracleLiveTarget={target_key:string;name:string;address:string;updated_at:string};
 export type OracleLiveMinimum={network_router_ping_samples:number;network_custom_ping_samples:number;network_traffic_samples:number};
@@ -88,15 +88,27 @@ function receipt(result:Obj,min:Partial<OracleLiveMinimum>,tables:Table[]):{cove
   return {coverage,snapshot};
 }
 
+/** Use the existing report DTO validators for both transports. The primary
+ * session is obtained only from a canonical pin and is shared by its caller. */
+async function readWorkspaceReport(env:OracleHistoryEnv,tenant:string,query:Obj,primary?:OraclePrimaryReadSession):Promise<Obj>{
+  const mode=oracleRecordedHistoryMode(env);
+  if(mode==="primary"){
+    if(!primary||primary.tenant!==tenant)return unavailable();
+    return primary.read("router_live",query);
+  }
+  if(mode!=="legacy"||primary!==undefined)return unavailable();
+  return requestOracleHistoryRead(env,tenant,"router_live",query);
+}
+
 /** Preserves the four-argument legacy reader's result shape and freshness rules. */
 export async function readOracleWorkspaceLive(env:OracleHistoryEnv,input:{
   tenant:string;routerIds:readonly number[];targets:readonly OracleLiveTarget[];minimum:OracleLiveMinimum;asOfMs:number;ping:boolean;graph:boolean;
-}):Promise<OracleLiveReadings>{
+},primary?:OraclePrimaryReadSession):Promise<OracleLiveReadings>{
   ids(input.routerIds);
   const saved=targets(input.targets),byKey=new Map(saved.map(row=>[row.target_key,row]));
   if(!safeNow(input.asOfMs)||typeof input.ping!=="boolean"||typeof input.graph!=="boolean"||!input.ping&&!input.graph)return unavailable();
-  const result=await requestOracleHistoryRead(env,input.tenant,"router_live",{router_ids:input.routerIds,targets:saved,
-    minimum_through_ids:minimum(input.minimum,TABLES),now_ms:input.asOfMs,ping:input.ping,graph:input.graph});
+  const result=await readWorkspaceReport(env,input.tenant,{router_ids:input.routerIds,targets:saved,
+    minimum_through_ids:minimum(input.minimum,TABLES),now_ms:input.asOfMs,ping:input.ping,graph:input.graph},primary);
   const proof=receipt(result,input.minimum,TABLES),output:OracleLiveReadings={};
   if(input.ping){
     if(!Array.isArray(result.pings)||result.pings.length>100||result.pings.length>proof.coverage[PING]!.row_count+proof.coverage[CUSTOM]!.row_count+saved.length)return unavailable();

@@ -1245,9 +1245,36 @@ class HistoryRuntimeTests(unittest.TestCase):
         bad_row = dict(rows[-1][1], event_id="bad-primary-traffic", rx_bps=-1)
         bad_raw = self.signed(dict(request, rows=[rows[2], ["traffic", bad_row]]))[0]
         with self.assertRaises(self.history.HistoryError):
-            store._admit_primary(bad_raw)
+            self.call(bad_raw)
         self.assertEqual(store._validated_state(), initial)
-        receipt = store._admit_primary(raw)
+        signed = self.signed(raw)
+        original_hash = store.stage.file_hash(store.tail)
+        with self.assertRaises(self.history.HistoryError) as caught:
+            store.execute(*signed[:3], "0"*64)
+        self.assertEqual(caught.exception.code, "history_authentication_failed")
+        with self.assertRaises(self.history.HistoryError) as caught:
+            store.execute(*signed, deadline=time.monotonic()-1)
+        self.assertEqual(caught.exception.code, "history_request_timeout")
+        self.assertEqual(store.stage.file_hash(store.tail), original_hash)
+        admit = store._admit_primary
+        def replace_snapshot(*args):
+            st = store.tail.stat()
+            os.utime(store.tail, ns=(st.st_atime_ns, st.st_mtime_ns+1000000))
+            return admit(*args)
+        with patch.object(store, "_admit_primary", side_effect=replace_snapshot):
+            self.assert_error("history_snapshot_changed", request)
+        self.assertEqual(store.stage.file_hash(store.tail), original_hash)
+        self.assertEqual(store._validated_state(), initial)
+        # Exercise the real HTTP handler and wire response, not just the
+        # internal store method. The request's raw rows must never echo.
+        with patch.dict(os.environ, {"HISTORY_CONFIG": str(self.config_file)}), self.history_http() as post:
+            status, response = post(request, signed=signed)
+            self.assertEqual(status, 200)
+            receipt = response["receipt"]
+            self.assertEqual(response, {key: value for key, value in request.items() if key != "rows"}
+                             | {"success": True, "receipt": receipt})
+            self.assertEqual(post(request, signed=signed),
+                             (409, {"success": False, "error": "history_replay"}))
         after = store._validated_state()
         payload = self.history.strict_json(receipt["receipt_payload"])
         self.assertEqual(payload[7], hashlib.sha256(raw).hexdigest())
@@ -1270,19 +1297,16 @@ class HistoryRuntimeTests(unittest.TestCase):
                 for value, in tail_db.execute("SELECT received_at FROM " + table + " WHERE id>?", (old,)):
                     self.assertRegex(value, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
         original_hash = store.stage.file_hash(store.tail)
-        self.assertEqual(store._admit_primary(raw), receipt)
+        self.assertEqual(self.call(raw)["receipt"], receipt)
         self.assertEqual(store.stage.file_hash(store.tail), original_hash)
         # A different operation or changed bytes must never get this receipt.
         for changed in (dict(request, operation_id=str(uuid4())), dict(request, rows=rows[:-1])):
             with self.assertRaises(self.history.HistoryError) as caught:
-                store._admit_primary(self.signed(changed)[0])
+                self.call(changed)
             self.assertEqual(caught.exception.code, "history_primary_pending")
         self.assertEqual(store._validated_state(), after)
-        # The HTTP path remains disabled; the private test seam is not an
-        # externally reachable primary writer or production seal.
-        with self.assertRaises(self.history.HistoryError) as caught:
-            self.call(request)
-        self.assertEqual(caught.exception.code, "history_primary_dispatch_unavailable")
+        # The existing primary journal cannot reopen legacy publication.
+        self.assert_error("history_primary_dispatch_unavailable", self.window("traffic"))
 
     def test_primary_authenticated_reconciliation_recovers_lost_receipt_and_ack(self):
         for family in ("router_ping", "custom_ping", "traffic"):
@@ -1295,6 +1319,9 @@ class HistoryRuntimeTests(unittest.TestCase):
             return self.request("primary_reconcile", generation="fixture-generation", seal=seal,
                                 canonical_digest=digest, canonical_vector=current, acknowledge=acknowledge)
         self.assert_error("history_primary_unsealed", request(predecessor, vector))
+        self.assert_error("history_primary_unsealed",
+                          self.request("primary_admit", generation="fixture-generation", seal=seal,
+                                       predecessor=predecessor, before=vector, operation_id=str(uuid4()), rows=[]))
         # Fixture seed only; no endpoint or configuration can create a seal.
         before["primary"] = {"generation": "fixture-generation", "seal": seal,
                              "digest": predecessor, "pending": None}
@@ -1309,9 +1336,22 @@ class HistoryRuntimeTests(unittest.TestCase):
         raw = self.signed(self.request("primary_admit", generation="fixture-generation", seal=seal,
                                       predecessor=predecessor, before=vector, operation_id=str(uuid4()),
                                       rows=[["traffic", row]]))[0]
-        # Simulate losing the admission response after its durable commit.
-        receipt = store._admit_primary(raw)
+        # Force a real ambiguous failure after the raw rows and receipt commit.
+        # The second validation in this request is the post-commit readback.
+        validate = store._validated_state
+        calls = 0
+        def lose_after_commit():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.history.fail(503, "fixture_postcommit_loss")
+            return validate()
+        with patch.object(store, "_validated_state", side_effect=lose_after_commit):
+            self.assert_error("fixture_postcommit_loss", raw)
+        self.assertEqual(calls, 2)
         committed = store._validated_state()
+        receipt = committed["primary"]["pending"]
+        self.assertIsNotNone(receipt)
         after = store._primary_vector(committed)
         digest = receipt["receipt_digest"]
         def checked(body, expected, pending):
@@ -1366,6 +1406,7 @@ class HistoryRuntimeTests(unittest.TestCase):
         checked(request(digest, after, True), "ready", None)
         self.assertEqual(self.stage.file_hash(self.store.tail), acknowledged_hash)
         self.assert_error("history_primary_anchor_conflict", request(predecessor, vector))
+        self.assert_error("history_primary_anchor_conflict", raw)
         self.assert_error("history_primary_dispatch_unavailable", self.window("traffic"))
         self.assertIsNone(self.store._validated_state()["primary"]["pending"])
         self.assertEqual(self.store._primary_vector(self.store._validated_state()), after)

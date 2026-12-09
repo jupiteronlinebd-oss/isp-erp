@@ -81,12 +81,26 @@ def reset():
     os.environ['HISTORY_CONFIG']=str(case.config_file)
     return {'port':server.server_port,'source':str(case.source),'key':case.key.decode(),'config':case.config,'now_ms':case.now*1000,
             'archives':[str(path) for path in case.store.archives.values()],'tail':str(case.store.tail)}
+def seed_primary_fixture():
+    # Synthetic journal seed only; no product initialization or accepted handoff.
+    for family in ("router_ping", "custom_ping"):
+        case.call(case.window(family))
+    store=case.store
+    state=store._validated_state()
+    state["primary"]={"generation":"fixture-generation","seal":"a"*64,"digest":"b"*64,"pending":None}
+    with store.lock, closing(store._tail_connection()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        store._save_state(db,state)
+        db.commit()
+    store._state_cache=None
+    return {"generation":"fixture-generation","seal":"a"*64,"digest":"b"*64,"vector":store._primary_vector(state)}
 print(json.dumps({'ready':True}),flush=True)
 try:
     for line in sys.stdin:
         request=json.loads(line)
         try:
             if request['operation']=='reset': result=reset()
+            elif request['operation']=='seed_primary_fixture': result=seed_primary_fixture()
             elif request['operation']=='stop': result={'stopped':True}
             else: raise ValueError('Unknown fixture command')
             print(json.dumps({'id':request['id'],'result':result}),flush=True)
@@ -119,7 +133,7 @@ function control(operation){return new Promise((resolve,reject)=>{
   pending.set(id,{resolve,reject,timeout});child.stdin.write(JSON.stringify({id,operation})+"\n");
 });}
 
-let fixture,source,env,session,requests=[],queries=[],responseHook=null;
+let fixture,source,env,session,requests=[],queries=[],responseHook=null,denyRawHistory=false,rawAttempts=0;
 const host="https://series.example.test/history/v1",realFetch=globalThis.fetch;
 const principal={staffId:4,name:"Fixture",role:"employee",permissions:["network.mikrotik.view","network.olt.view","network.switch.view",
   "network.graphs.export","network.graphs.configure","network.graphs.folders.manage","network.graphs.share"]};
@@ -147,7 +161,8 @@ const route=load("app/routes/api.traffic-graphs.tsx",{
   "../lib/oracle-traffic-series.server":series
 });
 function adapter(){
-  return {prepare(sql){
+  return {withSession(mode){assert.equal(mode,"first-primary");return this;},prepare(sql){
+    if(denyRawHistory&&/\bnetwork_traffic_samples\b/.test(sql)){rawAttempts++;throw Error("Primary route attempted raw history SQL");}
     // Only the clock is fixed for source-vs-receiver comparisons; execute the
     // production route's actual SQL and every original parameter unchanged.
     const clock=new Date(fixture.now_ms).toISOString();
@@ -158,7 +173,7 @@ function adapter(){
 }
 async function reset(){
   if(source)source.close();fixture=await control("reset");source=new DatabaseSync(fixture.source);
-  session=structuredClone(principal);requests=[];queries=[];responseHook=null;
+  session=structuredClone(principal);requests=[];queries=[];responseHook=null;denyRawHistory=false;rawAttempts=0;
   env={DB:adapter(),PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:fixture.config.tenant_id,
     PAYMENT_POLICY_DB:{prepare(){throw Error("No registry access");}},ORACLE_HISTORY_MODE:"pinned-v1",
     ORACLE_HISTORY_URL:host,ORACLE_HISTORY_SOURCE_ID:fixture.config.source_db_id,ORACLE_HISTORY_HMAC_KEY:fixture.key};
@@ -250,6 +265,62 @@ try{
   await reset();responseHook=async()=>{throw Error("outage");};assert.equal((await action(creation)).status,503);
   assert.equal(source.prepare("SELECT count(*) n FROM network_graph_definitions").get().n,2);
   console.log("PASS graph configuration discovery: recorded Oracle interfaces, unchanged canonical batch/audit and revoked/outage refusal before writes");
+
+  // Use the existing real Python receiver, original fixture archives, actual
+  // Worker transport, canonical SQLite DDL and actual loader/action.
+  await reset();
+  const primaryExpected=[];
+  for(const query of cases)primaryExpected.push(await json(await invoke(query,{...env,ORACLE_HISTORY_MODE:"disabled"})));
+  const primary=await control("seed_primary_fixture");
+  source.exec(transport.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+  for(const [index,family] of ["router_ping","custom_ping","traffic"].entries())
+    source.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+      family,fixture.config.tenant_id,fixture.config.source_db_id,primary.generation,...primary.vector[index],primary.digest);
+  env={...env,ORACLE_HISTORY_MODE:"disabled",ORACLE_HISTORY_PRIMARY_MODE:"sealed-v1",
+    ORACLE_HISTORY_PRIMARY_GENERATION_ID:primary.generation,ORACLE_HISTORY_PRIMARY_SEAL:primary.seal};
+  denyRawHistory=true;queries=[];requests=[];
+  const primaryPins=pins();
+  for(const [index,query] of cases.entries()){
+    assert.deepEqual(await json(await invoke(query)),primaryExpected[index],"Sealed route parity: "+query);
+    const sent=requests.at(-1);
+    assert.equal(sent.operation,"primary_read");
+    assert.equal(sent.read.operation,"traffic_series");
+    assert.equal(sent.read.minimum_through_id,primary.vector[2][0]);
+    assert.deepEqual(sent.canonical_vector,primary.vector);
+    assert.equal(sent.canonical_digest,primary.digest);
+  }
+  assert.equal(rawAttempts,0);
+  assert.deepEqual(pins(),primaryPins,"Primary graph reads do not modify source, archives or tail");
+  const noIO=requests.length;
+  for(const patch of [
+    {ORACLE_HISTORY_PRIMARY_GENERATION_ID:undefined},{ORACLE_HISTORY_PRIMARY_SEAL:undefined},
+    {ORACLE_HISTORY_MODE:"pinned-v1"},{ORACLE_HISTORY_PUBLISH_MODE:"verified-append-only-v1"},
+    {RAW_HISTORY_SOURCE_MODE:"retained-source-v1"},{ORACLE_HISTORY_PRIMARY_MODE:"disabled"},
+    {ORACLE_HISTORY_PRIMARY_MODE:"unknown"}
+  ]){
+    assert.equal((await invoke("",{...env,...patch})).status,503);
+    assert.equal(requests.length,noIO,"Invalid/conflicting modes must not contact receiver");
+  }
+  assert.equal((await invoke("",{...env,ORACLE_HISTORY_PRIMARY_SEAL:"e".repeat(64)})).status,503);
+  source.exec("UPDATE jupiter_history_frontier SET receipt_sha256='"+ "c".repeat(64)+"'");
+  assert.equal((await invoke()).status,503);
+  source.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run(primary.digest);
+  responseHook=async(_body,response)=>{const out=await response.json();out.read_mac="0".repeat(64);return Response.json(out);};
+  assert.equal((await invoke()).status,503);
+  responseHook=async(_body,response)=>{source.exec("UPDATE jupiter_history_frontier SET receipt_sha256='"+ "d".repeat(64)+"'");return response;};
+  assert.equal((await invoke()).status,503);
+  source.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run(primary.digest);
+  responseHook=async(_body,response)=>{session=null;return response;};
+  assert.equal((await invoke()).status,403);
+  session=structuredClone(principal);responseHook=null;
+  const createCount=source.prepare("SELECT COUNT(*) n FROM network_graph_definitions").get().n;
+  assert.equal((await action(creation)).status,200);
+  assert.equal(source.prepare("SELECT COUNT(*) n FROM network_graph_definitions").get().n,createCount+1);
+  responseHook=async(_body,response)=>{session={...principal,permissions:["network.mikrotik.view"]};return response;};
+  assert.equal((await action({...creation,interfaces:["hour-span"]})).status,403);
+  assert.equal(source.prepare("SELECT COUNT(*) n FROM network_graph_definitions").get().n,createCount+1);
+  assert.equal(rawAttempts,0,"Primary failure must not enter raw SQL fallback");
+  console.log("PASS sealed graph caller parity, primary frontier, mode/tamper/drift/permission denial and configuration discovery");
   complete=true;
 }finally{
   if(source)source.close();try{await control("stop");}finally{child.stdin.end();}

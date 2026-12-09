@@ -1,6 +1,6 @@
 /** Validated generic MikroTik graph DTOs. The route supplies current canonical
  * tenant/router permission and rechecks it after this remote read. */
-import {requestOracleHistoryRead, type OracleHistoryEnv, type HistoryCoverage} from "./oracle-history.server";
+import {requestOracleHistoryRead, oracleRecordedHistoryMode, type OraclePrimaryReadSession, type OracleHistoryEnv, type HistoryCoverage} from "./oracle-history.server";
 
 export type OracleGraphRange="hour"|"six"|"day"|"week"|"month"|"quarter"|"half"|"lifetime"|"custom";
 export type OracleGraphWindow={range:OracleGraphRange;from?:string;to?:string;group:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"};
@@ -18,7 +18,7 @@ const unavailable=():never=>{throw new Error("Oracle traffic history unavailable
 const lookback={hour:3600000,six:6*3600000,day:86400000,week:7*86400000,month:30*86400000,quarter:90*86400000,half:180*86400000};
 
 export async function readOracleTrafficSeries(env:OracleHistoryEnv,input:{tenant:string;routerId:number;
-  interfaceName:string;window:OracleGraphWindow;minimumThroughId:number}) {
+  interfaceName:string;window:OracleGraphWindow;minimumThroughId:number},primary?:OraclePrimaryReadSession) {
   const {range,from,to,group}=input.window,now=Date.now();
   if(!integer(input.routerId,1)||!integer(input.minimumThroughId)||!name(input.interfaceName)||
     ![...Object.keys(lookback),"lifetime","custom"].includes(range))return unavailable();
@@ -26,8 +26,12 @@ export async function readOracleTrafficSeries(env:OracleHistoryEnv,input:{tenant
   const expectedGroup=range==="lifetime"?"lifetime_avg":range==="custom"?(days!==null&&days<=7?"hourly_avg":"daily_avg"):
     ["hour","six","day"].includes(range)?"raw":range==="week"?"hourly_avg":"daily_avg";
   if(group!==expectedGroup||range==="custom"&&(days===null||days<0||days>365)||range!=="custom"&&(from!==undefined||to!==undefined))return unavailable();
-  const result=await requestOracleHistoryRead(env,input.tenant,"traffic_series",{router_id:input.routerId,
-    interface:input.interfaceName,range,from_date:from??null,to_date:to??null,now_ms:now,minimum_through_id:input.minimumThroughId});
+  const query={router_id:input.routerId,interface:input.interfaceName,range,from_date:from??null,
+    to_date:to??null,now_ms:now,minimum_through_id:input.minimumThroughId};
+  if(primary&&(oracleRecordedHistoryMode(env)!=="primary"||primary.tenant!==input.tenant||
+    input.minimumThroughId!==primary.throughIds.network_traffic_samples))return unavailable();
+  const result=primary?await primary.read("traffic_series",query):
+    await requestOracleHistoryRead(env,input.tenant,"traffic_series",query);
   const c=result.coverage;
   if(!object(c)||!integer(c.through_id,input.minimumThroughId)||!integer(c.row_count)||!integer(c.source_sequence,c.through_id))return unavailable();
   const coverage:HistoryCoverage={through_id:c.through_id,row_count:c.row_count,source_sequence:c.source_sequence};
