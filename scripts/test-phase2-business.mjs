@@ -111,7 +111,7 @@ const businessDb=wrap(sqlite),businessEnv={DB:businessDb,PAYMENT_POLICY_MODE:'ow
 const auth={getStaffSession:async()=>actor,hasPermission:(a,p)=>a.permissions.includes('*')||a.permissions.includes(p),digestHex:hash,isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin,verifyPassword:async()=>false};
 const scope=load('app/lib/customer-branch-scope.server.ts'),logic=load('app/lib/customer-retention.ts');
 const layouts={readListLayout:async()=>({items:[]}),listFieldsGranted:()=>readable,listActionGranted:()=>true,listForStaff:async()=>({})};
-const tables={mergeTable:async()=>({items:[]}),tableSettings:async()=>({})};
+const tables={mergeTable:async()=>({items:[]}),tableSettings:async()=>({}),readListPolicyGuard:load("app/lib/ui-table.server.ts",{"./list-layout":{}}).readListPolicyGuard};
 // Use the actual SMS policy, normalization, template and configuration functions.
  // Only the outbound transport is replaced; this fixture must never send a real SMS.
 const sms={...load('app/lib/sms.ts'),sendSms:async(_db,phone,message,requestId)=>{

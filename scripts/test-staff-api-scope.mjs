@@ -146,12 +146,13 @@ sqlite.exec(`
 for(const {id} of sqlite.prepare("SELECT id FROM customers").all())for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']])sqlite.prepare("INSERT INTO config_options(name,category,status) VALUES(?,?,'active')").run(prefix+'-'+id,category);
 let writes=0;
 let afterSmsBatchClaim=()=>{};
+let beforeSmsIndividualClaim=()=>{};
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
     async first(){return sqlite.prepare(sql).get(...args) ?? null;},
     // D1 .all() returns a successful envelope only after the SQLite query succeeds.
     async all(){return {success:true,results:sqlite.prepare(sql).all(...args)};},
-    async run(){const result=sqlite.prepare(sql).run(...args);writes++;if(sql.includes("SELECT 'info','sms-bulk'")&&Number(result.changes)===1)afterSmsBatchClaim();return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
+    async run(){if(sql.includes("SELECT 'info','sms',"))beforeSmsIndividualClaim();const result=sqlite.prepare(sql).run(...args);writes++;if(sql.includes("SELECT 'info','sms-bulk'")&&Number(result.changes)===1)afterSmsBatchClaim();return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
   };
 }
 const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
@@ -406,6 +407,32 @@ assert.equal(composer.customer_id,1);assert.equal(composer.phone,'8801700000001'
 assert.equal(notificationCalls,callsBefore,'Opening composer does not send');
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,503);
 smsGatewayReady=true;
+// Change a real published list action grant immediately before the individual
+// INSERT. Its atomic policy guard must reject stale authorization, without a
+// receipt or provider call. Restore the synthetic setting for subsequent tests.
+for(const list of ["clients","billing"]){
+  const key="staff_list_layout_v1:"+list;
+  const original=sqlite.prepare("SELECT value FROM settings WHERE key=?").get(key);
+  const stale=message();
+  beforeSmsIndividualClaim=()=>sqlite.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key,JSON.stringify({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id==="message"?{...item,permission:"private.action"}:item)}));
+  try{
+    const response=await smsApi.action(smsArgs("/api/sms-send","POST",stale));
+    assert.equal(response.status,409,"A concurrent list permission change must deny the individual claim");
+    assert.equal(notificationCalls,callsBefore);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n,0);
+  }finally{
+    beforeSmsIndividualClaim=()=>{};
+    if(original)sqlite.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key,original.value);else sqlite.prepare("DELETE FROM settings WHERE key=?").run(key);
+  }
+}
+// A storage failure must remain an unknown receipt, never provider dispatch.
+beforeSmsIndividualClaim=()=>{throw Error("synthetic claim storage failure");};
+try{
+  const response=await smsApi.action(smsArgs("/api/sms-send","POST",message()));
+  assert.equal(response.status,503);assert.equal((await response.json()).status,"unknown");
+  assert.equal(notificationCalls,callsBefore);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n,0);
+}finally{beforeSmsIndividualClaim=()=>{};}
 // A grant revoked after the atomic batch claim must stop before any child
 // claim or provider call. The one-shot batch receipt remains non-replayable.
 {

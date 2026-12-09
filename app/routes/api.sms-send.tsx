@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, verifyPassword, readSessionToken, digestHex, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { listActionGranted, listForStaff, readListLayout } from "../lib/list-layout.server";
-import { mergeTable, tableSettings } from "../lib/ui-table.server";
+import { mergeTable, tableSettings, readListPolicyGuard } from "../lib/ui-table.server";
 import { allowsLegacySmsInstallation, getSmsConfig, isSmsModuleEnabled, normalizeSmsBangladeshMobile, sendSms, resolveCustomerSmsMessage, SMS_GATEWAY_PRESETS, type SmsGatewayProvider } from "../lib/sms";
 import { readSmsGatewayRevision, replaceSmsGatewayCredentials, revealSmsGatewayCredentials, saveSmsGatewayCredentials, sendSmsViaVault, smsGatewayConfigured, type SmsVaultContext, type SmsGatewayCredentials } from "../lib/sms-vault.server";
 import {retentionAccess,retentionPreview} from "../lib/customer-retention.server";
@@ -24,6 +24,9 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number,
   const customer=await env.DB.prepare(`SELECT c.id,c.name,c.client_code,c.phone,c.mobile_number FROM customers c WHERE c.id=? AND c.archived_at IS NULL${scope}`).bind(id,...args).first<Record<string,any>>();
   if(!customer)throw json({success:false,error:"Customer unavailable."},404);
   const storedPhone=String(customer.phone||customer.mobile_number||"");
+  // Capture the published list policy before evaluating its action grants.
+  // The individual claim compares the same snapshot within its SQL mutation.
+  const listPolicy=input.request.method==="POST"?await readListPolicyGuard(env.DB):null;
   for(const list of ["clients","billing"] as const){
     const layout=await mergeTable(env.DB,list,await readListLayout(env.DB,list),await tableSettings(env.DB,list));
     if(!listActionGranted(actor,layout,"message"))throw json({success:false,error:"Message action permission required."},403);
@@ -34,7 +37,7 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number,
   }
   const phone=phoneNumber(customer.phone||customer.mobile_number),config=await getSmsConfig(env.DB);
   let gatewayReady=false;try{gatewayReady=Boolean(config?.apiUrl&&new URL(config.apiUrl).protocol==="https:");}catch{/* Invalid gateway stays unavailable. */}
-  return {db:env.DB,actor,customer,phone,storedPhone,scope,args,gatewayReady,canSend:hasPermission(actor,"billing.create_invoice")};
+  return {db:env.DB,actor,customer,phone,storedPhone,scope,args,gatewayReady,listPolicy,canSend:hasPermission(actor,"billing.create_invoice")};
 }
 export async function loader(input:LoaderFunctionArgs){
   const raw=new URL(input.request.url).searchParams.get("customer_id")||"",id=Number(raw);
@@ -302,6 +305,7 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       if(!review.smsAllowed||body.retention_snapshot!==review.snapshot)return json({success:false,error:"Retention review changed or customer SMS consent is unavailable."},409);
     }
     if(!a.canSend)return json({success:false,error:"Invoice notification permission required."},403);
+    if(!a.listPolicy)return json({success:false,error:"SMS list policy unavailable."},503);
     if(!a.phone)return json({success:false,error:"A readable, valid customer mobile number is required."},400);
     if(!selected&&!a.gatewayReady)return json({success:false,error:"SMS gateway is not configured."},503);
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(customerSmsRequestFingerprint(a.phone,message,selected?.provider,!!retention)))),v=>v.toString(16).padStart(2,"0")).join("");
@@ -337,8 +341,9 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${requestPath}=?)
       AND NOT EXISTS(SELECT 1 FROM system_logs reserved, json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child WHERE reserved.category='sms-bulk' AND lower(child.value)=? AND (? IS NULL OR reserved.staff_id IS NOT ? OR COALESCE(lower(json_extract(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.request_id')),'')<>?))
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled WHERE scheduled.tenant_id='owner_standalone' AND scheduled.request_id=? COLLATE NOCASE)
-      AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
-      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId).run();
+      AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30
+      AND (${a.listPolicy.condition})`)
+      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId,...a.listPolicy.values).run();
     // An uncertain claim result is not permission to submit a message. Only
     // a successful single-row insert with a usable receipt ID may dispatch.
     if(claim.success!==true||!Number.isInteger(claim.meta?.changes)||![0,1].includes(claim.meta.changes))
@@ -387,5 +392,5 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       return json({success:false,customer_id:id,status:"unknown",error:"Delivery could not be confirmed. Check the gateway before sending again."},503);
     }
     return json({success:outcome.success,customer_id:id,status,message:outcome.success?"Message submitted to the SMS gateway.":undefined,error:outcome.success?undefined:outcome.skipped?(consentCurrent?"SMS module is disabled.":"SMS authorization, recipient, message or consent changed."):"Delivery could not be confirmed. Check the gateway before sending again."},outcome.success?200:outcome.skipped?403:502);
-  }catch(error){if(error instanceof Response)return error;throw error;}
+  }catch(error){if(error instanceof Response)return error;return json({success:false,status:"unknown",error:"SMS operation could not be confirmed. Check the original request before sending again."},503);}
 }
