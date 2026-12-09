@@ -141,8 +141,8 @@ sqlite.exec(`
  INSERT INTO staff_branch_scopes VALUES(4,1,10);
  INSERT INTO network_traffic_samples VALUES(10,7,'wan',90,180,'2026-12-07T19:00:00Z');
 `);
-let sourceHistoryReads=0;
-const db={prepare(sql){const q=sqlite.prepare(sql);let params=[];return {
+let sourceHistoryReads=0, rawHistoryReads=0;
+const db={prepare(sql){if(sql.includes("FROM network_traffic_samples"))rawHistoryReads++;const q=sqlite.prepare(sql);let params=[];return {
   bind(...values){params=values;return this;},async all(){if(sql.includes("AVG(rx_bps)"))sourceHistoryReads++;return{success:true,results:q.all(...params)};},
   async first(){return q.get(...params)||null;},async run(){return{success:true,meta:q.run(...params)};}
 };}};
@@ -202,6 +202,83 @@ await assert.rejects(invoke(),error=>error.status===403);
 session=structuredClone(principal);
 sqlite.exec("UPDATE staff_branch_scopes SET branch_id=2 WHERE staff_id=4");
 await assert.rejects(invoke(),error=>error.status===403);
+// The same actual BTRC loader must use the authenticated primary snapshot,
+// not the old raw history MAX. The response is a synthetic signed receiver
+// fixture; the canonical frontier, permissions and audit use actual SQLite.
+sqlite.exec("UPDATE staff_branch_scopes SET branch_id=1 WHERE staff_id=4");
+session=structuredClone(principal);
+sqlite.exec(history.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+const primaryVector=[[10,10,10],[8,8,8],[11,4,18]];
+const primaryDigest="b".repeat(64);
+const generation="btrc-fixture", seal="a".repeat(64);
+for(const [i,family] of ["router_ping","custom_ping","traffic"].entries())
+  sqlite.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+    family,input.tenant,env.ORACLE_HISTORY_SOURCE_ID,generation,...primaryVector[i],primaryDigest);
+db.withSession=mode=>{assert.equal(mode,"first-primary");return db;};
+const primaryRouteEnv={...routeEnv,ORACLE_HISTORY_MODE:"disabled",ORACLE_HISTORY_PRIMARY_MODE:"sealed-v1",
+  ORACLE_HISTORY_PRIMARY_GENERATION_ID:generation,ORACLE_HISTORY_PRIMARY_SEAL:seal};
+const primaryHash=async value=>Buffer.from(await webcrypto.subtle.digest("SHA-256",new TextEncoder().encode(value))).toString("hex");
+async function primaryBtrcReply(options,alter=()=>{}){
+  const body=JSON.parse(options.body),headers=options.headers;
+  assert.equal(body.operation,"primary_read");
+  assert.equal(body.read.operation,"btrc_daily");
+  assert.equal(body.read.minimum_through_id,11);
+  assert.equal(body.read.router_id,7);
+  assert.equal(body.read.interface,"wan");
+  assert.deepEqual(body.canonical_vector,primaryVector);
+  assert.equal(body.canonical_digest,primaryDigest);
+  assert.equal(body.generation,generation);assert.equal(body.seal,seal);
+  const signed=headers["X-Jupiter-History-Timestamp"]+"\n"+headers["X-Jupiter-History-Nonce"]+"\nPOST\n/history/v1\n"+options.body;
+  assert.equal(headers["X-Jupiter-History-Signature"],createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY).update(signed).digest("hex"));
+  const result={version:1,tenant_id:body.tenant_id,source_db_id:body.source_db_id,...body.read,
+    success:true,coverage:{through_id:11,row_count:4,source_sequence:18},rows:[sample]};
+  alter(result);
+  const payload=JSON.stringify(result);
+  const proof=JSON.stringify([1,body.tenant_id,body.source_db_id,body.generation,body.seal,await primaryHash(options.body),
+    headers["X-Jupiter-History-Timestamp"],headers["X-Jupiter-History-Nonce"],body.canonical_digest,body.canonical_vector,await primaryHash(payload)]);
+  return {...body,success:true,read_payload:payload,read_proof:proof,read_mac:createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY)
+    .update("jupiter-history-primary-read-v1\n"+proof).digest("hex")};
+}
+const beforePrimaryRaw=rawHistoryReads;
+const beforePrimaryAudit=sqlite.prepare("SELECT count(*) AS n FROM erp_audit_logs").get().n;
+transport=async(_url,options)=>Response.json(await primaryBtrcReply(options));
+assert.deepEqual(JSON.parse(JSON.stringify((await invoke("",primaryRouteEnv)).samples)),[sample]);
+const primaryCsv=await invoke("&format=csv",primaryRouteEnv);
+assert.equal(primaryCsv.status,200);
+assert.match(await primaryCsv.text(),/Period \(Asia\/Dhaka\)/);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM erp_audit_logs").get().n,beforePrimaryAudit+1);
+for(const alter of [
+  r=>r.coverage.through_id=10,r=>r.coverage.source_sequence=11,r=>r.coverage.row_count=5,
+  r=>r.rows=[{...sample,period:"2026-12-09"}]
+]){
+  transport=async(_url,options)=>Response.json(await primaryBtrcReply(options,alter));
+  await assert.rejects(invoke("",primaryRouteEnv),error=>error.status===503);
+}
+transport=async(_url,options)=>Response.json({...await primaryBtrcReply(options),read_mac:"0".repeat(64)});
+await assert.rejects(invoke("",primaryRouteEnv),error=>error.status===503);
+for(const change of [
+  {ORACLE_HISTORY_PRIMARY_SEAL:undefined},{ORACLE_HISTORY_PRIMARY_SEAL:"invalid"},
+  {ORACLE_HISTORY_MODE:"pinned-v1"},{RAW_HISTORY_SOURCE_MODE:"retained-source-v1"},
+  {ORACLE_HISTORY_PRIMARY_MODE:"disabled"}
+]){
+  const before=requests;
+  await assert.rejects(invoke("",{...primaryRouteEnv,...change}),error=>error.status===503);
+  assert.equal(requests,before);
+}
+transport=async(_url,options)=>{const result=await primaryBtrcReply(options);session=null;return Response.json(result);};
+await assert.rejects(invoke("&format=csv",primaryRouteEnv),error=>error.status===403);
+session=structuredClone(principal);
+transport=async(_url,options)=>{const result=await primaryBtrcReply(options);sqlite.exec("DELETE FROM network_graph_btrc_shares WHERE graph_id=1");return Response.json(result);};
+await assert.rejects(invoke("&format=csv",primaryRouteEnv),error=>error.status===403);
+sqlite.exec("INSERT INTO network_graph_btrc_shares VALUES(1)");
+transport=async(_url,options)=>{const result=await primaryBtrcReply(options);sqlite.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run("c".repeat(64));return Response.json(result);};
+await assert.rejects(invoke("",primaryRouteEnv),error=>error.status===503);
+sqlite.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run(primaryDigest);
+transport=async()=>{throw Error("fixture outage");};
+await assert.rejects(invoke("",primaryRouteEnv),error=>error.status===503);
+assert.equal(rawHistoryReads,beforePrimaryRaw,"No primary read, denial or error may select raw history");
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM erp_audit_logs").get().n,beforePrimaryAudit+1);
+console.log("PASS actual BTRC primary route: canonical snapshot, signed transport, scope, audit and no raw fallback");
 sqlite.close();
 console.log("PASS actual BTRC loader: branch/share scope, signed Oracle read, permission recheck, CSV/audit, outage and default D1 path");
 

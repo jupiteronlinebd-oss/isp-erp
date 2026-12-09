@@ -25,10 +25,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const id=Number(params.get("router_id"));
     if(!Number.isSafeInteger(id)||id<=0)return json({error:"Select a registered router."},400);
     const historyEnv=env as Env & import("../lib/oracle-history.server").OracleHistoryEnv;
-    if(view==="map"&&historyEnv.ORACLE_HISTORY_MODE&&historyEnv.ORACLE_HISTORY_MODE!=="disabled"){
+    const history = view==="map"?await import("../lib/oracle-history.server"):undefined;
+    let historyMode:"disabled"|"legacy"|"primary";
+    try{historyMode=history?history.oracleRecordedHistoryMode(historyEnv):"disabled";}
+    catch{return json({error:"Recorded history is temporarily unavailable."},503);}
+    if(historyMode!=="disabled"&&history){
       try{
-        const {oracleHistoryEnabled}=await import("../lib/oracle-history.server");
-        oracleHistoryEnabled(historyEnv);
         const {readOracleIpamProbes}=await import("../lib/oracle-live-history.server");
         const {routerCollection}=await import("../lib/mikrotik-collection.server");
         const {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix}=await import("../lib/collector-policy.server");
@@ -59,7 +61,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           return {tenant,source:{id:source.id,inventory_id:source.inventory_id,enabled:source.enabled},mapping,targets:targets.results,policy,revisions};
         };
         const before=await scope(),fingerprint=JSON.stringify(before);
+        const recheck=async()=>{
+          if(JSON.stringify(await scope())!==fingerprint)throw json({error:"IPAM history scope changed; reload."},409);
+        };
+        // Pin lazily: disabled collection/empty pages must not read history.
+        // Reuse the same snapshot if the existing managed-schema retry invokes the reader again.
+        let primary:import("../lib/oracle-history.server").OraclePrimaryReadSession|undefined;
         const probes:import("../lib/ipam.server").IpamProbeReader=async cutoff=>{
+          if(historyMode==="primary"){
+            primary??=await history.pinOraclePrimaryReader(historyEnv,env.DB,before.tenant,recheck);
+            if(!primary)throw json({error:"Recorded history is temporarily unavailable."},503);
+            return readOracleIpamProbes(historyEnv,{tenant:before.tenant,routerId:id,targets:before.targets,cutoff,
+              minimum:{network_router_ping_samples:primary.throughIds.network_router_ping_samples,
+                network_custom_ping_samples:primary.throughIds.network_custom_ping_samples}},primary);
+          }
           const tables=["network_router_ping_samples","network_custom_ping_samples"] as const;
           const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
           const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
@@ -75,7 +90,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))result=await readIpam(env.DB,session,id,params,false,probes);
           else throw error;
         }
-        if(JSON.stringify(await scope())!==fingerprint)return json({error:"IPAM history scope changed; reload."},409);
+        await recheck();
         return result;
       }catch(error){
         if(error instanceof Response)return error;

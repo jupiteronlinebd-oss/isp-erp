@@ -90,14 +90,14 @@ function receipt(result:Obj,min:Partial<OracleLiveMinimum>,tables:Table[]):{cove
 
 /** Use the existing report DTO validators for both transports. The primary
  * session is obtained only from a canonical pin and is shared by its caller. */
-async function readWorkspaceReport(env:OracleHistoryEnv,tenant:string,query:Obj,primary?:OraclePrimaryReadSession):Promise<Obj>{
+async function readLiveReport(env:OracleHistoryEnv,tenant:string,operation:"router_live"|"ipam_probes",query:Obj,primary?:OraclePrimaryReadSession):Promise<Obj>{
   const mode=oracleRecordedHistoryMode(env);
   if(mode==="primary"){
     if(!primary||primary.tenant!==tenant)return unavailable();
-    return primary.read("router_live",query);
+    return primary.read(operation,query);
   }
   if(mode!=="legacy"||primary!==undefined)return unavailable();
-  return requestOracleHistoryRead(env,tenant,"router_live",query);
+  return requestOracleHistoryRead(env,tenant,operation,query);
 }
 
 /** Preserves the four-argument legacy reader's result shape and freshness rules. */
@@ -107,7 +107,7 @@ export async function readOracleWorkspaceLive(env:OracleHistoryEnv,input:{
   ids(input.routerIds);
   const saved=targets(input.targets),byKey=new Map(saved.map(row=>[row.target_key,row]));
   if(!safeNow(input.asOfMs)||typeof input.ping!=="boolean"||typeof input.graph!=="boolean"||!input.ping&&!input.graph)return unavailable();
-  const result=await readWorkspaceReport(env,input.tenant,{router_ids:input.routerIds,targets:saved,
+  const result=await readLiveReport(env,input.tenant,"router_live",{router_ids:input.routerIds,targets:saved,
     minimum_through_ids:minimum(input.minimum,TABLES),now_ms:input.asOfMs,ping:input.ping,graph:input.graph},primary);
   const proof=receipt(result,input.minimum,TABLES),output:OracleLiveReadings={};
   if(input.ping){
@@ -145,11 +145,11 @@ export async function readOracleWorkspaceLive(env:OracleHistoryEnv,input:{
 /** Keeps IPAM's original lexical cutoff, address matching and null semantics. */
 export async function readOracleIpamProbes(env:OracleHistoryEnv,input:{
   tenant:string;routerId:number;targets:readonly OracleLiveTarget[];minimum:Pick<OracleLiveMinimum,typeof PING|typeof CUSTOM>;cutoff:string;
-}):Promise<OracleIpamProbe[]>{
+},primary?:OraclePrimaryReadSession):Promise<OracleIpamProbe[]>{
   if(!integer(input.routerId,1)||!stamp(input.cutoff))return unavailable();
   const saved=targets(input.targets),tables:Table[]=[PING,CUSTOM];
-  const result=await requestOracleHistoryRead(env,input.tenant,"ipam_probes",{router_id:input.routerId,targets:saved,
-    minimum_through_ids:minimum(input.minimum,tables),cutoff:input.cutoff});
+  const result=await readLiveReport(env,input.tenant,"ipam_probes",{router_id:input.routerId,targets:saved,
+    minimum_through_ids:minimum(input.minimum,tables),cutoff:input.cutoff},primary);
   const proof=receipt(result,input.minimum,tables);
   if(!Array.isArray(result.rows)||result.rows.length>saved.length+1||result.rows.length>proof.coverage[PING]!.row_count+proof.coverage[CUSTOM]!.row_count)return unavailable();
   let previous="";

@@ -3,7 +3,7 @@ import { useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { installationTenant } from "../lib/installation-identity.server";
-import { oracleHistoryEnabled, readOracleBtrcDaily, type OracleHistoryEnv } from "../lib/oracle-history.server";
+import { oracleRecordedHistoryMode, pinOraclePrimaryReader, readOracleBtrcDaily, type OracleHistoryEnv, type OraclePrimaryReadSession } from "../lib/oracle-history.server";
 
 type Router={id:number;name:string};
 type Sample={period:string;samples:number;average_rx_bps:number;average_tx_bps:number;peak_rx_bps:number;peak_tx_bps:number;first_sample:string;last_sample:string};
@@ -37,29 +37,47 @@ export async function loader({context,request}:LoaderFunctionArgs){
  let oracleSource=false;
  let effectiveSession=session;
  if(routerId&&selectedInterface){
-  try { oracleSource=oracleHistoryEnabled(env as AuthEnv & OracleHistoryEnv); }
+  const historyEnv=env as AuthEnv & OracleHistoryEnv;
+  let historyMode:ReturnType<typeof oracleRecordedHistoryMode>;
+  try { historyMode=oracleRecordedHistoryMode(historyEnv); }
   catch { throw new Response("Recorded history is temporarily unavailable",{status:503}); }
+  oracleSource=historyMode!=="disabled";
   if(oracleSource){
    if(url.searchParams.get("format")==="csv"&&!hasPermission(session,"btrc.traffic_graph.export"))throw new Response("BTRC graph export permission required",{status:403});
    const tenant=await installationTenant(env);
    const ownership=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r WHERE r.id=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?)").bind(routerId,tenant).first();
    if(!ownership)throw new Response("Router not available to this installation",{status:403});
-   const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
-   const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
-     ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv)
-       .catch(()=>{throw new Response("Recorded history is temporarily unavailable",{status:503});}):env.DB;
-   const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
-   if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Response("Recorded history is temporarily unavailable",{status:503});
-   try { samples=(await readOracleBtrcDaily(env as AuthEnv & OracleHistoryEnv,{tenant,routerId,interfaceName:selectedInterface,from,to,minimumThroughId:latest.through_id})).rows; }
-   catch { throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}}); }
-   // A fresh request object forces a new canonical session/permission read after
-   // remote IO; the original request may carry a request-local auth cache.
-   const current=await getStaffSession(env,new Request(request));
-   if(!current||current.staffId!==session.staffId||!hasPermission(current,"btrc.traffic_graph.view")||
-      (url.searchParams.get("format")==="csv"&&!hasPermission(current,"btrc.traffic_graph.export")))throw new Response("BTRC access is no longer available",{status:403});
-   if(await installationTenant(env)!==tenant)throw new Response("Installation identity changed",{status:403});
-   const currentScope=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND g.interface_name=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) LIMIT 1").bind(routerId,selectedInterface,tenant,current.role==="admin"||current.role==="super_admin"?1:0,current.staffId).first();
-   if(!currentScope)throw new Response("Graph access is no longer available",{status:403});
+   const recheck=async()=>{
+    // A fresh request bypasses the request-local session cache. Repeat the
+    // exact graph/share/Branch/POP and tenant checks for each primary read.
+    const current=await getStaffSession(env,new Request(request));
+    if(!current||current.staffId!==session.staffId||!hasPermission(current,"btrc.traffic_graph.view")||
+       (url.searchParams.get("format")==="csv"&&!hasPermission(current,"btrc.traffic_graph.export")))throw new Response("BTRC access is no longer available",{status:403});
+    if(await installationTenant(env)!==tenant)throw new Response("Installation identity changed",{status:403});
+    const currentScope=await env.DB.prepare("SELECT 1 AS allowed FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND g.interface_name=? AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) LIMIT 1").bind(routerId,selectedInterface,tenant,current.role==="admin"||current.role==="super_admin"?1:0,current.staffId).first();
+    if(!currentScope)throw new Response("Graph access is no longer available",{status:403});
+    return current;
+   };
+   try {
+    let primary:OraclePrimaryReadSession|undefined;
+    let minimumThroughId:number;
+    if(historyMode==="primary"){
+     primary=await pinOraclePrimaryReader(historyEnv,env.DB,tenant,async()=>{await recheck();});
+     minimumThroughId=primary.throughIds.network_traffic_samples;
+    }else{
+     const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+     const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+       ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+     const latest=await rawSource.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_traffic_samples").first<{through_id:number}>();
+     if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)throw new Error("Recorded history unavailable");
+     minimumThroughId=latest.through_id;
+    }
+    samples=(await readOracleBtrcDaily(historyEnv,{tenant,routerId,interfaceName:selectedInterface,from,to,minimumThroughId},primary)).rows;
+   }catch(error){
+    if(error instanceof Response)throw error;
+    throw new Response("Recorded history is temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}});
+   }
+   const current=await recheck();
    effectiveSession=current;
    allRouters=(await env.DB.prepare("SELECT DISTINCT r.id,r.name FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?) AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(tenant,current.role==="admin"||current.role==="super_admin"?1:0,current.staffId).all<Router>()).results||[];
    interfaces=(await env.DB.prepare("SELECT g.interface_name AS name FROM network_graph_definitions g JOIN network_graph_btrc_shares share ON share.graph_id=g.id WHERE g.device_type='mikrotik' AND g.device_id=? AND g.enabled=1 ORDER BY g.interface_name LIMIT 300").bind(routerId).all<{name:string}>()).results||[];

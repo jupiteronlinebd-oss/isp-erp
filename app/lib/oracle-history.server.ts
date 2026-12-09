@@ -133,12 +133,16 @@ function coverage(value: unknown, minimum: number): HistoryCoverage {
 
 export async function readOracleBtrcDaily(env: OracleHistoryEnv, input: {
   tenant: string; routerId: number; interfaceName: string; from: string; to: string; minimumThroughId: number;
-}): Promise<{rows:BtrcHistorySample[]; coverage:HistoryCoverage}> {
+}, primary?:OraclePrimaryReadSession): Promise<{rows:BtrcHistorySample[]; coverage:HistoryCoverage}> {
   if (!integer(input.routerId,1) || !integer(input.minimumThroughId) ||
       typeof input.interfaceName !== "string" || !input.interfaceName.length || input.interfaceName.length > 128 || /[\u0000-\u001f]/.test(input.interfaceName) ||
       !date(input.from) || !date(input.to) || Date.parse(input.to) < Date.parse(input.from) || Date.parse(input.to)-Date.parse(input.from) > 365*86400000) return unavailable();
-  const result = await requestHistory(env, input.tenant, "btrc_daily", {router_id:input.routerId, interface:input.interfaceName,
-    from_date:input.from, to_date:input.to, minimum_through_id:input.minimumThroughId});
+  const mode=oracleRecordedHistoryMode(env);
+  if(mode==="disabled"||(mode==="primary")!==Boolean(primary)||
+     (primary&&(primary.tenant!==input.tenant||primary.throughIds.network_traffic_samples!==input.minimumThroughId)))return unavailable();
+  const query={router_id:input.routerId,interface:input.interfaceName,from_date:input.from,to_date:input.to,
+    minimum_through_id:input.minimumThroughId};
+  const result=primary?await primary.read("btrc_daily",query):await requestHistory(env,input.tenant,"btrc_daily",query);
   const receipt = coverage(result.coverage, input.minimumThroughId);
   if (!Array.isArray(result.rows) || result.rows.length > 366) return unavailable();
   const rows: BtrcHistorySample[] = [];
