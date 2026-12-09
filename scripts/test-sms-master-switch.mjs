@@ -3024,6 +3024,18 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   beforeRun=()=>fixture.prepare("INSERT INTO system_logs VALUES('sms-bulk',?)").run(JSON.stringify({request_id:conflict.toUpperCase()}));
   assert.equal(await queue(conflict),"not_eligible");assert.equal(state(conflict),"held");
   beforeRun=()=>{};
+  // Existing immediate/bulk admission must block plaintext review before
+  // the authorization callback, not merely the subsequent queue mutation.
+  let duplicateReviewed=false;
+  assert.equal(await inspect(env,async()=>{duplicateReviewed=true;return true;},conflict),null);
+  assert.equal(duplicateReviewed,false);
+  const conflictDuringReview=await seedDue(216);
+  assert.equal(await inspect(env,async()=>{
+    fixture.prepare("INSERT INTO system_logs VALUES('sms',?)").run(JSON.stringify({request_id:conflictDuringReview.toUpperCase()}));
+    return true;
+  },conflictDuringReview),null);
+  assert.equal(await queue(conflictDuringReview),"not_eligible");
+  assert.equal(state(conflictDuringReview),"held");
   const uncertain=await seedDue(109);
   ambiguous=true;
   assert.equal(await queue(uncertain),"unknown");
@@ -3068,6 +3080,10 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   beforeRun=()=>fixture.prepare("INSERT INTO system_logs VALUES('sms',?)").run(JSON.stringify({request_id:lateReceipt.toUpperCase()}));
   assert.equal(await reserve(lateReceipt),"not_eligible");assert.equal(state(lateReceipt),"queued");
   beforeRun=()=>{};
+  let duplicateReservationReviewed=false;
+  assert.equal(await reserve(lateReceipt,env,async()=>{duplicateReservationReviewed=true;return true;}),"not_eligible");
+  assert.equal(duplicateReservationReviewed,false);
+  assert.equal(state(lateReceipt),"queued");
   const uncertainReservation=await prepareQueued(119);
   ambiguous=true;
   assert.equal(await reserve(uncertainReservation),"unknown");

@@ -398,6 +398,8 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
       AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL.replace("scoped_staff.staff_id=?", "scoped_staff.staff_id=q.staff_id")})
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
+        AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=q.request_id)
       AND (${listPolicy.condition}) LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now(),...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
