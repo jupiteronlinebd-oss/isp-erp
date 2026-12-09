@@ -1467,8 +1467,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const end=route.indexOf("    let outcome:Awaited",start);
   assert.ok(start>=0&&end>start);
   const fixture={};
-  runInNewContext("async function run(input,id,a,selected,body,message,retention,authorized,resolveCustomerSmsMessage,retentionAccess,retentionPreview){"+route.slice(start,end)+"return consentCurrent;} exports.run=run;",{exports:fixture});
-  for(const mode of ["valid","vault","actor","permission","phone","stored","gateway","template","denied","retention-off","retention-error","retention-ok","retention-actor","retention-tenant","retention-stale","retention-access-error","retention-no-snapshot"]){
+  runInNewContext("async function run(input,id,a,selected,body,message,retention,authorized,resolveCustomerSmsMessage,retentionAccess,retentionPreview,batchId){"+route.slice(start,end)+"return consentCurrent;} exports.run=run;",{exports:fixture});
+  for(const batchId of [undefined,"fixture-batch"])for(const mode of ["valid","vault","actor","permission","phone","stored","gateway","template","denied","retention-off","retention-error","retention-ok","retention-actor","retention-tenant","retention-stale","retention-access-error","retention-no-snapshot"]){
     const a={actor:{staffId:2},canSend:true,phone:"8801700000001",storedPhone:"01700000001",gatewayReady:true,customer:{name:"fixture"}};
     const fresh={...a,actor:{...a.actor},customer:{...a.customer}};
     if(mode==="actor")fresh.actor.staffId=3;
@@ -1477,16 +1477,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     if(mode==="stored")fresh.storedPhone="01700000002";
     if(["gateway","vault"].includes(mode))fresh.gatewayReady=false;
     if(mode==="template")fresh.customer.name="changed";
-    let ret=0;
+    let ret=0,authorizationModes=[];
     const result=await fixture.run({context:{cloudflare:{env:{}}},request:{}},1,a,mode==="vault"?{}:undefined,mode==="retention-no-snapshot"?{}:{retention_snapshot:"review-v1"},"fixture",mode.startsWith("retention-")?{tenant:"fixture-tenant"}:null,
-      async()=>{if(mode==="denied")throw Error("fixture");return fresh;},(_m,_t,c)=>c.name,
+      (_input,_id,isBatch)=>{authorizationModes.push(isBatch);if(mode==="denied")throw Error("fixture");return Promise.resolve(fresh);},(_m,_t,c)=>c.name,
       async()=>{if(mode==="retention-access-error")throw Error("fixture");return {actor:{staffId:mode==="retention-actor"?3:2},tenant:mode==="retention-tenant"?"other":"fixture-tenant"};},
-      async()=>{ret++;if(mode==="retention-error")throw Error("fixture");return {smsAllowed:mode!=="retention-off",snapshot:mode==="retention-stale"?"review-v2":"review-v1"};});
+      async()=>{ret++;if(mode==="retention-error")throw Error("fixture");return {smsAllowed:mode!=="retention-off",snapshot:mode==="retention-stale"?"review-v2":"review-v1"};},batchId);
     assert.equal(result,["valid","vault","retention-ok"].includes(mode),mode);
     assert.equal(ret,mode.startsWith("retention-")&&!["retention-actor","retention-tenant","retention-access-error"].includes(mode)?1:0,mode);
+    assert.deepEqual(authorizationModes,[batchId!==undefined],mode);
   }
   assert.ok(route.includes('if(retention.actor.staffId!==a.actor.staffId)return json('));
-  console.log("PASS: post-claim SMS authorization, recipient, rendered message and exact retention snapshot recheck.");
+  console.log("PASS: individual and bulk post-claim SMS authorization, recipient, rendered message and exact retention snapshot recheck.");
 }
 
 
