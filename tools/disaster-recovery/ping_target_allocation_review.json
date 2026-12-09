@@ -1016,7 +1016,7 @@
   "input_file": "tools/disaster-recovery/ping_target_transaction_groups.json",
   "input_sha256": "dd46cb0ad37cb29193b7cd9f4d30de647a54183d17425ee483716b89f723d72d",
   "capture_receipt_file": "tools/disaster-recovery/ping_target_transaction_groups_source_receipt.json",
-  "capture_receipt_sha256": "c0faec6658732fc01d26f885e569738100bc7bac9eda9d5f7eb3242a28420a7c",
+  "capture_receipt_sha256": "77d6a8e8af4fe29c8ef24809f10ad4e48e184dc795c53bb3d538c5e784b58f3f",
   "reproducer_file": "tools/disaster-recovery/review_ping_target_allocation.py",
   "reproducer_sha256": "0b95b6fdecfb13ae3a0a69b4dab0927c7f776f418747eaa243d4eb904458a1d8",
   "source_application_rows_loaded": 0,

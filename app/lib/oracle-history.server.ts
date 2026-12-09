@@ -311,8 +311,11 @@ const primaryUuid = (value:unknown):value is string => typeof value==="string" &
 const primaryVector = (value:unknown):value is PrimaryHistoryVector => Array.isArray(value) && value.length===3 && value.every(row=>
   Array.isArray(row)&&row.length===3&&row.every(item=>integer(item))&&row[1]<=row[0]&&row[0]<=row[2]);
 const primaryHex = (value:Uint8Array):string => Array.from(value,byte=>byte.toString(16).padStart(2,"0")).join("");
-function primaryUnhex(value:string):Uint8Array {
-  return Uint8Array.from(value.match(/../g)!,pair=>parseInt(pair,16));
+function primaryUnhex(value:string):ArrayBuffer {
+  const bytes = new ArrayBuffer(value.length / 2);
+  const view = new Uint8Array(bytes);
+  for (let i=0;i<view.length;i++) view[i]=parseInt(value.slice(i*2,i*2+2),16);
+  return bytes;
 }
 export async function verifyOraclePrimaryReceipt(keyText:string, receipt:unknown, expected:PrimaryHistoryExpected):Promise<{
   digest:string;after:PrimaryHistoryVector;changes:readonly number[];
