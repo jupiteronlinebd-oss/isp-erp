@@ -92,7 +92,9 @@ async function bulkChildRequestId(batchId:string,id:number):Promise<string>{
 }
 
 // A bulk request is a one-shot admission, not permission to resume a partially
-// dispatched batch. Use the existing durable audit store and never log message
+// dispatched batch. The candidate scheduling migration must exist on this same
+// isolated DB before release: missing schema fails closed, never bypasses the
+// scheduled reservation namespace. Use the existing durable audit store and never log message
 // text or recipient phone numbers. Each customer still requires its own claim.
 async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[]):Promise<"claimed"|"conflict"|"unknown">{
   if(!Number.isSafeInteger(staffId)||staffId<1||!smsRequestIdPattern.test(batchId)||
@@ -106,8 +108,9 @@ async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string
       WHERE EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${path} IN (?,${childIds.map(()=>"?").join(",")}))
       AND NOT EXISTS(SELECT 1 FROM system_logs reserved, json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child WHERE reserved.category='sms-bulk' AND lower(child.value) IN (?,${childIds.map(()=>"?").join(",")}))
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled WHERE scheduled.tenant_id='owner_standalone' AND scheduled.request_id COLLATE NOCASE IN (?,${childIds.map(()=>"?").join(",")}))
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms-bulk' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
-      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,staffId).run();
+      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,batchId,...childIds,staffId).run();
     if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
     if(receipt.meta.changes===0)return "conflict";
     return Number.isSafeInteger(receipt.meta.last_row_id)&&receipt.meta.last_row_id>0?"claimed":"unknown";
@@ -333,8 +336,9 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       AND NOT EXISTS(SELECT 1 FROM system_logs recent WHERE recent.category='sms' AND recent.entity_id=c.id AND datetime(recent.created_at)>=datetime('now','-1 day') AND json_extract(CASE WHEN json_valid(recent.message) THEN recent.message ELSE '{}' END,'$.purpose')='retention')`:''}
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${requestPath}=?)
       AND NOT EXISTS(SELECT 1 FROM system_logs reserved, json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child WHERE reserved.category='sms-bulk' AND lower(child.value)=? AND (? IS NULL OR reserved.staff_id IS NOT ? OR COALESCE(lower(json_extract(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.request_id')),'')<>?))
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled WHERE scheduled.tenant_id='owner_standalone' AND scheduled.request_id=? COLLATE NOCASE)
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
-      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,a.actor.staffId).run();
+      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId).run();
     // An uncertain claim result is not permission to submit a message. Only
     // a successful single-row insert with a usable receipt ID may dispatch.
     if(claim.success!==true||!Number.isInteger(claim.meta?.changes)||![0,1].includes(claim.meta.changes))

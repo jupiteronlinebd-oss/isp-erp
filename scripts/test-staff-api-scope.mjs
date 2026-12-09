@@ -340,6 +340,7 @@ assert.equal(profile.customer_id,1);assert.equal(profile.customer.name,'Customer
 setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
+sqlite.exec(fs.readFileSync(path.resolve(root,"migrations/2026-12-08-scheduled-custom-sms.sql"),"utf8"));
 const smsApi=await route('api.sms-send.tsx');
 const smsArgs=(...values)=>{const input=args(...values);input.context.cloudflare.env.PAYMENT_POLICY_MODE='owner_standalone';return input;};
 let composer;
@@ -435,6 +436,13 @@ assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).st
 composer=await (await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).json();assert.equal(composer.can_send,false);assert.equal(composer.phone,'8801700000001');
 principal=actor();
 const valid=message();
+const reserved=message();
+const insertScheduled=sqlite.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)");
+insertScheduled.run("owner_standalone",reserved.request_id.toUpperCase(),1,101,2000,1000,"fixture-only","fixture-only","unknown");
+insertScheduled.run("other",valid.request_id.toUpperCase(),1,101,2000,1000,"fixture-only","fixture-only","held");
+assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',reserved))).status,409,'Scheduled receipt blocks an immediate request even from another staff member');
+assert.equal(notificationCalls,callsBefore,'No gateway call for a scheduled reservation');
+assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n,0);
 const submitted=await smsApi.action(smsArgs('/api/sms-send','POST',valid));assert.equal(submitted.status,200);assert.equal((await submitted.json()).status,'accepted');
 assert.equal(notificationCalls,callsBefore+1);assert.deepEqual(sentMessages.at(-1),{phone:'8801700000001',message:'Fixture message',notificationId:valid.request_id});
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',valid))).status,200);assert.equal(notificationCalls,callsBefore+1,'Duplicate request must not send again');

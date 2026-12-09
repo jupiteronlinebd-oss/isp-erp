@@ -2811,6 +2811,31 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const batch=make(1),child=await exports.child(batch,11),other=await exports.child(batch,12);
   assert.match(child,/^[0-9a-f-]{36}$/);assert.notEqual(child,other);
   assert.equal(await exports.child(batch,11),child);
+  // A missing candidate schema cannot silently bypass scheduled reservations.
+  assert.equal(await exports.claim(adapter,7,batch,[child]),"unknown");
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
+  db.exec(read("migrations/2026-12-08-scheduled-custom-sms.sql"));
+  const scheduled=(tenant,id,status)=>db.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run(tenant,id,11,8,2000,1000,"fixture-only","fixture-only",status);
+  // All scheduled states reserve IDs, including old case aliases and terminal
+  // receipts, independently of actor. Another tenant does not reserve our IDs.
+  scheduled("other",batch,"held");
+  scheduled("other",child,"unknown");
+  for(const [index,status] of ["held","queued","sending","accepted","rejected","unknown","skipped","cancelled"].entries()){
+    const parent=await exports.child(make(80),100+index);
+    const reservedChild=await exports.child(make(81),200+index);
+    scheduled("owner_standalone",parent.toUpperCase(),status);
+    scheduled("owner_standalone",reservedChild.toUpperCase(),status);
+    assert.equal(await exports.claim(adapter,7,parent,[other]),"conflict");
+    assert.equal(await exports.claim(adapter,7,make(81),[reservedChild]),"conflict");
+  }
+  const scheduledGuard=route.split("\n").find(line=>line.includes("AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled")&&line.includes("scheduled.request_id=? COLLATE NOCASE"));
+  assert.ok(scheduledGuard);
+  const individualEligible=db.prepare("SELECT 1 AS allowed WHERE 1=1 "+scheduledGuard.trim());
+  assert.equal(individualEligible.get(batch).allowed,1);
+  assert.equal(individualEligible.get(child).allowed,1);
+  assert.equal(individualEligible.get(await exports.child(make(81),205)),undefined);
+  assert.equal(individualEligible.get(await exports.child(make(80),107)),undefined);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
   assert.equal(await exports.claim(adapter,7,batch,[child]),"claimed");
   assert.equal(await exports.claim(adapter,7,batch,[other]),"conflict");
   assert.equal(await exports.claim(adapter,8,batch,[other]),"conflict");
