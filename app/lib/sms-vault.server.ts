@@ -331,6 +331,14 @@ const SCHEDULED_SMS_BASE_PERMISSION_SQL = ["customers.view","billing.create_invo
         WHERE sa.staff_id=s.id))))`
 ).join(" AND ");
 const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = `(s.role IN ('admin','super_admin') OR (${SCHEDULED_SMS_BASE_PERMISSION_SQL}))`;
+// A Bulk receipt reserves its child IDs even before individual audit rows exist.
+// Use the same persisted, case-insensitive child namespace at each dormant
+// scheduling boundary. The SQL operand is one of three internal constants.
+function scheduledSmsUnreservedChildSql(requestIdSql:"?"|"q.request_id"|"scheduled_custom_sms.request_id"):string{
+  return `NOT EXISTS(SELECT 1 FROM system_logs reserved,
+    json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child
+    WHERE reserved.category='sms-bulk' AND lower(child.value)=${requestIdSql})`;
+}
 type HeldSmsInput={
   requestId:string;customerId:number;staffId:number;dueAtMs:number;
   phone:string;storedPhone:string;message:string;provider?:SmsGatewayProvider;
@@ -368,10 +376,11 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?)
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
+      AND ${scheduledSmsUnreservedChildSql("?")}
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500
       AND (${listPolicy.condition})`)
-      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant,...listPolicy.values).run();
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,requestId,tenant,staffId,now-60000,tenant,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
@@ -400,6 +409,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=q.request_id)
+      AND ${scheduledSmsUnreservedChildSql("q.request_id")}
       AND (${listPolicy.condition}) LIMIT 2`)
       .bind(tenant,requestId,expectedStatus,Date.now(),...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
@@ -477,6 +487,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
+      AND ${scheduledSmsUnreservedChildSql("scheduled_custom_sms.request_id")}
       AND (${listPolicy.condition})`)
       .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
         row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id,...listPolicy.values).run();

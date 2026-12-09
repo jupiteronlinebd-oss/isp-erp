@@ -3418,6 +3418,48 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   beforeRun=()=>{};clearPolicy();
   assert.equal(await admit({requestId:policyAdmission}),"held");
   console.log("PASS: canonical list-policy publication snapshot guards held admission, due review, queue and reservation; no dispatch.");
+  // A bulk parent can reserve a child without an individual receipt. Check
+  // all dormant admission/review/CAS boundaries against the reserved child.
+  const reservedChild="abcdef01-0000-4000-8000-000000000221";
+  const recordChild=id=>fixture.prepare("INSERT INTO system_logs VALUES('sms-bulk',?)").run(JSON.stringify({request_id:make(999),child_request_ids:[id]}));
+  const removeChild=id=>fixture.prepare("DELETE FROM system_logs WHERE category='sms-bulk' AND message=?").run(JSON.stringify({request_id:make(999),child_request_ids:[id]}));
+  // Staff 8 has a separate admission quota in this isolated fixture.
+  recordChild(reservedChild.toUpperCase());
+  assert.equal(await admit({staffId:8,requestId:reservedChild}),"conflict");
+  assert.equal(fixture.prepare("SELECT request_id FROM scheduled_custom_sms WHERE request_id=?").get(reservedChild),undefined);
+  removeChild(reservedChild.toUpperCase());
+  beforeRun=()=>recordChild(reservedChild);
+  assert.equal(await admit({staffId:8,requestId:reservedChild}),"conflict");
+  beforeRun=()=>{};removeChild(reservedChild);
+  assert.equal(await admit({staffId:8,requestId:reservedChild}),"held");
+  const childDue=await seedDue(222);
+  recordChild(childDue);
+  let childReviewed=false;
+  assert.equal(await inspect(env,async()=>{childReviewed=true;return true;},childDue),null);
+  assert.equal(childReviewed,false);
+  assert.equal(await queue(childDue),"not_eligible");
+  removeChild(childDue);
+  assert.equal(await inspect(env,async()=>{recordChild(childDue);return true;},childDue),null);
+  removeChild(childDue);
+  beforeRun=()=>recordChild(childDue);
+  assert.equal(await queue(childDue),"not_eligible");
+  assert.equal(state(childDue),"held");
+  beforeRun=()=>{};removeChild(childDue);
+  assert.equal(await queue(childDue),"queued");
+  recordChild(childDue);
+  childReviewed=false;
+  assert.equal(await reserve(childDue,env,async()=>{childReviewed=true;return true;}),"not_eligible");
+  assert.equal(childReviewed,false);
+  removeChild(childDue);
+  beforeRun=()=>recordChild(childDue);
+  assert.equal(await reserve(childDue),"not_eligible");
+  assert.equal(state(childDue),"queued");
+  beforeRun=()=>{};removeChild(childDue);
+  // Unrelated and malformed historical audit messages do not reserve this ID.
+  recordChild(make(223));
+  fixture.exec("INSERT INTO system_logs VALUES('sms-bulk','not json')");
+  assert.equal(await reserve(childDue),"reserved");
+  console.log("PASS: dormant scheduled SMS rejects bulk child reservations at admission, review, queue and sending reservation; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
