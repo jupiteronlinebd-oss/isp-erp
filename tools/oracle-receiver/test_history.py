@@ -1284,6 +1284,92 @@ class HistoryRuntimeTests(unittest.TestCase):
             self.call(request)
         self.assertEqual(caught.exception.code, "history_primary_dispatch_unavailable")
 
+    def test_primary_authenticated_reconciliation_recovers_lost_receipt_and_ack(self):
+        for family in ("router_ping", "custom_ping", "traffic"):
+            self.call(self.window(family))
+        store = self.store
+        before = store._validated_state()
+        vector = store._primary_vector(before)
+        seal, predecessor = "a"*64, "b"*64
+        def request(digest, current, acknowledge=False):
+            return self.request("primary_reconcile", generation="fixture-generation", seal=seal,
+                                canonical_digest=digest, canonical_vector=current, acknowledge=acknowledge)
+        self.assert_error("history_primary_unsealed", request(predecessor, vector))
+        # Fixture seed only; no endpoint or configuration can create a seal.
+        before["primary"] = {"generation": "fixture-generation", "seal": seal,
+                             "digest": predecessor, "pending": None}
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            store._save_state(db, before)
+            db.commit()
+        store._state_cache = None
+        row = dict(self.window("traffic")["rows"][0], event_id="primary-reconcile-new")
+        del row["id"]
+        del row["received_at"]
+        raw = self.signed(self.request("primary_admit", generation="fixture-generation", seal=seal,
+                                      predecessor=predecessor, before=vector, operation_id=str(uuid4()),
+                                      rows=[["traffic", row]]))[0]
+        # Simulate losing the admission response after its durable commit.
+        receipt = store._admit_primary(raw)
+        committed = store._validated_state()
+        after = store._primary_vector(committed)
+        digest = receipt["receipt_digest"]
+        def checked(body, expected, pending):
+            args = self.signed(body)
+            response = self.store.execute(*args)
+            self.assertTrue(response["success"])
+            self.assertEqual({key: response[key] for key in body}, body)
+            self.assertEqual(response["pending_receipt"], pending)
+            payload = self.history.strict_json(response["status_payload"])
+            self.assertEqual(payload, [1, self.config["tenant_id"], self.config["source_db_id"],
+                                       "fixture-generation", seal, hashlib.sha256(args[0]).hexdigest(),
+                                       args[1], args[2], expected, digest, after, digest if pending else None])
+            mac = hmac.new(self.key, b"jupiter-history-primary-reconcile-v1\n" +
+                           response["status_payload"].encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(response["status_mac"], mac)
+            return response
+        def restart():
+            self.store.close()
+            self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+            self.receiver.HISTORY_SERVICE = self.store
+        restart()
+        committed_hash = self.stage.file_hash(self.store.tail)
+        first = checked(request(predecessor, vector), "replay_pending", receipt)
+        repeated = checked(request(predecessor, vector), "replay_pending", receipt)
+        self.assertNotEqual(first["status_mac"], repeated["status_mac"])
+        checked(request(predecessor, vector, True), "replay_pending", receipt)
+        checked(request(digest, after), "acknowledge_pending", receipt)
+        for invalid in (request("d"*64, after), request(digest, vector),
+                        dict(request(digest, after), seal="e"*64),
+                        dict(request(digest, after), generation="another-generation")):
+            self.assert_error("history_primary_anchor_conflict", invalid)
+        self.assert_error("invalid_history_request", dict(request(digest, after), acknowledge=1))
+        bad = self.signed(request(digest, after, True))
+        with self.assertRaises(self.history.HistoryError) as caught:
+            self.store.execute(*bad[:3], "0"*64)
+        self.assertEqual(caught.exception.code, "history_authentication_failed")
+        self.assertEqual(self.stage.file_hash(self.store.tail), committed_hash)
+        self.assertEqual(self.store._validated_state(), committed)
+        save = self.store._save_state
+        def failed_save(db, state):
+            save(db, state)
+            raise RuntimeError("fixture failure before commit")
+        with patch.object(self.store, "_save_state", side_effect=failed_save):
+            with self.assertRaises(RuntimeError):
+                self.call(request(digest, after, True))
+        self.assertEqual(self.store._validated_state(), committed)
+        # Simulate losing the acknowledgement response too. A restarted host
+        # must not rewrite the journal or re-admit an old operation.
+        checked(request(digest, after, True), "ready", None)
+        restart()
+        acknowledged_hash = self.stage.file_hash(self.store.tail)
+        checked(request(digest, after, True), "ready", None)
+        self.assertEqual(self.stage.file_hash(self.store.tail), acknowledged_hash)
+        self.assert_error("history_primary_anchor_conflict", request(predecessor, vector))
+        self.assert_error("history_primary_dispatch_unavailable", self.window("traffic"))
+        self.assertIsNone(self.store._validated_state()["primary"]["pending"])
+        self.assertEqual(self.store._primary_vector(self.store._validated_state()), after)
+
 
 if __name__ == "__main__":
     unittest.main()

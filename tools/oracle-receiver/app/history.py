@@ -653,11 +653,18 @@ class HistoryStore:
                 self._remaining()
                 tail_sha256 = self._state_cache[0]
                 # A journal-bearing tail must never fall back to legacy reads
-                # or publication. No primary HTTP operations are enabled yet.
-                if "primary" in state:
-                    fail(503, "history_primary_dispatch_unavailable")
+                # or publication. Only authenticated reconciliation is enabled
+                # for an existing journal; neither sealing nor raw admission
+                # is exposed here. An unsealed tail cannot use this operation.
                 operation = request["operation"]
-                if operation == "publish_window":
+                if "primary" in state and operation != "primary_reconcile":
+                    fail(503, "history_primary_dispatch_unavailable")
+                if operation == "primary_reconcile":
+                    if "primary" not in state:
+                        fail(409, "history_primary_unsealed")
+                    response, identities[self.tail] = self._reconcile_primary(
+                        request, raw, timestamp, nonce, state, identities, tail_sha256)
+                elif operation == "publish_window":
                     response, identities[self.tail] = self._publish(
                         request, state, identities[self.tail], tail_sha256)
                 elif operation == "publisher_status":
@@ -765,6 +772,71 @@ class HistoryStore:
         if not integer(row["id"], 1) or not integer(row["router_id"], 1):
             fail(400, "invalid_history_row")
         return tuple(values)
+
+    def _reconcile_primary(self, request, raw, timestamp, nonce, state, identities, validated_sha256):
+        """Authenticated status and durable acknowledgement of an existing journal.
+
+        execute owns authentication, the serialized lock, archive verification
+        and the shared deadline. The signed request's canonical anchor must be
+        obtained independently by the ERP. No request can seed a generation,
+        change a seal, insert raw rows or reopen the legacy publisher.
+        """
+        fields = COMMON | {"generation", "seal", "canonical_digest", "canonical_vector", "acknowledge"}
+        if set(request) != fields or type(request["acknowledge"]) is not bool:
+            fail(400, "invalid_history_request")
+        record = self._validate_primary_record(state)
+        if request["generation"] != record["generation"] or request["seal"] != record["seal"]:
+            fail(409, "history_primary_anchor_conflict")
+        vector = self._primary_vector(state)
+        action = primary_reconciliation(
+            self.key, self.config["tenant_id"], self.config["source_db_id"],
+            record["generation"], record["seal"], request["canonical_digest"],
+            request["canonical_vector"], record["digest"], vector, record["pending"])
+        tail_identity = identities[self.tail]
+        if request["acknowledge"] and action == "acknowledge_pending":
+            intended = dict(state, primary=dict(record, pending=None))
+            self._state_cache = None
+            with closing(self._tail_connection()) as db:
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    same_file_identities(identities, "history_snapshot_changed")
+                    if self.stage.file_hash(self.tail) != validated_sha256 or self._state(db) != state:
+                        fail(409, "history_primary_anchor_conflict")
+                    self._acknowledge_primary_receipt(db, state, request["canonical_digest"],
+                                                      request["canonical_vector"])
+                    self._remaining()
+                    same_file_identities({p: i for p, i in identities.items() if p != self.tail},
+                                         "history_snapshot_changed")
+                    if file_identity(self.tail)[:6] != tail_identity[:6]:
+                        fail(503, "history_snapshot_changed")
+                    db.commit()
+                except BaseException:
+                    db.set_progress_handler(None, 0)
+                    db.rollback()
+                    raise
+            # A lost response after this commit is not a rollback. Retrying
+            # with the same canonical anchor returns ready, without rewriting.
+            committed_identity = file_identity(self.tail)
+            if committed_identity[:6] != tail_identity[:6] or self._validated_state() != intended:
+                fail(503, "history_tail_mismatch")
+            tail_identity = committed_identity
+            record = intended["primary"]
+            action = "ready"
+        # Old canonical anchor: even acknowledge=true cannot clear pending.
+        # Return the exact durable receipt so the caller can verify and CAS it.
+        pending = record["pending"]
+        self._archive_pins()
+        same_file_identities(identities | {self.tail: tail_identity},
+                             "history_snapshot_changed")
+        self._remaining()
+        payload = canonical([1, self.config["tenant_id"], self.config["source_db_id"],
+                             record["generation"], record["seal"], hashlib.sha256(raw).hexdigest(),
+                             timestamp, nonce, action, record["digest"], vector,
+                             pending["receipt_digest"] if pending is not None else None])
+        mac = hmac.new(self.key, b"jupiter-history-primary-reconcile-v1\n" + payload.encode("ascii"),
+                       hashlib.sha256).hexdigest()
+        return ({**request, "success": True, "status_payload": payload, "status_mac": mac,
+                 "pending_receipt": pending}, tail_identity)
 
     def _admit_primary(self, raw):
         """Internal, deliberately undispatched primary admission transaction.
