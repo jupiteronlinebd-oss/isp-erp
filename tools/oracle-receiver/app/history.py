@@ -766,6 +766,165 @@ class HistoryStore:
             fail(400, "invalid_history_row")
         return tuple(values)
 
+    def _admit_primary(self, raw):
+        """Internal, deliberately undispatched primary admission transaction.
+
+        The future caller MUST authenticate these exact bytes and establish the
+        current canonical router/target permission scope and external anchor.
+        This seam does not initialize a generation or authorize a handoff.
+        It admits normalized original INSERT fields only (no SQL, ID or
+        received_at supplied by a device). The pinned DDL supplies received_at.
+        """
+        if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_BODY:
+            fail(413, "history_request_too_large")
+        try:
+            request = strict_json(raw)
+        except (ValueError, UnicodeError, TypeError):
+            fail(400, "invalid_history_request")
+        fields = COMMON | {"generation", "seal", "predecessor", "before", "operation_id", "rows"}
+        if (type(request) is not dict or set(request) != fields or type(request["version"]) is not int
+                or request["version"] != 1 or request["operation"] != "primary_admit"):
+            fail(400, "invalid_history_request")
+        if any(request[key] != self.config[key] for key in ("tenant_id", "source_db_id")):
+            fail(403, "history_scope_mismatch")
+        rows = request["rows"]
+        if type(rows) is not list or not 1 <= len(rows) <= MAX_ROWS:
+            fail(400, "invalid_history_request")
+        family_order = ("router_ping", "custom_ping", "traffic")
+        prepared = []
+        for item in rows:
+            if (type(item) is not list or len(item) != 2 or not isinstance(item[0], str)
+                    or item[0] not in family_order or type(item[1]) is not dict):
+                fail(400, "invalid_history_row")
+            family, row = item
+            table, kind = FAMILIES[family]
+            columns = self.info[table]["columns"]
+            names = [column[0] for column in columns if column[0] not in ("id", "received_at")]
+            if set(row) != set(names) or not isinstance(row.get("event_id"), str) or not row["event_id"]:
+                fail(400, "invalid_history_row")
+            # Reuse the strict original typed-row validator. These two
+            # placeholders are validation-only; neither is bound to INSERT.
+            try:
+                typed = dict(zip((column[0] for column in columns),
+                                 self._row(dict(row, id=1, received_at=""), table)))
+            except (OverflowError, UnicodeError):
+                fail(400, "invalid_history_row")
+            prepared.append((family, table, kind, names, typed))
+        request_digest = hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            identities = {path: file_identity(path) for path in (*self.archives.values(), self.tail)}
+            self._archive_pins()
+            state = self._validated_state()
+            validated_identity = identities[self.tail]
+            validated_sha256 = self._state_cache[0]
+            record = self._validate_primary_record(state)
+            if (request["generation"] != record["generation"] or request["seal"] != record["seal"]):
+                fail(409, "history_primary_anchor_conflict")
+            action = primary_reconciliation(
+                self.key, self.config["tenant_id"], self.config["source_db_id"], record["generation"],
+                record["seal"], request["predecessor"], request["before"],
+                record["digest"], self._primary_vector(state), record["pending"])
+            if action == "replay_pending":
+                pending = record["pending"]
+                payload = strict_json(pending["receipt_payload"])
+                if payload[6:8] != [request["operation_id"], request_digest]:
+                    fail(409, "history_primary_pending")
+                self._archive_pins()
+                same_file_identities(identities, "history_snapshot_changed")
+                self._remaining()
+                return pending
+            if action != "ready":
+                fail(409, "history_primary_pending")
+            if shutil.disk_usage(self.runtime_dir).free < 64 * 1024 * 1024 + 2 * MAX_BODY:
+                fail(503, "history_storage_capacity")
+            self._state_cache = None
+            cutoffs = {name: entry["through_id"] for name, entry in state["tables"].items()}
+            results = []
+            with closing(self._tail_connection()) as db, \
+                    closing(self.reconcile.open_snapshot(self.archives["ping"])) as ping, \
+                    closing(self.reconcile.open_snapshot(self.archives["graph"])) as graph:
+                try:
+                    self._limit_sqlite(ping)
+                    self._limit_sqlite(graph)
+                    db.execute("BEGIN IMMEDIATE")
+                    same_file_identities(identities, "history_snapshot_changed")
+                    if self.stage.file_hash(self.tail) != validated_sha256 or self._state(db) != state:
+                        fail(409, "history_primary_anchor_conflict")
+                    self._require_primary_previous(db, state)
+                    for family, table, kind, names, typed in prepared:
+                        self._remaining()
+                        sequences = db.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchall()
+                        if len(sequences) != 1 or not integer(sequences[0][0], cutoffs[table]) or sequences[0][0] == SAFE_INTEGER:
+                            fail(503, "history_tail_mismatch")
+                        seq = sequences[0][0]
+                        prefix = ping if kind == "ping" else graph
+                        lookup = "SELECT id FROM " + table + " WHERE router_id=? AND event_id=?"
+                        key = (typed["router_id"], typed["event_id"])
+                        archived = prefix.execute(lookup, key).fetchall()
+                        live = db.execute(lookup, key).fetchall()
+                        if len(archived) + len(live) > 1:
+                            fail(503, "history_event_conflict")
+                        if archived or live:
+                            # INSERT OR IGNORE on the original AUTOINCREMENT
+                            # table consumes a sequence even for a duplicate.
+                            # An archive hit cannot be reinserted into the tail.
+                            # Preserve the first lifetime event's exact values.
+                            if db.execute("UPDATE sqlite_sequence SET seq=? WHERE name=? AND seq=?",
+                                          (seq+1, table, seq)).rowcount != 1:
+                                fail(503, "history_tail_mismatch")
+                            changes = 0
+                        else:
+                            # Only canonical, prevalidated inputs reach this
+                            # seam. Unexpected constraints fail closed rather
+                            # than being silently classified as duplicate.
+                            info = db.execute("PRAGMA table_info(" + table + ")").fetchall()
+                            if not any(column[1] == "received_at" and column[4] is not None for column in info):
+                                fail(503, "history_tail_mismatch")
+                            for reference in self.info[table]["references"]:
+                                parent, child, parent_key = reference[2:5]
+                                db.execute("INSERT OR IGNORE INTO " + self.reconcile.quote(parent) + "(" +
+                                           self.reconcile.quote(parent_key) + ") VALUES(?)", (typed[child],))
+                            sql_names = ",".join(self.reconcile.quote(name) for name in names)
+                            insert = db.execute("INSERT INTO " + table + "(" + sql_names + ") VALUES(" +
+                                                ",".join("?" for _ in names) + ")", tuple(typed[name] for name in names))
+                            if insert.rowcount != 1 or insert.lastrowid != seq+1:
+                                fail(503, "history_tail_mismatch")
+                            actual = db.execute("SELECT " + sql_names + ",received_at FROM " + table + " WHERE id=?",
+                                                (seq+1,)).fetchone()
+                            if actual is None or actual[:-1] != tuple(typed[name] for name in names) or not isinstance(actual[-1], str):
+                                fail(503, "history_tail_mismatch")
+                            cutoffs[table] = seq+1
+                            changes = 1
+                        if db.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchall() != [(seq+1,)]:
+                            fail(503, "history_tail_mismatch")
+                        results.append([family_order.index(family), changes])
+                    self._stage_primary_receipt(db, state, cutoffs, request["operation_id"], request_digest, results)
+                    intended = self._state(db)
+                    self._remaining()
+                    same_file_identities({path: identity for path, identity in identities.items() if path != self.tail},
+                                         "history_snapshot_changed")
+                    if file_identity(self.tail)[:6] != validated_identity[:6]:
+                        fail(503, "history_snapshot_changed")
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    db.set_progress_handler(None, 0)
+                    db.rollback()
+                    fail(409, "history_event_conflict")
+                except BaseException:
+                    db.set_progress_handler(None, 0)
+                    db.rollback()
+                    raise
+            # A failure after this point is an uncertain commit. The caller
+            # must reconcile, never fall back to another writer.
+            committed_identity = file_identity(self.tail)
+            if committed_identity[:6] != validated_identity[:6] or self._validated_state() != intended:
+                fail(503, "history_tail_mismatch")
+            identities[self.tail] = committed_identity
+            self._archive_pins()
+            same_file_identities(identities, "history_snapshot_changed")
+            self._remaining()
+            return intended["primary"]["pending"]
+
     def _publish(self, request, state, validated_identity, validated_sha256):
         # An attempted transaction, including a duplicate or rolled-back write,
         # must be followed by full validation before a read cache can be reused.

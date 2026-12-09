@@ -73,7 +73,7 @@ class HistoryRuntimeTests(unittest.TestCase):
                   router_id INTEGER NOT NULL REFERENCES network_ingest_routers(id) ON DELETE CASCADE,
                   event_id TEXT NOT NULL,interface_name TEXT NOT NULL,
                   rx_bps REAL NOT NULL CHECK(rx_bps>=0),tx_bps REAL NOT NULL CHECK(tx_bps>=0),
-                  source_timestamp TEXT NOT NULL,received_at TEXT NOT NULL,UNIQUE(router_id,event_id));
+                  source_timestamp TEXT NOT NULL,received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(router_id,event_id));
                 CREATE INDEX idx_traffic_time ON network_traffic_samples(router_id,source_timestamp);
                 INSERT INTO network_traffic_samples VALUES
                   (1,1,'g1','wan',10,20,'2026-12-07T18:00:00Z','2026-12-07T18:00:01Z'),
@@ -90,7 +90,7 @@ class HistoryRuntimeTests(unittest.TestCase):
                   router_id INTEGER NOT NULL REFERENCES network_ingest_routers(id) ON DELETE CASCADE,
                   event_id TEXT NOT NULL,target_key TEXT NOT NULL""" + reference + """,
                   target_label TEXT NOT NULL,target_address TEXT,status TEXT NOT NULL,
-                  latency_ms REAL,packet_loss REAL,source_timestamp TEXT NOT NULL,received_at TEXT NOT NULL,
+                  latency_ms REAL,packet_loss REAL,source_timestamp TEXT NOT NULL,received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   raw_payload TEXT,source_ip TEXT,destination_ip TEXT,wan_interface TEXT,gateway_ip TEXT,
                   UNIQUE(router_id,event_id))""")
                 db.execute("CREATE INDEX idx_" + table + "_time ON " + table + "(router_id,source_timestamp)")
@@ -1195,6 +1195,94 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.call(request)
             self.assertEqual(caught.exception.code, "history_primary_dispatch_unavailable")
         self.assertEqual(store._validated_state(), acknowledged)
+
+
+    def test_primary_admit_allocates_original_sequences_and_deduplicates_lifetime(self):
+        for family in ("router_ping", "custom_ping", "traffic"):
+            self.call(self.window(family))
+        store = self.store
+        initial = store._validated_state()
+        # Synthetic seed, not an accepted production handoff.
+        initial["primary"] = {"generation": "fixture-generation", "seal": "a"*64,
+                              "digest": "b"*64, "pending": None}
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            store._save_state(db, initial)
+            self.assertEqual(store._state(db), initial)
+            db.commit()
+        store._state_cache = None
+        expected = self.root / "primary-reference.sqlite"
+        shutil.copyfile(self.source, expected)
+        families = ("router_ping", "custom_ping", "traffic")
+        rows = []
+        with closing(sqlite3.connect(expected)) as db:
+            db.row_factory = sqlite3.Row
+            for family in families:
+                table = self.history.FAMILIES[family][0]
+                existing = db.execute("SELECT * FROM " + table + " ORDER BY id").fetchall()
+                prefix, tail = [dict(existing[index]) for index in (0, -1)]
+                for row in (prefix, tail):
+                    del row["id"]
+                    del row["received_at"]
+                fresh = dict(tail, event_id="new-primary-" + family)
+                # Prefix duplicate, tail duplicate, first new event, duplicate
+                # in the same transaction, and same event on another router.
+                other = dict(fresh, router_id=1 if fresh["router_id"] == 2 else 2)
+                rows.extend([[family, row] for row in (prefix, tail, fresh, dict(fresh), other)])
+            db.row_factory = None
+            reference_results = []
+            for family, row in rows:
+                table = self.history.FAMILIES[family][0]
+                result = db.execute("INSERT OR IGNORE INTO " + table + "(" + ",".join(row) +
+                                    ") VALUES(" + ",".join("?" for _ in row) + ")", tuple(row.values()))
+                reference_results.append([families.index(family), result.rowcount])
+            db.commit()
+        request = self.request("primary_admit", generation="fixture-generation", seal="a"*64,
+                               predecessor="b"*64, before=store._primary_vector(initial),
+                               operation_id=str(uuid4()), rows=rows)
+        raw = self.signed(request)[0]
+        # A late CHECK error rolls back earlier rows and sequence changes.
+        bad_row = dict(rows[-1][1], event_id="bad-primary-traffic", rx_bps=-1)
+        bad_raw = self.signed(dict(request, rows=[rows[2], ["traffic", bad_row]]))[0]
+        with self.assertRaises(self.history.HistoryError):
+            store._admit_primary(bad_raw)
+        self.assertEqual(store._validated_state(), initial)
+        receipt = store._admit_primary(raw)
+        after = store._validated_state()
+        payload = self.history.strict_json(receipt["receipt_payload"])
+        self.assertEqual(payload[7], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(payload[10], reference_results)
+        self.assertEqual(after["primary"]["pending"], receipt)
+        # Compare the actual original SQLite allocator and lifetime contents.
+        # For new rows received_at is generated by each pinned schema's
+        # default; the two independent transactions need not share a second.
+        with closing(sqlite3.connect(expected)) as reference, closing(store._tail_connection()) as tail_db:
+            for family in families:
+                table, kind = self.history.FAMILIES[family]
+                columns = [column[0] for column in store.info[table]["columns"] if column[0] != "received_at"]
+                select = "SELECT " + ",".join(columns) + " FROM " + table + " ORDER BY id"
+                with closing(store.reconcile.open_snapshot(store.archives[kind])) as prefix_db:
+                    observed = prefix_db.execute(select).fetchall() + tail_db.execute(select).fetchall()
+                self.assertEqual(observed, reference.execute(select).fetchall())
+                self.assertEqual(tail_db.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone(),
+                                 reference.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone())
+                old = initial["tables"][table]["through_id"]
+                for value, in tail_db.execute("SELECT received_at FROM " + table + " WHERE id>?", (old,)):
+                    self.assertRegex(value, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        original_hash = store.stage.file_hash(store.tail)
+        self.assertEqual(store._admit_primary(raw), receipt)
+        self.assertEqual(store.stage.file_hash(store.tail), original_hash)
+        # A different operation or changed bytes must never get this receipt.
+        for changed in (dict(request, operation_id=str(uuid4())), dict(request, rows=rows[:-1])):
+            with self.assertRaises(self.history.HistoryError) as caught:
+                store._admit_primary(self.signed(changed)[0])
+            self.assertEqual(caught.exception.code, "history_primary_pending")
+        self.assertEqual(store._validated_state(), after)
+        # The HTTP path remains disabled; the private test seam is not an
+        # externally reachable primary writer or production seal.
+        with self.assertRaises(self.history.HistoryError) as caught:
+            self.call(request)
+        self.assertEqual(caught.exception.code, "history_primary_dispatch_unavailable")
 
 
 if __name__ == "__main__":
