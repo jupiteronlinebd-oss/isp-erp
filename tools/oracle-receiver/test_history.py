@@ -1112,5 +1112,90 @@ class HistoryRuntimeTests(unittest.TestCase):
                 self.history.primary_reconciliation(*other,predecessor,before,digest,after,receipt)
 
 
+    def test_primary_pending_receipt_shares_raw_transaction_and_survives_restart(self):
+        for family in ("router_ping", "custom_ping", "traffic"):
+            self.call(self.window(family))
+        store = self.store
+        # Synthetic journal seed ONLY. No HTTP operation initializes a primary
+        # generation, and this fixture does not assert a real handoff seal.
+        initial = store._validated_state()
+        initial["primary"] = {"generation": "fixture-generation", "seal": "a"*64,
+                              "digest": "b"*64, "pending": None}
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            store._save_state(db, initial)
+            self.assertEqual(store._state(db), initial)
+            db.commit()
+        store._state_cache = None
+        before = store._primary_vector(initial)
+        table = "network_traffic_samples"
+        cutoffs = {name: row["through_id"] for name, row in initial["tables"].items()}
+        cutoffs[table] = before[2][2] + 1
+        def append(db):
+            db.execute("INSERT INTO network_traffic_samples"
+                       "(router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp,received_at)"
+                       " VALUES(?,?,?,?,?,?,?)", (1,"primary-event","wan",11,22,"fixture","fixture"))
+            store._stage_primary_receipt(db, initial, cutoffs,
+                                         "12345678-1234-4abc-8def-123456789abc", "c"*64, [[2,1]])
+        # No autocommit or stale transaction context.
+        with store.lock, closing(store._tail_connection()) as db:
+            with self.assertRaises(self.history.HistoryError):
+                store._stage_primary_receipt(db, initial, cutoffs,
+                                             "12345678-1234-4abc-8def-123456789abc", "c"*64, [[2,1]])
+            db.execute("BEGIN IMMEDIATE")
+            append(db)
+            self.assertIsNotNone(store._state(db)["primary"]["pending"])
+            db.rollback()
+        self.assertEqual(store._validated_state(), initial)
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            append(db)
+            db.commit()
+        committed = store._validated_state()
+        pending = committed["primary"]["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(committed["primary"]["digest"], pending["receipt_digest"])
+        self.assertEqual(store._primary_vector(committed)[2],
+                         [before[2][2]+1, before[2][1]+1, before[2][2]+1])
+        store.close()
+        store = self.store = self.history.HistoryStore(self.config_file, clock=lambda: self.now)
+        self.receiver.HISTORY_SERVICE = store
+        self.assertEqual(store._validated_state(), committed)
+        after = store._primary_vector(committed)
+        scope = [self.key, self.config["tenant_id"], self.config["source_db_id"],
+                 "fixture-generation", "a"*64]
+        self.assertEqual(self.history.primary_reconciliation(
+            *scope, "b"*64, before, pending["receipt_digest"], after, pending), "replay_pending")
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(self.history.HistoryError):
+                store._stage_primary_receipt(db, committed, cutoffs,
+                                             "12345678-1234-4abc-8def-123456789abc", "d"*64, [[2,1]])
+            with self.assertRaises(self.history.HistoryError):
+                store._acknowledge_primary_receipt(db, committed, "b"*64, before)
+            db.rollback()
+        self.assertEqual(store._validated_state(), committed)
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            store._acknowledge_primary_receipt(db, committed, pending["receipt_digest"], after)
+            db.rollback()
+        self.assertEqual(store._validated_state(), committed)
+        with store.lock, closing(store._tail_connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            store._acknowledge_primary_receipt(db, committed, pending["receipt_digest"], after)
+            db.commit()
+        acknowledged = store._validated_state()
+        self.assertIsNone(acknowledged["primary"]["pending"])
+        self.assertEqual(acknowledged["primary"]["digest"], pending["receipt_digest"])
+        self.assertEqual(store._primary_vector(acknowledged), after)
+        # Old configuration cannot turn a journal-bearing tail into a legacy
+        # publisher or expose unanchored reader results.
+        for request in (self.window("traffic"), self.request("publisher_status"), self.graph()):
+            with self.assertRaises(self.history.HistoryError) as caught:
+                self.call(request)
+            self.assertEqual(caught.exception.code, "history_primary_dispatch_unavailable")
+        self.assertEqual(store._validated_state(), acknowledged)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -170,9 +170,10 @@ PRIMARY_RECEIPT_DOMAIN = b"jupiter-history-primary-receipt-v1\n"
 
 def primary_receipt(key, tenant, source, generation, seal, predecessor,
                     operation_id, request_digest, before, after, results):
-    """Encode an already committed outcome; the caller must prove durability.
+    """Encode an outcome; never release the receipt before durable commit.
 
-    No state changes, source allocation, or authorization occur here.
+    No state changes, source allocation, or authorization occur here. A writer
+    may persist the receipt inside the same transaction as its raw rows.
     """
     def primary_identity(value):
         return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
@@ -464,6 +465,77 @@ class HistoryStore:
         db.execute("INSERT INTO jupiter_history_state VALUES(1,?,?) ON CONFLICT(singleton) "
                    "DO UPDATE SET payload=excluded.payload,mac=excluded.mac", (payload, self._state_mac(payload)))
 
+    def _primary_vector(self, state):
+        # Wire order is shared with the canonical Worker frontier, not dict order.
+        vector = []
+        for family in ("router_ping", "custom_ping", "traffic"):
+            table = FAMILIES[family][0]
+            entry = state["tables"][table]
+            vector.append([entry["through_id"], entry["row_count"] + self.info[table]["prefix_rows"],
+                           entry["source_sequence"]])
+        return vector
+
+    def _validate_primary_record(self, state):
+        record = state.get("primary")
+        if type(record) is not dict or set(record) != {"generation", "seal", "digest", "pending"}:
+            fail(503, "history_primary_anchor_invalid")
+        vector = self._primary_vector(state)
+        # This checks the authenticated local journal only. A matching local
+        # vector is NOT an independent canonical D1 anchor.
+        primary_reconciliation(self.key, self.config["tenant_id"], self.config["source_db_id"],
+                               record["generation"], record["seal"], record["digest"], vector,
+                               record["digest"], vector, record["pending"])
+        return record
+
+    def _require_primary_previous(self, db, previous):
+        # Internal transaction seam only: the caller must hold the existing
+        # writer lock and have validated previous before mutating any raw row.
+        # The caller owns BEGIN IMMEDIATE, rollback, commit and post-commit
+        # identity/byte verification. This method cannot authorize admission.
+        if not db.in_transaction or db.execute("PRAGMA synchronous").fetchone() != (2,):
+            fail(503, "history_primary_transaction_required")
+        record = self._validate_primary_record(previous)
+        payload = canonical(previous)
+        if db.execute("SELECT singleton,payload,mac FROM jupiter_history_state").fetchall() != [
+                (1, payload, self._state_mac(payload))]:
+            fail(409, "history_primary_anchor_conflict")
+        return record
+
+    def _stage_primary_receipt(self, db, previous, cutoffs, operation_id, request_digest, results):
+        # Raw writes and the pending receipt MUST share the same SQLite
+        # transaction. Never return the receipt from this uncommitted seam.
+        record = self._require_primary_previous(db, previous)
+        if record["pending"] is not None:
+            fail(409, "history_primary_pending")
+        after = self._make_state(db, cutoffs)
+        receipt = primary_receipt(self.key, self.config["tenant_id"], self.config["source_db_id"],
+                                  record["generation"], record["seal"], record["digest"],
+                                  operation_id, request_digest, self._primary_vector(previous),
+                                  self._primary_vector(after), results)
+        after["primary"] = dict(record, digest=receipt["receipt_digest"], pending=receipt)
+        self._save_state(db, after)
+        if self._state(db) != after:
+            fail(503, "history_tail_mismatch")
+        self._state_cache = None
+
+    def _acknowledge_primary_receipt(self, db, previous, canonical_digest, canonical_vector):
+        # The caller must authenticate the fresh external D1 anchor; this
+        # transaction never derives acknowledgement from a numeric MAX alone.
+        record = self._require_primary_previous(db, previous)
+        if self._state(db) != previous:
+            fail(409, "history_primary_anchor_conflict")
+        action = primary_reconciliation(
+            self.key, self.config["tenant_id"], self.config["source_db_id"],
+            record["generation"], record["seal"], canonical_digest, canonical_vector,
+            record["digest"], self._primary_vector(previous), record["pending"])
+        if action != "acknowledge_pending":
+            fail(409, "history_primary_pending")
+        after = dict(previous, primary=dict(record, pending=None))
+        self._save_state(db, after)
+        if self._state(db) != after:
+            fail(503, "history_tail_mismatch")
+        self._state_cache = None
+
     def _state(self, db):
         self._schema(db)
         saved = db.execute("SELECT singleton,payload,mac FROM jupiter_history_state").fetchall()
@@ -486,6 +558,8 @@ class HistoryStore:
                 fail(503, "history_tail_mismatch")
             cutoffs[table] = cutoff
         actual = self._make_state(db, cutoffs)
+        if "primary" in state:
+            actual["primary"] = self._validate_primary_record(state)
         if state != actual or db.execute("PRAGMA foreign_key_check").fetchone():
             fail(503, "history_tail_mismatch")
         return state
@@ -578,6 +652,10 @@ class HistoryStore:
                 state = self._validated_state()
                 self._remaining()
                 tail_sha256 = self._state_cache[0]
+                # A journal-bearing tail must never fall back to legacy reads
+                # or publication. No primary HTTP operations are enabled yet.
+                if "primary" in state:
+                    fail(503, "history_primary_dispatch_unavailable")
                 operation = request["operation"]
                 if operation == "publish_window":
                     response, identities[self.tail] = self._publish(
@@ -692,6 +770,8 @@ class HistoryStore:
         # An attempted transaction, including a duplicate or rolled-back write,
         # must be followed by full validation before a read cache can be reused.
         self._state_cache = None
+        if "primary" in state:
+            fail(409, "history_primary_sealed")
         if set(request) != COMMON | {"family", "after_id", "through_id", "source_sequence", "rows"}:
             fail(400, "invalid_history_request")
         if request["family"] not in FAMILIES:
