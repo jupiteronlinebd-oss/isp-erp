@@ -7,6 +7,7 @@ export type OracleHistoryEnv = {
   ORACLE_HISTORY_HMAC_KEY?: string;
   ORACLE_HISTORY_SOURCE_ID?: string;
   ORACLE_HISTORY_PUBLISH_MODE?: string;
+  ORACLE_HISTORY_PRIMARY_MODE?: string;
 };
 export type BtrcHistorySample = {
   period: string; samples: number; average_rx_bps: number; average_tx_bps: number;
@@ -29,8 +30,11 @@ export function oracleHistoryEnabled(env: OracleHistoryEnv): boolean {
   return true;
 }
 
-function configuration(env: OracleHistoryEnv, publication = false) {
-  if ((publication ? env.ORACLE_HISTORY_PUBLISH_MODE !== "verified-append-only-v1" : !oracleHistoryEnabled(env)) ||
+function configuration(env: OracleHistoryEnv, publication = false, primary = false) {
+  const disabled = (mode: string | undefined) => !mode || mode === "disabled";
+  if ((primary ? env.ORACLE_HISTORY_PRIMARY_MODE !== "sealed-v1" ||
+        !disabled(env.ORACLE_HISTORY_MODE) || !disabled(env.ORACLE_HISTORY_PUBLISH_MODE)
+      : publication ? env.ORACLE_HISTORY_PUBLISH_MODE !== "verified-append-only-v1" : !oracleHistoryEnabled(env)) ||
       !validIdentity(env.ORACLE_HISTORY_SOURCE_ID)) return unavailable();
   const key = env.ORACLE_HISTORY_HMAC_KEY;
   if (typeof key !== "string" || encoder.encode(key).length < 32 || encoder.encode(key).length > 256) return unavailable();
@@ -63,7 +67,7 @@ async function readJson(response: Response): Promise<unknown> {
 
 async function requestHistory(env: OracleHistoryEnv, tenant: string, operation: string, scope: JsonObject): Promise<JsonObject> {
   const publication = operation === "publisher_status" || operation === "publish_window";
-  const config = configuration(env, publication);
+  const config = configuration(env, publication, operation === "primary_reconcile");
   if (!validIdentity(tenant) || ["version","operation","tenant_id","source_db_id"].some(name=>name in scope)) return unavailable();
   const body = {version:1, operation, tenant_id:tenant, source_db_id:config.source, ...scope};
   const raw = JSON.stringify(body), timestamp = String(Math.floor(Date.now()/1000)), nonce = crypto.randomUUID();
@@ -82,6 +86,8 @@ async function requestHistory(env: OracleHistoryEnv, tenant: string, operation: 
       if (operation === "publish_window" && name === "rows") continue;
       if (JSON.stringify(result[name]) !== JSON.stringify(value)) return unavailable();
     }
+    if (operation === "primary_reconcile")
+      return await verifyPrimaryReconciliation(config.key, result, body, raw, timestamp, nonce);
     return result;
   } catch { return unavailable(); }
   finally { clearTimeout(timeout); }
@@ -409,4 +415,98 @@ export async function adoptOraclePrimaryReceipt(db:D1Database,keyText:string,rec
     }
     return verified;
   }catch{return unavailable();}
+}
+
+/** Read the three canonical rows together from the primary. The supplied
+ * scope and seal must come from independently accepted installation/handoff
+ * configuration. This does not create a frontier or qualify a DB binding. */
+export async function readOraclePrimaryFrontier(db:D1Database, scope:{
+  tenant:string;source:string;generation:string;seal:string;
+}):Promise<{digest:string;vector:PrimaryHistoryVector}> {
+  if(!db||typeof db.withSession!=="function"||!validIdentity(scope.tenant)||
+     !validIdentity(scope.source)||!validIdentity(scope.generation)||!primaryPin(scope.seal))return unavailable();
+  const expected={...scope};
+  try{
+    const result=await db.withSession("first-primary").prepare(
+      "SELECT "+frontierFields.join(",")+" FROM jupiter_history_frontier WHERE "+frontierSchemaMatch
+    ).bind(ORACLE_PRIMARY_FRONTIER_SCHEMA).all();
+    if(result.success!==true||!Array.isArray(result.results)||result.results.length!==3)return unavailable();
+    const rows=primaryFamilies.map(family=>result.results.filter(row=>object(row)&&row.family===family));
+    if(rows.some(group=>group.length!==1))return unavailable();
+    const selected=rows.map(group=>group[0]);
+    const digest=selected[0].receipt_sha256;
+    if(!primaryPin(digest)||selected.some(row=>row.tenant_id!==expected.tenant||
+       row.source_db_id!==expected.source||row.generation_id!==expected.generation||row.receipt_sha256!==digest))return unavailable();
+    const vector=selected.map(row=>[row.through_id,row.row_count,row.source_sequence]);
+    if(!primaryVector(vector))return unavailable();
+    return {digest,vector};
+  }catch{return unavailable();}
+}
+
+/** Authenticate the exact response, not merely its echoed request or HTTPS
+ * status. The status MAC binds the request bytes, timestamp and nonce. A
+ * pending receipt is independently checked, including its vector transition.
+ * A replay identifies a global committed operation; it is NOT evidence that
+ * an arbitrary device request was accepted. */
+async function verifyPrimaryReconciliation(keyText:string,result:JsonObject,body:JsonObject,
+  raw:string,timestamp:string,nonce:string):Promise<JsonObject>{
+  if(typeof result.status_payload!=="string"||result.status_payload.length>16384||
+     !primaryPin(result.status_mac)||!Object.hasOwn(result,"pending_receipt"))return unavailable();
+  const payload=result.status_payload;
+  const key=await crypto.subtle.importKey("raw",encoder.encode(keyText),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  if(!await crypto.subtle.verify("HMAC",key,primaryUnhex(result.status_mac),
+      encoder.encode("jupiter-history-primary-reconcile-v1\n"+payload)))return unavailable();
+  const requestDigest=primaryHex(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(raw))));
+  const parsed:unknown=JSON.parse(payload);
+  if(!Array.isArray(parsed)||parsed.length!==12||JSON.stringify(parsed)!==payload||
+     JSON.stringify(parsed.slice(0,8))!==JSON.stringify([1,body.tenant_id,body.source_db_id,
+       body.generation,body.seal,requestDigest,timestamp,nonce])||
+     !primaryPin(parsed[9])||!primaryVector(parsed[10]))return unavailable();
+  const [action,digest,vector,pendingDigest]=parsed.slice(8);
+  const equalAnchor=digest===body.canonical_digest&&JSON.stringify(vector)===JSON.stringify(body.canonical_vector);
+  if(action==="ready"){
+    if(!equalAnchor||pendingDigest!==null||result.pending_receipt!==null)return unavailable();
+    return {action,digest,vector,pendingReceipt:null};
+  }
+  if(action!=="replay_pending"&&action!=="acknowledge_pending")return unavailable();
+  if((action==="acknowledge_pending")!==equalAnchor||
+     action==="acknowledge_pending"&&body.acknowledge===true||
+     !primaryPin(pendingDigest)||pendingDigest!==digest||!object(result.pending_receipt))return unavailable();
+  const receipt=result.pending_receipt;
+  if(receipt.receipt_digest!==digest||typeof receipt.receipt_payload!=="string"||
+     receipt.receipt_payload.length>16384)return unavailable();
+  const pending:unknown=JSON.parse(receipt.receipt_payload);
+  if(!Array.isArray(pending)||pending.length!==11||!Array.isArray(pending[10])||
+     !pending[10].every(row=>Array.isArray(row)&&row.length===2))return unavailable();
+  const expected:PrimaryHistoryExpected={
+    tenant:body.tenant_id as string,source:body.source_db_id as string,generation:body.generation as string,
+    seal:body.seal as string,predecessor:action==="replay_pending"?body.canonical_digest as string:pending[5],
+    operationId:pending[6],requestDigest:pending[7],
+    before:action==="replay_pending"?body.canonical_vector as PrimaryHistoryVector:pending[8],
+    families:pending[10].map(row=>row[0])
+  };
+  const verified=await verifyOraclePrimaryReceipt(keyText,receipt,expected);
+  if(verified.digest!==digest||JSON.stringify(verified.after)!==JSON.stringify(vector))return unavailable();
+  return {action,digest,vector,pendingReceipt:receipt};
+}
+
+/** Source-only recovery caller. No route invokes this helper, and no
+ * migration provisions the frontier. Never adopt a remote anchor blindly or
+ * acknowledge one derived from MAX. This helper does not CAS a pending
+ * receipt; callers must resolve the returned replay before new admission.
+ * On timeout or ambiguous response, re-read canonical state and reconcile. */
+export async function reconcileOraclePrimaryFrontier(env:OracleHistoryEnv,db:D1Database,scope:{
+  tenant:string;source:string;generation:string;seal:string;
+},acknowledge=false):Promise<JsonObject>{
+  const config=configuration(env,false,true);
+  if(typeof acknowledge!=="boolean"||scope.source!==config.source)return unavailable();
+  const expected={...scope};
+  const before=await readOraclePrimaryFrontier(db,expected);
+  const result=await requestHistory(env,expected.tenant,"primary_reconcile",{
+    generation:expected.generation,seal:expected.seal,canonical_digest:before.digest,
+    canonical_vector:before.vector,acknowledge
+  });
+  const after=await readOraclePrimaryFrontier(db,expected);
+  if(JSON.stringify(before)!==JSON.stringify(after))return unavailable();
+  return result;
 }

@@ -482,3 +482,84 @@ console.log("PASS actual upstream SLA loader: installation admin, active-router 
   assert.equal(calls,0);
   console.log("PASS primary receipt codec/shared vector and actual three-row CAS helper (isolated SQLite, no D1 activation)");
 }
+
+// Actual Worker reconciliation transport and primary anchor reader, with
+// independently generated receiver-format MACs and isolated SQLite rows.
+{
+  const key=env.ORACLE_HISTORY_HMAC_KEY;
+  const scope={tenant:"tenant",source:env.ORACLE_HISTORY_SOURCE_ID,generation:"generation",seal:"a".repeat(64)};
+  const primaryEnv={...env,ORACLE_HISTORY_MODE:"disabled",ORACLE_HISTORY_PRIMARY_MODE:"sealed-v1"};
+  const before=[[5,3,7],[2,2,2],[0,0,0]],next=[[8,4,8],[2,2,2],[0,0,0]],predecessor="b".repeat(64);
+  const db=new DatabaseSync(":memory:");
+  db.exec(history.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+  for(const [i,family] of ["router_ping","custom_ping","traffic"].entries())
+    db.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+      family,scope.tenant,scope.source,scope.generation,...before[i],predecessor);
+  const adapter={withSession(mode){assert.equal(mode,"first-primary");return {
+    prepare(sql){const statement=db.prepare(sql);return{bind(...args){return{async all(){
+      return{success:true,results:statement.all(...args)};
+    }};}};}
+  };}};
+  const hash=async text=>Buffer.from(await webcrypto.subtle.digest("SHA-256",new TextEncoder().encode(text))).toString("hex");
+  const sign=(domain,text)=>createHmac("sha256",key).update(domain+text).digest("hex");
+  const receiptPayload=JSON.stringify([1,scope.tenant,scope.source,scope.generation,scope.seal,predecessor,
+    "12345678-1234-4abc-8def-123456789abc","c".repeat(64),before,next,[[0,1]]]);
+  const receiptDomain="jupiter-history-primary-receipt-v1\n",statusDomain="jupiter-history-primary-reconcile-v1\n";
+  const receipt={receipt_payload:receiptPayload,receipt_mac:sign(receiptDomain,receiptPayload),
+    receipt_digest:await hash(receiptDomain+receiptPayload)};
+  let saved;
+  async function reply(options,action,digest,vector,pending,alter=()=>{}){
+    const body=JSON.parse(options.body),headers=options.headers;
+    assert.equal(body.operation,"primary_reconcile");
+    const raw=JSON.stringify([1,scope.tenant,scope.source,scope.generation,scope.seal,
+      await hash(options.body),headers["X-Jupiter-History-Timestamp"],headers["X-Jupiter-History-Nonce"],
+      action,digest,vector,pending?.receipt_digest??null]);
+    const result={...body,success:true,status_payload:raw,status_mac:sign(statusDomain,raw),pending_receipt:pending};
+    alter(result);return result;
+  }
+  const invoke=(ack=false,e=primaryEnv)=>history.reconcileOraclePrimaryFrontier(e,adapter,scope,ack);
+  transport=async(_url,o)=>Response.json(await reply(o,"replay_pending",receipt.receipt_digest,next,receipt));
+  const replay=await invoke(true);
+  assert.equal(replay.action,"replay_pending");
+  assert.deepEqual(JSON.parse(JSON.stringify(replay.pendingReceipt)),receipt);
+  for(const alter of [
+    r=>r.status_mac="0".repeat(64),
+    r=>r.pending_receipt={...receipt,receipt_mac:"0".repeat(64)},
+    r=>r.pending_receipt=null,
+    r=>r.canonical_digest="d".repeat(64),
+    r=>{const p=JSON.parse(r.status_payload);p[7]="different";r.status_payload=JSON.stringify(p);r.status_mac=sign(statusDomain,r.status_payload);},
+    r=>{const p=JSON.parse(r.status_payload);p[10][0][2]++;r.status_payload=JSON.stringify(p);r.status_mac=sign(statusDomain,r.status_payload);}
+  ]){
+    transport=async(_url,o)=>Response.json(await reply(o,"replay_pending",receipt.receipt_digest,next,receipt,alter));
+    await assert.rejects(invoke(),/unavailable/);
+  }
+  transport=async(_url,o)=>{saved=await reply(o,"ready",predecessor,before,null);return Response.json(saved);};
+  assert.equal((await invoke()).action,"ready");
+  transport=async(_url,o)=>Response.json({...saved,...JSON.parse(o.body)});
+  await assert.rejects(invoke(),/unavailable/,"A signed status from a prior request cannot be replayed");
+  const requestCount=requests;
+  for(const e of [{...primaryEnv,ORACLE_HISTORY_PRIMARY_MODE:"disabled"},
+    {...primaryEnv,ORACLE_HISTORY_MODE:"pinned-v1"},
+    {...primaryEnv,ORACLE_HISTORY_PUBLISH_MODE:"verified-append-only-v1"}])
+    await assert.rejects(invoke(false,e),/unavailable/);
+  db.exec("UPDATE jupiter_history_frontier SET tenant_id='foreign' WHERE family='traffic'");
+  await assert.rejects(invoke(),/unavailable/);
+  assert.equal(requests,requestCount);
+  db.exec("UPDATE jupiter_history_frontier SET tenant_id='tenant'");
+  db.exec("CREATE INDEX unexpected ON jupiter_history_frontier(receipt_sha256)");
+  await assert.rejects(invoke(),/unavailable/);
+  assert.equal(requests,requestCount);
+  db.exec("DROP INDEX unexpected");
+  const change=db.prepare("UPDATE jupiter_history_frontier SET through_id=?,row_count=?,source_sequence=?,receipt_sha256=? WHERE family=?");
+  for(const [i,family] of ["router_ping","custom_ping","traffic"].entries())change.run(...next[i],receipt.receipt_digest,family);
+  transport=async(_url,o)=>Response.json(await reply(o,"acknowledge_pending",receipt.receipt_digest,next,receipt));
+  assert.equal((await invoke()).action,"acknowledge_pending");
+  await assert.rejects(invoke(true),/unavailable/);
+  transport=async(_url,o)=>Response.json(await reply(o,"ready",receipt.receipt_digest,next,null));
+  assert.equal((await invoke(true)).action,"ready");
+  transport=async(_url,o)=>{const result=await reply(o,"ready",receipt.receipt_digest,next,null);
+    db.exec("UPDATE jupiter_history_frontier SET receipt_sha256='"+predecessor+"'");return Response.json(result);};
+  await assert.rejects(invoke(true),/unavailable/,"Canonical anchor changed during remote IO");
+  db.close();
+  console.log("PASS actual primary reconciliation transport: request-bound MAC, canonical scope/vector, pending receipt, replay and mode gates (isolated SQLite)");
+}
