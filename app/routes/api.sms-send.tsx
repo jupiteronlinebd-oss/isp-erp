@@ -12,7 +12,7 @@ const phoneNumber=normalizeSmsBangladeshMobile;
 // Browser-generated and derived request identifiers must use one canonical
 // lowercase representation. Do not derive different bulk IDs from case aliases.
 const smsRequestIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$(?![\s\S])/;
-async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number){
+async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number,batch=false){
   const env=input.context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,input.request);
   if(!actor)throw json({success:false,error:"Authentication required."},401);
   if(!hasPermission(actor,"customers.view"))throw json({success:false,error:"Customer view permission required."},403);
@@ -27,6 +27,9 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number)
   for(const list of ["clients","billing"] as const){
     const layout=await mergeTable(env.DB,list,await readListLayout(env.DB,list),await tableSettings(env.DB,list));
     if(!listActionGranted(actor,layout,"message"))throw json({success:false,error:"Message action permission required."},403);
+    // Selected-client SMS has its own published grant. A bulk request must
+    // satisfy it as well as the row-message grant in both canonical lists.
+    if(batch&&!listActionGranted(actor,layout,"sms"))throw json({success:false,error:"Selected SMS action permission required."},403);
     await listForStaff(env.DB,actor,list,[customer],layout);
   }
   const phone=phoneNumber(customer.phone||customer.mobile_number),config=await getSmsConfig(env.DB);
@@ -215,7 +218,7 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     // rechecks the target and uses its existing atomic send claim.
     const reviews=new Map<number,BulkSmsReview>();
     for(const id of ids){
-      const a=await authorized(input,id);
+      const a=await authorized(input,id,true);
       if(a.actor.staffId!==actor.staffId||!a.canSend||!a.phone)return json({success:false,error:"A selected customer is unavailable."},403);
       const message=resolveCustomerSmsMessage(body.message,body.template,a.customer);
       if(!message)return json({success:false,error:"Invalid message or template for a selected customer."},400);
@@ -282,7 +285,7 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
   const id=Number(body.customer_id),requestId=body.request_id;
   if(!Number.isSafeInteger(id)||id<1||typeof requestId!=="string"||!smsRequestIdPattern.test(requestId))return json({success:false,error:"Choose a customer and enter a message of 1–640 characters."},400);
   try{
-    const a=await authorized(input,id);
+    const a=await authorized(input,id,batchId!==undefined);
     const message=resolveCustomerSmsMessage(body.message,body.template,a.customer);
     if(!message)return json({success:false,error:"Choose a customer and enter a valid message of 1–640 characters."},400);
     // Preserve the actual recipient and rendered message admitted during bulk
@@ -341,7 +344,7 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       return json({success:false,status:"unknown",error:"SMS claim could not be confirmed. Check its receipt before sending again."},503);
     let consentCurrent=true;
     try{
-      const fresh=await authorized(input,id);
+      const fresh=await authorized(input,id,batchId!==undefined);
       consentCurrent=fresh.actor.staffId===a.actor.staffId&&fresh.canSend&&fresh.phone===a.phone&&
         fresh.storedPhone===a.storedPhone&&(!!selected||fresh.gatewayReady)&&
         resolveCustomerSmsMessage(body.message,body.template,fresh.customer)===message;

@@ -145,12 +145,13 @@ sqlite.exec(`
 `);
 for(const {id} of sqlite.prepare("SELECT id FROM customers").all())for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']])sqlite.prepare("INSERT INTO config_options(name,category,status) VALUES(?,?,'active')").run(prefix+'-'+id,category);
 let writes=0;
+let afterSmsBatchClaim=()=>{};
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
     async first(){return sqlite.prepare(sql).get(...args) ?? null;},
     // D1 .all() returns a successful envelope only after the SQLite query succeeds.
     async all(){return {success:true,results:sqlite.prepare(sql).all(...args)};},
-    async run(){const result=sqlite.prepare(sql).run(...args);writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
+    async run(){const result=sqlite.prepare(sql).run(...args);writes++;if(sql.includes("SELECT 'info','sms-bulk'")&&Number(result.changes)===1)afterSmsBatchClaim();return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
   };
 }
 const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
@@ -376,10 +377,22 @@ assert.equal(composer.phone,null,'Message composer cannot recover a denied phone
 for(const list of ['clients','billing']){
   const key='staff_list_layout_v1:'+list;
   const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
-  const actionLayout=action=>({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id===action?{...item,permission:'private.action'}:item)});
+  const actionLayout=(action,field='permission')=>({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id===action?{...item,[field]:'private.action'}:item)});
   sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('message')));
   assert.equal((await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).status,403,'Both saved action grants protect the composer');
   assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,403,'Both saved action grants protect sending');
+  // Explicit selected-SMS permission and resource grants deny batch admission,
+  // without conflating the row composer with the separate selected action.
+  for(const field of ['permission','resourcePermission']){
+    sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('sms',field)));
+    const before=writes;
+    const denied=await smsApi.action(smsArgs('/api/sms-send','POST',message({action:'bulk',customer_ids:[1]})));
+    assert.equal(denied.status,403);
+    assert.equal((await denied.json()).error,'Selected SMS action permission required.');
+    assert.equal(writes,before,'Denied selected SMS must not claim a batch or child');
+    assert.equal(notificationCalls,callsBefore);
+    assert.equal((await smsApi.loader(smsArgs('/api/sms-send?customer_id=1'))).status,200,'Selected-action denial does not deny row composer');
+  }
   sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('profile')));
   assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).status,403,'Profile action grant is enforced at the API');
   if(original)sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,original.value);else sqlite.prepare('DELETE FROM settings WHERE key=?').run(key);
@@ -392,6 +405,28 @@ assert.equal(composer.customer_id,1);assert.equal(composer.phone,'8801700000001'
 assert.equal(notificationCalls,callsBefore,'Opening composer does not send');
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message()))).status,503);
 smsGatewayReady=true;
+// A grant revoked after the atomic batch claim must stop before any child
+// claim or provider call. The one-shot batch receipt remains non-replayable.
+{
+  const key='staff_list_layout_v1:billing';
+  const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
+  const batch=message({action:'bulk',customer_ids:[1]});
+  afterSmsBatchClaim=()=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify({version:2,revision:3,items:clientLayoutModule.namespace.initialItems('billing').map(item=>item.id==='sms'?{...item,permission:'private.action'}:item)}));
+  try{
+    const response=await smsApi.action(smsArgs('/api/sms-send','POST',batch));
+    const body=await response.json();
+    assert.equal(response.status,200);
+    assert.equal(body.success,false);
+    assert.equal(body.results.length,1);
+    assert.equal(body.results[0].status,403);
+    assert.equal(notificationCalls,callsBefore);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n,0);
+  }finally{
+    afterSmsBatchClaim=()=>{};
+    if(original)sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,original.value);else sqlite.prepare('DELETE FROM settings WHERE key=?').run(key);
+  }
+  assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',batch))).status,409,'Revoked batch receipt remains one-shot');
+}
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message(),'https://foreign.example.invalid'))).status,403);
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message({customer_id:3})))).status,404);
 assert.equal((await smsApi.action(smsArgs('/api/sms-send','POST',message({message:'x'.repeat(641)})))).status,400);
