@@ -472,3 +472,81 @@ A bounded read-only source observation on 8 December 2026, 18:22:14–18:23:47
 Asia/Dhaka, found 15 new router-ping, two custom-ping and two traffic rows in about
 93 seconds. The two provider reads consumed 22 rows and wrote zero rows. This is
 one short arrival observation, not peak throughput, catch-up or host acceptance.
+
+## 9 December 2026: all accumulating monitoring history — scope expansion
+
+Owner scope: [#524 comment 7553250211](https://github.com/jupiteronlinebd-oss/isp-erp/issues/524#issuecomment-7553250211).
+This expands the three-family history protocol; it is not an accepted migration
+manifest, host configuration, or permission to execute blocked trigger writes.
+Retain the existing 530,168-row archives and 50 GiB reservation. No duplicate
+collector, new D1 resources, source pruning, or production activation.
+
+### Initial exact-source coverage matrix (NOT complete)
+
+Inspected 34 selected runtime files on cumulative detached
+`3a4ddd9551cc799fc42c9b80a7c8fbb50a1e2444`. These are literal source references and selected actual SQL
+examinations, not a complete runtime call graph or proof that every dynamic SQL
+path is covered. All 60 named review tables exist in the unchanged 411-table
+module manifest (blob b6a344736bd966545d7981222dafd4402f679faf).
+Explicitly distinguish historical, mixed, bounded-current, regulatory and
+protected audit/financial families. The other 351 manifest tables remain
+outside this named review, not automatically declared safe telemetry targets.
+
+| Family / storage boundary | Confirmed exact-source paths and unresolved contracts |
+| --- | --- |
+| network_router_ping_samples, network_custom_ping_samples, network_traffic_samples | workers/app.ts (924, 976), workers/lib/mikrotik-agent.ts (1019), app/lib/oracle-history-publish.server.ts (20–22), workers/lib/packet-loss-history.ts (7), app/routes/api.traffic-graphs.tsx (33–145), app/lib/mikrotik-traffic-read.server.ts (9–11), app/lib/collector-operations.server.ts (520–560). Existing primary-reader source work is not ingress migration, exclusive seal or physical acceptance. |
+| network_router_link_events, network_ingest_events, network_monitoring | workers/app.ts (404, 992–1010), app/lib/db.ts (525–536), app/lib/retention-cleanup.ts (19–24, 61–98), app/lib/ipam.server.ts (178–205), collector operations (555–558). Preserve first-event receipts and all original fields; separate current link state from event history and account for heartbeat IPAM compression. |
+| network_logs, network_stats, bandwidth_snapshots | Named by owner/live-schema inventory. Selected exact-source scans did not establish current writer/reader completeness. Do not infer unused or disposable; require full tracked-source and actual SQL capture coverage before cutover. |
+| nms_ingest_events, nms_metric_samples, nms_metric_hourly, nms_metric_daily | app/routes/api.nms.ingest.tsx (28–65), app/routes/api.nms.tsx (86,369), workers/lib/nms-rollup.ts (3–9), collector operations (603–615). Ingest receipt/payload hash and raw admission are coupled. Hourly/daily buckets use composite keys and INSERT OR IGNORE of aggregates over raw values older than 30 days. Preserve existing semantics, including late-event handling, until any revised behavior is specifically reviewed. Both raw and rollup history must leave D1; a receiver with three integer-ID families cannot implement this unchanged. |
+| olt_connector_samples, pon_power_logs | app/routes/api.olt-collector.tsx (98–100), app/routes/api.olt-pon-power.tsx (12–13), app/routes/api.traffic-graphs.tsx (37–77). Preserve source-specific identity, scope, exact optical/graph DTOs and idempotency. |
+| nms_alert_events | workers/lib/nms-alerts.ts (8–57), app/routes/api.nms.tsx (78,320,337). Alert insert/update/resolve/delivery and historical child references are mutable; move history without losing current workflow or audit. No numeric MAX-only authority. |
+| switch_snmp_traffic_samples | app/lib/switch-snmp.server.ts (78), migrations 0127/0128. PK (device_id,if_index,source_timestamp); both FIFO triggers and counter behavior must be preserved until authorized handoff. switch_snmp_ports_latest is current keyed state. Graph/report/retention callers still need complete capture. |
+| network_pppoe_usage_samples, network_pppoe_sessions | workers/app.ts (1026–1106), workers/lib/mikrotik-agent.ts (1141–1193), app/routes/api.network-accounting.tsx (56–72), app/routes/customers.$customerId.tsx (145–220), app/routes/client-usage-graph.tsx (34), app/routes/api.mobile.client.tsx (31), app/lib/retention-cleanup.ts (31–32). Distinguish active session mutation, completed technical sessions, counters, deduplication, billing and BTRC dependencies. |
+| ipam_daily_presence, ipam_observations | app/lib/retention-cleanup.ts (61–102) compresses older receipt hosts into mutable daily rows, clears raw host payload and reconciles latest observations. app/lib/db.ts (525–536), app/lib/ipam.server.ts (178–220), app/lib/ipam-address.server.ts (28–31), migration 0159. Daily PK (router_id,block,day), observation PK (router_id,ip_number), original identity-change audit trigger. Preserve audit separately; do not assume latest-state or rollup parity from ping-only IPAM loader integration. |
+| bandwidth_usage, bandwidth_sessions, hourly_usage, daily_usage, monthly_usage | app/lib/cleanup.ts (42–56), app/lib/db.ts (407), app/routes/customers.$customerId.tsx (138–139), app/routes/api.mobile.client.tsx (30). Existing usage cleanup aggregates before deleting old records; preserve required financial summaries and verify active/closed distinctions. Other writers/readers and summary provenance remain unresolved. |
+| network_accounting_events, network_dns_activity_records, network_flow_records, network_nat_mappings | workers/app.ts (1052–1106), workers/lib/mikrotik-agent.ts (1152,1193), app/routes/api.network-accounting.tsx (81–99), app/lib/retention-cleanup.ts (33–35). Separate protected regulatory archive with exact admission/lease/processed and export semantics; no mixing with monitoring, no removal of financial ledger, no bypass of existing regulatory retention. |
+| Bounded latest / protected / further review | Keep canonical definitions, RBAC, latest router telemetry/link, switch ports, PPPoE card samples, ONU previous snapshots and required security/business audit. Additional observation, sync, VPN, collector and support tables are marked review-required (not authorized for transfer or purge). Explicitly qualify their true cardinality and state/audit roles. |
+
+### Offline implementation and local qualification
+
+Added `tools/disaster-recovery/telemetry_history_review.py` for the expanded
+scope. It reuses existing private snapshot, typed digest, implicit rowid and
+sequence helpers, rather than applying the three-integer-family retained-source
+contract to composite/mutable families. Inventory reports the exact full schema
+pin, missing/unknown tables, PK columns, rowid shape, attached triggers and FK
+parents; exact provider exemption only. Review groups require a pinned schema
+and explicit canonical read/write allowlists; EXPLAIN and SQLite authorizer
+capture FK/trigger/view expansion with query_only, FK and recursive triggers ON.
+Unexpected relations/actions or compilation failures deny the review. No SQL
+mutations are executed. The family comparator verifies complete named offline
+copies with exact original DDL, typed row values/rowids, sequences, integrity and
+FK checks; mixed/financial families cannot be selected, and regulatory/monitoring
+are distinct. Extra archive tables still require independent review; this is
+neither a delta merger nor an archive scope/authorization attestation.
+
+Local Python 3.13.5 / SQLite 3.46.1: 16 synthetic unit tests passed using the
+existing source helper excerpts; test and review code read back byte-identically
+from GitHub (review blob 6b5cf24b1d508a17f6152ec582f7810fcf69d6d5,
+test blob 5f305e12f001cf2e006c9bb02fac9a4d1749f274). The additional exact-source
+SQL fixture (blob 5f58a11ef10477577f90fe22ee8cba16ffd3aca3) compiled the actual
+switch INSERT, both actual NMS rollup statements and selected original migration
+DDL. All three statements were correctly flagged as prohibited for post-handoff
+D1 use; all compiled without error, total_changes=0. Both original FIFO triggers
+were expanded and FIFO counter writes identified. NMS rollups read raw and
+write separate hourly/daily history. Actual PKs verified: switch three columns,
+NMS hourly/daily five columns each, IPAM daily three columns. The fixture was
+independently reconstructed from exact repository source/migration bytes and
+matched the locally executed Git hash. Only synthetic schemas/values were used;
+this is not full repository tests, actual restored snapshot parity, sustained
+live D1-write measurement or production runtime enforcement.
+
+Next consolidate the actual remaining read/write paths, typed composite and
+mutable history contracts, retention/replay semantics, independent recovery and
+exclusive handoff on the existing receiver. Capture every actual app/cron/agent
+SQL path (including dynamic table selectors and migration/retention effects).
+After cutover require observed sustained zero accumulating D1 telemetry history
+writes, bounded latest-state rows and fail-closed Oracle outage/recovery, not
+merely a passing schema-only review. Existing root design/release gates and
+unresolved wallet/invoice trigger execution block remain unchanged. All review
+flags remain false. No source/target D1 changes, pruning, binding switch or
+deployment is authorized by this receipt.
