@@ -397,11 +397,11 @@ gatewayDb.exec(`
  INSERT INTO mikrotik_managed_routers VALUES(70,'owner_standalone'),(80,'foreign'),(90,'owner_standalone');
  INSERT INTO network_router_ping_samples VALUES(10,7,'gateway','Gateway','online',90,0,datetime('now','-1 hour'));
 `);
-let gatewayTenant="owner_standalone",gatewayFeature=true,gatewayLegacyReads=0;
+let gatewayTenant="owner_standalone",gatewayFeature=true,gatewayLegacyReads=0,gatewayRawReads=0;
 const admin={...principal,role:"admin",permissions:["network.nms.devices.manage"]};
 let gatewaySession={...admin};
 const authRequests=[];
-const gatewayD1={prepare(sql){const q=gatewayDb.prepare(sql);let parameters=[];return{
+const gatewayD1={prepare(sql){if(sql.includes("FROM network_router_ping_samples"))gatewayRawReads++;const q=gatewayDb.prepare(sql);let parameters=[];return{
   bind(...values){parameters=values;return this;},async all(){if(sql.includes("SUM(s.status='online')"))gatewayLegacyReads++;return{success:true,results:q.all(...parameters)};},
   async first(){return q.get(...parameters)||null;}
 };}};
@@ -462,6 +462,68 @@ gatewayResult=await invokeGateway({DB:gatewayD1});
 assert.equal(gatewayResult.sla[0].samples,1);
 assert.equal(gatewayResult.sla[0].latency,90);
 assert.equal(gatewayLegacyReads,1,"Default mode executes the original D1 aggregation");
+// Actual upstream loader with synthetic authenticated primary reply and real
+// canonical SQLite frontier, scope and session checks. No raw D1 history read.
+gatewayDb.exec(history.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+const gatewayVector=[[11,5,17],[8,8,8],[10,4,12]],gatewayDigest="b".repeat(64),gatewayGeneration="gateway-fixture",gatewaySeal="a".repeat(64);
+for(const [i,family] of ["router_ping","custom_ping","traffic"].entries())
+  gatewayDb.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+    family,gatewayTenant,env.ORACLE_HISTORY_SOURCE_ID,gatewayGeneration,...gatewayVector[i],gatewayDigest);
+gatewayD1.withSession=mode=>{assert.equal(mode,"first-primary");return gatewayD1;};
+const gatewayPrimaryEnv={...gatewayEnv,ORACLE_HISTORY_MODE:"disabled",ORACLE_HISTORY_PRIMARY_MODE:"sealed-v1",
+  ORACLE_HISTORY_PRIMARY_GENERATION_ID:gatewayGeneration,ORACLE_HISTORY_PRIMARY_SEAL:gatewaySeal};
+async function primaryGatewayReply(options,alter=()=>{}){
+  const body=JSON.parse(options.body),headers=options.headers;
+  assert.equal(body.operation,"primary_read");assert.equal(body.read.operation,"gateway_sla");
+  assert.equal(body.read.minimum_through_id,11);assert.deepEqual(body.read.router_ids,[7]);
+  assert.equal(body.generation,gatewayGeneration);assert.equal(body.seal,gatewaySeal);
+  assert.deepEqual(body.canonical_vector,gatewayVector);assert.equal(body.canonical_digest,gatewayDigest);
+  const signed=headers["X-Jupiter-History-Timestamp"]+"\n"+headers["X-Jupiter-History-Nonce"]+"\nPOST\n/history/v1\n"+options.body;
+  assert.equal(headers["X-Jupiter-History-Signature"],createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY).update(signed).digest("hex"));
+  const result={version:1,tenant_id:body.tenant_id,source_db_id:body.source_db_id,...body.read,
+    success:true,coverage:{through_id:11,row_count:5,source_sequence:17},rows:[{router_id:7,target_label:"Gateway",samples:3,
+      availability:66.67,latency:20,loss:10,last_seen:new Date(body.read.as_of_ms-60000).toISOString()}]};
+  alter(result);const payload=JSON.stringify(result);
+  const proof=JSON.stringify([1,body.tenant_id,body.source_db_id,body.generation,body.seal,await primaryHash(options.body),
+    headers["X-Jupiter-History-Timestamp"],headers["X-Jupiter-History-Nonce"],body.canonical_digest,body.canonical_vector,await primaryHash(payload)]);
+  return {...body,success:true,read_payload:payload,read_proof:proof,read_mac:createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY)
+    .update("jupiter-history-primary-read-v1\n"+proof).digest("hex")};
+}
+const gatewayBeforePrimary=gatewayRawReads;
+transport=async(_url,o)=>Response.json(await primaryGatewayReply(o));
+assert.equal((await invokeGateway(gatewayPrimaryEnv)).sla[0].samples,3);
+for(const alter of [r=>r.coverage.through_id=10,r=>r.coverage.source_sequence=11,r=>r.coverage.row_count=6,
+  r=>r.rows[0].router_id=8,r=>r.rows[0].loss=101]){
+  transport=async(_url,o)=>Response.json(await primaryGatewayReply(o,alter));
+  await assert.rejects(invokeGateway(gatewayPrimaryEnv),error=>error.status===503);
+}
+transport=async(_url,o)=>Response.json({...await primaryGatewayReply(o),read_mac:"0".repeat(64)});
+await assert.rejects(invokeGateway(gatewayPrimaryEnv),error=>error.status===503);
+for(const change of [{ORACLE_HISTORY_PRIMARY_SEAL:undefined},{ORACLE_HISTORY_PRIMARY_SEAL:"bad"},
+  {ORACLE_HISTORY_MODE:"pinned-v1"},{RAW_HISTORY_SOURCE_MODE:"retained-source-v1"},{ORACLE_HISTORY_PRIMARY_MODE:"disabled"}]){
+  const count=requests;await assert.rejects(invokeGateway({...gatewayPrimaryEnv,...change}),error=>error.status===503);assert.equal(requests,count);
+}
+for(const mutation of [()=>{gatewaySession=null;},()=>{gatewaySession={...admin,staffId:99};},
+  ()=>{gatewaySession={...admin,permissions:[]};},()=>{gatewayTenant="changed";},()=>{gatewayFeature=false;},
+  ()=>{gatewayDb.exec("INSERT INTO staff_branch_scopes VALUES(4,1)");},
+  ()=>{gatewayDb.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=7");},
+  ()=>{gatewayDb.exec("UPDATE mikrotik_managed_routers SET tenant_id='foreign' WHERE router_id=70");}]){
+  transport=async(_url,o)=>{const response=await primaryGatewayReply(o);mutation();return Response.json(response);};
+  await assert.rejects(invokeGateway(gatewayPrimaryEnv),error=>[401,403].includes(error.status));
+  gatewaySession={...admin};gatewayTenant="owner_standalone";gatewayFeature=true;
+  gatewayDb.exec("DELETE FROM staff_branch_scopes;UPDATE network_ingest_routers SET is_active=1 WHERE id=7;UPDATE mikrotik_managed_routers SET tenant_id='owner_standalone' WHERE router_id=70");
+}
+transport=async(_url,o)=>{const response=await primaryGatewayReply(o);gatewayDb.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run("c".repeat(64));return Response.json(response);};
+await assert.rejects(invokeGateway(gatewayPrimaryEnv),error=>error.status===503);
+gatewayDb.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run(gatewayDigest);
+transport=async()=>{throw Error("fixture outage");};
+await assert.rejects(invokeGateway(gatewayPrimaryEnv),error=>error.status===503);
+gatewayDb.exec("UPDATE network_ingest_routers SET is_active=0 WHERE id=7");
+const gatewayBeforeEmpty=requests;assert.equal((await invokeGateway(gatewayPrimaryEnv)).sla.length,0);assert.equal(requests,gatewayBeforeEmpty);
+gatewayDb.exec("UPDATE network_ingest_routers SET is_active=1 WHERE id=7");
+gatewayFeature=false;assert.equal((await invokeGateway(gatewayPrimaryEnv)).sla,null);assert.equal(requests,gatewayBeforeEmpty);gatewayFeature=true;
+assert.equal(gatewayRawReads,gatewayBeforePrimary,"Primary gateway paths never select old D1 raw history");
+console.log("PASS actual upstream primary loader: canonical snapshot, signed response, current scope, outage and no raw fallback");
 gatewayDb.close();
 console.log("PASS actual upstream SLA loader: installation admin, active-router ownership, fresh authorization, outage, feature switch and unchanged default SQL");
 

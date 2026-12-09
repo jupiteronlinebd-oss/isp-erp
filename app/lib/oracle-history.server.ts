@@ -171,13 +171,16 @@ export type OracleGatewaySlaSample = {
  * then rechecks them after remote IO. The signed time anchors one 24-hour view. */
 export async function readOracleGatewaySla(env: OracleHistoryEnv, input: {
   tenant:string; routerIds:readonly number[]; minimumThroughId:number; asOfMs:number;
-}): Promise<OracleGatewaySlaSample[]> {
+}, primary?:OraclePrimaryReadSession): Promise<OracleGatewaySlaSample[]> {
   const ids = new Set(input.routerIds);
   if (!Array.isArray(input.routerIds) || !ids.size || ids.size > 5000 || ids.size !== input.routerIds.length ||
       input.routerIds.some(id=>!integer(id,1)) || !integer(input.minimumThroughId) ||
       !integer(input.asOfMs) || input.asOfMs > 8_000_000_000_000_000) return unavailable();
-  const result = await requestHistory(env,input.tenant,"gateway_sla",{router_ids:input.routerIds,
-    minimum_through_id:input.minimumThroughId,as_of_ms:input.asOfMs});
+  const mode=oracleRecordedHistoryMode(env);
+  if(mode==="disabled"||(mode==="primary")!==Boolean(primary)||
+     (primary&&(primary.tenant!==input.tenant||primary.throughIds.network_router_ping_samples!==input.minimumThroughId)))return unavailable();
+  const query={router_ids:input.routerIds,minimum_through_id:input.minimumThroughId,as_of_ms:input.asOfMs};
+  const result=primary?await primary.read("gateway_sla",query):await requestHistory(env,input.tenant,"gateway_sla",query);
   const receipt = coverage(result.coverage,input.minimumThroughId);
   if (!Array.isArray(result.rows) || result.rows.length > 4096) return unavailable();
   const groups = new Set<string>();

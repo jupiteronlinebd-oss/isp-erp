@@ -17,7 +17,7 @@
     "scripts/test-packet-loss-custom-targets.mjs": "e9faa07b92a2d6c650d6d04929ebe0db5cdf114336a00678811a7bcff4f1e584",
     "app/lib/auth.server.ts": "5c183e218c9c6c7a076f901860643d6231ce816810f70510f8d6e614c874a2d7",
     "app/lib/network-ping-target-address.ts": "127052926eda13891ed36637670539304b874e9688f9bf1ec5a4810dd081c87a",
-    "app/lib/oracle-history.server.ts": "f9ee011b6f2d473db9b548f794c837d132240022851253207ab73442074c5df4",
+    "app/lib/oracle-history.server.ts": "7e51751d008b9d62a011ab82ec9106d66dc0a66a00eb81f4d5c783d21a5d667f",
     "app/lib/collector-policy.server.ts": "d30648ff186de9af967321fae698fe2c7ef628bd07a88160e48c7aba74d9c45d",
     "workers/lib/packet-loss-history.ts": "a0fda4643d387febce0eae4fe5f9c47b5d844e35241b2dfc0c95373cff4478c4",
     "app/routes/network.packet-loss.tsx": "a15f8200ae9b462621cf3d7c749864b3c81944578927448959d3920e9677a76f",
