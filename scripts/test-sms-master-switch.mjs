@@ -1512,7 +1512,20 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const count=db.prepare("SELECT count(*) AS n FROM system_logs WHERE category='sms' AND "+path[1]+"=?");
   assert.equal(count.get(valid).n,1);
   assert.equal(count.get("00000000-0000-0000-0000-000000000000").n,0);
-  assert.ok(route.includes("AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms' AND ${requestPath}=?)".replace("\\$","$")));
+  assert.ok(route.includes("AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${requestPath}=?)".replace("\\$","$")));
+  // Exercise the actual atomic predicate, including a bulk receipt written
+  // after the individual lookup. Malformed historical JSON remains harmless.
+  const predicate=route.match(/AND NOT EXISTS\(SELECT 1 FROM system_logs WHERE category IN \('sms','sms-bulk'\) AND \$\{requestPath\}=\?\)/);
+  assert.ok(predicate);
+  const claim=db.prepare("INSERT INTO system_logs(category,message) SELECT 'sms',? WHERE 1=1 "+predicate[0].replace("${requestPath}",path[1]));
+  const fresh="00000000-0000-4000-8000-000000000001";
+  const bulk="00000000-0000-4000-8000-000000000002";
+  assert.equal(Number(claim.run(JSON.stringify({request_id:valid}),valid).changes),0);
+  db.prepare("INSERT INTO system_logs VALUES (?,?)").run("sms-bulk",JSON.stringify({request_id:bulk.toUpperCase(),status:"claimed"}));
+  assert.equal(Number(claim.run(JSON.stringify({request_id:bulk}),bulk).changes),0);
+  db.prepare("INSERT INTO system_logs VALUES (?,?)").run("sms-bulk","malformed");
+  assert.equal(Number(claim.run(JSON.stringify({request_id:fresh}),fresh).changes),1);
+  assert.equal(Number(claim.run(JSON.stringify({request_id:fresh}),fresh).changes),0);
   db.close();
   console.log("PASS: canonical SMS request identifiers and legacy uppercase individual receipt fence.");
 }

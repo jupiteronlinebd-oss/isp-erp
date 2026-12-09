@@ -318,13 +318,14 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
     const audit={action:"customer_sms",request_id:requestId,hash_version:2,message_hash:hash,phone:"***"+a.phone.slice(-4),status:"sending",...(retention?{purpose:"retention",tenant:retention.tenant}:{})};
     // The claim and scope/contact recheck are one SQLite statement. A repeated
     // browser request cannot submit the same message to the gateway twice.
+    // Bulk parent receipts also reserve their own IDs in this namespace.
     const claim=await a.db.prepare(`INSERT INTO system_logs(level,category,message,entity_type,entity_id,staff_id)
       SELECT 'info','sms',?,'customer',c.id,? FROM customers c WHERE c.id=? AND c.archived_at IS NULL${a.scope}
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
       ${retention?`AND ${retention.scope} AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND NOT EXISTS(SELECT 1 FROM system_logs recent WHERE recent.category='sms' AND recent.entity_id=c.id AND datetime(recent.created_at)>=datetime('now','-1 day') AND json_extract(CASE WHEN json_valid(recent.message) THEN recent.message ELSE '{}' END,'$.purpose')='retention')`:''}
-      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms' AND ${requestPath}=?)
+      AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${requestPath}=?)
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
       .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,a.actor.staffId).run();
     // An uncertain claim result is not permission to submit a message. Only
