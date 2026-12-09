@@ -1,6 +1,7 @@
 import { allowsLegacySmsInstallation, normalizeSmsBangladeshMobile, isValidSmsMessage, isSmsModuleEnabled, SMS_DISABLED_RESULT, SMS_MODULE_SETTING, SMS_GATEWAY_PRESETS, type SmsGatewayProvider, type SmsResult } from "./sms";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+import { readListPolicyGuard } from "./ui-table.server";
 
 /** Outbound messaging only. MFS receipt listeners never use this vault.
  * The caller must supply the verified installation identity and secret from
@@ -345,6 +346,9 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
     typeof storedPhone!=="string"||normalizeSmsBangladeshMobile(storedPhone)!==phone||
     !isValidSmsMessage(message)||(provider!==undefined&&!smsProvider(provider)))return "conflict";
   try{
+    // The trusted list authorization must be evaluated against the same policy
+    // that is still published when the held row is written.
+    const listPolicy=await readListPolicyGuard(db);
     if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized()||!heldSmsBindingCurrent(env,db,root))return "unavailable";
     // Domain-separate from gateway credentials. Authenticate immutable row
     // metadata with the existing AES-256-GCM/HKDF codec; no plaintext in logs.
@@ -365,8 +369,9 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
-      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500`)
-      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant).run();
+      AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500
+      AND (${listPolicy.condition})`)
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,tenant,staffId,now-60000,tenant,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
@@ -377,11 +382,11 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 // from trusted server state; this is not an HTTP/session impersonation API.
 type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;staff_role:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview}|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
-  const readCurrent=async()=>{
+  const readCurrent=async(listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>)=>{
     if(!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT q.*,s.role AS staff_role,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
@@ -392,13 +397,15 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<q.authorized_at_ms
       AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
       AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL.replace("scoped_staff.staff_id=?", "scoped_staff.staff_id=q.staff_id")})
-      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1') LIMIT 2`)
-      .bind(tenant,requestId,expectedStatus,Date.now()).all<HeldSmsRow>();
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
+      AND (${listPolicy.condition}) LIMIT 2`)
+      .bind(tenant,requestId,expectedStatus,Date.now(),...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
   try{
-    const row=await readCurrent();
+    const listPolicy=await readListPolicyGuard(db);
+    const row=await readCurrent(listPolicy);
     if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!==expectedStatus||
       !Number.isSafeInteger(row.customer_id)||row.customer_id<1||!Number.isSafeInteger(row.staff_id)||row.staff_id<1||
       typeof row.staff_role!=="string"||!row.staff_role.trim()||
@@ -418,7 +425,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     // A change during decryption or permission lookup invalidates the review.
     // Compare the exact persisted envelope, metadata, current contact and role.
     // A role transition invalidates a permission review even if Branch/POP scope still permits access.
-    const fresh=await readCurrent();
+    const fresh=await readCurrent(listPolicy);
     if(!fresh||fresh.tenant_id!==row.tenant_id||fresh.request_id!==row.request_id||fresh.status!==row.status||
       fresh.customer_id!==row.customer_id||fresh.staff_id!==row.staff_id||fresh.due_at_ms!==row.due_at_ms||
       fresh.authorized_at_ms!==row.authorized_at_ms||fresh.encrypted_credentials!==row.encrypted_credentials||
@@ -426,7 +433,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
-    return {row,review};
+    return {row,review,listPolicy};
   }catch{return null;}
 }
 
@@ -446,7 +453,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
   const db=env.DB;
   const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from);
   if(!candidate)return "not_eligible";
-  const {row}=candidate;
+  const {row,listPolicy}=candidate;
   if(!heldSmsBindingCurrent(env,db,root))return "not_eligible";
   try{
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
@@ -467,9 +474,10 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
         AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
-        AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)`)
+        AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
+      AND (${listPolicy.condition})`)
       .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
-        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id).run();
+        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     return result.meta.changes===1?"changed":"not_eligible";
   }catch{return "unknown";}

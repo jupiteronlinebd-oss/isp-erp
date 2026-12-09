@@ -12,7 +12,8 @@ function load(p,ctx={}) {
   const context={exports,URL,AbortSignal,...ctx};
   if(p==="app/lib/sms-vault.server.ts"){
     const existing=context.require;
-    context.require=name=>name==="./customer-branch-scope.server"?load("app/lib/customer-branch-scope.server.ts"):existing(name);
+    context.require=name=>name==="./customer-branch-scope.server"?load("app/lib/customer-branch-scope.server.ts"):
+      name==="./ui-table.server"?load("app/lib/ui-table.server.ts",{require(dep){if(dep==="./list-layout")return {};throw Error(dep);}}):existing(name);
   }
   runInNewContext(transpiled.outputText,context);
   return exports;
@@ -2862,7 +2863,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     throw Error(name);
   },fetch(){throw Error("Held SMS must not dispatch");}});
   let ambiguous=false,ambiguousRead=false,writes=0,beforeRun=()=>{};
-  const DB={prepare(q){const stmt=fixture.prepare(q);return {bind(...args){return {
+  const DB={prepare(q){const stmt=fixture.prepare(q);return {async first(){return stmt.get()??null;},bind(...args){return {
     async first(){return stmt.get(...args)??null;},
     async all(){return {success:!ambiguousRead,results:stmt.all(...args)};},
     async run(){writes++;beforeRun();const meta=stmt.run(...args);return {success:!ambiguous,meta:{changes:Number(meta.changes)}};}
@@ -3336,6 +3337,32 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("ALTER TABLE missing_permission_fixture RENAME TO hrm_staff_permission_overrides");
   assert.equal(await admit({requestId:deniedAdmission}),"held");
   console.log("PASS: dormant SMS atomic base RBAC, active role lifecycle, grants/overrides and wildcard; canonical resolver comparison; no dispatch.");
+  // The canonical list-policy snapshot must survive through the actual SQL
+  // write, not only through the trusted permission callback. No live sends.
+  const policyKey="staff_list_layout_v1:clients";
+  const editPolicy=()=>fixture.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(policyKey,"changed policy fixture");
+  const clearPolicy=()=>fixture.prepare("DELETE FROM settings WHERE key=?").run(policyKey);
+  const policyDue=await seedDue(214);
+  assert.equal(await inspect(env,async()=>{editPolicy();return true;},policyDue),null);
+  clearPolicy();
+  beforeRun=editPolicy;
+  assert.equal(await queue(policyDue),"not_eligible");
+  assert.equal(state(policyDue),"held");
+  beforeRun=()=>{};clearPolicy();
+  assert.equal(await queue(policyDue),"queued");
+  beforeRun=editPolicy;
+  assert.equal(await reserve(policyDue),"not_eligible");
+  assert.equal(state(policyDue),"queued");
+  beforeRun=()=>{};clearPolicy();
+  assert.equal(await reserve(policyDue),"reserved");
+  beforeRun=editPolicy;
+  const policyAdmission=make(215);
+  assert.equal(await admit({requestId:policyAdmission}),"conflict");
+  assert.equal(stateForPolicyAdmission(),undefined);
+  function stateForPolicyAdmission(){return fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE request_id=?").get(policyAdmission);}
+  beforeRun=()=>{};clearPolicy();
+  assert.equal(await admit({requestId:policyAdmission}),"held");
+  console.log("PASS: canonical list-policy publication snapshot guards held admission, due review, queue and reservation; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
