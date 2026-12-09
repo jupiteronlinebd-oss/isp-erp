@@ -104,6 +104,9 @@ const sqlite=new DatabaseSync(':memory:');sqlite.exec(`
  INSERT INTO settings VALUES('sms_module_enabled','1'),('sms_api_url','https://sms.example.test'),('sms_api_key','synthetic-only'),('sms_sender_id','Fixture');
 `);
 sqlite.exec(readFileSync('migrations/2026-11-30-phase2-customer-retention.sql','utf8'));
+// The immediate SMS claim shares the scheduled reservation namespace. Use the
+// real additive candidate migration in this isolated retention fixture too.
+sqlite.exec(readFileSync('migrations/2026-12-08-scheduled-custom-sms.sql','utf8'));
 const businessDb=wrap(sqlite),businessEnv={DB:businessDb,PAYMENT_POLICY_MODE:'owner_standalone'},actor={staffId:7,role:'admin',permissions:['*']};let enabled=true,readable=true,dispatches=0;
 const auth={getStaffSession:async()=>actor,hasPermission:(a,p)=>a.permissions.includes('*')||a.permissions.includes(p),digestHex:hash,isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin,verifyPassword:async()=>false};
 const scope=load('app/lib/customer-branch-scope.server.ts'),logic=load('app/lib/customer-retention.ts');
@@ -153,7 +156,14 @@ for(const deniedEnv of [
  assert.equal(dispatches,0);
 }
 assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0,'Denied installation cannot consume a send claim');
-const sendId=crypto.randomUUID();assert.equal((await submit(sendId,review.snapshot)).status,200);assert.equal(dispatches,1);
+const reservedId=crypto.randomUUID(),sendId=crypto.randomUUID();
+const reserveScheduled=sqlite.prepare('INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)');
+reserveScheduled.run('owner_standalone',reservedId.toUpperCase(),1,8,2000,1000,'fixture-only','fixture-only','unknown');
+reserveScheduled.run('tenant-b',sendId.toUpperCase(),1,8,2000,1000,'fixture-only','fixture-only','held');
+assert.equal((await submit(reservedId,review.snapshot)).status,409,'A scheduled reservation blocks a retention SMS across staff and request-ID case');
+assert.equal(dispatches,0,'A reserved retention ID cannot call the outbound transport');
+assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0,'A reserved retention ID cannot consume a send claim or cooldown');
+assert.equal((await submit(sendId,review.snapshot)).status,200,'A foreign tenant reservation cannot block this isolated installation');assert.equal(dispatches,1);
 assert.equal((await submit(sendId,review.snapshot)).status,200);assert.equal(dispatches,1,'Retry cannot submit twice');
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,1,'Retention has a 24-hour recipient cooldown');
 const neutral={status:'active',expire_date:null,open_tickets:0,recent_tickets:0,connection_status:'offline',offline_since:'2020-01-01 00:00:00',last_checked_at:'2020-01-02 00:00:00',rx_power_dbm:null};
