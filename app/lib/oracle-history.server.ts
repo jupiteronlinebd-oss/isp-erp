@@ -253,7 +253,7 @@ export async function readOraclePingTargetObservations(env:OracleHistoryEnv,inpu
 
 export async function readOraclePacketLoss(env: OracleHistoryEnv, tenant: string,
   authorized: readonly {id:number;name:string}[], filters: OraclePacketFilters,
-  minimum: {network_router_ping_samples:number;network_custom_ping_samples:number}) {
+  minimum: {network_router_ping_samples:number;network_custom_ping_samples:number}, primary?:OraclePrimaryReadSession) {
   const names = new Map<number,string>();
   for (const router of authorized) {
     if (!integer(router.id,1) || typeof router.name !== "string" || names.has(router.id)) return unavailable();
@@ -266,8 +266,13 @@ export async function readOraclePacketLoss(env: OracleHistoryEnv, tenant: string
       [filters.fromMs,filters.toMs].some(value=>value !== null && (!Number.isSafeInteger(value) || !Number.isFinite(new Date(value).getTime()))) ||
       (filters.fromMs !== null && filters.toMs !== null && filters.fromMs > filters.toMs)) return unavailable();
   const ids = filters.routerId ? [filters.routerId] : [...names.keys()];
-  const result = await requestHistory(env,tenant,"packet_loss",{router_ids:ids,router_id:filters.routerId,target:filters.target,
-    from_ms:filters.fromMs,to_ms:filters.toMs,limit:filters.limit,offset:filters.offset,minimum_through_ids:minimum});
+  const mode=oracleRecordedHistoryMode(env);
+  if(mode==="disabled"||(mode==="primary")!==Boolean(primary)||
+     (primary&&(primary.tenant!==tenant||primary.throughIds.network_router_ping_samples!==minimum.network_router_ping_samples||
+       primary.throughIds.network_custom_ping_samples!==minimum.network_custom_ping_samples)))return unavailable();
+  const query={router_ids:ids,router_id:filters.routerId,target:filters.target,
+    from_ms:filters.fromMs,to_ms:filters.toMs,limit:filters.limit,offset:filters.offset,minimum_through_ids:minimum};
+  const result=primary?await primary.read("packet_loss",query):await requestHistory(env,tenant,"packet_loss",query);
   if (!object(result.coverage)) return unavailable();
   const totalCoverage = coverage(result.coverage.network_router_ping_samples,minimum.network_router_ping_samples).row_count +
     coverage(result.coverage.network_custom_ping_samples,minimum.network_custom_ping_samples).row_count;

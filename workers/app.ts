@@ -13,7 +13,7 @@ import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import { readPacketLossHistory } from "./lib/packet-loss-history";
-import { oracleHistoryEnabled, readOraclePacketLoss, readOraclePingTargetObservations, type OracleHistoryEnv } from "../app/lib/oracle-history.server";
+import { oracleHistoryEnabled, oracleRecordedHistoryMode, pinOraclePrimaryReader, readOraclePacketLoss, readOraclePingTargetObservations, type OracleHistoryEnv, type OraclePrimaryReadSession } from "../app/lib/oracle-history.server";
 import {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix} from "../app/lib/collector-policy.server";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
@@ -600,32 +600,46 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  // Keep the existing binding until the separate Monitoring role is qualified.
  const authorized=accessible.filter(r=>ids.includes(Number(r.id))).map(r=>({id:Number(r.id),name:r.name}));
  const filters={routerId:routerFilter,target,fromMs,toMs,limit,offset};
- let useOracle=false;
- try{useOracle=oracleHistoryEnabled(env as Env & OracleHistoryEnv);}catch{return Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
- if(useOracle){
-  const rawEnv=env as Env & import("../app/lib/raw-history-source.server").RawHistorySourceEnv;
-  const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
-    ?await (await import("../app/lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
-  const minimum=await rawSource.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM network_router_ping_samples) AS network_router_ping_samples,(SELECT COALESCE(MAX(id),0) FROM network_custom_ping_samples) AS network_custom_ping_samples").first<{network_router_ping_samples:number;network_custom_ping_samples:number}>();
-  if(!minimum)return Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
-  let report;
-  try{report=await readOraclePacketLoss(env as Env & OracleHistoryEnv,tenant,authorized,filters,minimum);}
-  catch{return Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
-  // A distinct Request bypasses the request-local session promise after remote IO.
-  const current=await getStaffSession(env as AuthEnv,new Request(request));
-  if(!current||current.staffId!==session.staffId||(!networkIsAdmin(current)&&!hasPermission(current,"network.mikrotik.view")))return Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
-  if(await tenantForWorkspace(env)!==tenant)return Response.json({success:false,error:"Installation identity changed"},{status:403,headers:{"Cache-Control":"no-store"}});
-  const currentAccess=await hardwareAccess(env.DB,current);
-  if(inventoryFilter){
-   const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
-   if(!selected||!hardwareAllowed(currentAccess,"mikrotik.view",selected.branch_id,selected.pop_id))return Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
-  }
-  const currentRouters=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=r.mikrotik_router_id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
-  const currentAuthorized=(currentRouters.results||[]).filter(r=>(r.mikrotik_router_id==null?currentAccess.head:hardwareAllowed(currentAccess,"mikrotik.view",r.branch_id,r.pop_id))&&(!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter));
-  const currentNames=new Map<number,string>(currentAuthorized.map(r=>[Number(r.id),String(r.name)]));
-  if(ids.some(id=>!currentNames.has(id)))return Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
-  report.rows=report.rows.map(row=>({...row,router_name:currentNames.get(Number(row.router_id))}));
-  return Response.json(report,{headers:{"Cache-Control":"no-store"}});
+ const unavailable=()=>Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
+ let mode:ReturnType<typeof oracleRecordedHistoryMode>;
+ try{mode=oracleRecordedHistoryMode(env as Env & OracleHistoryEnv);}catch{return unavailable();}
+ if(mode!=="disabled"){
+  const recheck=async()=>{
+   // A distinct Request bypasses the request-local session promise after remote IO.
+   const current=await getStaffSession(env as AuthEnv,new Request(request));
+   if(!current||current.staffId!==session.staffId||(!networkIsAdmin(current)&&!hasPermission(current,"network.mikrotik.view")))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   if(await tenantForWorkspace(env)!==tenant)throw Response.json({success:false,error:"Installation identity changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   const currentAccess=await hardwareAccess(env.DB,current);
+   if(inventoryFilter){
+    const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
+    if(!selected||!hardwareAllowed(currentAccess,"mikrotik.view",selected.branch_id,selected.pop_id))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   }
+   const currentRouters=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=r.mikrotik_router_id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
+   const currentAuthorized=(currentRouters.results||[]).filter(r=>(r.mikrotik_router_id==null?currentAccess.head:hardwareAllowed(currentAccess,"mikrotik.view",r.branch_id,r.pop_id))&&(!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter));
+   const currentNames=new Map<number,string>(currentAuthorized.map(r=>[Number(r.id),String(r.name)]));
+   if(ids.some(id=>!currentNames.has(id)))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   if(mode==="primary"&&currentNames.size!==new Set(ids).size)throw Response.json({success:false,error:"Router access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   return currentNames;
+  };
+  try{
+   let primary:OraclePrimaryReadSession|undefined;
+   let minimum:{network_router_ping_samples:number;network_custom_ping_samples:number};
+   if(mode==="primary"){
+    primary=await pinOraclePrimaryReader(env as Env & OracleHistoryEnv,env.DB,tenant,async()=>{await recheck();});
+    minimum={network_router_ping_samples:primary.throughIds.network_router_ping_samples,network_custom_ping_samples:primary.throughIds.network_custom_ping_samples};
+   }else{
+    const rawEnv=env as Env & import("../app/lib/raw-history-source.server").RawHistorySourceEnv;
+    const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+      ?await (await import("../app/lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+    const latest=await rawSource.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM network_router_ping_samples) AS network_router_ping_samples,(SELECT COALESCE(MAX(id),0) FROM network_custom_ping_samples) AS network_custom_ping_samples").first<{network_router_ping_samples:number;network_custom_ping_samples:number}>();
+    if(!latest)return unavailable();
+    minimum=latest;
+   }
+   const report=await readOraclePacketLoss(env as Env & OracleHistoryEnv,tenant,authorized,filters,minimum,primary);
+   const currentNames=await recheck();
+   report.rows=report.rows.map(row=>({...row,router_name:currentNames.get(Number(row.router_id))}));
+   return Response.json(report,{headers:{"Cache-Control":"no-store"}});
+  }catch(error){return error instanceof Response?error:unavailable();}
  }
  const report=await readPacketLossHistory(env.DB,authorized,filters);
  return Response.json(report,{headers:{"Cache-Control":"no-store"}});

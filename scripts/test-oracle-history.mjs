@@ -304,8 +304,8 @@ packetDb.exec(`
  INSERT INTO network_router_ping_samples VALUES(10);
  INSERT INTO network_custom_ping_samples VALUES(8);
 `);
-let currentBranch=1, packetSession={...principal,permissions:["network.mikrotik.view"]}, legacyReads=0;
-const packetD1={prepare(sql){const q=packetDb.prepare(sql);let params=[];return{
+let currentBranch=1, packetSession={...principal,permissions:["network.mikrotik.view"]}, legacyReads=0,packetRawReads=0;
+const packetD1={prepare(sql){if(/FROM network_(router|custom)_ping_samples/.test(sql))packetRawReads++;const q=packetDb.prepare(sql);let params=[];return{
   bind(...values){params=values;return this;},async all(){return{success:true,results:q.all(...params)};},async first(){return q.get(...params)||null;}
 };}};
 const packetExports={};
@@ -313,7 +313,7 @@ runInNewContext(handlerCode,{exports:packetExports,module:{exports:packetExports
   networkIsAdmin:s=>s.role==="admin"||s.role==="super_admin",hasPermission:(s,p)=>s.permissions.includes(p),
   tenantForWorkspace:async()=>"owner_standalone",hardwareAccess:async()=>({head:false,branch:currentBranch}),
   hardwareAllowed:(access,_permission,branch)=>branch===access.branch,
-  getStaffSession:async()=>packetSession,oracleHistoryEnabled:history.oracleHistoryEnabled,readOraclePacketLoss:history.readOraclePacketLoss,
+  getStaffSession:async()=>packetSession,oracleRecordedHistoryMode:history.oracleRecordedHistoryMode,pinOraclePrimaryReader:history.pinOraclePrimaryReader,readOraclePacketLoss:history.readOraclePacketLoss,
   readPacketLossHistory:async()=>{legacyReads++;return{success:true,legacy:true};}
 },{filename:"workers/app.ts:handlePacketLossHistory",timeout:5000});
 const invokePacket=(query="",selectedEnv={...env,DB:packetD1})=>packetExports.handlePacketLossHistory(
@@ -342,6 +342,64 @@ const packetLegacy=await invokePacket("",{DB:packetD1});
 assert.equal(packetLegacy.status,200);
 assert.equal((await packetLegacy.json()).legacy,true);
 assert.equal(legacyReads,1);
+// Actual Worker packet-loss path using a signed synthetic primary response and
+// the current canonical SQLite frontier. The retired raw source is not read.
+packetDb.exec(history.ORACLE_PRIMARY_FRONTIER_SCHEMA);
+const packetVector=[[10,10,10],[8,8,8],[0,0,0]],packetDigest="b".repeat(64),packetGeneration="packet-fixture",packetSeal="a".repeat(64);
+for(const [i,family] of ["router_ping","custom_ping","traffic"].entries())
+  packetDb.prepare("INSERT INTO jupiter_history_frontier VALUES(?,?,?,?,?,?,?,?)").run(
+    family,input.tenant,env.ORACLE_HISTORY_SOURCE_ID,packetGeneration,...packetVector[i],packetDigest);
+packetD1.withSession=mode=>{assert.equal(mode,"first-primary");return packetD1;};
+const packetPrimaryEnv={...env,DB:packetD1,ORACLE_HISTORY_MODE:"disabled",ORACLE_HISTORY_PRIMARY_MODE:"sealed-v1",
+  ORACLE_HISTORY_PRIMARY_GENERATION_ID:packetGeneration,ORACLE_HISTORY_PRIMARY_SEAL:packetSeal};
+async function primaryPacketReply(options,alter=()=>{}){
+  const body=JSON.parse(options.body),headers=options.headers;
+  assert.equal(body.operation,"primary_read");assert.equal(body.read.operation,"packet_loss");
+  assert.deepEqual(body.read.minimum_through_ids,minimum);assert.deepEqual(body.read.router_ids,[7]);
+  assert.equal(body.generation,packetGeneration);assert.equal(body.seal,packetSeal);
+  assert.deepEqual(body.canonical_vector,packetVector);assert.equal(body.canonical_digest,packetDigest);
+  const signed=headers["X-Jupiter-History-Timestamp"]+"\n"+headers["X-Jupiter-History-Nonce"]+"\nPOST\n/history/v1\n"+options.body;
+  assert.equal(headers["X-Jupiter-History-Signature"],createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY).update(signed).digest("hex"));
+  const inner={version:1,tenant_id:body.tenant_id,source_db_id:body.source_db_id,...body.read,
+    success:true,coverage:{network_router_ping_samples:{through_id:10,row_count:10,source_sequence:10},
+      network_custom_ping_samples:{through_id:8,row_count:8,source_sequence:8}},report:JSON.parse(JSON.stringify(report))};
+  alter(inner);
+  const payload=JSON.stringify(inner);
+  const proof=JSON.stringify([1,body.tenant_id,body.source_db_id,body.generation,body.seal,await primaryHash(options.body),
+    headers["X-Jupiter-History-Timestamp"],headers["X-Jupiter-History-Nonce"],body.canonical_digest,body.canonical_vector,await primaryHash(payload)]);
+  return {...body,success:true,read_payload:payload,read_proof:proof,read_mac:createHmac("sha256",env.ORACLE_HISTORY_HMAC_KEY)
+    .update("jupiter-history-primary-read-v1\n"+proof).digest("hex")};
+}
+const packetBeforePrimary=packetRawReads;
+transport=async(_url,o)=>Response.json(await primaryPacketReply(o));
+const sealedPacket=await invokePacket("",packetPrimaryEnv);
+assert.equal(sealedPacket.status,200);assert.equal((await sealedPacket.json()).rows[0].router_name,"Canonical Router");
+for(const alter of [r=>r.coverage.network_router_ping_samples.through_id=9,r=>r.coverage.network_custom_ping_samples.row_count=7,
+  r=>r.coverage.network_custom_ping_samples.source_sequence=9,r=>r.report.rows[0].router_id=8]){
+  transport=async(_url,o)=>Response.json(await primaryPacketReply(o,alter));
+  assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+}
+transport=async(_url,o)=>Response.json({...await primaryPacketReply(o),read_mac:"0".repeat(64)});
+assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+for(const change of [{ORACLE_HISTORY_PRIMARY_SEAL:undefined},{ORACLE_HISTORY_PRIMARY_SEAL:"bad"},
+  {ORACLE_HISTORY_MODE:"pinned-v1"},{RAW_HISTORY_SOURCE_MODE:"retained-source-v1"}]){
+  const count=requests;assert.equal((await invokePacket("",{...packetPrimaryEnv,...change})).status,503);assert.equal(requests,count);
+}
+for(const mutation of [()=>{currentBranch=2;},()=>{packetSession=null;},
+  ()=>{packetDb.exec("UPDATE mikrotik_managed_routers SET tenant_id='foreign' WHERE router_id=70");}]){
+  transport=async(_url,o)=>{const result=await primaryPacketReply(o);mutation();return Response.json(result);};
+  assert.equal((await invokePacket("",packetPrimaryEnv)).status,403);
+  currentBranch=1;packetSession={...principal,permissions:["network.mikrotik.view"]};
+  packetDb.exec("UPDATE mikrotik_managed_routers SET tenant_id='owner_standalone' WHERE router_id=70");
+}
+transport=async(_url,o)=>{const result=await primaryPacketReply(o);packetDb.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run("c".repeat(64));return Response.json(result);};
+assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+packetDb.prepare("UPDATE jupiter_history_frontier SET receipt_sha256=?").run(packetDigest);
+transport=async()=>{throw Error("fixture outage");};
+assert.equal((await invokePacket("",packetPrimaryEnv)).status,503);
+assert.equal(packetRawReads,packetBeforePrimary,"Primary Packet Loss never reads retired D1 history");
+assert.equal(legacyReads,1,"Primary failure never selects the raw legacy report");
+console.log("PASS sealed Packet Loss Worker: exact canonical frontier, scope, proof, revocation, drift and no D1 fallback");
 packetDb.close();
 console.log("PASS actual packet-loss Worker handler: router/inventory scope, fresh session/RBAC, isolated data and default D1 path");
 
