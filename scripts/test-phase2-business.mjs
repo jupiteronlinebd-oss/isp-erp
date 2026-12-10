@@ -87,7 +87,7 @@ console.log('PASS: free/trial periods, legacy zero invoices, tenant limits and i
 const sqlite=new DatabaseSync(':memory:');sqlite.exec(`
  PRAGMA foreign_keys=ON;
  CREATE TABLE customers(id INTEGER PRIMARY KEY,name,client_code,status,expire_date,updated_at,archived_at,package_id,mikrotik_router_id,phone,mobile_number);
- CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active);CREATE TABLE packages(id,mikrotik_router_id);
+ CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active,role TEXT NOT NULL);CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);CREATE TABLE packages(id,mikrotik_router_id);
  CREATE TABLE erp_mikrotik_routers(id,is_active,branch_id,pop_id);CREATE TABLE customer_network_devices(customer_id,router_id,status);
  CREATE TABLE enterprise_staff_scopes(staff_id,branch_id,pop_id);CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
  CREATE TABLE customer_connection_state(customer_id,connection_status,offline_since,last_checked_at);
@@ -95,9 +95,10 @@ const sqlite=new DatabaseSync(':memory:');sqlite.exec(`
  CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number,customer_id,subject,description,priority,status,created_at DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE fixture_optical(customer_id,rx_power_dbm,last_seen_at DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
- CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key UNIQUE,module,action,description);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key);CREATE TABLE role_permissions(role_id,permission_id,allowed);
+ CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key UNIQUE,module,action,description);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key,is_active INTEGER NOT NULL);CREATE TABLE role_permissions(role_id,permission_id,allowed);
+ CREATE TABLE staff_role_assignments(staff_id,role_id);CREATE TABLE hrm_staff_permission_overrides(staff_id,permission_id,allowed);
  CREATE TABLE settings(key PRIMARY KEY,value);CREATE TABLE system_logs(id INTEGER PRIMARY KEY,level,category,message,entity_type,entity_id,staff_id,created_at DEFAULT CURRENT_TIMESTAMP);
- INSERT INTO staff VALUES(7,1);INSERT INTO roles VALUES(1,'admin');
+ INSERT INTO staff VALUES(7,1,'admin');INSERT INTO roles VALUES(1,'admin',1);INSERT INTO hrm_staff_account_controls VALUES(7,1);
  INSERT INTO customers VALUES(1,'First customer','A1','inactive','2020-01-01','v1',NULL,NULL,11,'01712345678',NULL),(2,'Other branch','B2','inactive','2020-01-01','v1',NULL,NULL,12,'01812345678',NULL);
  INSERT INTO erp_mikrotik_routers VALUES(11,1,10,1),(12,1,20,2);
  INSERT INTO enterprise_staff_scopes VALUES(7,10,1);INSERT INTO customer_notification_consent VALUES(1,1,1,NULL,NULL,NULL);
@@ -138,7 +139,17 @@ await retention.recordRetentionAction(businessEnv,access,review,{...action,reque
 assert.equal(sqlite.prepare('SELECT sms_opt_in FROM customer_notification_consent WHERE customer_id=1').get().sms_opt_in,0);
 assert.deepEqual({...sqlite.prepare('SELECT status,expire_date FROM customers WHERE id=1').get()},{status:'inactive',expire_date:'2020-01-01'});
 
-const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-vault.server':{},'../lib/customer-retention.server':retention});
+// Compile the production permission predicate rather than substituting an always-allow stub.
+const vaultSource=readFileSync('app/lib/sms-vault.server.ts','utf8');
+const guardStart=vaultSource.indexOf('const SCHEDULED_SMS_BASE_PERMISSION_SQL =');
+const guardEnd=vaultSource.indexOf('\n// A Bulk receipt',guardStart);
+assert.ok(guardStart>=0&&guardEnd>guardStart);
+const guardModule={exports:{}};
+const guardCode=ts.transpileModule(vaultSource.slice(guardStart,guardEnd),{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
+assert.deepEqual(guardCode.diagnostics,[]);
+new Function('exports','module',guardCode.outputText)(guardModule.exports,guardModule);
+assert.equal(typeof guardModule.exports.SCHEDULED_SMS_ACTOR_PERMISSION_SQL,'string');
+const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-vault.server':guardModule.exports,'../lib/customer-retention.server':retention});
 const submit=async(id,snapshot,requestEnv=businessEnv)=>api.action({request:new Request('https://erp.example.test/api/sms-send',{method:'POST',headers:{Origin:'https://erp.example.test','Content-Type':'application/json'},body:JSON.stringify({customer_id:1,request_id:id,message:'Please contact support if you would like help.',purpose:'retention',retention_snapshot:snapshot})}),context:{cloudflare:{env:requestEnv}},params:{}});
 review=await retention.retentionPreview(businessEnv,access,1);
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,0,'No consent means no dispatch');
@@ -163,6 +174,12 @@ reserveScheduled.run('tenant-b',sendId.toUpperCase(),1,8,2000,1000,'fixture-only
 assert.equal((await submit(reservedId,review.snapshot)).status,409,'A scheduled reservation blocks a retention SMS across staff and request-ID case');
 assert.equal(dispatches,0,'A reserved retention ID cannot call the outbound transport');
 assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0,'A reserved retention ID cannot consume a send claim or cooldown');
+// A stale session stub must not bypass a persisted account login revocation.
+sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0 WHERE staff_id=7');
+assert.equal((await submit(sendId,review.snapshot)).status,409,'Persisted login revocation blocks the atomic retention SMS claim');
+assert.equal(dispatches,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0);
+sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=7');
 assert.equal((await submit(sendId,review.snapshot)).status,200,'A foreign tenant reservation cannot block this isolated installation');assert.equal(dispatches,1);
 assert.equal((await submit(sendId,review.snapshot)).status,200);assert.equal(dispatches,1,'Retry cannot submit twice');
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,1,'Retention has a 24-hour recipient cooldown');
