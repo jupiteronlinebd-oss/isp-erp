@@ -3704,6 +3704,45 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(uncertainPage.status,"unknown");assert.equal(uncertainPage.nextCursor,null);
   assert.equal(state(deniedA),"queued");assert.equal(state(deniedB),"held");
   console.log("PASS: dormant scheduled SMS keyset continuation skips denied page, preserves held rows and stops on uncertain receipt; no dispatch.");
+  // Durable held-admission continuation: use the existing fixture and no provider.
+  fixture.exec(read("migrations/2026-12-10-scheduled-sms-admission-cursor.sql"));
+  fixture.exec(read("migrations/2026-12-10-scheduled-sms-admission-cursor.sql"));
+  fixture.exec("DELETE FROM scheduled_custom_sms");
+  const durableA=await seedDue(250),durableB=await seedDue(251),durableC=await seedDue(252);
+  const persistent=(limit=2,authorize=async()=>false,policy=env)=>vault.admitDueCustomSmsPersisted(policy,limit,authorize);
+  const storedCursor=()=>fixture.prepare("SELECT state_json FROM scheduled_custom_sms_admission_cursor WHERE tenant_id='owner_standalone'").get()?.state_json;
+  assert.equal((await persistent()).status,"complete");
+  assert.equal(JSON.parse(storedCursor()).cursor.requestId,durableB);
+  assert.equal(state(durableA),"held");assert.equal(state(durableB),"held");
+  assert.equal((await persistent(2,async r=>r.requestId===durableC)).status,"complete");
+  assert.equal(state(durableC),"queued");assert.equal(JSON.parse(storedCursor()).cursor,null);
+  const startRevision=storedCursor();
+  fixture.exec("UPDATE settings SET value='0'");
+  assert.equal((await persistent()).status,"unavailable");assert.equal(storedCursor(),startRevision);
+  fixture.exec("UPDATE settings SET value='1'");
+  ambiguousRead=true;
+  assert.equal((await persistent()).status,"unavailable");ambiguousRead=false;
+  assert.equal(storedCursor(),startRevision);
+  // A competitor changes the revision just before the cursor write. The
+  // denied page causes no item transition writes, so this targets the CAS.
+  const competitor=JSON.stringify({revision:make(800),cursor:null});
+  beforeRun=()=>fixture.prepare("UPDATE scheduled_custom_sms_admission_cursor SET state_json=? WHERE tenant_id='owner_standalone'").run(competitor);
+  assert.equal((await persistent()).status,"contended");beforeRun=()=>{};
+  assert.equal(storedCursor(),competitor);
+  // Unknown item admission receipt must preserve the trusted cursor.
+  ambiguous=true;
+  assert.equal((await persistent(2,async()=>true)).status,"unknown");
+  ambiguous=false;
+  assert.equal(storedCursor(),competitor);
+  assert.equal(state(durableA),"queued");assert.equal(state(durableB),"held");
+  // A malformed persisted cursor is not silently replaced or treated as empty.
+  fixture.exec("UPDATE scheduled_custom_sms_admission_cursor SET state_json='invalid' WHERE tenant_id='owner_standalone'");
+  assert.equal((await persistent()).status,"unavailable");
+  assert.equal(storedCursor(),"invalid");
+  assert.equal((await persistent(2,async()=>true,{...env,PAYMENT_POLICY_TENANT_ID:"other"})).status,"unavailable");
+  assert.equal(state(durableB),"held");
+  assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE status='sending'").get().n,0);
+  console.log("PASS: dormant durable held admission cursor, restart, CAS contention, malformed state, switch and uncertain item receipt; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
