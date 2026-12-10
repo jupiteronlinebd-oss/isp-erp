@@ -473,8 +473,8 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
     // contact, require the current switch and active staff/customer, and
     // refuse any already-recorded immediate/bulk request with this ID.
-    const result=await db.prepare(`UPDATE scheduled_custom_sms SET status=?
-      WHERE tenant_id=? AND request_id=? AND status=?
+    const result=await db.prepare(`UPDATE scheduled_custom_sms SET status=?,reserved_at_ms=?
+      WHERE tenant_id=? AND request_id=? AND status=? AND reserved_at_ms IS NULL
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=? AND due_at_ms<=?
@@ -492,7 +492,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND ${scheduledSmsUnreservedChildSql("scheduled_custom_sms.request_id")}
       AND (${listPolicy.condition})`)
-      .bind(to,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
+      .bind(to,from==="queued"?Date.now():null,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
         row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     if(result.meta.changes!==1)return "not_eligible";
@@ -597,6 +597,38 @@ export async function recordReservedCustomSmsReceipt(env:HeldSmsEnv,claim:Reserv
     if(saved.meta.changes===0)return "not_eligible";
     return accepted?"accepted":"unknown_recorded";
   }catch{return "unknown";}
+}
+
+/** Dormant restart recovery: an old in-flight reservation is ambiguous,
+ * not retryable. Quarantine at most 25 dated reservations in one atomic
+ * statement. Legacy undated rows remain untouched for manual review.
+ * This is intentionally allowed with SMS OFF: it performs no provider I/O,
+ * never decrypts payloads and never grants send permission. A late receipt
+ * after quarantine cannot promote the row to accepted. No HTTP/cron wiring.
+ */
+export async function quarantineStaleScheduledSmsReservations(env:HeldSmsEnv,limit=25):Promise<
+  {status:"recorded";count:number}|{status:"unknown"|"unavailable"}
+>{
+  const db=env.DB,root=env.SMS_VAULT_ROOT_KEY,tenant="owner_standalone";
+  if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
+    !Number.isSafeInteger(limit)||limit<1||limit>25)return {status:"unavailable"};
+  // Conservative minimum age: never infer whether a recent submission
+  // was attempted. A long-running/late response remains ambiguous.
+  const cutoff=Date.now()-24*60*60*1000;
+  if(!heldSmsBindingCurrent(env,db,root))return {status:"unavailable"};
+  try{
+    const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status='unknown'
+      WHERE tenant_id=? AND status='sending' AND provider_receipt_fingerprint IS NULL
+      AND reserved_at_ms>0 AND reserved_at_ms<=?
+      AND request_id IN (SELECT request_id FROM scheduled_custom_sms
+        WHERE tenant_id=? AND status='sending' AND provider_receipt_fingerprint IS NULL
+        AND reserved_at_ms>0 AND reserved_at_ms<=?
+        ORDER BY reserved_at_ms,request_id LIMIT ?)`)
+      .bind(tenant,cutoff,tenant,cutoff,limit).run();
+    if(!heldSmsBindingCurrent(env,db,root)||saved?.success!==true||!Number.isInteger(saved.meta?.changes)||
+      saved.meta.changes<0||saved.meta.changes>limit)return {status:"unknown"};
+    return {status:"recorded",count:saved.meta.changes};
+  }catch{return {status:"unknown"};}
 }
 
 /** Dormant dispatcher discovery: use the existing due index, return only

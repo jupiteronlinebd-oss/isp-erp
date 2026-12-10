@@ -3054,6 +3054,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     INSERT INTO customers VALUES(11,'01700000000',NULL,NULL,NULL,41),(12,'01900000000',NULL,NULL,NULL,42);`);
   const migration=read("migrations/2026-12-08-scheduled-custom-sms.sql");
   fixture.exec(migration);fixture.exec(migration);
+  fixture.exec(read("migrations/2026-12-11-scheduled-sms-reservation-age.sql"));
   const merchant=load("app/lib/payment-merchant-vault.server.ts",{crypto,TextEncoder,TextDecoder,btoa,atob});
   const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,require(name){
     if(name==="./sms")return shared;
@@ -3815,6 +3816,40 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await queue(strict,env,async()=>1),"not_eligible");
   assert.equal(state(strict),"held");
   console.log("PASS: dormant scheduled SMS owned receipt reconciliation, durable unique fingerprint, strict review, immutable CAS, OFF recording, unknown and replay protection; no dispatch.");
+  // Restart recovery is quarantine only. No old or uncertain send can be
+  // replayed, and no raw provider receipt or message is read by recovery.
+  const aged=await own(280),recent=await own(281),legacy=await own(282),ambiguousAge=await own(283);
+  const ageOf=id=>fixture.prepare("SELECT reserved_at_ms AS age FROM scheduled_custom_sms WHERE tenant_id='owner_standalone' AND request_id=?").get(id)?.age;
+  assert.ok(Number.isSafeInteger(ageOf(aged.id))&&ageOf(aged.id)>Date.now()-60000);
+  const staleTime=Date.now()-2*86400000;
+  const setAge=(id,age)=>fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE tenant_id='owner_standalone' AND request_id=?").run(age,id);
+  setAge(aged.id,staleTime);setAge(ambiguousAge.id,staleTime+1);setAge(legacy.id,null);
+  setAge(first.id,staleTime); // accepted remains terminal
+  insertDiscovery("other",aged.id,1000,"sending");
+  fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE tenant_id='other' AND request_id=?").run(staleTime,aged.id);
+  const recover=(limit=25,policy=env)=>vault.quarantineStaleScheduledSmsReservations(policy,limit);
+  const recoveryWrites=writes;
+  assert.equal((await recover(26)).status,"unavailable");
+  assert.equal((await recover(0)).status,"unavailable");
+  assert.equal((await recover(1,{...env,PAYMENT_POLICY_TENANT_ID:"other"})).status,"unavailable");
+  assert.equal(writes,recoveryWrites);
+  fixture.exec("UPDATE settings SET value='0'");
+  const recovered=await recover(1);
+  assert.equal(recovered.status,"recorded");assert.equal(recovered.count,1);
+  assert.equal(state(aged.id),"unknown");
+  assert.equal(await record(aged.claim,goodReceipt),"not_eligible");
+  assert.equal(state(recent.id),"sending");assert.equal(state(legacy.id),"sending");
+  assert.equal(state(first.id),"accepted");
+  assert.equal(fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE tenant_id='other' AND request_id=?").get(aged.id).status,"sending");
+  ambiguous=true;
+  assert.equal((await recover(1)).status,"unknown");ambiguous=false;
+  assert.equal(state(ambiguousAge.id),"unknown");
+  const emptyRecovery=await recover();
+  assert.equal(emptyRecovery.status,"recorded");assert.equal(emptyRecovery.count,0);
+  fixture.exec("UPDATE settings SET value='1'");
+  assert.equal(await reserve(aged.id),"not_eligible");
+  assert.equal(await reserve(ambiguousAge.id),"not_eligible");
+  console.log("PASS: dormant bounded stale reservation quarantine, OFF recovery, legacy undated protection, tenant isolation, late receipt and ambiguous result; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
