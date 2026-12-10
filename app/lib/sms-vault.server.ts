@@ -522,28 +522,43 @@ export async function reserveQueuedCustomSms(env:HeldSmsEnv,requestId:string,sti
  * compare-and-set each item. Sending/terminal items are never discovered.
  * Null indicates unavailable/ambiguous state, not an empty queue.
  */
-export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued",limit:number):Promise<string[]|null>{
+type DueSmsCursor=Readonly<{dueAtMs:number;requestId:string}>;
+type DueSmsPage={ids:string[];nextCursor:DueSmsCursor|null};
+async function discoverDueCustomSmsPage(env:HeldSmsEnv,status:"held"|"queued",limit:number,after:DueSmsCursor|null):Promise<DueSmsPage|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     (status!=="held"&&status!=="queued")||!Number.isSafeInteger(limit)||limit<1||limit>25)return null;
   try{
     if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
     const now=Date.now();
+    // Snapshot the continuation before awaiting the database; use the same
+    // indexed order and strict keyset boundary even if earlier rows changed.
+    if(after!==null&&(typeof after!=="object"||!Number.isSafeInteger(after.dueAtMs)||after.dueAtMs<1||after.dueAtMs>now||
+      typeof after.requestId!=="string"||after.requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(after.requestId)))return null;
+    const boundary=after===null?null:{dueAtMs:after.dueAtMs,requestId:after.requestId};
     const receipt=await db.prepare(`SELECT request_id,due_at_ms FROM scheduled_custom_sms
       WHERE tenant_id=? AND status=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
-      ORDER BY due_at_ms,request_id LIMIT ?`).bind(tenant,status,now,limit).all<{request_id:string;due_at_ms:number}>();
+      ${boundary?"AND (due_at_ms,request_id)>(?,?)":""}
+      ORDER BY due_at_ms,request_id LIMIT ?`).bind(tenant,status,now,...(boundary?[boundary.dueAtMs,boundary.requestId]:[]),limit).all<{request_id:string;due_at_ms:number}>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length>limit)return null;
     const ids:string[]=[];
+    let last=boundary;
     for(const row of receipt.results){
       if(!row||typeof row.request_id!=="string"||row.request_id.length!==36||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.request_id)||
         !Number.isSafeInteger(row.due_at_ms)||row.due_at_ms<1||row.due_at_ms>now||ids.includes(row.request_id))return null;
+      if(last&&(row.due_at_ms<last.dueAtMs||(row.due_at_ms===last.dueAtMs&&row.request_id<=last.requestId)))return null;
       ids.push(row.request_id);
+      last={dueAtMs:row.due_at_ms,requestId:row.request_id};
     }
     if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
-    return ids;
+    return {ids,nextCursor:ids.length===limit?last:null};
   }catch{return null;}
+}
+
+export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued",limit:number):Promise<string[]|null>{
+  return (await discoverDueCustomSmsPage(env,status,limit,null))?.ids??null;
 }
 
 /** Dormant bounded held-to-queued admission pass. A future worker must supply
@@ -553,15 +568,15 @@ export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued"
  * Counts describe only observed receipts, not message delivery.
  */
 export async function admitDueCustomSmsBatch(
-  env:HeldSmsEnv,limit:number,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>
-):Promise<{status:"complete"|"unavailable"|"unknown";queued:number;notEligible:number}>{
+  env:HeldSmsEnv,limit:number,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,after:DueSmsCursor|null=null
+):Promise<{status:"complete"|"unavailable"|"unknown";queued:number;notEligible:number;nextCursor:DueSmsCursor|null}>{
   const db=env.DB,root=env.SMS_VAULT_ROOT_KEY;
   let queued=0,notEligible=0;
-  const result=(status:"complete"|"unavailable"|"unknown")=>({status,queued,notEligible});
+  const result=(status:"complete"|"unavailable"|"unknown",nextCursor:DueSmsCursor|null=null)=>({status,queued,notEligible,nextCursor});
   if(typeof stillAuthorized!=="function"||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
-  const ids=await discoverDueCustomSms(env,"held",limit);
-  if(!ids||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
-  for(const id of ids){
+  const page=await discoverDueCustomSmsPage(env,"held",limit,after);
+  if(!page||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+  for(const id of page.ids){
     if(!heldSmsBindingCurrent(env,db,root)||!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
     const outcome=await queueDueHeldCustomSms(env,id,async review=>
       heldSmsBindingCurrent(env,db,root)&&(await stillAuthorized(review))===true&&heldSmsBindingCurrent(env,db,root));
@@ -570,7 +585,11 @@ export async function admitDueCustomSmsBatch(
     if(!heldSmsBindingCurrent(env,db,root))return result("unavailable");
   }
   if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
-  return result("complete");
+  // Carry this in trusted worker state only after a complete pass; null
+  // marks the end of a sweep. Restart at the beginning for the next sweep so
+  // newly due/previously denied rows are reviewed again. Never advance a
+  // continuation on an ambiguous write or changed installation.
+  return result("complete",page.nextCursor);
 }
 
 /** Dormant trusted-worker recovery primitive for a known uncertain reservation.

@@ -3686,6 +3686,24 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(batchThird),"queued");
   assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE status<>'queued'").get().n,0);
   console.log("PASS: dormant bounded batch admission, per-item authorization, switch/binding fence and stop on uncertain receipt; no dispatch.");
+  // A bounded page of denied rows must not prevent a later eligible row
+  // from being admitted on the next page. Denial is not a terminal state.
+  fixture.exec("DELETE FROM scheduled_custom_sms");
+  const deniedA=await seedDue(240),deniedB=await seedDue(241),later=await seedDue(242);
+  const deniedPage=await vault.admitDueCustomSmsBatch(env,2,async()=>false);
+  assert.equal(deniedPage.status,"complete");assert.equal(deniedPage.notEligible,2);
+  assert.equal(deniedPage.queued,0);assert.equal(deniedPage.nextCursor.requestId,deniedB);
+  const laterPage=await vault.admitDueCustomSmsBatch(env,2,async r=>r.requestId===later,deniedPage.nextCursor);
+  assert.equal(laterPage.status,"complete");assert.equal(laterPage.queued,1);assert.equal(laterPage.nextCursor,null);
+  assert.equal(state(deniedA),"held");assert.equal(state(deniedB),"held");assert.equal(state(later),"queued");
+  const invalidPage=await vault.admitDueCustomSmsBatch(env,2,async()=>true,{dueAtMs:0,requestId:deniedB});
+  assert.equal(invalidPage.status,"unavailable");assert.equal(invalidPage.nextCursor,null);
+  ambiguous=true;
+  const uncertainPage=await vault.admitDueCustomSmsBatch(env,2,async()=>true);
+  ambiguous=false;
+  assert.equal(uncertainPage.status,"unknown");assert.equal(uncertainPage.nextCursor,null);
+  assert.equal(state(deniedA),"queued");assert.equal(state(deniedB),"held");
+  console.log("PASS: dormant scheduled SMS keyset continuation skips denied page, preserves held rows and stops on uncertain receipt; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
