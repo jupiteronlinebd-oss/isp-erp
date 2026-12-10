@@ -29,13 +29,21 @@ const auth = {
 const smsSource = new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(path.resolve(root,'app/lib/sms.ts'),'utf8'),{mode:'strip'}),{context});
 await smsSource.link(()=>{throw Error('Unexpected SMS parser dependency');});
 await smsSource.evaluate();
+// Evaluate the actual canonical SQL declarations, not a permissive mock of
+// staff authorization. Keep provider and credential operations stubbed below.
+const vaultText=fs.readFileSync(path.resolve(root,'app/lib/sms-vault.server.ts'),'utf8');
+const guardSource=vaultText.match(/^const SCHEDULED_SMS_BASE_PERMISSION_SQL = [\s\S]*?^export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = [^\n]+;/m);
+assert.ok(guardSource,'Canonical SMS permission SQL must remain available to the fixture');
+const vaultGuard=new vm.SourceTextModule(guardSource[0],{context});
+await vaultGuard.link(()=>{throw Error('Unexpected SQL guard dependency');});
+await vaultGuard.evaluate();
 const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
   'sms.ts': {allowsLegacySmsInstallation:smsSource.namespace.allowsLegacySmsInstallation,normalizeSmsBangladeshMobile:smsSource.namespace.normalizeSmsBangladeshMobile,resolveCustomerSmsMessage:smsSource.namespace.resolveCustomerSmsMessage,SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message,notificationId) => {notificationCalls++; sentMessages.push({phone,message,notificationId}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'customer-retention.server.ts': {retentionAccess:async()=>{throw Error('Unexpected retention action in legacy SMS fixture')},retentionPreview:async()=>{throw Error('Unexpected retention preview in legacy SMS fixture')}},
-  'sms-vault.server.ts': {readSmsGatewayRevision: async () => {throw new Error('Unexpected vault revision read');}, saveSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential write');}, replaceSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential replacement');}, revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
+  'sms-vault.server.ts': {SCHEDULED_SMS_ACTOR_PERMISSION_SQL:vaultGuard.namespace.SCHEDULED_SMS_ACTOR_PERMISSION_SQL,readSmsGatewayRevision: async () => {throw new Error('Unexpected vault revision read');}, saveSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential write');}, replaceSmsGatewayCredentials: async () => {throw new Error('Unexpected vault credential replacement');}, revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original) {
@@ -146,13 +154,14 @@ sqlite.exec(`
 for(const {id} of sqlite.prepare("SELECT id FROM customers").all())for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']])sqlite.prepare("INSERT INTO config_options(name,category,status) VALUES(?,?,'active')").run(prefix+'-'+id,category);
 let writes=0;
 let afterSmsBatchClaim=()=>{};
+let beforeSmsBatchClaim=()=>{};
 let beforeSmsIndividualClaim=()=>{};
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
     async first(){return sqlite.prepare(sql).get(...args) ?? null;},
     // D1 .all() returns a successful envelope only after the SQLite query succeeds.
     async all(){return {success:true,results:sqlite.prepare(sql).all(...args)};},
-    async run(){if(sql.includes("SELECT 'info','sms',"))beforeSmsIndividualClaim();const result=sqlite.prepare(sql).run(...args);writes++;if(sql.includes("SELECT 'info','sms-bulk'")&&Number(result.changes)===1)afterSmsBatchClaim();return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
+    async run(){if(sql.includes("SELECT 'info','sms-bulk'"))beforeSmsBatchClaim();if(sql.includes("SELECT 'info','sms',"))beforeSmsIndividualClaim();const result=sqlite.prepare(sql).run(...args);writes++;if(sql.includes("SELECT 'info','sms-bulk'")&&Number(result.changes)===1)afterSmsBatchClaim();return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
   };
 }
 const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
@@ -342,6 +351,21 @@ setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
 sqlite.exec(fs.readFileSync(path.resolve(root,"migrations/2026-12-08-scheduled-custom-sms.sql"),"utf8"));
+// Isolated role/account tables mirror the columns required by the real
+// atomic guard. Session authentication remains an explicit boundary stub.
+sqlite.exec(`
+  CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);
+  CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE);
+  CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER);
+  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER,PRIMARY KEY(staff_id,role_id));
+  CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
+  CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(staff_id,permission_id));
+  INSERT INTO permissions VALUES(1,'customers.view'),(2,'billing.create_invoice');
+  INSERT INTO roles VALUES(1,1);
+  INSERT INTO staff_role_assignments VALUES(100,1);
+  INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
+  INSERT INTO hrm_staff_account_controls VALUES(100,1);
+`);
 const smsApi=await route('api.sms-send.tsx');
 const smsArgs=(...values)=>{const input=args(...values);input.context.cloudflare.env.PAYMENT_POLICY_MODE='owner_standalone';return input;};
 let composer;
@@ -433,6 +457,26 @@ try{
   assert.equal(notificationCalls,callsBefore);
   assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n,0);
 }finally{beforeSmsIndividualClaim=()=>{};}
+// Revoke the persisted staff account or role immediately before the atomic
+// batch INSERT, while the authenticated principal still contains old grants.
+for(const [name,revoke,restore] of [
+  ['login disabled',"UPDATE hrm_staff_account_controls SET login_enabled=0 WHERE staff_id=100","UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=100"],
+  ['staff disabled',"UPDATE staff SET is_active=0 WHERE id=100","UPDATE staff SET is_active=1 WHERE id=100"],
+  ['role disabled',"UPDATE roles SET is_active=0 WHERE id=1","UPDATE roles SET is_active=1 WHERE id=1"],
+  ['explicit override denied',"INSERT INTO hrm_staff_permission_overrides VALUES(100,2,0)","DELETE FROM hrm_staff_permission_overrides WHERE staff_id=100 AND permission_id=2"],
+]){
+  const batch=message({action:'bulk',customer_ids:[1]});
+  const receipts=sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms-bulk'").get().n;
+  let reached=false;
+  beforeSmsBatchClaim=()=>{reached=true;sqlite.exec(revoke);};
+  try{
+    const response=await smsApi.action(smsArgs('/api/sms-send','POST',batch));
+    assert.equal(reached,true,'Reached atomic batch claim: '+name);
+    assert.equal(response.status,409,'Stale permission denied: '+name);
+    assert.equal(notificationCalls,callsBefore,'No provider call: '+name);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms-bulk'").get().n,receipts);
+  }finally{beforeSmsBatchClaim=()=>{};sqlite.exec(restore);}
+}
 // A grant revoked after the atomic batch claim must stop before any child
 // claim or provider call. The one-shot batch receipt remains non-replayable.
 {
