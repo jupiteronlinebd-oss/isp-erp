@@ -1200,7 +1200,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 {
   const route=read("app/routes/api.sms-send.tsx");
   const start=route.indexOf("    let outcome:Awaited<ReturnType<typeof sendSms>>;");
-  const end=route.indexOf("  }catch(error){if(error instanceof Response)return error;throw error;}",start);
+  const end=route.indexOf("  }catch(error){if(error instanceof Response)return error;return json({success:false,status:\"unknown\",error:\"SMS operation could not be confirmed. Check the original request before sending again.\"},503);}",start);
   assert.ok(start>=0&&end>start);
   const fixture=ts.transpileModule("async function run(consentCurrent,selected,a,message,requestId,sendSmsViaVault,sendSms,audit,claim,id,requestPath,json){"+route.slice(start,end)+"}\nexports.run=run;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   assert.deepEqual(fixture.diagnostics,[]);
