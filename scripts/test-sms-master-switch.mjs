@@ -3657,6 +3657,35 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   beforeRun=()=>{};removeAlias("owner_standalone",aliasDue);
   assert.equal(await reserve(aliasDue),"reserved");
   console.log("PASS: dormant scheduled SMS case-alias admission, review, atomic queue/reservation and tenant separation; no dispatch.");
+  // Exercise the bounded dormant batch using only fresh synthetic fixture rows.
+  // It must never start provider I/O or advance a queued item into sending.
+  fixture.exec("DELETE FROM scheduled_custom_sms");
+  const batchFirst=await seedDue(230),batchSecond=await seedDue(231),batchThird=await seedDue(232);
+  let batchReviews=0;
+  const batchAdmission=(limit,authorize=async()=>true,policy=env)=>vault.admitDueCustomSmsBatch(policy,limit,authorize);
+  const receipt=await batchAdmission(2,async r=>{batchReviews++;return r.requestId===batchFirst;});
+  assert.equal(receipt.status,"complete");assert.equal(receipt.queued,1);assert.equal(receipt.notEligible,1);
+  assert.equal(batchReviews,2);
+  assert.equal(state(batchFirst),"queued");assert.equal(state(batchSecond),"held");assert.equal(state(batchThird),"held");
+  assert.equal((await batchAdmission(0)).status,"unavailable");
+  assert.equal((await batchAdmission(2,null)).status,"unavailable");
+  fixture.exec("UPDATE settings SET value='0'");
+  assert.equal((await batchAdmission(2)).status,"unavailable");
+  fixture.exec("UPDATE settings SET value='1'");
+  const changingBatch={...env};
+  const changedBatch=await batchAdmission(2,async()=>{changingBatch.DB=foreignDB;return true;},changingBatch);
+  assert.equal(changedBatch.status,"unavailable");assert.equal(changedBatch.queued,0);
+  assert.equal(state(batchSecond),"held");assert.equal(state(batchThird),"held");assert.equal(foreignReads,0);
+  ambiguous=true;
+  const uncertainBatch=await batchAdmission(2);
+  ambiguous=false;
+  assert.equal(uncertainBatch.status,"unknown");assert.equal(uncertainBatch.queued,0);
+  assert.equal(state(batchSecond),"queued");assert.equal(state(batchThird),"held");
+  const finalBatch=await batchAdmission(2);
+  assert.equal(finalBatch.status,"complete");assert.equal(finalBatch.queued,1);
+  assert.equal(state(batchThird),"queued");
+  assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE status<>'queued'").get().n,0);
+  console.log("PASS: dormant bounded batch admission, per-item authorization, switch/binding fence and stop on uncertain receipt; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");

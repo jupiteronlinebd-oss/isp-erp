@@ -546,6 +546,33 @@ export async function discoverDueCustomSms(env:HeldSmsEnv,status:"held"|"queued"
   }catch{return null;}
 }
 
+/** Dormant bounded held-to-queued admission pass. A future worker must supply
+ * a trusted current list/actor authorization resolver; discovery alone grants
+ * nothing. This pass never reserves a sending row or calls a provider. Stop
+ * immediately on an uncertain write or changed installation; do not replay it.
+ * Counts describe only observed receipts, not message delivery.
+ */
+export async function admitDueCustomSmsBatch(
+  env:HeldSmsEnv,limit:number,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>
+):Promise<{status:"complete"|"unavailable"|"unknown";queued:number;notEligible:number}>{
+  const db=env.DB,root=env.SMS_VAULT_ROOT_KEY;
+  let queued=0,notEligible=0;
+  const result=(status:"complete"|"unavailable"|"unknown")=>({status,queued,notEligible});
+  if(typeof stillAuthorized!=="function"||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+  const ids=await discoverDueCustomSms(env,"held",limit);
+  if(!ids||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+  for(const id of ids){
+    if(!heldSmsBindingCurrent(env,db,root)||!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+    const outcome=await queueDueHeldCustomSms(env,id,async review=>
+      heldSmsBindingCurrent(env,db,root)&&(await stillAuthorized(review))===true&&heldSmsBindingCurrent(env,db,root));
+    if(outcome==="unknown")return result("unknown");
+    if(outcome==="queued")queued++;else notEligible++;
+    if(!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+  }
+  if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return result("unavailable");
+  return result("complete");
+}
+
 /** Dormant trusted-worker recovery primitive for a known uncertain reservation.
  * Never call from HTTP or from a periodic timeout alone: an in-flight provider
  * call could still be running. This records uncertainty only, never acceptance,
