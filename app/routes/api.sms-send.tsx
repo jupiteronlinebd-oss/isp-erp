@@ -99,7 +99,7 @@ async function bulkChildRequestId(batchId:string,id:number):Promise<string>{
 // isolated DB before release: missing schema fails closed, never bypasses the
 // scheduled reservation namespace. Use the existing durable audit store and never log message
 // text or recipient phone numbers. Each customer still requires its own claim.
-async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[]):Promise<"claimed"|"conflict"|"unknown">{
+async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[],listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>):Promise<"claimed"|"conflict"|"unknown">{
   if(!Number.isSafeInteger(staffId)||staffId<1||!smsRequestIdPattern.test(batchId)||
     childIds.length<1||childIds.length>5||new Set(childIds).size!==childIds.length||childIds.includes(batchId)||
     childIds.some(id=>!smsRequestIdPattern.test(id)))return "unknown";
@@ -112,8 +112,9 @@ async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk') AND ${path} IN (?,${childIds.map(()=>"?").join(",")}))
       AND NOT EXISTS(SELECT 1 FROM system_logs reserved, json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child WHERE reserved.category='sms-bulk' AND lower(child.value) IN (?,${childIds.map(()=>"?").join(",")}))
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled WHERE scheduled.tenant_id='owner_standalone' AND scheduled.request_id COLLATE NOCASE IN (?,${childIds.map(()=>"?").join(",")}))
-      AND (SELECT COUNT(*) FROM system_logs WHERE category='sms-bulk' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
-      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,batchId,...childIds,staffId).run();
+      AND (SELECT COUNT(*) FROM system_logs WHERE category='sms-bulk' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30
+      AND (${listPolicy.condition})`)
+      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,batchId,...childIds,staffId,...listPolicy.values).run();
     if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
     if(receipt.meta.changes===0)return "conflict";
     return Number.isSafeInteger(receipt.meta.last_row_id)&&receipt.meta.last_row_id>0?"claimed":"unknown";
@@ -222,9 +223,13 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     if(typeof body.template!=="string"&&typeof body.message!=="string")return json({success:false,error:"Message or template required."},400);
     // Authorize every target before external I/O; the individual handler
     // rechecks the target and uses its existing atomic send claim.
+    // All recipients must be reviewed against the same published policy, and
+    // the parent claim must atomically compare it before reserving any IDs.
+    const listPolicy=await readListPolicyGuard(env.DB);
     const reviews=new Map<number,BulkSmsReview>();
     for(const id of ids){
       const a=await authorized(input,id,true);
+      if(a.listPolicy?.stamp!==listPolicy.stamp)return json({success:false,error:"SMS list policy changed. Review the batch again."},409);
       if(a.actor.staffId!==actor.staffId||!a.canSend||!a.phone)return json({success:false,error:"A selected customer is unavailable."},403);
       const message=resolveCustomerSmsMessage(body.message,body.template,a.customer);
       if(!message)return json({success:false,error:"Invalid message or template for a selected customer."},400);
@@ -238,7 +243,7 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     if(!current||current.staffId!==actor.staffId||!hasPermission(current,"customers.view")||
       !hasPermission(current,"billing.create_invoice")||!allowsLegacySmsInstallation(env)||!await isSmsModuleEnabled(env.DB))
       return json({success:false,error:"SMS batch authorization changed."},403);
-    const admission=await claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()]);
+    const admission=await claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy);
     if(admission!=="claimed")
       return json({success:false,status:admission==="unknown"?"unknown":"conflict",error:"SMS batch could not be admitted. Check the original request before submitting again."},admission==="unknown"?503:409);
     const results:Array<{customer_id:number;status:number;success:boolean;delivery_unknown?:boolean}>=[];

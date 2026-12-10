@@ -2807,12 +2807,16 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE system_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,level TEXT,category TEXT,message TEXT,staff_id INTEGER,created_at TEXT DEFAULT (datetime('now'))); INSERT INTO settings VALUES('sms_module_enabled','1')");
   let envelope=null;
   const adapter={prepare(q){const stmt=db.prepare(q);return {bind(...args){return {async run(){const meta=stmt.run(...args);return envelope??{success:true,meta:{changes:Number(meta.changes),last_row_id:Number(meta.lastInsertRowid)}};}};}};}};
+  // Execute the same policy predicate shape used by the canonical guard.
+  db.prepare("INSERT INTO settings VALUES(?,?)").run("staff_list_layout_v1:clients","fixture-allowed");
+  const policy={condition:"(SELECT value FROM settings WHERE key='staff_list_layout_v1:clients') IS ?",values:["fixture-allowed"],stamp:'["fixture-allowed"]'};
+  const claim=(...args)=>exports.claim(...args,policy);
   const make=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
   const batch=make(1),child=await exports.child(batch,11),other=await exports.child(batch,12);
   assert.match(child,/^[0-9a-f-]{36}$/);assert.notEqual(child,other);
   assert.equal(await exports.child(batch,11),child);
   // A missing candidate schema cannot silently bypass scheduled reservations.
-  assert.equal(await exports.claim(adapter,7,batch,[child]),"unknown");
+  assert.equal(await claim(adapter,7,batch,[child]),"unknown");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
   db.exec(read("migrations/2026-12-08-scheduled-custom-sms.sql"));
   const scheduled=(tenant,id,status)=>db.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run(tenant,id,11,8,2000,1000,"fixture-only","fixture-only",status);
@@ -2825,8 +2829,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     const reservedChild=await exports.child(make(81),200+index);
     scheduled("owner_standalone",parent.toUpperCase(),status);
     scheduled("owner_standalone",reservedChild.toUpperCase(),status);
-    assert.equal(await exports.claim(adapter,7,parent,[other]),"conflict");
-    assert.equal(await exports.claim(adapter,7,make(81),[reservedChild]),"conflict");
+    assert.equal(await claim(adapter,7,parent,[other]),"conflict");
+    assert.equal(await claim(adapter,7,make(81),[reservedChild]),"conflict");
   }
   const scheduledGuard=route.split("\n").find(line=>line.includes("AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled")&&line.includes("scheduled.request_id=? COLLATE NOCASE"));
   assert.ok(scheduledGuard);
@@ -2836,25 +2840,31 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(individualEligible.get(await exports.child(make(81),205)),undefined);
   assert.equal(individualEligible.get(await exports.child(make(80),107)),undefined);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
-  assert.equal(await exports.claim(adapter,7,batch,[child]),"claimed");
-  assert.equal(await exports.claim(adapter,7,batch,[other]),"conflict");
-  assert.equal(await exports.claim(adapter,8,batch,[other]),"conflict");
+  // A concurrent publication change between review and mutation must not
+  // reserve the parent or its children, even though the SMS switch is ON.
+  db.prepare("UPDATE settings SET value=? WHERE key=?").run("fixture-revoked","staff_list_layout_v1:clients");
+  assert.equal(await claim(adapter,7,batch,[child]),"conflict");
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
+  db.prepare("UPDATE settings SET value=? WHERE key=?").run("fixture-allowed","staff_list_layout_v1:clients");
+  assert.equal(await claim(adapter,7,batch,[child]),"claimed");
+  assert.equal(await claim(adapter,7,batch,[other]),"conflict");
+  assert.equal(await claim(adapter,8,batch,[other]),"conflict");
   const legacyBatch=make(2),legacyChild=await exports.child(legacyBatch,11);
   db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms',?,7)").run(JSON.stringify({request_id:legacyChild.toUpperCase(),status:"accepted"}));
-  assert.equal(await exports.claim(adapter,7,legacyBatch,[legacyChild,await exports.child(legacyBatch,12)]),"conflict");
+  assert.equal(await claim(adapter,7,legacyBatch,[legacyChild,await exports.child(legacyBatch,12)]),"conflict");
   // Batch and child IDs share the existing durable receipt namespace. A
   // historical individual ID cannot be reused as a batch, and an existing
   // batch ID cannot be reused as a new child. No provider calls are involved.
   const historicalIndividual=make(40);
   db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms',?,7)").run(JSON.stringify({request_id:historicalIndividual.toUpperCase(),status:"accepted"}));
-  assert.equal(await exports.claim(adapter,7,historicalIndividual,[other]),"conflict");
-  assert.equal(await exports.claim(adapter,7,make(41),[batch]),"conflict");
-  assert.equal(await exports.claim(adapter,7,make(42),[make(42)]),"unknown");
+  assert.equal(await claim(adapter,7,historicalIndividual,[other]),"conflict");
+  assert.equal(await claim(adapter,7,make(41),[batch]),"conflict");
+  assert.equal(await claim(adapter,7,make(42),[make(42)]),"unknown");
   // A reserved but not yet dispatched child blocks any other batch or direct
   // request, even from the same staff member. The internal batch argument is
   // not derived from the HTTP body.
-  assert.equal(await exports.claim(adapter,7,child,[other]),"conflict");
-  assert.equal(await exports.claim(adapter,8,make(43),[child]),"conflict");
+  assert.equal(await claim(adapter,7,child,[other]),"conflict");
+  assert.equal(await claim(adapter,8,make(43),[child]),"conflict");
   const childGuard=route.split("\n").find(line=>line.includes("AND NOT EXISTS(SELECT 1 FROM system_logs reserved")&&line.includes("lower(child.value)=?"));
   assert.ok(childGuard);
   const eligible=db.prepare("SELECT 1 AS allowed WHERE 1=1 "+childGuard.trim());
@@ -2867,17 +2877,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(eligible.get(other,null,7,null).allowed,1);
   db.prepare("DELETE FROM system_logs WHERE message='malformed'").run(); // synthetic fixture only
   assert.ok(route.includes("selected,review,batchId);"));
-  db.exec("UPDATE settings SET value='0'");
-  assert.equal(await exports.claim(adapter,7,make(3),[other]),"conflict");
-  db.exec("UPDATE settings SET value='1'");
-  assert.equal(await exports.claim(adapter,7,make(3),[other,other]),"unknown");
-  assert.equal(await exports.claim(adapter,0,make(3),[other]),"unknown");
+  db.exec("UPDATE settings SET value='0' WHERE key='sms_module_enabled'");
+  assert.equal(await claim(adapter,7,make(3),[other]),"conflict");
+  db.exec("UPDATE settings SET value='1' WHERE key='sms_module_enabled'");
+  assert.equal(await claim(adapter,7,make(3),[other,other]),"unknown");
+  assert.equal(await claim(adapter,0,make(3),[other]),"unknown");
   envelope={success:false,meta:{changes:1,last_row_id:99}};
-  assert.equal(await exports.claim(adapter,7,make(4),[other]),"unknown");
+  assert.equal(await claim(adapter,7,make(4),[other]),"unknown");
   envelope=null;
-  assert.equal(await exports.claim(adapter,7,make(4),[other]),"conflict","Ambiguous committed receipt must block replay");
-  for(let n=5;n<=32;n++)assert.equal(await exports.claim(adapter,7,make(n),[make(n+100)]),"claimed");
-  assert.equal(await exports.claim(adapter,7,make(33),[make(133)]),"conflict");
+  assert.equal(await claim(adapter,7,make(4),[other]),"conflict","Ambiguous committed receipt must block replay");
+  for(let n=5;n<=32;n++)assert.equal(await claim(adapter,7,make(n),[make(n+100)]),"claimed");
+  assert.equal(await claim(adapter,7,make(33),[make(133)]),"conflict");
   const rows=db.prepare("SELECT message FROM system_logs WHERE category='sms-bulk'").all();
   assert.equal(rows.length,30);
   assert.ok(rows.every(row=>Object.keys(JSON.parse(row.message)).sort().join(",")==="action,child_request_ids,recipient_count,request_id,status"));
@@ -2885,6 +2895,9 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.ok(bulk.indexOf("await claimCustomerSmsBatch")<bulk.indexOf("await sendIndividual"));
   assert.match(bulk,/if\(admission!=="claimed"\)/);
   assert.match(bulk,/current\.staffId!==actor\.staffId/);
+  assert.ok(bulk.indexOf("await readListPolicyGuard(env.DB)")<bulk.indexOf("await authorized(input,id,true)"));
+  assert.ok(bulk.includes("a.listPolicy?.stamp!==listPolicy.stamp"));
+  assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy)"));
   db.close();
   console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
 }
