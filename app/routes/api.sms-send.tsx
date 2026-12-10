@@ -94,12 +94,30 @@ async function bulkChildRequestId(batchId:string,id:number):Promise<string>{
   return digest.slice(0,8)+"-"+digest.slice(8,12)+"-"+digest.slice(12,16)+"-"+digest.slice(16,20)+"-"+digest.slice(20,32);
 }
 
+// D1-authoritative session revocation must be checked in the same mutation
+// as the SMS receipt. Legacy KV remains separately rechecked by getStaffSession;
+// it cannot provide a cross-store atomic guarantee. Never switch stores on error.
+type SmsSessionClaimGuard={condition:string;values:readonly string[]};
+async function smsSessionClaimGuard(env:AuthEnv,request:Request):Promise<SmsSessionClaimGuard>{
+  if(!env.STAFF_SESSION_D1_MODE||env.STAFF_SESSION_D1_MODE==="kv")return {condition:"1=1",values:[]};
+  if(env.STAFF_SESSION_D1_MODE!=="authoritative"||!allowsLegacySmsInstallation(env))
+    throw Error("SMS session authority unavailable");
+  const token=readSessionToken(request);
+  if(!token)throw Error("SMS session proof unavailable");
+  const digest=await digestHex(token);
+  if(!/^[a-f0-9]{64}$/.test(digest))throw Error("SMS session proof unavailable");
+  // Reuse the existing vault's conservative SQLite expiry check and its
+  // installation identity. The staff alias and account-control alias are
+  // those of the surrounding permission predicate, not caller input.
+  return {condition:"EXISTS(SELECT 1 FROM staff_auth_session_records r WHERE r.tenant_id=? AND r.session_digest=? AND r.staff_id=s.id AND r.revoked_at_ms IS NULL AND r.created_at_ms>COALESCE(a.revoked_after_ms,0) AND r.expires_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000+999)",values:["owner_standalone",digest]};
+}
+
 // A bulk request is a one-shot admission, not permission to resume a partially
 // dispatched batch. The candidate scheduling migration must exist on this same
 // isolated DB before release: missing schema fails closed, never bypasses the
 // scheduled reservation namespace. Use the existing durable audit store and never log message
 // text or recipient phone numbers. Each customer still requires its own claim.
-async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[],listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>,staffRole:string):Promise<"claimed"|"conflict"|"unknown">{
+async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string,childIds:readonly string[],listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>,staffRole:string,sessionGuard:SmsSessionClaimGuard):Promise<"claimed"|"conflict"|"unknown">{
   if(!Number.isSafeInteger(staffId)||staffId<1||!smsRequestIdPattern.test(batchId)||
     childIds.length<1||childIds.length>5||new Set(childIds).size!==childIds.length||childIds.includes(batchId)||
     childIds.some(id=>!smsRequestIdPattern.test(id)))return "unknown";
@@ -116,8 +134,8 @@ async function claimCustomerSmsBatch(db:D1Database,staffId:number,batchId:string
       AND (${listPolicy.condition})
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=? AND s.role=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1
-        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL})`)
-      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,batchId,...childIds,staffId,...listPolicy.values,staffId,staffRole).run();
+        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL} AND (${sessionGuard.condition}))`)
+      .bind(audit,staffId,batchId,...childIds,batchId,...childIds,batchId,...childIds,staffId,...listPolicy.values,staffId,staffRole,...sessionGuard.values).run();
     if(receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
     if(receipt.meta.changes===0)return "conflict";
     return Number.isSafeInteger(receipt.meta.last_row_id)&&receipt.meta.last_row_id>0?"claimed":"unknown";
@@ -246,7 +264,8 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     if(!current||current.staffId!==actor.staffId||current.role!==actor.role||!hasPermission(current,"customers.view")||
       !hasPermission(current,"billing.create_invoice")||!allowsLegacySmsInstallation(env)||!await isSmsModuleEnabled(env.DB))
       return json({success:false,error:"SMS batch authorization changed."},403);
-    const admission=await claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role);
+    const sessionGuard=await smsSessionClaimGuard(env,input.request);
+    const admission=await claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role,sessionGuard);
     if(admission!=="claimed")
       return json({success:false,status:admission==="unknown"?"unknown":"conflict",error:"SMS batch could not be admitted. Check the original request before submitting again."},admission==="unknown"?503:409);
     const results:Array<{customer_id:number;status:number;success:boolean;delivery_unknown?:boolean}>=[];
@@ -340,6 +359,7 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
     // Bulk receipts reserve the parent and every admitted child ID. Only the
     // in-process bulk dispatcher may use a child of its own staff/batch receipt;
     // the public body cannot supply this optional internal argument.
+    const sessionGuard=await smsSessionClaimGuard(input.context.cloudflare.env as AuthEnv,input.request);
     const claim=await a.db.prepare(`INSERT INTO system_logs(level,category,message,entity_type,entity_id,staff_id)
       SELECT 'info','sms',?,'customer',c.id,? FROM customers c WHERE c.id=? AND c.archived_at IS NULL${a.scope}
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
@@ -353,8 +373,8 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       AND (${a.listPolicy.condition})
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=? AND s.role=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1
-        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL})`)
-      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId,...a.listPolicy.values,a.actor.staffId,a.actor.role).run();
+        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL} AND (${sessionGuard.condition}))`)
+      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId,...a.listPolicy.values,a.actor.staffId,a.actor.role,...sessionGuard.values).run();
     // An uncertain claim result is not permission to submit a message. Only
     // a successful single-row insert with a usable receipt ID may dispatch.
     if(claim.success!==true||!Number.isInteger(claim.meta?.changes)||![0,1].includes(claim.meta.changes))

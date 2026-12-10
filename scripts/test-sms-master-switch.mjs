@@ -2806,20 +2806,24 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const guardEnd=vaultSource.indexOf("\n// A Bulk receipt",guardStart);
   assert.ok(guardStart>=0&&guardEnd>guardStart);
   const guard=vaultSource.slice(guardStart,guardEnd).replace("export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL","const SCHEDULED_SMS_ACTOR_PERMISSION_SQL");
-  const out=ts.transpileModule(guard+"\nconst smsRequestIdPattern="+pattern[1]+";\n"+route.slice(start,end)+"\nexports.claim=claimCustomerSmsBatch;exports.child=bulkChildRequestId;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const out=ts.transpileModule(guard+"\nconst smsRequestIdPattern="+pattern[1]+";\n"+route.slice(start,end)+"\nexports.claim=claimCustomerSmsBatch;exports.child=bulkChildRequestId;exports.sessionGuard=smsSessionClaimGuard;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   assert.deepEqual(out.diagnostics,[]);
-  const exports={};runInNewContext(out.outputText,{exports,crypto,TextEncoder});
+  const exports={};runInNewContext(out.outputText,{exports,crypto,TextEncoder,
+    allowsLegacySmsInstallation:env=>env.PAYMENT_POLICY_MODE==="owner_standalone"&&!env.PAYMENT_POLICY_TENANT_ID&&!env.PAYMENT_POLICY_DB,
+    readSessionToken:request=>request.token??null,
+    digestHex:async token=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),v=>v.toString(16).padStart(2,"0")).join("")});
   const db=new DatabaseSync(":memory:");
   db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE system_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,level TEXT,category TEXT,message TEXT,staff_id INTEGER,created_at TEXT DEFAULT (datetime('now'))); INSERT INTO settings VALUES('sms_module_enabled','1')");
   db.exec(`CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT NOT NULL);
-    CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);
+    CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
+    CREATE TABLE staff_auth_session_records(tenant_id TEXT,session_digest TEXT,staff_id INTEGER,created_at_ms INTEGER,expires_at_ms INTEGER,revoked_at_ms INTEGER);
     CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE NOT NULL);
     CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER NOT NULL);
     CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER,PRIMARY KEY(staff_id,role_id));
     CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
     CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(staff_id,permission_id));
     INSERT INTO staff VALUES(7,1,'operator'),(8,1,'operator');
-    INSERT INTO hrm_staff_account_controls VALUES(7,1);
+    INSERT INTO hrm_staff_account_controls VALUES(7,1,0);
     INSERT INTO permissions VALUES(1,'customers.view'),(2,'billing.create_invoice'),(3,'*');
     INSERT INTO roles VALUES(81,1);
     INSERT INTO staff_role_assignments VALUES(7,81),(8,81);
@@ -2829,7 +2833,34 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   // Execute the same policy predicate shape used by the canonical guard.
   db.prepare("INSERT INTO settings VALUES(?,?)").run("staff_list_layout_v1:clients","fixture-allowed");
   const policy={condition:"(SELECT value FROM settings WHERE key='staff_list_layout_v1:clients') IS ?",values:["fixture-allowed"],stamp:'["fixture-allowed"]'};
-  const claim=(...args)=>exports.claim(...args,policy,"operator");
+  const legacyGuard=await exports.sessionGuard({STAFF_SESSION_D1_MODE:"kv"},{});
+  assert.equal(legacyGuard.condition,"1=1");
+  assert.equal(legacyGuard.values.length,0);
+  assert.equal((await exports.sessionGuard({},{})).condition,"1=1");
+  const authEnv={STAFF_SESSION_D1_MODE:"authoritative",PAYMENT_POLICY_MODE:"owner_standalone"};
+  await assert.rejects(exports.sessionGuard(authEnv,{}),/session proof unavailable/);
+  await assert.rejects(exports.sessionGuard({...authEnv,PAYMENT_POLICY_TENANT_ID:"other"},{token:"fixture"}),/session authority unavailable/);
+  await assert.rejects(exports.sessionGuard({...authEnv,STAFF_SESSION_D1_MODE:"invalid"},{token:"fixture"}),/session authority unavailable/);
+  const authoritativeGuard=await exports.sessionGuard(authEnv,{token:"fixture"});
+  const digest=authoritativeGuard.values[1],now=Date.now();
+  assert.match(digest,/^[a-f0-9]{64}$/);
+  assert.equal(authoritativeGuard.values[0],"owner_standalone");
+  const resetSession=()=>{
+    db.exec("DELETE FROM staff_auth_session_records; UPDATE hrm_staff_account_controls SET revoked_after_ms=0 WHERE staff_id=7");
+    db.prepare("INSERT INTO staff_auth_session_records VALUES(?,?,?,?,?,NULL)").run("owner_standalone",digest,7,now-10000,now+3600000);
+  };
+  resetSession();
+  const sessionRevocations=[
+    "UPDATE staff_auth_session_records SET revoked_at_ms=created_at_ms",
+    "UPDATE staff_auth_session_records SET expires_at_ms=1",
+    "UPDATE staff_auth_session_records SET tenant_id='other'",
+    "UPDATE staff_auth_session_records SET session_digest='other'",
+    "UPDATE staff_auth_session_records SET staff_id=8",
+    "DELETE FROM staff_auth_session_records",
+    "UPDATE hrm_staff_account_controls SET revoked_after_ms=9999999999999 WHERE staff_id=7"
+  ];
+  let parentGuard=legacyGuard;
+  const claim=(...args)=>exports.claim(...args,policy,"operator",parentGuard);
   const make=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
   const batch=make(1),child=await exports.child(batch,11),other=await exports.child(batch,12);
   assert.match(child,/^[0-9a-f-]{36}$/);assert.notEqual(child,other);
@@ -2882,7 +2913,16 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
     db.exec(restore);
   }
+  parentGuard=authoritativeGuard;
+  for(const revoke of sessionRevocations){
+    beforeRun=()=>db.exec(revoke);
+    assert.equal(await claim(adapter,7,batch,[child]),"conflict",revoke);
+    beforeRun=()=>{};
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
+    resetSession();
+  }
   assert.equal(await claim(adapter,7,batch,[child]),"claimed");
+  parentGuard=legacyGuard;
   assert.equal(await claim(adapter,7,batch,[other]),"conflict");
   assert.equal(await claim(adapter,8,batch,[other]),"conflict");
   const legacyBatch=make(2),legacyChild=await exports.child(legacyBatch,11);
@@ -2933,20 +2973,20 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.match(bulk,/current\.staffId!==actor\.staffId/);
   assert.ok(bulk.indexOf("await readListPolicyGuard(env.DB)")<bulk.indexOf("await authorized(input,id,true)"));
   assert.ok(bulk.includes("a.listPolicy?.stamp!==listPolicy.stamp"));
-  assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role)"));
+  assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role,sessionGuard)"));
   // Execute the actual individual claim, with and without the internal bulk
   // reservation, using the same canonical permission SQL as the parent.
   const claimStart=route.indexOf("    const claim=await a.db.prepare(",route.indexOf("async function sendIndividual"));
   const claimEnd=route.indexOf("    // An uncertain claim result",claimStart);
   assert.ok(claimStart>=0&&claimEnd>claimStart);
-  const individualCode=ts.transpileModule(guard+"\nasync function run(a,id,audit,retention,requestPath,requestId,batchId){"+route.slice(claimStart,claimEnd)+"return claim;}\nexports.run=run;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const individualCode=ts.transpileModule(guard+"\nasync function run(a,id,audit,retention,requestPath,requestId,batchId,sessionGuard){"+route.slice(claimStart,claimEnd)+"return claim;}\nexports.run=run;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   assert.deepEqual(individualCode.diagnostics,[]);
   const individualFixture={};
   runInNewContext(individualCode.outputText,{exports:individualFixture});
   db.exec("ALTER TABLE system_logs ADD COLUMN entity_type TEXT; ALTER TABLE system_logs ADD COLUMN entity_id INTEGER; CREATE TABLE customers(id INTEGER PRIMARY KEY,archived_at TEXT,phone TEXT,mobile_number TEXT); INSERT INTO customers VALUES(11,NULL,'01700000001',NULL)");
   const requestPath="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
   const individualActor={db:adapter,actor:{staffId:7,role:"operator"},scope:"",args:[],storedPhone:"01700000001",listPolicy:policy};
-  const individualClaim=(requestId,batchId)=>individualFixture.run(individualActor,11,{request_id:requestId,status:"sending"},null,requestPath,requestId,batchId);
+  const individualClaim=(requestId,batchId)=>individualFixture.run(individualActor,11,{request_id:requestId,status:"sending"},null,requestPath,requestId,batchId,authoritativeGuard);
   for(const [requestId,parentId] of [[make(999),undefined],[child,batch]]){
     const count=()=>db.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n;
     const initial=count();
@@ -2965,10 +3005,18 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
       assert.equal(count(),initial);
       db.exec(restore);
     }
+    for(const revoke of sessionRevocations){
+      beforeRun=()=>db.exec(revoke);
+      assert.equal((await individualClaim(requestId,parentId)).meta.changes,0,revoke);
+      beforeRun=()=>{};
+      assert.equal(count(),initial);
+      resetSession();
+    }
     assert.equal((await individualClaim(requestId,parentId)).meta.changes,1);
     assert.equal(count(),initial+1);
     assert.equal((await individualClaim(requestId,parentId)).meta.changes,0);
   }
+  console.log("PASS: parent, individual and admitted bulk child SMS reject revoked, expired, wrong-tenant, wrong-digest, wrong-staff, missing and account-revoked D1 sessions atomically; no provider traffic.");
   console.log("PASS: individual and admitted bulk child SMS atomic staff account, role and permission checks; no provider traffic.");
   db.close();
   console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
