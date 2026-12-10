@@ -2800,17 +2800,36 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const start=route.indexOf("async function bulkChildRequestId(");
   const end=route.indexOf("\nasync function suiteAction(",start);
   assert.ok(pattern&&start>=0&&end>start);
-  const out=ts.transpileModule("const smsRequestIdPattern="+pattern[1]+";\n"+route.slice(start,end)+"\nexports.claim=claimCustomerSmsBatch;exports.child=bulkChildRequestId;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  // Compile the canonical permission SQL from the vault, not a test-only copy.
+  const vaultSource=read("app/lib/sms-vault.server.ts");
+  const guardStart=vaultSource.indexOf("const SCHEDULED_SMS_BASE_PERMISSION_SQL =");
+  const guardEnd=vaultSource.indexOf("\n// A Bulk receipt",guardStart);
+  assert.ok(guardStart>=0&&guardEnd>guardStart);
+  const guard=vaultSource.slice(guardStart,guardEnd).replace("export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL","const SCHEDULED_SMS_ACTOR_PERMISSION_SQL");
+  const out=ts.transpileModule(guard+"\nconst smsRequestIdPattern="+pattern[1]+";\n"+route.slice(start,end)+"\nexports.claim=claimCustomerSmsBatch;exports.child=bulkChildRequestId;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   assert.deepEqual(out.diagnostics,[]);
   const exports={};runInNewContext(out.outputText,{exports,crypto,TextEncoder});
   const db=new DatabaseSync(":memory:");
   db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE system_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,level TEXT,category TEXT,message TEXT,staff_id INTEGER,created_at TEXT DEFAULT (datetime('now'))); INSERT INTO settings VALUES('sms_module_enabled','1')");
-  let envelope=null;
-  const adapter={prepare(q){const stmt=db.prepare(q);return {bind(...args){return {async run(){const meta=stmt.run(...args);return envelope??{success:true,meta:{changes:Number(meta.changes),last_row_id:Number(meta.lastInsertRowid)}};}};}};}};
+  db.exec(`CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT NOT NULL);
+    CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);
+    CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE NOT NULL);
+    CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER NOT NULL);
+    CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER,PRIMARY KEY(staff_id,role_id));
+    CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
+    CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(staff_id,permission_id));
+    INSERT INTO staff VALUES(7,1,'operator'),(8,1,'operator');
+    INSERT INTO hrm_staff_account_controls VALUES(7,1);
+    INSERT INTO permissions VALUES(1,'customers.view'),(2,'billing.create_invoice'),(3,'*');
+    INSERT INTO roles VALUES(81,1);
+    INSERT INTO staff_role_assignments VALUES(7,81),(8,81);
+    INSERT INTO role_permissions VALUES(81,1,1),(81,2,1);`);
+  let envelope=null,beforeRun=()=>{};
+  const adapter={prepare(q){const stmt=db.prepare(q);return {bind(...args){return {async run(){beforeRun();const meta=stmt.run(...args);return envelope??{success:true,meta:{changes:Number(meta.changes),last_row_id:Number(meta.lastInsertRowid)}};}};}};}};
   // Execute the same policy predicate shape used by the canonical guard.
   db.prepare("INSERT INTO settings VALUES(?,?)").run("staff_list_layout_v1:clients","fixture-allowed");
   const policy={condition:"(SELECT value FROM settings WHERE key='staff_list_layout_v1:clients') IS ?",values:["fixture-allowed"],stamp:'["fixture-allowed"]'};
-  const claim=(...args)=>exports.claim(...args,policy);
+  const claim=(...args)=>exports.claim(...args,policy,"operator");
   const make=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
   const batch=make(1),child=await exports.child(batch,11),other=await exports.child(batch,12);
   assert.match(child,/^[0-9a-f-]{36}$/);assert.notEqual(child,other);
@@ -2846,6 +2865,23 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await claim(adapter,7,batch,[child]),"conflict");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
   db.prepare("UPDATE settings SET value=? WHERE key=?").run("fixture-allowed","staff_list_layout_v1:clients");
+  // Simulate changes after the final asynchronous authorization, immediately
+  // before the same SQLite statement reserves the parent and child identities.
+  for(const [revoke,restore] of [
+    ["UPDATE staff SET is_active=0 WHERE id=7","UPDATE staff SET is_active=1 WHERE id=7"],
+    ["UPDATE hrm_staff_account_controls SET login_enabled=0 WHERE staff_id=7","UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=7"],
+    ["UPDATE staff SET role='admin' WHERE id=7","UPDATE staff SET role='operator' WHERE id=7"],
+    ["UPDATE roles SET is_active=0 WHERE id=81","UPDATE roles SET is_active=1 WHERE id=81"],
+    ["UPDATE role_permissions SET allowed=0 WHERE role_id=81 AND permission_id=2","UPDATE role_permissions SET allowed=1 WHERE role_id=81 AND permission_id=2"],
+    ["DELETE FROM staff_role_assignments WHERE staff_id=7","INSERT INTO staff_role_assignments VALUES(7,81)"],
+    ["INSERT INTO hrm_staff_permission_overrides VALUES(7,1,0)","DELETE FROM hrm_staff_permission_overrides WHERE staff_id=7"]
+  ]){
+    beforeRun=()=>db.exec(revoke);
+    assert.equal(await claim(adapter,7,batch,[child]),"conflict",revoke);
+    beforeRun=()=>{};
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
+    db.exec(restore);
+  }
   assert.equal(await claim(adapter,7,batch,[child]),"claimed");
   assert.equal(await claim(adapter,7,batch,[other]),"conflict");
   assert.equal(await claim(adapter,8,batch,[other]),"conflict");
@@ -2897,7 +2933,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.match(bulk,/current\.staffId!==actor\.staffId/);
   assert.ok(bulk.indexOf("await readListPolicyGuard(env.DB)")<bulk.indexOf("await authorized(input,id,true)"));
   assert.ok(bulk.includes("a.listPolicy?.stamp!==listPolicy.stamp"));
-  assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy)"));
+  assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role)"));
   db.close();
   console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
 }

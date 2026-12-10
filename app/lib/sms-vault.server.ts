@@ -330,7 +330,7 @@ const SCHEDULED_SMS_BASE_PERMISSION_SQL = ["customers.view","billing.create_invo
         JOIN role_permissions rp ON rp.role_id=r.id AND rp.permission_id=perm.id AND rp.allowed=1
         WHERE sa.staff_id=s.id))))`
 ).join(" AND ");
-const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = `(s.role IN ('admin','super_admin') OR (${SCHEDULED_SMS_BASE_PERMISSION_SQL}))`;
+export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = `(s.role IN ('admin','super_admin') OR (${SCHEDULED_SMS_BASE_PERMISSION_SQL}))`;
 // A Bulk receipt reserves its child IDs even before individual audit rows exist.
 // Use the same persisted, case-insensitive child namespace at each dormant
 // scheduling boundary. The SQL operand is one of three internal constants.
