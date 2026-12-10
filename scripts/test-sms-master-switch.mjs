@@ -3182,9 +3182,9 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(writes,beforeWrites);
   assert.equal(fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE request_id=?").get(due).status,"held");
   // Queue admission is dormant. A state change never submits a provider call.
-  const seedDue=async n=>{
+  const seedDue=async (n,provider="")=>{
     const id=make(n),at=Date.now()-1000,authorized=at-120000;
-    const payload=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider:""},
+    const payload=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider},
       env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",id,11,7,at,authorized])]);
     fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",id,11,7,at,authorized,payload.encrypted_credentials,payload.encryption_iv,"held");
     return id;
@@ -3743,6 +3743,59 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(durableB),"held");
   assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE status='sending'").get().n,0);
   console.log("PASS: dormant durable held admission cursor, restart, CAS contention, malformed state, switch and uncertain item receipt; no dispatch.");
+  // Synthetic response reconciliation: no provider calls, and no acceptance
+  // from an unowned, ambiguous or replayed reservation.
+  fixture.exec("DELETE FROM scheduled_custom_sms");
+  const own=async(n,provider="android_sim_gateway")=>{
+    const id=await seedDue(n,provider);assert.equal(await queue(id),"queued");
+    const reservation=await vault.reserveQueuedCustomSmsForWorker(env,id,async()=>true);
+    assert.equal(reservation.status,"reserved");
+    assert.equal(state(id),"sending");
+    return {id,claim:reservation.claim};
+  };
+  const record=(claim,receipt,policy=env)=>vault.recordReservedCustomSmsReceipt(policy,claim,receipt);
+  const goodReceipt={provider:"android_sim_gateway",httpOk:true,body:{accepted:true,message_id:"synthetic-only"}};
+  const first=await own(260);
+  assert.equal(await record({...first.claim},goodReceipt),"not_eligible");
+  assert.equal(await record(first.claim,goodReceipt,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
+  assert.equal(await record(first.claim,goodReceipt,{...env,DB:foreignDB}),"not_eligible");
+  fixture.exec("UPDATE settings SET value='0'");
+  assert.equal(await record(first.claim,goodReceipt),"accepted");
+  assert.equal(state(first.id),"accepted");
+  assert.equal(await record(first.claim,goodReceipt),"not_eligible");
+  fixture.exec("UPDATE settings SET value='1'");
+  for(const [n,provider,receipt] of [
+    [261,"android_sim_gateway",null],
+    [262,"android_sim_gateway",{...goodReceipt,httpOk:"true"}],
+    [263,"android_sim_gateway",{...goodReceipt,provider:"whatsapp_qr_api"}],
+    [264,"android_sim_gateway",{...goodReceipt,body:{accepted:true}}],
+    [265,"",goodReceipt],
+  ]){
+    const x=await own(n,provider);
+    assert.equal(await record(x.claim,receipt),"unknown_recorded");
+    assert.equal(state(x.id),"unknown");
+    assert.equal(await reserve(x.id),"not_eligible");
+  }
+  const altered=await own(266);
+  beforeRun=()=>fixture.prepare("UPDATE scheduled_custom_sms SET encryption_iv='changed' WHERE request_id=?").run(altered.id);
+  assert.equal(await record(altered.claim,goodReceipt),"not_eligible");beforeRun=()=>{};
+  assert.equal(state(altered.id),"sending");
+  const uncertainOwned=await own(267);
+  ambiguous=true;
+  assert.equal(await record(uncertainOwned.claim,goodReceipt),"unknown");ambiguous=false;
+  assert.equal(state(uncertainOwned.id),"accepted");
+  assert.equal(await record(uncertainOwned.claim,goodReceipt),"not_eligible");
+  const uncertainReserve=await seedDue(268,"android_sim_gateway");
+  assert.equal(await queue(uncertainReserve),"queued");
+  ambiguous=true;
+  const noClaim=await vault.reserveQueuedCustomSmsForWorker(env,uncertainReserve,async()=>true);
+  ambiguous=false;
+  assert.equal(noClaim.status,"unknown");assert.equal(noClaim.claim,undefined);
+  assert.equal(state(uncertainReserve),"sending");
+  const strict=await seedDue(269);
+  assert.equal(await queue(strict,env,async()=>1),"not_eligible");
+  assert.equal(state(strict),"held");
+  console.log("PASS: dormant scheduled SMS owned receipt reconciliation, strict review, immutable CAS, OFF recording, unknown and replay protection; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
