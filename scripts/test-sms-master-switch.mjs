@@ -2934,6 +2934,42 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.ok(bulk.indexOf("await readListPolicyGuard(env.DB)")<bulk.indexOf("await authorized(input,id,true)"));
   assert.ok(bulk.includes("a.listPolicy?.stamp!==listPolicy.stamp"));
   assert.ok(bulk.includes("claimCustomerSmsBatch(env.DB,actor.staffId,batchId,[...childIds.values()],listPolicy,actor.role)"));
+  // Execute the actual individual claim, with and without the internal bulk
+  // reservation, using the same canonical permission SQL as the parent.
+  const claimStart=route.indexOf("    const claim=await a.db.prepare(",route.indexOf("async function sendIndividual"));
+  const claimEnd=route.indexOf("    // An uncertain claim result",claimStart);
+  assert.ok(claimStart>=0&&claimEnd>claimStart);
+  const individualCode=ts.transpileModule(guard+"\nasync function run(a,id,audit,retention,requestPath,requestId,batchId){"+route.slice(claimStart,claimEnd)+"return claim;}\nexports.run=run;",{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  assert.deepEqual(individualCode.diagnostics,[]);
+  const individualFixture={};
+  runInNewContext(individualCode.outputText,{exports:individualFixture});
+  db.exec("ALTER TABLE system_logs ADD COLUMN entity_type TEXT; ALTER TABLE system_logs ADD COLUMN entity_id INTEGER; CREATE TABLE customers(id INTEGER PRIMARY KEY,archived_at TEXT,phone TEXT,mobile_number TEXT); INSERT INTO customers VALUES(11,NULL,'01700000001',NULL)");
+  const requestPath="lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))";
+  const individualActor={db:adapter,actor:{staffId:7,role:"operator"},scope:"",args:[],storedPhone:"01700000001",listPolicy:policy};
+  const individualClaim=(requestId,batchId)=>individualFixture.run(individualActor,11,{request_id:requestId,status:"sending"},null,requestPath,requestId,batchId);
+  for(const [requestId,parentId] of [[make(999),undefined],[child,batch]]){
+    const count=()=>db.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms'").get().n;
+    const initial=count();
+    for(const [revoke,restore] of [
+      ["UPDATE staff SET is_active=0 WHERE id=7","UPDATE staff SET is_active=1 WHERE id=7"],
+      ["UPDATE hrm_staff_account_controls SET login_enabled=0 WHERE staff_id=7","UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=7"],
+      ["UPDATE staff SET role='admin' WHERE id=7","UPDATE staff SET role='operator' WHERE id=7"],
+      ["UPDATE roles SET is_active=0 WHERE id=81","UPDATE roles SET is_active=1 WHERE id=81"],
+      ["UPDATE role_permissions SET allowed=0 WHERE role_id=81 AND permission_id=2","UPDATE role_permissions SET allowed=1 WHERE role_id=81 AND permission_id=2"],
+      ["DELETE FROM staff_role_assignments WHERE staff_id=7","INSERT INTO staff_role_assignments VALUES(7,81)"],
+      ["INSERT INTO hrm_staff_permission_overrides VALUES(7,1,0)","DELETE FROM hrm_staff_permission_overrides WHERE staff_id=7"]
+    ]){
+      beforeRun=()=>db.exec(revoke);
+      assert.equal((await individualClaim(requestId,parentId)).meta.changes,0,revoke);
+      beforeRun=()=>{};
+      assert.equal(count(),initial);
+      db.exec(restore);
+    }
+    assert.equal((await individualClaim(requestId,parentId)).meta.changes,1);
+    assert.equal(count(),initial+1);
+    assert.equal((await individualClaim(requestId,parentId)).meta.changes,0);
+  }
+  console.log("PASS: individual and admitted bulk child SMS atomic staff account, role and permission checks; no provider traffic.");
   db.close();
   console.log("PASS: durable bulk one-shot admission, legacy overlap, OFF, quota, ambiguous receipt and replay checks; no provider traffic.");
 }

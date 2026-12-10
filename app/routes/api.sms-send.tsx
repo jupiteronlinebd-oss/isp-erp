@@ -350,8 +350,11 @@ async function sendIndividual(input:ActionFunctionArgs,body:Record<string,unknow
       AND NOT EXISTS(SELECT 1 FROM system_logs reserved, json_each(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.child_request_ids') child WHERE reserved.category='sms-bulk' AND lower(child.value)=? AND (? IS NULL OR reserved.staff_id IS NOT ? OR COALESCE(lower(json_extract(CASE WHEN json_valid(reserved.message) THEN reserved.message ELSE '{}' END,'$.request_id')),'')<>?))
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms scheduled WHERE scheduled.tenant_id='owner_standalone' AND scheduled.request_id=? COLLATE NOCASE)
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30
-      AND (${a.listPolicy.condition})`)
-      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId,...a.listPolicy.values).run();
+      AND (${a.listPolicy.condition})
+      AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
+        WHERE s.id=? AND s.role=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1
+        AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL})`)
+      .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,...(retention?.args??[]),requestId,requestId,batchId??null,a.actor.staffId,batchId??null,requestId,a.actor.staffId,...a.listPolicy.values,a.actor.staffId,a.actor.role).run();
     // An uncertain claim result is not permission to submit a message. Only
     // a successful single-row insert with a usable receipt ID may dispatch.
     if(claim.success!==true||!Number.isInteger(claim.meta?.changes)||![0,1].includes(claim.meta.changes))
