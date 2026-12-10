@@ -2869,7 +2869,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await claim(adapter,7,batch,[child]),"unknown");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM system_logs").get().n,0);
   db.exec(read("migrations/2026-12-08-scheduled-custom-sms.sql"));
-  const scheduled=(tenant,id,status)=>db.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run(tenant,id,11,8,2000,1000,"fixture-only","fixture-only",status);
+  const scheduled=(tenant,id,status)=>db.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)").run(tenant,id,11,8,2000,1000,"fixture-only","fixture-only",status);
   // All scheduled states reserve IDs, including old case aliases and terminal
   // receipts, independently of actor. Another tenant does not reserve our IDs.
   scheduled("other",batch,"held");
@@ -3150,7 +3150,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const due=make(90), dueAt=Date.now()-1000, authorizedAt=dueAt-120000;
   const sealed=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider:""},
     env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",due,11,7,dueAt,authorizedAt])]);
-  fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",due,11,7,dueAt,authorizedAt,sealed.encrypted_credentials,sealed.encryption_iv,"held");
+  fixture.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",due,11,7,dueAt,authorizedAt,sealed.encrypted_credentials,sealed.encryption_iv,"held");
   const inspect=(policy=env,authorize=async()=>true,id=due)=>vault.reviewDueHeldCustomSms(policy,id,authorize);
   assert.equal(await inspect(env,async()=>true,make(1)),null);
   assert.equal(await inspect({...env,PAYMENT_POLICY_TENANT_ID:"other"}),null);
@@ -3186,7 +3186,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     const id=make(n),at=Date.now()-1000,authorized=at-120000;
     const payload=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider},
       env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",id,11,7,at,authorized])]);
-    fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",id,11,7,at,authorized,payload.encrypted_credentials,payload.encryption_iv,"held");
+    fixture.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",id,11,7,at,authorized,payload.encrypted_credentials,payload.encryption_iv,"held");
     return id;
   };
   const queue=(id,policy=env,authorize=async()=>true)=>vault.queueDueHeldCustomSms(policy,id,authorize);
@@ -3303,7 +3303,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 
   // Discovery returns only request IDs in bounded deterministic due order.
   // Oldest synthetic rows ensure ordering is independent of wall-clock timing.
-  const insertDiscovery=(tenant,id,at,status)=>fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)")
+  const insertDiscovery=(tenant,id,at,status)=>fixture.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)")
     .run(tenant,id,11,7,at,at-1,"fixture-only","fixture-only",status);
   insertDiscovery("owner_standalone",make(130),1001,"held");
   insertDiscovery("owner_standalone",make(129),1001,"held");
@@ -3623,7 +3623,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   // belong to a different staff member. Tenant boundaries remain independent.
   const aliasAdmission="abcdef02-0000-4000-8000-000000000224";
   const aliasDue="abcdef03-0000-4000-8000-000000000225";
-  const insertAlias=(tenant,id)=>fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)")
+  const insertAlias=(tenant,id)=>fixture.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)")
     .run(tenant,id.toUpperCase(),11,8,Date.now()+3600000,Date.now(),"fixture-only","fixture-only","unknown");
   const removeAlias=(tenant,id)=>fixture.prepare("DELETE FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").run(tenant,id.toUpperCase());
   insertAlias("other",aliasAdmission);
@@ -3637,7 +3637,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const aliasAt=Date.now()-1000,aliasAuthorized=aliasAt-120000;
   const aliasPayload=await merchant.encryptMerchant({phone:input.phone,message:input.message,provider:""},
     env.SMS_VAULT_ROOT_KEY,["sms:scheduled_payload",0,null,"held",JSON.stringify(["owner_standalone",aliasDue,11,7,aliasAt,aliasAuthorized])]);
-  fixture.prepare("INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",aliasDue,11,7,aliasAt,aliasAuthorized,aliasPayload.encrypted_credentials,aliasPayload.encryption_iv,"held");
+  fixture.prepare("INSERT INTO scheduled_custom_sms(tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status) VALUES(?,?,?,?,?,?,?,?,?)").run("owner_standalone",aliasDue,11,7,aliasAt,aliasAuthorized,aliasPayload.encrypted_credentials,aliasPayload.encryption_iv,"held");
   insertAlias("other",aliasDue);
   assert.ok(await inspect(env,async()=>true,aliasDue));
   insertAlias("owner_standalone",aliasDue);
@@ -3745,6 +3745,9 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   console.log("PASS: dormant durable held admission cursor, restart, CAS contention, malformed state, switch and uncertain item receipt; no dispatch.");
   // Synthetic response reconciliation: no provider calls, and no acceptance
   // from an unowned, ambiguous or replayed reservation.
+  fixture.exec(read("migrations/2026-12-11-scheduled-sms-receipt-fingerprint.sql"));
+  assert.equal(state(durableA),"queued");
+  assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE provider_receipt_fingerprint IS NOT NULL").get().n,0);
   fixture.exec("DELETE FROM scheduled_custom_sms");
   const own=async(n,provider="android_sim_gateway")=>{
     const id=await seedDue(n,provider);assert.equal(await queue(id),"queued");
@@ -3762,18 +3765,32 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("UPDATE settings SET value='0'");
   assert.equal(await record(first.claim,goodReceipt),"accepted");
   assert.equal(state(first.id),"accepted");
+  const fingerprintOf=id=>fixture.prepare("SELECT provider_receipt_fingerprint AS hash FROM scheduled_custom_sms WHERE request_id=?").get(id)?.hash;
+  const expectedHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["android_sim_gateway","synthetic-only"])))),b=>b.toString(16).padStart(2,"0")).join("");
+  assert.equal(fingerprintOf(first.id),expectedHash);
   assert.equal(await record(first.claim,goodReceipt),"not_eligible");
   fixture.exec("UPDATE settings SET value='1'");
+  // A different reservation cannot reuse the same accepted provider ID.
+  const duplicateReceipt=await own(270);
+  assert.equal(await record(duplicateReceipt.claim,goodReceipt),"unknown");
+  assert.equal(state(duplicateReceipt.id),"sending");
+  assert.equal(fingerprintOf(duplicateReceipt.id),null);
+  assert.equal(await record(duplicateReceipt.claim,goodReceipt),"not_eligible");
+  assert.equal(await reserve(duplicateReceipt.id),"not_eligible");
+  assert.equal(fingerprintOf(first.id),expectedHash);
   for(const [n,provider,receipt] of [
     [261,"android_sim_gateway",null],
     [262,"android_sim_gateway",{...goodReceipt,httpOk:"true"}],
     [263,"android_sim_gateway",{...goodReceipt,provider:"whatsapp_qr_api"}],
     [264,"android_sim_gateway",{...goodReceipt,body:{accepted:true}}],
     [265,"",goodReceipt],
+    [271,"android_sim_gateway",{...goodReceipt,body:{accepted:true,message_id:"a".repeat(257)}}],
+    [272,"android_sim_gateway",{...goodReceipt,body:{accepted:true,message_id:"synthetic\nreceipt"}}],
   ]){
     const x=await own(n,provider);
     assert.equal(await record(x.claim,receipt),"unknown_recorded");
     assert.equal(state(x.id),"unknown");
+    assert.equal(fingerprintOf(x.id),null);
     assert.equal(await reserve(x.id),"not_eligible");
   }
   const altered=await own(266);
@@ -3782,8 +3799,10 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(altered.id),"sending");
   const uncertainOwned=await own(267);
   ambiguous=true;
-  assert.equal(await record(uncertainOwned.claim,goodReceipt),"unknown");ambiguous=false;
+  assert.equal(await record(uncertainOwned.claim,{...goodReceipt,body:{accepted:true,message_id:"synthetic-uncertain"}}),"unknown");ambiguous=false;
   assert.equal(state(uncertainOwned.id),"accepted");
+  assert.match(fingerprintOf(uncertainOwned.id),/^[0-9a-f]{64}$/);
+  assert.notEqual(fingerprintOf(uncertainOwned.id),expectedHash);
   assert.equal(await record(uncertainOwned.claim,goodReceipt),"not_eligible");
   const uncertainReserve=await seedDue(268,"android_sim_gateway");
   assert.equal(await queue(uncertainReserve),"queued");
@@ -3795,7 +3814,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const strict=await seedDue(269);
   assert.equal(await queue(strict,env,async()=>1),"not_eligible");
   assert.equal(state(strict),"held");
-  console.log("PASS: dormant scheduled SMS owned receipt reconciliation, strict review, immutable CAS, OFF recording, unknown and replay protection; no dispatch.");
+  console.log("PASS: dormant scheduled SMS owned receipt reconciliation, durable unique fingerprint, strict review, immutable CAS, OFF recording, unknown and replay protection; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");

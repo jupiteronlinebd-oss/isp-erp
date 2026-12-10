@@ -538,6 +538,29 @@ export async function reserveQueuedCustomSmsForWorker(env:HeldSmsEnv,requestId:s
   return {status:result==="changed"?"unknown":result};
 }
 
+/** Persist only a bounded provider-scoped fingerprint, not the raw response
+ * or message ID. A repeated provider ID within an installation is ambiguous
+ * (including across credentials); fail closed rather than accept it twice.
+ * This is correlation evidence only, not delivery or retry authorization.
+ */
+async function scheduledSmsReceiptFingerprint(provider:SmsGatewayProvider,value:unknown):Promise<string|null>{
+  if(!smsProviderAccepted(provider,value))return null;
+  const v=value as Record<string,unknown>;
+  const first=Array.isArray(v.messages)&&v.messages.length===1?v.messages[0]:null;
+  let id:unknown;
+  switch(SMS_GATEWAY_PRESETS[provider]){
+    case "twilio":id=v.sid;break;
+    case "vonage":id=first?.["message-id"];break;
+    case "infobip":id=first?.messageId;break;
+    case "meta":id=first?.id;break;
+    case "relay":id=v.message_id;break;
+    default:return null;
+  }
+  if(typeof id!=="string"||id.length<1||id.length>256||/[^\x21-\x7e]/.test(id))return null;
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([provider,id])));
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+}
+
 /** Candidate receipt reconciliation only. The trusted future provider caller
  * must supply the actual response of the single owned in-flight submission.
  * An accepted response is provider acceptance, never delivery confirmation.
@@ -554,19 +577,22 @@ export async function recordReservedCustomSmsReceipt(env:HeldSmsEnv,claim:Reserv
   // One shot even when the DB receipt is ambiguous. No automatic replay.
   reservedSmsClaims.delete(claim);
   const {db,root,row,provider}=owned;
-  let accepted=false;
+  let fingerprint:string|null=null;
   try{
-    accepted=provider!==undefined&&provider!=="telegram_bot"&&provider!=="viber"&&
-      receipt!==null&&receipt.provider===provider&&receipt.httpOk===true&&smsProviderAccepted(provider,receipt.body);
+    if(provider!==undefined&&provider!=="telegram_bot"&&provider!=="viber"&&
+      receipt!==null&&receipt.provider===provider&&receipt.httpOk===true){
+      fingerprint=await scheduledSmsReceiptFingerprint(provider,receipt.body);
+    }
   }catch{/* Ambiguous response must remain unknown. */}
+  const accepted=fingerprint!==null;
   if(!heldSmsBindingCurrent(env,db,root))return "unknown";
   try{
-    const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status=?
-      WHERE tenant_id=? AND request_id=? AND status='sending'
+    const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status=?,provider_receipt_fingerprint=?
+      WHERE tenant_id=? AND request_id=? AND status='sending' AND provider_receipt_fingerprint IS NULL
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=?
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)`)
-      .bind(accepted?"accepted":"unknown",row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv).run();
+      .bind(accepted?"accepted":"unknown",fingerprint,row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv).run();
     if(!heldSmsBindingCurrent(env,db,root)||saved?.success!==true||!Number.isInteger(saved.meta?.changes)||![0,1].includes(saved.meta.changes))return "unknown";
     if(saved.meta.changes===0)return "not_eligible";
     return accepted?"accepted":"unknown_recorded";
