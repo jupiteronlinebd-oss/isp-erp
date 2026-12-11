@@ -13,6 +13,7 @@ function statement(sql,args=[]){return {
   run:async()=>({meta:{changes:db.prepare(sql).run(...args).changes}}),
 };}
 const ctx=vm.createContext({URL,atob,hasPermission:(s,k)=>s.permissions.includes('*')||s.permissions.includes(k),readEntryLayout:async()=>({fields:[{id:customId,kind:'text',label:'Floor',hidden:false}]})});
+ctx.validConnectionButtonDesign=(await import("../app/lib/erp-appearance.ts")).validConnectionButtonDesign;
 for(const file of ['customer-entry-storage.ts','list-layout.ts','list-layout.server.ts','ui-table.server.ts']){
   const source=fs.readFileSync('app/lib/'+file,'utf8').replace(/^import [^\n]+;\r?\n/gm,'');
   vm.runInContext(stripTypeScriptTypes(source,{mode:'strip'}).replace(/\bexport /g,''),ctx);
@@ -202,3 +203,26 @@ for(const list of ['clients','billing']){
 console.log('PASS stamped legacy Billing repair, canonical actions, preserved grants/visibility/appearance, pipeline idempotence and later intentional customization');
 
 console.log('PASS list settings isolation, view permissions, custom values, allowed links and conflict handling');
+
+// Settings share the layout revision. Monitor inherits Clients and Billing is independent.
+{
+ const design={size:"standard",style:"rounded",width:74,height:34,circleSize:25,fontSize:13,onColor:"#14532d",offColor:"#991b1b",onTextColor:"#fffbea",offTextColor:"#ffffff"};
+ const current=await ctx.readListLayout(bind,"clients");
+ const originalBilling=await ctx.readListLayout(bind,"billing");
+ for(const invalid of [{width:15},{height:2},{circleSize:32},{fontSize:60},{offTextColor:"url(test)"},{onColor:"var(--x)"},{routerId:1}]){
+  assert.equal((await ctx.saveList(bind,"clients",{...current,connectionButton:{...design,...invalid}})).status,400);
+ }
+ assert.equal((await ctx.saveList(bind,"clients",{...current,connectionButton:design})).status,200);
+ assert.equal((await ctx.saveList(bind,"clients",{...current,connectionButton:null})).status,409);
+ const loaded=await ctx.readListLayout(bind,"clients");
+ assert.deepEqual({...loaded.connectionButton},design);
+ assert.deepEqual({...((await ctx.listForStaff(bind,reader,"clients",[])).connectionButton)},design);
+ assert.deepEqual(await ctx.readListLayout(bind,"billing"),originalBilling);
+ const {connectionButton,...legacy}=loaded;
+ assert.equal((await ctx.saveList(bind,"clients",legacy)).status,200);
+ const kept=await ctx.readListLayout(bind,"clients");
+ assert.deepEqual({...kept.connectionButton},design);
+ assert.equal((await ctx.saveList(bind,"clients",{...kept,connectionButton:null})).status,200);
+ assert.equal((await ctx.readListLayout(bind,"clients")).connectionButton,undefined);
+ console.log("PASS per-list saved ON/OFF settings, validation, concurrent edit protection, legacy save and reset");
+}

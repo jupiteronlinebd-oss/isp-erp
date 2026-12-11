@@ -363,10 +363,15 @@ async function checkRestoredClientColumns(browser,origin){
         for(const th of table?.querySelectorAll("thead th")||[]){
          if(!visible(th))continue;
          const style=getComputedStyle(th),label=th.textContent.trim();
-         if(label&&parseFloat(style.fontSize)>0)inspect(th,style,label,4.5);
+         const dark=document.querySelector(".j-shell").dataset.theme==="dark";
+         const paper=dark?"rgb(134, 210, 229)":"rgb(30, 41, 59)";
+         const ink=dark?"rgb(10, 34, 54)":"rgb(255, 255, 255)";
+         if(style.backgroundColor!==paper||style.color!==ink||style.backgroundImage!=="none")
+          failures.push({label,paper:style.backgroundColor,ink:style.color,image:style.backgroundImage});
+         if(label&&parseFloat(style.fontSize)>0)inspect(th,style,label,7);
          const pseudo=getComputedStyle(th,"::before");
-         if(pseudo.display!=="none"&&!["none","normal",'""',"''"].includes(pseudo.content)&&parseFloat(pseudo.fontSize)>0)inspect(th,pseudo,pseudo.content,4.5);
-         for(const sort of th.querySelectorAll(".staff-sort"))if(visible(sort))inspect(sort,getComputedStyle(sort),"sort "+label,3);
+         if(pseudo.display!=="none"&&!["none","normal",'""',"''"].includes(pseudo.content)&&parseFloat(pseudo.fontSize)>0)inspect(th,pseudo,pseudo.content,7);
+         for(const sort of th.querySelectorAll(".staff-sort"))if(visible(sort))inspect(sort,getComputedStyle(sort),"sort "+label,7);
         }
         return {checked,failures};
        },view);
@@ -445,12 +450,24 @@ async function checkRestoredClientColumns(browser,origin){
        }
        await statusSelect.waitFor({state:"visible",timeout:5000});
        assert.equal(await statusSelect.count(),1,"Exactly one real Billing Status selector");
-       assert.equal(await statusSelect.inputValue(),status,"Selected Billing Status follows the route filter");
+       const blocked=view==="billing"&&status!=="active";
+       assert.equal(await statusSelect.inputValue(),blocked?"":status,"Only eligible statuses are selectable");
+       if(view==="billing"){
+        const values=await statusSelect.locator("option").evaluateAll(options=>options.map(o=>o.value).sort());
+        assert.deepEqual(values,["","active","due","expired"]);
+       }else{
+        for(const key of ["pending","free","inactive"]){
+         const tab=root.locator('[data-client-status-tab="'+key+'"]');
+         assert.equal(new URL(await tab.getAttribute("href"),origin).searchParams.get("billing_status"),key);
+         assert.equal(await tab.getAttribute("aria-current"),key===status?"page":null);
+        }
+        assert.equal(new URL(await quick.locator("a").first().getAttribute("href"),origin).searchParams.has("billing_status"),false);
+       }
        assert.ok(!(await statusSelect.locator("option").evaluateAll(options=>options.map(o=>o.value.toLowerCase()))).includes("left"),"Left is excluded from ordinary status filters");
        // The connection-status scenario intentionally seeds six customers:
        // the sixth (ID 6) maps to Pending alongside ID 1. Assert exact IDs
        // rather than a blanket row count or a non-empty result.
-       const expectedIds={pending:["1","6"],active:["2"],free:["3"],personal:["4"],inactive:["5"]}[status];
+       const expectedIds=blocked?[]:{pending:["1","6"],active:["2"],free:["3"],personal:["4"],inactive:["5"]}[status];
        const renderedIds=await root.locator("tbody>tr[data-client-id]").evaluateAll(rows=>rows.map(row=>row.dataset.clientId).sort());
        assert.deepEqual(renderedIds,expectedIds,"Render exactly the corresponding scoped synthetic status rows");
        if(view==="billing"){
@@ -477,7 +494,7 @@ async function checkRestoredClientColumns(browser,origin){
       }finally{await page.close()}
      }
   assert.equal(statusCases,40);
-  console.log("PASS shared design propagation for all five Billing Status filters: "+statusCases+" actual route render cases; Left checked in the core matrix");
+  console.log("PASS Client detail tabs and Billing exclusions across 5 statuses: "+statusCases+" actual route render cases; Left checked in the core matrix");
   // The owner's reported tall Client list used saved/published custom-v4
   // columns; testing only the default Billing reference hides that regression.
   let savedLayoutCases=0;

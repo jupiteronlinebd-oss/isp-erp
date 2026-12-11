@@ -152,13 +152,14 @@
 
 /* Remain visible across reloads and to authorized colleagues. */
 .j-shell .j-content a.billing-entry-pending{
- display:inline-flex!important;align-items:center;justify-content:center;gap:2px;flex-shrink:0;
- box-sizing:border-box;padding:3px 2px;min-height:23px;max-width:100%;white-space:normal;text-align:center;
+ display:inline-flex!important;align-items:center;justify-content:center;gap:3px;flex-shrink:0;
+ box-sizing:border-box;padding:3px 4px;min-height:23px;max-width:100%;white-space:nowrap!important;word-break:normal;text-align:center;
  font-size:11px!important;font-weight:700;line-height:1.2;
  border:1px solid #dfa536;border-radius:6px;color:#703806!important;background:#fff2cc!important;
  text-decoration:none;cursor:pointer;font-variant-numeric:tabular-nums
 }
-.j-shell .j-content a.billing-entry-pending>svg{flex:none;width:11px}
+.j-shell .j-content a.billing-entry-pending>svg{flex:none;width:14px;height:14px;stroke-width:1.8}
+.j-shell .j-content a.billing-entry-pending .pending-count{flex:none;display:inline-grid;place-items:center;box-sizing:border-box;min-width:16px;min-height:16px;padding:0 3px;border-radius:99px;font:800 11px/1.1 Arial,sans-serif!important;color:#fff!important;background:#854400}
 .j-shell .j-content a.billing-entry-pending:is(:hover,:focus-visible){text-decoration:underline;outline:2px solid #b77915;outline-offset:1px}
 .j-shell .j-content .billing-status-action:has(.billing-entry-pending){display:flex!important;flex-direction:column;align-items:center;gap:3px;overflow:visible!important}
 .j-shell[data-theme=dark] .j-content a.billing-entry-pending{color:#ffe0a0!important;background:#503812!important;border-color:#a77d3c}

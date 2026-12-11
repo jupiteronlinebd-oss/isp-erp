@@ -11,20 +11,25 @@ import "../styles/shared-staff-lists.css";
 type Column={key:string;label:string};
 type Prefs={order:string[];hidden:string[];widths:Record<string,number>};
 const empty=():Prefs=>({order:[],hidden:[],widths:{}});
-const readPrefs=(key:string):Prefs=>{try{const v=JSON.parse(localStorage.getItem(key)||"null");const safe=(a:unknown)=>Array.isArray(a)?[...new Set(a.filter((v):v is string=>typeof v==="string"&&/^[a-z0-9-]{1,55}$/i.test(v)))].slice(0,70):[];return {order:safe(v?.order),hidden:safe(v?.hidden),widths:Object.fromEntries(Object.entries(v?.widths||{}).filter(([k,n])=>/^[a-z0-9-]{1,55}$/i.test(k)&&Number.isInteger(n)&&Number(n)>=36&&Number(n)<=600)) as Record<string,number>}}catch{return empty()}};
+const readPrefs=(key:string):Prefs=>{try{const v=JSON.parse(localStorage.getItem(key)||"null");const safe=(a:unknown)=>Array.isArray(a)?[...new Set(a.filter((v):v is string=>typeof v==="string"&&/^[a-z0-9-]{1,55}$/i.test(v)))].slice(0,70):[];return {order:safe(v?.order),hidden:safe(v?.hidden),widths:Object.fromEntries(Object.entries(v?.widths||{}).filter(([k,n])=>/^[a-z0-9-]{1,55}$/i.test(k)&&Number.isInteger(n)&&Number(n)>=36&&Number(n)<=600).map(([key,n])=>[key,clamp(Number(n),key)]))}}catch{return empty()}};
 function columnKey(el:HTMLElement){return el.dataset.ledgerKey?"ledger-"+el.dataset.ledgerKey:el.dataset.rosterGroup||(el.classList.contains("roster-select")?"select":el.classList.contains("ref-client-presence")?"presence":Array.from(el.classList).find(c=>c.startsWith("ref-invoice-")&&c!=="ref-invoice-cell")||"")}
-// A long ledger scrolls within its own frame. Each heading reserves space for its sort control.
+// Keep the complete default ledger within the same desktop width budget.
+// The control fits a 96px switch with inset space. Keep room for the
+// approval count and for the Action label even with old saved widths.
 const ledgerWidths:Record<string,number>={
- select:32,actions:56,control:96,status:85,"ledger-code":78,"ledger-username":98,
- "ledger-name":148,"ledger-phone":91,"ledger-zone":64,"ledger-clientType":65,
- "ledger-connectionType":68,"ledger-package":86,"ledger-speed":65,"ledger-expire":71,
- "ledger-monthly":65,"ledger-received":82,"ledger-vat":37,"ledger-due":77,
- "ledger-advance":80,"ledger-paymentDate":85,"ledger-server":69
+ select:32,actions:64,control:108,status:108,"ledger-code":74,"ledger-username":84,
+ "ledger-name":140,"ledger-phone":89,"ledger-zone":62,"ledger-clientType":65,
+ "ledger-connectionType":68,"ledger-package":80,"ledger-speed":65,"ledger-expire":71,
+ "ledger-monthly":64,"ledger-received":78,"ledger-vat":35,"ledger-due":77,
+ "ledger-advance":80,"ledger-paymentDate":82,"ledger-server":68
 };
 const preferredWidth=(key:string)=>ledgerWidths[key]??55;
 const weight=(key:string)=>key==="select"||key==="actions"?preferredWidth(key)+"px":"minmax("+preferredWidth(key)+"px,"+(({"ledger-name":1.65,"ledger-package":1.2,"ledger-phone":1.12,identity:1.75,contact:1.12,package:1.17,control:1.02,network:1.2,payment:1.1} as Record<string,number>)[key]??1)+"fr)";
-const floor=(key:string)=>key==="status"?85:key==="control"?96:key==="actions"?56:key==="select"?32:key==="ledger-name"?136:64;
+const floor=(key:string)=>["status","control","actions","select"].includes(key)?preferredWidth(key):key==="ledger-name"?136:64;
 const clamp=(n:number,key="")=>Math.min(600,Math.max(floor(key),Math.round(n)));
+// A border-box table needs both border pixels in addition to the tracks.
+const gridMinimum=(columns:string[],widths:Prefs["widths"])=>columns.reduce((sum,key)=>
+ sum+(widths[key]?clamp(widths[key],key):preferredWidth(key)),2)+"px";
 const sortKeys:Record<string,string>={identity:"name",contact:"zone",package:"package",presence:"presence",network:"server",payment:"expire",control:"presence",status:"state","ref-invoice-code":"code","ref-invoice-month":"month","ref-invoice-amount":"amount","ref-invoice-received":"received","ref-invoice-due":"due","ref-invoice-state":"state","ref-invoice-date":"date"};
 export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort,selectionAction}:{selectionAction?:ReactNode;list:"clients"|"billing"|"monitoring";tableId:string;owner?:string;allowedSort?:Record<string,boolean>;limit?:string|number;title:string}){
  const menu=usePreferenceMenu();
@@ -68,7 +73,7 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort,s
    const template=visible.map(k=>prefs.widths[k]?clamp(prefs.widths[k],k)+"px":weight(k)).join(" ");
    if(table.style.getPropertyValue("--staff-grid-template")!==template)table.style.setProperty("--staff-grid-template",template);
    if(table.dataset.personalGrid!=="true")table.dataset.personalGrid="true";
-   const gridMin=String(visible.reduce((sum,k)=>sum+(prefs.widths[k]?clamp(prefs.widths[k],k):preferredWidth(k)),0))+"px";
+   const gridMin=gridMinimum(visible,prefs.widths);
    if(table.style.getPropertyValue("--staff-grid-min")!==gridMin)table.style.setProperty("--staff-grid-min",gridMin);
    const firstData=visible.find(k=>k!=="select");
    const slots=new Map(visible.map((key,i)=>[key,i+1]));
@@ -100,7 +105,7 @@ export function StaffListTools({list,tableId,owner,limit=100,title,allowedSort,s
  return [createPortal(<span className="staff-head-tools">{canSort&&<button type="button" className="staff-sort" aria-label={description} data-sort-key={alias} title={description} onClick={e=>{e.stopPropagation();updateQuery({sort:alias,dir,sort_column:c.key})}}><b aria-hidden="true">↕</b></button>}<span className="staff-width-grip" role="separator" aria-orientation="vertical" aria-label={t("Resize column")+" · "+c.label} title={t("Drag to resize")} tabIndex={0} aria-valuenow={prefs.widths[c.key]||Math.round(th.getBoundingClientRect().width)} aria-valuemin={floor(c.key)} aria-valuemax={600} onKeyDown={e=>{if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();setWidth(c.key,th.getBoundingClientRect().width+(e.key==="ArrowRight"?12:-12))}}} onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();const grip=e.currentTarget,table=th.closest("table")!,start=e.clientX,initial=th.getBoundingClientRect().width;let width=initial;grip.setPointerCapture(e.pointerId);
  const visible=columns.filter(x=>!prefs.hidden.includes(x.key));const previous=table.style.getPropertyValue("--staff-grid-template"),previousMin=table.style.getPropertyValue("--staff-grid-min");
  const move=(event:PointerEvent)=>{width=clamp(initial+event.clientX-start,c.key);
- table.style.setProperty("--staff-grid-min",visible.reduce((sum,x)=>sum+(x.key===c.key?width:prefs.widths[x.key]?clamp(prefs.widths[x.key],x.key):preferredWidth(x.key)),0)+"px");
+ table.style.setProperty("--staff-grid-min",gridMinimum(visible.map(x=>x.key),{...prefs.widths,[c.key]:width}));
  table.style.setProperty("--staff-grid-template",visible.map(x=>x.key===c.key?width+"px":prefs.widths[x.key]?clamp(prefs.widths[x.key],x.key)+"px":weight(x.key)).join(" "))};
  const finish=(event:PointerEvent)=>{grip.removeEventListener("pointermove",move);grip.removeEventListener("pointerup",finish);grip.removeEventListener("pointercancel",finish);if(event.type==="pointercancel"){table.style.setProperty("--staff-grid-template",previous);table.style.setProperty("--staff-grid-min",previousMin)}else setWidth(c.key,width)};
  grip.addEventListener("pointermove",move);grip.addEventListener("pointerup",finish);grip.addEventListener("pointercancel",finish)}}/></span>,th,c.key+"-head")]});

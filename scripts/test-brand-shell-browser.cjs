@@ -1,6 +1,24 @@
 // Real staff shell and list components at mobile and desktop widths, no production requests.
 const {chromium}=require("playwright"),{buildPreview}=require("./client-roster-preview.cjs");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),assert=require("node:assert/strict");
+// Check the surfaces that actually paint the sidebar. A matching parent alone
+// can hide different fills on the logo strip, scrollable menu or footer.
+async function checkShellShade(page,theme,label,expected=theme==="dark"?"rgb(15, 23, 42)":"rgb(16, 35, 63)"){
+ const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
+  const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
+  if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
+  return {theme:shell.dataset.theme,colors:parts.map(selector=>{
+   const style=getComputedStyle(shell.querySelector(selector));
+   return {selector,color:style.backgroundColor,image:style.backgroundImage};
+  })};
+ });
+ assert.equal(surfaces.theme,theme,label+" selected theme");
+ for(const {selector,color,image} of surfaces.colors){
+  assert.equal(image,"none",label+" "+selector+" has a solid background");
+  assert.equal(color,expected,label+" "+selector+" matches the sidebar shade exactly");
+ }
+}
+
 // Check real text bounds, not only the CSS grid definition. A restored source
 // column used to create an implicit second row while the other slots looked OK.
 async function checkDesktopLedger(table, expected, label){
@@ -230,14 +248,27 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await page.locator(".j-shell[data-jupiter-brand]").waitFor();await page.locator(view==="dashboard"||view==="analyzer"?".central-overview":view==="network"?".router-wide-card":view==="collector"?".ref-collector-card":view==="router-settings"?"[data-section-key=mikrotik-workspace]":view==="vpn"?".vn-workspace":".j-content table tbody tr").first().waitFor({timeout:10000});
    const metrics=await page.evaluate(()=>{
     const css=q=>getComputedStyle(document.querySelector(q));
-    return {bg:css(".j-content").backgroundColor,nav:css(".j-sidebar").backgroundImage,dock:css(".j-staff-dock").position,dockVisible:css(".j-staff-dock").display!=="none",bar:css(".j-topbar").backgroundImage,gradient:css(".j-topbar").getPropertyValue("--brand-gradient"),top:css(".j-topbar").position,overflow:document.documentElement.scrollWidth-innerWidth};
+    return {bg:css(".j-content").backgroundColor,dock:css(".j-staff-dock").position,dockVisible:css(".j-staff-dock").display!=="none",top:css(".j-topbar").position,overflow:document.documentElement.scrollWidth-innerWidth};
    });
-   assert.match(metrics.nav,/16, 35, 63/);assert.match(metrics.nav,/19, 41, 75/);assert.equal(metrics.bg,"rgb(243, 246, 250)");
+   await checkShellShade(page,"light",view+" "+width);
+   assert.equal(metrics.bg,"rgb(243, 246, 250)");
    assert.equal(metrics.dockVisible,width===360);assert.equal(metrics.top,"sticky");if(metrics.overflow>1)console.error(view,width,await page.evaluate(()=>[...document.querySelectorAll(".j-content *")].filter(e=>e.getBoundingClientRect().right>innerWidth+2).slice(0,12).map(e=>[e.tagName,e.className,Math.round(e.getBoundingClientRect().width)])));assert.ok(metrics.overflow<=1,view+" "+width+" "+JSON.stringify(metrics));
-   if(width===360){assert.equal(metrics.dock,"fixed");assert.match(metrics.bar,/0, 136, 204/,JSON.stringify(metrics));assert.match(metrics.bar,/122, 35, 130/);
-    const updated=await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");return getComputedStyle(s.querySelector(".j-topbar")).backgroundImage});
-    assert.match(updated,/17, 119, 51/);assert.match(updated,/170, 51, 0/);
-    await page.evaluate(()=>{const s=document.querySelector(".j-shell");s.style.setProperty("--color-primary","#0088CC");s.style.setProperty("--color-accent","#7A2382")});}
+   if(width===360)assert.equal(metrics.dock,"fixed");
+   if(view==="customers"){
+    // Primary/accent still drive the active link, while the two backgrounds
+    // follow only the configured sidebar color.
+    const active=page.locator('.j-sidebar a[aria-current="page"]').first();
+    const gradient=()=>active.evaluate(el=>getComputedStyle(el).backgroundImage);
+    assert.match(await gradient(),/0, 136, 204/);assert.match(await gradient(),/122, 35, 130/);
+    const original=await page.locator(".j-shell").evaluate(s=>{
+     const style=s.getAttribute("style");
+     s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");
+     s.style.setProperty("--bg-sidebar","#15324b");return style;
+    });
+    assert.match(await gradient(),/17, 119, 51/);assert.match(await gradient(),/170, 51, 0/);
+    await checkShellShade(page,"light",view+" custom sidebar "+width,"rgb(21, 50, 75)");
+    await page.locator(".j-shell").evaluate((s,style)=>style===null?s.removeAttribute("style"):s.setAttribute("style",style),original);
+   }
    if(["customers","billing","monitoring"].includes(view)){
     const headerActions=page.locator(".billing-reference-actions").first();
     const quick=page.locator(".billing-reference-quickbar").first();
@@ -368,6 +399,7 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await page.locator(".j-menu-toggle").click();
    const drawer=page.locator(".j-sidebar.j-sidebar-open");
    await drawer.waitFor();
+   await checkShellShade(page,theme,view+" open drawer "+width);
    const geometry=await drawer.evaluate(el=>{
     const b=el.querySelector(".j-brand").getBoundingClientRect(),nav=el.querySelector(".j-nav"),n=nav.getBoundingClientRect(),foot=el.querySelector(".j-mobile-logout").getBoundingClientRect();
     const links=Array.from(nav.querySelectorAll("a,summary")).filter(x=>x.getClientRects().length>0).map(x=>({height:x.getBoundingClientRect().height,scroll:x.scrollWidth,client:x.clientWidth}));
@@ -391,6 +423,7 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
     await desktop.goto(origin+"/?page=billing&theme="+theme+"&scenario=connection-status&long_label=1");
     const ledger=desktop.locator("#billing-list-table"),rows=ledger.locator("tbody>tr[data-client-id]");
     await rows.first().waitFor();
+    await checkShellShade(desktop,theme,"billing "+width);
     if(width>=1000)await desktop.waitForFunction(()=>document.querySelector("#billing-list-table")?.dataset.personalGrid==="true");
     const geometry=await ledger.evaluate(el=>{
      const wrap=el.closest(".bl-wrap"),visible=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;

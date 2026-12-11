@@ -52,6 +52,33 @@ for (const [size, width, height, knob, font] of [["compact",44,20,14,9],["standa
 for(const invalid of [null,[],{...defaultSwitch,size:"huge"},{...defaultSwitch,style:"css"},{...defaultSwitch,onColor:"red;display:none"},{...defaultSwitch,offColor:"#fff"},{...defaultSwitch,pendingColor:"#000000"}]) {
   assert.equal(a.validAppearanceStudio({...defaults,connectionButton:invalid}),false);
 }
+const overrides = { width: 84, height: 36, circleSize: 28, fontSize: 13, onTextColor: "#D1FAE5", offTextColor: "#FEE2E2" };
+const customSwitch = { ...defaultSwitch, onColor: "#064E3B", offColor: "#7F1D1D", ...overrides };
+assert.equal(a.validConnectionButtonDesign(customSwitch), true);
+assert.equal(a.lowConnectionContrast(customSwitch), false);
+assert.equal(a.lowConnectionContrast({...customSwitch,offTextColor:customSwitch.offColor}), true);
+for (const mode of ["light","dark"]) {
+  const tokens = a.appearanceTokens({...defaults,connectionButton:customSwitch}, mode);
+  assert.deepEqual(["width","height","knob","font","on","on-ink","off","off-ink"].map(k=>tokens["--connection-switch-"+k]),
+    ["84px","36px","28px","13px","#064E3B","#D1FAE5","#7F1D1D","#FEE2E2"]);
+}
+const badOverrides = [
+  {width:43}, {width:97}, {width:"56"}, {width:51.5}, {height:19}, {height:41},
+  {circleSize:13}, {circleSize:35}, {height:20,circleSize:15}, {width:44,circleSize:15},
+  {fontSize:8}, {fontSize:15}, {width:44,fontSize:10}, {fontSize:"11px"},
+  {onTextColor:"var(--text)"}, {offTextColor:"#fff"}, {onTextColor:null}, {onTextColor:"#ff00ff;display:none"}
+];
+for(const invalid of badOverrides) {
+  assert.equal(a.validConnectionButtonDesign({...defaultSwitch,...invalid}),false,JSON.stringify(invalid));
+  assert.equal(a.validAppearance({...a.emptyAppearance,connectionButton:defaultSwitch,connectionButtonOverrides:invalid}),false);
+}
+for(const width of [44,51,56,70,96]) for(const height of [20,22,26,32,40]) {
+  const base = {...defaultSwitch,width,height};
+  const {maxCircle} = a.connectionButtonDimensions(base);
+  const {maxFont} = a.connectionButtonDimensions({...base,circleSize:maxCircle});
+  assert.equal(a.validConnectionButtonDesign({...base,circleSize:maxCircle,fontSize:maxFont}),true);
+  assert.ok(maxCircle+6<=height && maxCircle+8+2.4*maxFont<=width);
+}
 const brand=a.appearanceTokens(defaults,"light");
 assert.deepEqual([brand["--bg-sidebar"],brand["--nav-end"],brand["--bg-app"],brand["--bg-surface"],brand["--surface-border"],brand["--radius-card"]],["#10233F","#13294B","#F3F6FA","#FFFFFF","#E2E8F0","0.75rem"]);
 const whiteLabel=a.appearanceTokens({...defaults,primary:"#116622",accent:"#992200",sidebarTheme:"light"},"light");
@@ -92,6 +119,12 @@ assert.match(panelHtml,/Internet ON\/OFF button/);
 assert.match(panelHtml,/value="standard" selected=""/);
 assert.match(panelHtml,/Reset ON\/OFF design/);
 assert.equal((panelHtml.match(/class="connection-pill"/g)||[]).length,2);
+const fieldsHtml=renderToStaticMarkup(React.createElement(panel.ConnectionButtonFields,{value:customSwitch,bn:true,onChange:()=>{},t:x=>x}));
+for (const field of Object.keys(customSwitch)) assert.ok(fieldsHtml.includes('data-connection-field="'+field+'"'),field);
+assert.match(fieldsHtml,/লেখার মাপ/);
+assert.match(fieldsHtml,/--connection-switch-font:13px/);
+assert.match(fieldsHtml,/--connection-switch-off-ink:#FEE2E2/);
+assert.doesNotMatch(fieldsHtml,/<form|type="submit"/);
 const route = load("app/routes/api.erp-appearance.tsx", {"../lib/erp-appearance":a,"../lib/auth.server":{
   getStaffSession: async env=>env.actor, hasPermission:actor=>actor.manage,
   isSameOrigin:req=>req.headers.get("Origin")===new URL(req.url).origin,
@@ -150,4 +183,25 @@ assert.deepEqual(restored.hiddenHelp,["test"]);
 assert.ok(Object.values(restored.studio.button_placements_json).every(pin=>pin===false));
 assert.equal((await post(left,updated)).status,409);
 assert.equal((await post(right,sample)).status,200);
+for(const invalid of badOverrides) {
+  assert.equal((await post(left,{...restored,studio:{...defaults,connectionButton:{...defaultSwitch,...invalid}}})).status,400);
+}
+assert.equal((await post(left,{...restored,connectionButtonOverrides:overrides})).status,400);
+const customResponse=await post(left,{...restored,studio:{...defaults,connectionButton:customSwitch}});
+assert.equal(customResponse.status,200);
+const customSaved=(await customResponse.json()).appearance;
+assert.deepEqual(customSaved.studio.connectionButton,customSwitch);
+const customRaw=await raw();
+assert.deepEqual(customRaw.connectionButtonOverrides,overrides);
+assert.deepEqual(Object.keys(customRaw.connectionButton).sort(),Object.keys(defaultSwitch).sort());
+assert.equal(a.validAppearance(customRaw),true);
+assert.equal(a.validAppearance({...customRaw,connectionButtonOverrides:{size:"large"}}),false);
+assert.deepEqual(structuredClone(a.hydrateConnectionAppearance(customRaw)),customSaved);
+const paletteOnly=await post(left,{...legacy,revision:customSaved.revision});
+assert.equal(paletteOnly.status,200);
+const afterPalette=(await paletteOnly.json()).appearance;
+assert.deepEqual(afterPalette.studio.connectionButton,customSwitch);
+assert.equal((await post(left,{...afterPalette,studio:defaults})).status,200);
+assert.equal(Object.hasOwn(await raw(),"connectionButtonOverrides"),false);
+console.log("PASS custom ON/OFF dimensions, font, background and text, preview, legacy reads and round-trip reset");
 console.log("PASS appearance studio: strict tokens; all five OFF placements absent; RBAC, CSRF, tenant DB isolation, revision conflicts, and restore");

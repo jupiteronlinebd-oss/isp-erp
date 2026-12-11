@@ -77,7 +77,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
     href={`/billing/collections?period=custom&status=pending&filter_customer_id=${props.customerId}${props.period ? "&month=" + encodeURIComponent(props.period) : ""}`}
     aria-label={`${pendingLabel} · ${props.customerName} · ${bn ? "দৈনিক বিল আদায়" : "Daily Bill Collection"}`} title={pendingLabel}>
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-    {props.pendingCount} {bn ? "পেন্ডিং" : "Pending"}
+    <strong className="pending-count">{props.pendingCount}</strong> <span>{bn ? "পেন্ডিং" : "Pending"}</span>
   </a>;
   if (excluded && props.status !== "paid") return pendingLink || null;
   const amount = typeof props.due === "number" && Number.isFinite(props.due) ? " " + money(Math.max(0, props.due)) : "";

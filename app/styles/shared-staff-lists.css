@@ -1,5 +1,8 @@
 /* The three staff workspaces share surfaces, density, and table controls. */
-.staff-list-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 6px;color:var(--ref-ink,inherit);text-align:start;font-size:12px}
+.staff-list-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;box-sizing:border-box;max-width:100%;min-width:0;padding:8px 10px;color:var(--ref-ink,inherit);text-align:start;font-size:12px}
+.staff-list-tools>div{flex-wrap:wrap;min-width:0;max-width:100%}
+.staff-col-settings{flex:none;white-space:nowrap}
+.staff-col-panel{box-sizing:border-box;white-space:normal}
 .staff-list-tools>strong{font-size:14px}.staff-list-tools>div,.staff-list-tools label{display:flex;align-items:center;gap:6px}
 .staff-list-tools :is(button,summary,select,input[type=number]){font:inherit;color:inherit;background:var(--ref-white,#fff);border:1px solid var(--ref-line,#dae3ec);border-radius:6px;padding:3px 6px;line-height:1.35}
 .staff-list-tools summary,.staff-list-tools button{cursor:pointer}.staff-list-tools button:disabled{opacity:.4;cursor:default}
@@ -75,8 +78,60 @@
  .j-shell[data-jupiter-brand] [data-staff-list-root] [data-flat-ledger=true] .staff-head-tools .staff-sort{font-size:14px;padding:1px 2px;min-width:14px}
 }
 
+/* One bordered Action trigger across the shared list views. The menu panel
+   still uses its own measured anchor and viewport-aware positioning. */
+@media screen{
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] .client-roster-table .list-row-actions>summary{
+  display:grid!important;place-items:center;margin:0 auto;box-sizing:border-box;
+  width:28px!important;height:26px!important;line-height:1!important;font-weight:800;
+  border-radius:9px!important;border:1px solid color-mix(in srgb,currentColor 30%,transparent)!important;
+  background:var(--ref-white)!important;color:var(--ref-ink,inherit)!important;
+  box-shadow:0 1px 2px #10233f15;white-space:nowrap
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] .client-roster-table .list-row-actions:is(:hover,[open],:focus-within)>summary{
+  border-color:var(--color-primary,#0088cc)!important;background:color-mix(in srgb,var(--color-primary,#0088cc) 12%,var(--ref-white))!important
+ }
+}
 @media screen and (min-width:1000px){
- [data-flat-ledger=true] tbody tr:not([data-ref-expanded=true]) .list-row-actions>summary{writing-mode:vertical-rl;text-orientation:sideways;margin-inline:auto}
+ [data-flat-ledger=true] tbody tr:not([data-ref-expanded=true]) .list-row-actions>summary{writing-mode:vertical-rl;text-orientation:sideways}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#billing-list-table,#customer-list-table,#monitoring-list-table)[data-personal-grid=true]{
+  & thead th:is([data-staff-col=control],[data-staff-col=status],[data-staff-col=actions])::before{white-space:nowrap}
+  & thead th[data-staff-col=actions]{text-align:center}
+  & td[data-staff-col=actions] .list-row-tools{margin-inline:auto}
+  & tbody tr[data-ref-expanded=false]>td:is([data-staff-col=control],[data-staff-col=status],[data-staff-col=actions]){
+   text-align:center;padding-inline:5px!important;align-content:center;min-height:calc(var(--connection-switch-height,26px) + 8px)!important
+  }
+  & tbody tr[data-ref-expanded=false]>td[data-staff-col=control]{height:auto!important}
+ }
+}
+/* The legacy card rules extend to 1200px. Once a grid is active, clear
+   those gaps and the floating checkbox so all rows share the header slots. */
+@media screen and (min-width:1000px) and (max-width:1200px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] .client-roster-table[data-personal-grid=true] tbody>tr[data-ref-expanded=false]{
+  gap:0;padding:0;margin:0;border:0;border-radius:0;
+  &>td.roster-select{position:static}
+  &>td.roster-group::before{display:none}
+ }
+}
+/* Monitoring uses multi-line cards below the desktop grid breakpoint. */
+@media screen and (min-width:801px) and (max-width:999px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] #monitoring-list-table tbody>tr[data-ref-expanded=false]>td{
+  height:auto;min-height:0
+ }
+}
+@media screen and (max-width:800px){
+ /* Reserve the actual trigger width and the chosen switch width in the
+    compact Billing card. Retain its original three-row placement. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] .client-roster-wrap #billing-list-table tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){
+  grid-template-columns:max(80px,var(--connection-switch-width,56px)) minmax(0,1fr) 62px 28px!important
+ }
+}
+@media screen and (max-width:600px){
+ /* Match Billing's payment track when the clock and count are present. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] :is(#customer-list-table,#monitoring-list-table)>tbody>tr[data-client-id][data-ref-expanded=false]:has(.roster-details-item[aria-expanded=false]):has(.billing-entry-pending){
+  grid-template-columns:minmax(98px,28%) minmax(0,1fr) 95px!important
+ }
+ .j-shell .j-content [data-staff-list-root] a.billing-entry-pending{padding-inline:2px;gap:2px}
 }
 
 /* A single, stable payment face in the compact ledger. The original button
@@ -448,9 +503,9 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
 /* The observed-time badge belongs inside Monitoring's switch column.
  * Reserve the natural row height for the immutable control + badge; do not
  * resize/reposition either protected connection-control component. */
-@media screen and (min-width:851px){
+@media screen and (min-width:1000px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] #monitoring-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]{
-  height:58px;min-height:58px;
+  height:auto;min-height:58px;
  }
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] #monitoring-list-table[data-flat-ledger="true"]>tbody>tr[data-ref-expanded="false"]>td[data-roster-group="control"]{
   vertical-align:middle;overflow:visible;

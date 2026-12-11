@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import {ListActionAppearance} from "../components/ListActionAppearance";
-import { Link, useFetcher, useLoaderData, useSearchParams, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
+import { ConnectionButtonFields } from "../components/AppearanceStudioPanel";
+import { validConnectionButtonDesign, DEFAULT_CONNECTION_BUTTON_DESIGN, type ConnectionButtonDesign } from "../lib/erp-appearance";
+import type { loader as rootLoader } from "../root";
+import { Link, useRouteLoaderData, useFetcher, useLoaderData, useSearchParams, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { initialItems, isList, listItem, listPaths, locations, type ListItem, type ListLayout, type Place } from "../lib/list-layout";
 import { customListFields, manageLists, readListLayout, saveList } from "../lib/list-layout.server";
@@ -23,7 +26,10 @@ export async function action(args:ActionFunctionArgs) {
   const {db,list}=await editorContext(args);
   const payload=await args.request.json().catch(()=>null);
   if(!payload||typeof payload!=="object"||!("items" in payload)||!Array.isArray(payload.items)||!("revision" in payload)||typeof payload.revision!=="number")return Response.json({error:"Invalid list settings."},{status:400});
-  const result=await saveList(db,list,{items:payload.items,revision:payload.revision} satisfies ListLayout);
+  const connectionButton="connectionButton" in payload?payload.connectionButton:undefined;
+  if(connectionButton!==undefined&&connectionButton!==null&&!validConnectionButtonDesign(connectionButton))
+    return Response.json({error:"Invalid ON/OFF design."},{status:400});
+  const result=await saveList(db,list,{items:payload.items,revision:payload.revision,connectionButton} satisfies ListLayout);
   return Response.json({error:result.error,revision:payload.revision+1},{status:result.status});
 }
 const placeLabels:Record<Place,string>={column:"Column",toolbar:"Top toolbar",menu:"Tools menu",selected:"Selected clients",row:"Row action menu","row-button":"Row button"};
@@ -39,6 +45,11 @@ export default function ListLayoutSettings(){
 function ListEditor({data}:{data:Awaited<ReturnType<typeof loader>>}){
   const {t,language}=useUiLanguage(),bn=language==="bn";
   const [search]=useSearchParams();
+  const studio=useRouteLoaderData<typeof rootLoader>("root")?.appearance;
+  const inherited=studio?.studio?.connectionButton??studio?.connectionButton??DEFAULT_CONNECTION_BUTTON_DESIGN;
+  const [connectionButton,setConnectionButton]=useState<ConnectionButtonDesign|null>(data.layout.connectionButton??null);
+  const [editingSwitch,setEditingSwitch]=useState(search.get("tab")==="connection");
+  const [changed,setChanged]=useState(false);
   const initialTab:EditorTab=search.get("tab")==="row-actions"?"rows":"fields";
   const [items,setItems]=useState<ListItem[]>(data.layout.items),[tab,setTab]=useState<EditorTab>(initialTab),[selected,setSelected]=useState(data.layout.items.find(i=>inTab(i,initialTab))?.id||"");
   const [imageReads,setImageReads]=useState(0);
@@ -68,8 +79,18 @@ function ListEditor({data}:{data:Awaited<ReturnType<typeof loader>>}){
   }
   return <main className="list-editor"><Link to={listPaths[data.list]}>← {t(data.list==="clients"?"Client List":"Billing List")}</Link>
     <h1>{t("Customize list")}</h1>
-    <div className="list-tools">{(["fields","actions","rows"] as const).map(key=><button key={key} aria-pressed={key===tab} onClick={()=>switchTab(key)}>{key==="rows"?(bn?"Action মেনু":"Row actions"):t(key==="fields"?"Columns":"Buttons and actions")}</button>)}</div>
-    <div className="list-editor-grid"><section>{tab==="rows"?<fieldset className="list-action-checks"><legend>{bn?"যে অপশনগুলো দেখাবেন":"Visible row actions"}</legend>
+    <div className="list-tools">{(["fields","actions","rows"] as const).map(key=><button key={key} aria-pressed={!editingSwitch&&key===tab} onClick={()=>{setEditingSwitch(false);switchTab(key)}}>{key==="rows"?(bn?"Action মেনু":"Row actions"):t(key==="fields"?"Columns":"Buttons and actions")}</button>)}
+      <button type="button" aria-pressed={editingSwitch} onClick={()=>setEditingSwitch(true)}>ON/OFF</button>
+    </div>
+    {editingSwitch?<section className="list-switch-editor">
+      <h2>{data.list==="clients"?t("Client List Settings"):t("Billing List Settings")} · ON/OFF</h2>
+      <p>{data.list==="clients"?(bn?"এই নকশা ক্লায়েন্ট লিস্ট ও ক্লায়েন্ট মনিটরিংয়ে প্রযোজ্য।":"Applies to Client List and Client Monitoring."):(bn?"এই নকশা শুধু বিলিং লিস্টে প্রযোজ্য।":"Applies to Billing List.")}</p>
+      <ConnectionButtonFields value={connectionButton??inherited} t={t} bn={bn} disabled={fetcher.state!=="idle"}
+        onChange={next=>{setConnectionButton(next);setChanged(true)}}/>
+      <button type="button" disabled={!connectionButton||fetcher.state!=="idle"} onClick={()=>{setConnectionButton(null);setChanged(true)}}>
+        {bn?"সাধারণ থিমের সেটিং ব্যবহার করুন":"Use Appearance Studio settings"}
+      </button>
+    </section>:<div className="list-editor-grid"><section>{tab==="rows"?<fieldset className="list-action-checks"><legend>{bn?"যে অপশনগুলো দেখাবেন":"Visible row actions"}</legend>
       {rowItems.map(i=><div key={i.id}><label><input type="checkbox" checked={i.enabled} onChange={e=>update(i.id,{enabled:e.target.checked})}/> {t(i.label)}</label>
         <button type="button" aria-pressed={i.id===selected} aria-label={t("Edit")+" "+t(i.label)} onClick={()=>setSelected(i.id)}>{t("Edit")}</button></div>)}
     </fieldset>:<label>{t("List items")}<select size={8} value={selected} onChange={e=>setSelected(e.target.value)}>{rowItems.map(i=><option key={i.id} value={i.id}>{t(i.label)}{i.enabled?"":" · "+t("Hidden")}</option>)}</select></label>}
@@ -85,8 +106,8 @@ function ListEditor({data}:{data:Awaited<ReturnType<typeof loader>>}){
       {item.place==="column"&&<label><input type="checkbox" checked={item.showByDefault!==false} onChange={e=>edit({showByDefault:e.target.checked})}/> {t("Show column by default")}</label>}
       <div className="list-tools">{(["text","background"] as const).map(k=><label key={k}>{t(k==="text"?"Text color":"Background color")}<input type="color" value={item[k]||(k==="text"?"#292334":"#ffffff")} onChange={e=>edit({[k]:e.target.value})}/></label>)}<button onClick={()=>edit({text:"",background:""})}>{t("Reset colors")}</button></div>
       <div className="list-tools"><button disabled={rowItems[0]===item} onClick={()=>move(-1)}>↑ {t("Move up")}</button><button disabled={rowItems.at(-1)===item} onClick={()=>move(1)}>↓ {t("Move down")}</button><button onClick={()=>{setItems(items.filter(i=>i.id!==item.id));setSelected(rowItems.find(i=>i.id!==item.id)?.id||"");}}>{t("Remove from list")}</button></div>
-    </section>}</div>
-    <div className="list-tools"><button disabled={fetcher.state!=="idle"||imageReads>0} onClick={()=>fetcher.submit({revision:savedRev,items},{method:"post",encType:"application/json"})}>{t("Save")}</button>
-      {fetcher.data&&<span role="status">{t(fetcher.data.error||"Saved")}</span>}</div>
+    </section>}</div>}
+    <div className="list-tools"><button disabled={fetcher.state!=="idle"||imageReads>0} onClick={()=>{setChanged(false);fetcher.submit({revision:savedRev,items,connectionButton},{method:"post",encType:"application/json"})}}>{t("Save")}</button>
+      {!changed&&fetcher.state==="idle"&&fetcher.data&&<span role="status">{t(fetcher.data.error||"Saved")}</span>}</div>
   </main>;
 }
