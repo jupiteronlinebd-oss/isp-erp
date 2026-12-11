@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 
 os.environ["COLLECTOR_TOKEN"] = "receiver-test-token-not-a-production-secret"
@@ -38,7 +39,7 @@ class ReceiverTests(unittest.TestCase):
         self.thread.join()
         self.temp.cleanup()
 
-    def post(self, event, token=receiver.TOKEN, declared_length=None):
+    def post(self, event, token=receiver.TOKEN, declared_length=None, path="/ingest"):
         body = event if isinstance(event, bytes) else json.dumps(event).encode()
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
@@ -48,11 +49,43 @@ class ReceiverTests(unittest.TestCase):
             }
             if declared_length is not None:
                 headers["Content-Length"] = str(declared_length)
-            connection.request("POST", "/ingest", body, headers)
+            connection.request("POST", path, body, headers)
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def read_telemetry(self, query, token):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.request("GET", "/telemetry?" + query, headers={"Authorization": "Bearer " + token})
+            response = conn.getresponse()
+            return response.status, response.read().decode()
+        finally:
+            conn.close()
+
+    def test_telemetry_retention_replay_and_scoped_exports(self):
+        read_token = "distinct-read-token"
+        with patch.dict(os.environ, {"COLLECTOR_QUERY_TOKEN": read_token}):
+            for family in sorted(receiver.TELEMETRY_FAMILIES):
+                event = {"event_id": "local-1", "source": "=unsafe", "family": family, "payload": {"x": 1}}
+                self.assertEqual(self.post(event, path="/telemetry")[0], 200)
+                self.assertTrue(self.post(event, path="/telemetry")[1]["duplicate"])
+                self.assertEqual(self.post({**event, "payload": {"x": 2}}, path="/telemetry")[0], 409)
+                self.assertEqual(self.post(event, token=read_token, path="/telemetry")[0], 401)
+                self.assertEqual(self.read_telemetry(f"family={family}", receiver.TOKEN)[0], 401)
+                status, body = self.read_telemetry(f"family={family}", read_token)
+                self.assertEqual(status, 200)
+                self.assertEqual([row["payload"] for row in json.loads(body)["rows"]], [{"x": 1}])
+                status, body = self.read_telemetry(f"family={family}&format=csv", read_token)
+                self.assertEqual(status, 200)
+                self.assertIn(",'=unsafe,", body)
+            self.assertEqual(self.read_telemetry("family=ping&family=btrc", read_token)[0], 400)
+            with closing(receiver.connect_telemetry()) as db, db:
+                db.execute("UPDATE telemetry SET received_at='2000-01-01T00:00:00+00:00' WHERE family='ping'")
+            _, body = self.read_telemetry("family=ping", read_token)
+            self.assertEqual(json.loads(body)["rows"], [])
+            self.assertEqual(self.rows(), [])
 
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:

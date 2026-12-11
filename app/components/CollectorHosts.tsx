@@ -1,3 +1,4 @@
+import CollectorTelemetry from "./CollectorTelemetry";
 import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import {useEffect,useRef,useState,type ReactNode} from "react";
@@ -219,6 +220,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       {message&&<p className="cw-notice" role="status">{t(message)}</p>}
       {!board.data&&!board.error&&<p className="cw-note" role="status">{t("Loading collector status…")}</p>}
       {view==="matrix"&&<>
+        <CollectorTelemetry />
         {contextualLinks?.ip&&!hiddenMenuPaths.includes("/network/ip-management")&&<div className="cw-actions"><Link to="/network/ip-management" data-menu-key="collector-ip-management">{t("IP management")}</Link></div>}
         {control&&scope&&<section className="cw-panel" data-section-key="collector-isp-polling"><div className="cw-panel-heading"><div><h3>{scope.options.find(option=>option.id===scope.selected)?.label??scope.selected}</h3><p>{t("Pause or resume polling while preserving each device’s saved settings.")}</p></div>
           <button type="button" role="switch" aria-checked={control.enabled} aria-label={t("ISP polling")} className="cw-toggle" data-menu-key="collector-master-polling" disabled={busy} onClick={()=>saveControl({enabled:!control.enabled})}><span/>{t(control.enabled?"ON":"OFF")}</button></div>

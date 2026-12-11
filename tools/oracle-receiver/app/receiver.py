@@ -1,16 +1,26 @@
+import csv
+import io
 import os
 import json
 import hmac
 import sqlite3
 import socket
+import shutil
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB = "/data/receiver.db"
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
+TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc"}
+TELEMETRY_MAX_BYTES = 128 * 1024 * 1024
+TELEMETRY_RETENTION_DAYS = 30
+MAX_TELEMETRY_PAYLOAD = 8192
+MAX_QUERY_ROWS = 500
+MIN_FREE_BYTES = 256 * 1024 * 1024
 
 class EventConflict(ValueError):
     """An immutable event ID was reused for different event content."""
@@ -78,6 +88,74 @@ def persist_event(event):
                     raise EventConflict("Event ID conflict")
         return duplicate
 
+def connect_telemetry():
+    # A separate database keeps retention independent of the existing event archive.
+    db = sqlite3.connect(DB + ".telemetry", timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA max_page_count=32768")
+    db.execute("PRAGMA journal_size_limit=8388608")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS telemetry (
+            family TEXT NOT NULL, source TEXT NOT NULL, event_id TEXT NOT NULL,
+            received_at TEXT NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(family, source, event_id)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS telemetry_received ON telemetry(received_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS telemetry_family_received ON telemetry(family,received_at)")
+    return db
+
+
+def rotate_telemetry(db, now):
+    cutoff = (now - timedelta(days=TELEMETRY_RETENTION_DAYS)).isoformat()
+    db.execute("DELETE FROM telemetry WHERE received_at < ?", (cutoff,))
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+    if pages * page_size >= TELEMETRY_MAX_BYTES * 3 // 4:
+        free_pages = db.execute("PRAGMA freelist_count").fetchone()[0]
+        if free_pages * page_size < TELEMETRY_MAX_BYTES // 8:
+            db.execute("DELETE FROM telemetry WHERE rowid IN "
+                       "(SELECT rowid FROM telemetry ORDER BY received_at LIMIT 4096)")
+
+
+def store_telemetry(event):
+    family = event.get("family")
+    if not isinstance(family, str) or family not in TELEMETRY_FAMILIES:
+        raise ValueError("Unknown telemetry family")
+    if not isinstance(event.get("payload"), dict):
+        raise ValueError("Telemetry payload must be an object")
+    payload = canonical_event(event["payload"])
+    if len(payload.encode()) > MAX_TELEMETRY_PAYLOAD:
+        raise ValueError("Telemetry payload exceeds limit")
+    now = datetime.now(timezone.utc)
+    with closing(connect_telemetry()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT payload FROM telemetry WHERE family=? AND source=? AND event_id=?",
+                             (family, event["source"], event["event_id"])).fetchone()
+        if current:
+            if current[0] != payload:
+                raise EventConflict("Telemetry ID conflict")
+            return True
+        rotate_telemetry(db, now)
+        if shutil.disk_usage(os.path.dirname(os.path.abspath(DB))).free < MIN_FREE_BYTES:
+            raise sqlite3.OperationalError("Telemetry disk reserve reached")
+        db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
+                   (family, event["source"], event["event_id"], now.isoformat(), payload))
+    return False
+
+
+def query_telemetry(family, limit):
+    with closing(connect_telemetry()) as db, db:
+        rotate_telemetry(db, datetime.now(timezone.utc))
+        return db.execute("SELECT received_at,source,event_id,payload FROM telemetry "
+                          "WHERE family=? ORDER BY received_at DESC,rowid DESC LIMIT ?",
+                          (family, limit)).fetchall()
+
+
+def csv_safe(value):
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -92,14 +170,54 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_telemetry(self, query):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN", "")
+        authorization = self.headers.get("Authorization", "").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            values = parse_qs(query, strict_parsing=True, max_num_fields=3, keep_blank_values=True)
+            if not values.keys() <= {"family", "format", "limit"} or any(len(v) != 1 for v in values.values()):
+                raise ValueError()
+            family = values.get("family", [""])[0]
+            format_name = values.get("format", ["json"])[0]
+            limit = int(values.get("limit", ["100"])[0])
+            if family not in TELEMETRY_FAMILIES or format_name not in {"json", "csv"} or not 1 <= limit <= MAX_QUERY_ROWS:
+                raise ValueError()
+        except ValueError:
+            return self.reply(400, {"error": "invalid_query"})
+        try:
+            rows = query_telemetry(family, limit)
+        except sqlite3.Error:
+            return self.reply(503, {"error": "storage_unavailable"})
+        if format_name == "json":
+            return self.reply(200, {"family": family, "rows": [
+                {"received_at": at, "source": source, "event_id": event_id, "payload": json.loads(payload)}
+                for at, source, event_id, payload in rows
+            ]})
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(("received_at", "source", "event_id", "payload"))
+        writer.writerows(map(csv_safe, row) for row in rows)
+        body = output.getvalue().encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="collector-' + family + '.csv"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        if self.path.startswith("/telemetry?"):
+            return self.send_telemetry(urlsplit(self.path).query)
         if self.path == "/health":
             self.reply(200, {"status": "ok"})
         else:
             self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
-        if self.path != "/ingest":
+        if self.path not in {"/ingest", "/telemetry"}:
             return self.reply(404, {"error": "not_found"})
 
         auth = self.headers.get("Authorization", "")
@@ -130,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(source, str) or not (1 <= len(source) <= 200):
                 return self.reply(400, {"error": "invalid_source"})
 
-            duplicate = persist_event(event)
+            duplicate = store_telemetry(event) if self.path == "/telemetry" else persist_event(event)
 
             self.reply(200, {
                 "ack": True,
@@ -149,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(503, {"error": "storage_unavailable"})
 
 if __name__ == "__main__":
+    os.umask(0o077)
     with closing(connect()):
         pass
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

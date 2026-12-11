@@ -1,3 +1,4 @@
+import {storeRouterTelemetry,type CollectorTelemetryEnv} from "../app/lib/collector-telemetry.server";
 import {routerConfigStamp} from "../app/lib/router-connection-evidence.server";
 import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {installationGate} from "../app/lib/installation-guard.server";
@@ -798,7 +799,15 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const rxBps=Number(body?.rx_bps),txBps=Number(body?.tx_bps);
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
+    if ((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE) {
+      try {
+        inserted = await storeRouterTelemetry(env,"bandwidth",routerId,eventId,{interface_name:interfaceName,rx_bps:rxBps,tx_bps:txBps,source_timestamp:isoTimestamp});
+      } catch {
+        return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    } else {
+      inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
+    }
   }else if(eventType==="router_snapshot"){
     // RouterOS metadata is display text, not an executable identifier. Preserve
     // printable Unicode and punctuation without truncating or hiding controls.
@@ -850,7 +859,15 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
+    if ((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE) {
+      try {
+        inserted = await storeRouterTelemetry(env,"ping",routerId,eventId,{target_key:target,target_label:labels[target]||customTarget?.name,target_address:address||customTarget?.address||null,status:pingStatus,latency_ms:pingLatency,packet_loss:pingLoss,source_timestamp:isoTimestamp,source_ip:sourceIp,destination_ip:destinationIp,wan_interface:wanInterface,gateway_ip:gatewayIp});
+      } catch {
+        return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    } else {
+      inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
+    }
     // After site edits, stale router scripts can keep reporting the old destination.
     // The current configuration is synced only after an authenticated sample echoes the saved address.
     const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));

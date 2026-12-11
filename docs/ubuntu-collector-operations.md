@@ -99,3 +99,25 @@ The companion polls `POST /device/poll` with its channel bearer and JSON `{"prov
 2. Take a fresh full production D1 export, verify SHA-256 and an isolated restore, rehearse the migrations twice on a second copy, record the verified backup and take a D1 Time Travel bookmark immediately before DDL. Compare existing object definitions before applying. The prerequisites are `2026-11-29-staff-session-d1-authority.sql`, `2026-11-29-staff-passkey-recovery.sql`, followed by `2026-12-09-collector-host-control.sql`. The original passkey migration includes a one-time column addition. Use the release planner on a verified copy to handle existing columns and check the postflight.
 3. Provision `STAFF_SESSION_D1_MODE=authoritative` and `STAFF_WEBAUTHN_ORIGIN` equal to the exact HTTPS ERP origin in the final deployment. Validate administrator sign-in, passkey enrollment and recovery on staging before changing live session authority. Deploy the tested artifact once, then verify the release header, the anonymous node route, authenticated status, host heartbeat and receipts.
 4. After release the owner can set both email secrets together from a private PowerShell window using `scripts/set-recovery-email-secrets.ps1`. The Resend provider must verify the sender domain. Email changes in My Profile require the current password and a verification code sent to the new address.
+
+## Collector-local telemetry staging
+
+The Oracle receiver supports a separate telemetry SQLite database next to
+`receiver.db`. Its authenticated `POST /telemetry` stores typed samples.
+`GET /telemetry` serves bounded JSON and CSV exports with a separate read secret.
+The two endpoints are for a dedicated installation receiver behind HTTPS.
+Keep the receiver data directory writable only by its service account and root.
+
+For staging, set `COLLECTOR_TELEMETRY_MODE=receiver-v1`,
+`COLLECTOR_TELEMETRY_TENANT` to the verified installation ID, and
+`COLLECTOR_TELEMETRY_ORIGIN` to the receiver's HTTPS origin. Set the
+Worker's `COLLECTOR_TELEMETRY_WRITE_TOKEN` and
+`COLLECTOR_TELEMETRY_READ_TOKEN` as secrets matching receiver
+`COLLECTOR_TOKEN` and `COLLECTOR_QUERY_TOKEN`, respectively. Use two
+different random secrets. The Collector workspace queries the receiver
+through the installation's authenticated ERP session.
+
+This staging mode switches the dedicated router telemetry endpoint's
+ping and interface bandwidth writes to the receiver. Existing monitoring
+pages still read their existing sources. MikroTik agent, NMS, Switch and
+BTRC producer migration and Windows storage integration are pending.

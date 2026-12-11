@@ -1,0 +1,75 @@
+import { installationTenant } from "./installation-identity.server";
+
+export type CollectorTelemetryEnv = Parameters<typeof installationTenant>[0] & {
+  COLLECTOR_TELEMETRY_MODE?: string;
+  COLLECTOR_TELEMETRY_TENANT?: string;
+  COLLECTOR_TELEMETRY_ORIGIN?: string;
+  COLLECTOR_TELEMETRY_WRITE_TOKEN?: string;
+  COLLECTOR_TELEMETRY_READ_TOKEN?: string;
+};
+
+const families = new Set(["ping", "bandwidth", "nms", "switch", "btrc"]);
+const noStore = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+const unavailable = () => Response.json({ error: "Collector telemetry is unavailable." }, { status: 503, headers: noStore });
+
+async function destination(env: CollectorTelemetryEnv, method: "GET" | "POST") {
+  if (env.COLLECTOR_TELEMETRY_MODE !== "receiver-v1" || !env.COLLECTOR_TELEMETRY_TENANT ||
+      await installationTenant(env) !== env.COLLECTOR_TELEMETRY_TENANT) throw Error("Unconfigured collector");
+  const origin = new URL(env.COLLECTOR_TELEMETRY_ORIGIN ?? "");
+  if (origin.protocol !== "https:" || origin.username || origin.password || origin.href !== origin.origin + "/") {
+    throw Error("Collector origin must be HTTPS");
+  }
+  const token = method === "GET" ? env.COLLECTOR_TELEMETRY_READ_TOKEN : env.COLLECTOR_TELEMETRY_WRITE_TOKEN;
+  if (!token || !/^[A-Za-z0-9_-]{32,256}$/.test(token) ||
+      env.COLLECTOR_TELEMETRY_READ_TOKEN === env.COLLECTOR_TELEMETRY_WRITE_TOKEN) throw Error("Unconfigured collector credential");
+  return { url: new URL("/telemetry", origin), authorization: "Bearer " + token };
+}
+
+export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "ping" | "bandwidth",
+  routerId: number, eventId: string, payload: Record<string, unknown>) {
+  const { url, authorization } = await destination(env, "POST");
+  const response = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
+    headers: { Authorization: authorization, "Content-Type": "application/json" },
+    body: JSON.stringify({ family, event_id: eventId, source: "router:" + routerId, payload }),
+  });
+  if (!response.ok) throw Error("Collector rejected telemetry");
+  const receipt = await response.json<{ ack?: boolean; event_id?: string; duplicate?: boolean }>();
+  if (receipt.ack !== true || receipt.event_id !== eventId || typeof receipt.duplicate !== "boolean") {
+    throw Error("Collector receipt mismatch");
+  }
+  return { meta: { changes: receipt.duplicate ? 0 : 1 } };
+}
+
+// Caller verifies the installation operator session before forwarding a query.
+export async function readCollectorTelemetry(env: CollectorTelemetryEnv, params: URLSearchParams) {
+  const family = params.get("telemetry") ?? "";
+  const format = params.get("format") ?? "json";
+  const limit = params.get("limit") ?? "100";
+  if (!families.has(family) || !["json", "csv"].includes(format) ||
+      !/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 500) {
+    return Response.json({ error: "Invalid telemetry query." }, { status: 400, headers: noStore });
+  }
+  try {
+    const { url, authorization } = await destination(env, "GET");
+    url.search = new URLSearchParams({ family, format, limit }).toString();
+    const response = await fetch(url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+      headers: { Authorization: authorization },
+    });
+    const type = format === "csv" ? "text/csv" : "application/json";
+    if (!response.ok || response.headers.get("Content-Type")?.split(";")[0] !== type) {
+      await response.body?.cancel();
+      return unavailable();
+    }
+    const headers = new Headers({ ...noStore, "Content-Type": type + "; charset=utf-8" });
+    if (format === "csv" || params.get("download") === "1")
+      headers.set("Content-Disposition", 'attachment; filename="collector-' + family + '.' + format + '"');
+    return new Response(response.body, { headers });
+  } catch {
+    return unavailable();
+  }
+}

@@ -93,6 +93,7 @@ window.fetch=async(input,options={})=>{
  const response=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
  if(url.searchParams.has("isp")&&!["all","fixture-a"].includes(url.searchParams.get("isp")))return response({error:"This ISP is outside the authorized collector scope."},403);
  if(url.pathname==="/api/collector/hosts"){
+  if(url.searchParams.get("telemetry")==="ping")return response({family:"ping",rows:[{received_at:"2026-12-11",source:"router:7",event_id:"sample-1",payload:{latency_ms:4}}]});
   if(!body)return response(board());
   if(body.op==="collection-settings"){
    if(Object.keys(body.settings).length!==5)return response({error:"Only saved control fields may be posted"},400);
@@ -166,6 +167,12 @@ try{
    const wait=async(fn,label)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,25))}throw Error(label)};
    const check=(ok,label)=>{if(!ok)throw Error(label)};
    await wait(()=>one('[data-menu-key="collector-master-polling"]')&&one("[data-device-key]")&&one('[data-menu-key="collector-device-toggle-inventory"]'),"Matrix did not load");
+   const telemetry=one('[data-section-key="collector-local-telemetry"]');
+   telemetry.querySelector("button").click();
+   await wait(()=>telemetry.textContent.includes("router:7"),"Local telemetry sample missing");
+   for(const format of ["csv","json"]) {
+    check(!!telemetry.querySelector('a[href$="format='+format+'"]'),"Telemetry export link missing");
+   }
    check(all(".cw-stat").length===4,"Four summary cards missing");
    check(all(".cw-rail nav a").length===7,"Expected seven workspace menus");
    check(all("[data-device-key]").length===1,"Verified duplicate source row was not deduplicated");
