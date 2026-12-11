@@ -141,9 +141,10 @@ assert.deepEqual({...sqlite.prepare('SELECT status,expire_date FROM customers WH
 
 // Compile the production permission predicate rather than substituting an always-allow stub.
 const vaultSource=readFileSync('app/lib/sms-vault.server.ts','utf8');
-const guardStart=vaultSource.indexOf('const SCHEDULED_SMS_BASE_PERMISSION_SQL =');
-const guardEnd=vaultSource.indexOf('\n// A Bulk receipt',guardStart);
-assert.ok(guardStart>=0&&guardEnd>guardStart);
+const guardStart=vaultSource.indexOf('function scheduledSmsPermissionSql(');
+const guardBase=vaultSource.indexOf('const SCHEDULED_SMS_BASE_PERMISSION_SQL =',guardStart);
+const guardEnd=vaultSource.indexOf('\n// A Bulk receipt',guardBase);
+assert.ok(guardStart>=0&&guardBase>guardStart&&guardEnd>guardBase);
 const guardModule={exports:{}};
 const guardCode=ts.transpileModule(vaultSource.slice(guardStart,guardEnd),{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
 assert.deepEqual(guardCode.diagnostics,[]);
