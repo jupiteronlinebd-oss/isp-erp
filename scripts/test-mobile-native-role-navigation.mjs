@@ -160,6 +160,8 @@ assert.throws(()=>presentation.normalizeMobile({...baseline,logo:'javascript:ale
 assert.throws(()=>presentation.normalizeMobile({...baseline,hidden:['unknown']}));
 assert.throws(()=>presentation.normalizeMobile({...baseline,minimum:'2.0.0',release:'1.99.99',android:'https://example.test/a',ios:'https://example.test/i'}));
 assert.equal(presentation.normalizeMobile({...baseline,minimum:'1.10.0',release:'2.0.0',android:'https://example.test/a',ios:'https://example.test/i'}).release,'2.0.0');
+assert.equal(presentation.normalizeMobile({...baseline,minimum:'1.10.0',release:'2.0.0',android:'https://example.test/a'}).ios,'','Android-only releases need no invented iOS URL');
+assert.throws(()=>presentation.normalizeMobile({...baseline,minimum:'1.10.0',release:'2.0.0'}),'Version enforcement requires at least one platform update link');
 const records=new Map([['mobile.presentation.a', JSON.stringify({...baseline,name:'One',hidden:['staff.hrm','client.history']})]]);
 const db={prepare(sql){return {bind(key){return {first:async()=>records.has(key)?{value:records.get(key)}:null}},first:async()=>({value:'Two'})}}};
 assert.deepEqual(Array.from((await presentation.readMobileProfile({installation:'a',DB:db})).profile.hidden),['staff.hrm','client.history']);

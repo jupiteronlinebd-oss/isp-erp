@@ -13,6 +13,7 @@ let principal=null,routeData,effects=[],refreshes=0,resolveRefresh;
 const navigation={state:'idle'};
 const revalidator={state:'idle',revalidate:()=>{refreshes++;return new Promise(resolve=>{resolveRefresh=resolve;});}};
 let interval,cleared=0;
+let currentLocation={hash:'',search:''};
 const listeners=new Map();
 const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:(event,fn)=>{assert.equal(listeners.get(event),fn);listeners.delete(event);}};
 const window={setInterval(fn,ms){assert.equal(ms,30_000);interval=fn;return 7;},clearInterval(id){assert.equal(id,7);cleared++;}};
@@ -32,6 +33,8 @@ function load(file){
         Form:({children,...props})=>React.createElement('form',props,children),
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
+        useLocation:()=>currentLocation,useSearchParams:()=>[new URLSearchParams(currentLocation.search),()=>{}],
+        Navigate:({to})=>React.createElement('a',{'data-redirect':to}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
       if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
@@ -56,9 +59,10 @@ const {initialItems,columnNames}=load('app/lib/list-layout.ts');
 const {UiLanguageContext}=load('app/lib/ui-language-context.ts');
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`
-  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,
+  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,customer_photo_key TEXT,
     package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,box_id INTEGER,server_name TEXT,
-    protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT);
+    protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT,
+    status TEXT DEFAULT 'active',billing_status TEXT DEFAULT 'active');
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,mikrotik_router_id INTEGER);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
@@ -66,7 +70,10 @@ sqlite.exec(`
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
   CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT,ip_address TEXT,updated_at TEXT);
   CREATE TABLE ip_address_allocations(id INTEGER PRIMARY KEY,customer_id INTEGER,status TEXT,ip_address TEXT);
-  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_checked_at TEXT,online_since TEXT,offline_since TEXT,last_session_id TEXT);
+  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_checked_at TEXT,online_since TEXT,offline_since TEXT,last_session_id TEXT,last_online_at TEXT);
+  CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+  CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+  INSERT INTO reseller_wallet_installation VALUES(1,'test-tenant');
   CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT);
   CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,device_type TEXT,type TEXT,branch_id INTEGER,pop_id INTEGER);
   CREATE TABLE olt_pon_ports(id INTEGER PRIMARY KEY,device_id INTEGER);
@@ -86,12 +93,14 @@ sqlite.exec(`
   INSERT INTO config_options VALUES(1,'North zone',NULL,'zone','active'),(2,'North subzone',1,'sub-zone','active'),(3,'North box',2,'box','active'),
     (11,'Foreign zone',NULL,'zone','active'),(12,'Foreign subzone',11,'sub-zone','active'),(13,'Foreign box',12,'box','active');
 `);
+sqlite.exec('ALTER TABLE customers ADD COLUMN client_type TEXT; ALTER TABLE customers ADD COLUMN monthly_bill REAL; ALTER TABLE customers ADD COLUMN address TEXT; ALTER TABLE packages ADD COLUMN speed_mbps REAL;');
 sqlite.exec(fs.readFileSync('migrations/0048_client_usage_btrc_accounting.sql','utf8'));
+sqlite.exec(fs.readFileSync('schema.sql','utf8').match(/CREATE TABLE IF NOT EXISTS bandwidth_sessions\b[^;]+;/)[0]);
 const now=Date.now(),time=seconds=>new Date(now+seconds*1000).toISOString();
 function customer(id,options={}){
   const o={router:10,package:null,username:'client-'+id,protocol:'pppoe',archived:null,box:3,server:'North server',connection:'Fiber',...options};
   sqlite.prepare('INSERT INTO customers(id,name,phone,client_code,username,package_id,mikrotik_router_id,archived_at,box_id,server_name,protocol_type,connection_type,mikrotik_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,o.name||'Client '+id,'01700000000','FIX-'+id,o.username,o.package,o.router,o.archived,o.box,o.server,o.protocol,o.connection,'Fixture profile');
-  sqlite.prepare('INSERT INTO customer_connection_state VALUES(?,?,?,?,?,?)').run(id,'online',time(-5),time(-600),null,'session-'+id);
+  sqlite.prepare('INSERT INTO customer_connection_state VALUES(?,?,?,?,?,?,?)').run(id,'online',time(-5),time(-600),null,'session-'+id,time(-5));
   sqlite.prepare('INSERT INTO pon_port_customers VALUES(?,?)').run(id,o.router===20?20:10);
 }
 customer(1,{username:'shared'});
@@ -136,9 +145,9 @@ const read=(ids=[1],allBranches=true)=>loadClientNetworkObservations(db,ids,{sta
 const plain=value=>JSON.parse(JSON.stringify(value));
 function clearAccounting(){sqlite.exec('DELETE FROM network_pppoe_usage_samples; DELETE FROM network_pppoe_sessions;');}
 function session(customerId=1,options={}){
-  const o={router:101,username:customerId===1?'shared':'client-'+customerId,id:'session-'+customerId,ip:'192.0.2.'+customerId,seen:time(-30),start:time(-600),status:'active',ended:null,...options};
-  const result=sqlite.prepare(`INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,session_id,remote_ip,started_at,last_seen_at,status,ended_at,source_event_id)
-    VALUES(?,?,?,?,?,?,?,?,?,'fixture')`).run(o.router,customerId,o.username,o.id,o.ip,o.start,o.seen,o.status,o.ended);
+  const o={router:101,username:customerId===1?'shared':'client-'+customerId,id:'session-'+customerId,ip:'192.0.2.'+customerId,seen:time(-30),start:time(-600),status:'active',ended:null,duration:0,...options};
+  const result=sqlite.prepare(`INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,session_id,remote_ip,started_at,last_seen_at,status,ended_at,duration_seconds,source_event_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,'fixture')`).run(o.router,customerId,o.username,o.id,o.ip,o.start,o.seen,o.status,o.ended,o.duration);
   return {rowId:Number(result.lastInsertRowid),...o,customerId};
 }
 function sample(s,seconds,upload,download,options={}){
@@ -153,9 +162,12 @@ await assert.rejects(call(),error=>error instanceof Response&&error.status===302
 principal=actor(100,'staff',[]);
 await assert.rejects(call(),error=>error instanceof Response&&error.status===403);
 assert.equal(queries.length,0,'Deny before any customer read');
+sqlite.exec("UPDATE customers SET customer_photo_key='test-private-key' WHERE id IN (1,2)");
+principal=actor(100,'staff',['customers.list']);const listOnlyPhoto=await call();assert.ok(listOnlyPhoto.clients.every(row=>!row.has_profile_photo));assert.ok(!JSON.stringify(listOnlyPhoto).includes('test-private-key'));
 for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
   principal=actor(staff);const data=await call();
   assert.deepEqual(plain(data.clients.map(row=>row.id)),expected);
+  assert.ok(data.clients.every(row=>Number(row.has_profile_photo)===(row.id===1||row.id===2?1:0)));assert.ok(!JSON.stringify(data.clients).includes("test-private-key"));
   assert.equal(data.stats.total,expected.length);assert.equal(data.matching,expected.length);
   assert.equal(data.canViewAllocatedIp,false);
   assert.equal(data.canInternet,false);
@@ -170,7 +182,32 @@ for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
     assert.ok(!JSON.stringify(data).includes('Foreign'),'No foreign filter metadata');
   }
 }
+// Ordinary Monitoring must exclude both lifecycle and billing Left records,
+// including a still-live session, without altering historical accounting.
+const beforeLeftInvoices=plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all());
+const beforeLeftPayments=plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all());
+try {
+  sqlite.exec("UPDATE customers SET status=' Left ' WHERE id=1; UPDATE customers SET billing_status='LEFT' WHERE id=3");
+  for(const who of [actor(100),actor(1,'admin',['*'])]){
+    principal=who;
+    for(const query of ['', '?view=network']){
+      const data=await call(query);
+      assert.ok(data.clients.every(row=>row.id!==1&&row.id!==3),'Both Left states excluded from Monitoring: '+query);
+      if(who.staffId===100){
+        assert.equal(data.stats.total,0);
+        assert.equal(data.matching,0);
+      }
+    }
+    assert.equal((await call('?q=FIX-1')).matching,0,'Search cannot reveal a Left customer');
+    assert.equal((await call('?q=FIX-3')).matching,0,'Search cannot reveal billing Left');
+  }
+  assert.deepEqual(plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all()),beforeLeftInvoices);
+  assert.deepEqual(plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all()),beforeLeftPayments);
+} finally {
+  sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3");
+}
 principal=actor(100);
+assert.deepEqual(plain((await call()).clients.map(row=>row.id)),[3,1],'Restored customers reappear');
 assert.equal((await call('?q=Foreign')).matching,0);
 await assert.rejects(call('?olt=20'),error=>error.status===403);
 principal=actor(100,'staff',['customers.view','network.olt.view']);
@@ -427,11 +464,24 @@ const pageHtml=renderPage();
 const responsiveRows=pageHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[];
 assert.equal(responsiveRows.length,previewData.clients.length,'One mounted row per customer across viewport sizes');
 const headers=pageHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same nine-column authorized roster');
+assert.equal((headers.match(/<th\b/g)||[]).length,26,'Monitoring uses the seventeen ledger fields plus the nine authorized action/detail cells in SSR');
+
+assert.deepEqual([...headers.matchAll(/data-ledger-key="([^"]+)"/g)].map(m=>m[1]),["code","username","name","phone","zone","clientType","connectionType","package","speed","expire","monthly","received","vat","due","advance","paymentDate","server"]);
 assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
-  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
+  // BEGIN owner-freeze: monitoring-shared-control-test
+  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="connection-actual-status connection-status-badge connection-status-line"'),'Identity and the shared combined status remain in the same responsive row');
+  assert.match(row,/class="connection-pill"/,'Monitoring uses the same Client/Billing white-knob pill');
+  assert.doesNotMatch(row,/connection-sync-details|connection-list-pending/,'Monitoring does not restore routine captions under the shared control');
+  const glyph=client.live_status==='online'?'●':'○';
+  assert.ok(row.includes('<span aria-hidden="true">'+glyph+'</span>'),'Verified online uses a filled dot; unavailable fixture evidence uses a hollow dot');
+  // END owner-freeze: monitoring-shared-control-test
+  const controlCell=row.match(/<td[^>]*data-roster-group="control"[\s\S]*?<\/td>/)[0];
+  assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'Each row renders one connection status across all columns');
+  assert.equal((controlCell.match(/data-connection-status=/g)||[]).length,1,'The sole status belongs beneath the ON/OFF control');
+  assert.ok(controlCell.indexOf('class="connection-pill"')<controlCell.indexOf('data-connection-status='),'Combined status follows the pill');
+  assert.doesNotMatch(row,/<dt>(?:Online duration|Offline duration|Duration|Last Seen)<\/dt>/,'Details do not repeat the connection duration');
   assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
   assert.equal((row.match(/class="ocm-rate"/g)||[]).length,1,'Download and upload share one compact row');
   assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
@@ -445,7 +495,10 @@ for(const client of previewData.clients){
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
   assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
   assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
-  assert.ok(row.indexOf('class="billing-status-action"')<row.indexOf('class="ocm-status"'),'Actual connection status follows the payment button');
+  const statusCell=row.match(/<td[^>]*data-roster-group="status"[\s\S]*?<\/td>/)[0];
+  assert.ok(statusCell.includes('class="billing-status-action"'),'The payment button stays in its dedicated action column');
+  assert.doesNotMatch(statusCell,/data-connection-status=|billing-status-meta|billing-status-subtext/,'Payment actions do not repeat the connection label or receipt/expiry subtext');
+  if(client.payment_status==='unpaid'||client.payment_status==='partial')assert.doesNotMatch(statusCell,/<small\b|class="ocm-payment-date"|class="ocm-expiry /,'Due/Pay buttons have no initial receipt, expiry or extra date caption');
   assert.ok(!row.includes('Receive Bill'),'No duplicate receive button');
 }
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('Due ৳300'),'Pending payment remains Due in the actual SSR');
@@ -487,6 +540,12 @@ assert.ok(!restricted.includes('data-erp-style="item:client-saved-ip"'));
 assert.ok(!restricted.includes('North OLT')&&!restricted.includes('name="olt"'));
 assert.ok(!restricted.includes('href="/network/accounting"'));
 assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
+for(const row of restricted.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[]){
+  const cell=row.match(/<td[^>]*data-roster-group="control"[\s\S]*?<\/td>/)[0];
+  assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'Read-only view has one status per customer');
+  assert.equal((cell.match(/data-connection-status=/g)||[]).length,1,'Read-only fallback stays in the control column');
+  assert.doesNotMatch(cell,/role="switch"|<button\b/,'Read-only summary cannot introduce a command control');
+}
 assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
 assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data-payment-method='),'Hidden financial group never reintroduces receipt or expiry metadata');
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
@@ -560,7 +619,7 @@ assert.equal(details.traffic.history.length,2);assert.ok(details.traffic.history
 for(const key of ['devices','agents','onus','alerts','interfaces','allocated_ip'])assert.ok(!(key in details),'No broad network payload: '+key);
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
 assert.equal((await (await summaryRequest()).json()).optical_state,'stale');
-sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(30));
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(new Date(Date.now()+30_000).toISOString());
 assert.equal((await (await summaryRequest()).json()).optical_state,'unknown');
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");details=await (await summaryRequest()).json();
@@ -610,6 +669,12 @@ assert.match(compactHtml,/-18\.4 dBm/);
 assert.match(compactHtml,/bridge-olt/);
 assert.match(compactHtml,/name="view" value="network"/);
 assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does not mount device controls');
+for(const row of compactHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[]){
+  const cell=row.match(/<td[^>]*data-roster-group="control"[\s\S]*?<\/td>/)[0];
+  assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'Compact view has one combined status per customer');
+  assert.equal((cell.match(/data-connection-status=/g)||[]).length,1);
+}
+assert.doesNotMatch(compactHtml,/<th[^>]*>Uptime \/ Duration<\/th>|>Last Seen<|>Uptime<|>Duration<\/label>/,'Compact view does not restore a separate uptime/status duplicate');
 assert.ok(!compactHtml.includes('Foreign OLT'));
 assert.match(compactHtml,/data-level="normal"[^>]*>-18\.4 dBm<\/strong>/,'Recent online ONU renders measured RX');
 assert.match(compactHtml,/Customize Columns/);
@@ -677,6 +742,22 @@ assert.equal(switchRow.port,null);
 assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
 switchRow=buildRouterTopology(switchWithHistory,10,now+961000).find(r=>r.device.id===11);
 assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
+{
+ const saved=routeData;
+ const view=(file)=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(load(file).default)));
+ routeData={routers:[],registered:[],deviceLinks:[],assigned:[],observations:[],inferred:[],canViewNms:false};
+ const dedicated=view('app/routes/network-router-topology.tsx');
+ assert.match(dedicated,/<h1>Router Network Topology<\/h1>/);
+ assert.doesNotMatch(dedicated,/Registered Devices|OLT Router Relationships/);
+ routeData={...routeData,olts:[],topologyObservations:[],candidates:[],newCandidates:[]};
+ const inventory=view('app/routes/network-olt-router-discovery.tsx');
+ assert.match(inventory,/Registered Devices/);
+ assert.doesNotMatch(inventory,/Router Network Topology/);
+ currentLocation={hash:'#router-topology',search:'?site=1'};
+ assert.match(view('app/routes/network-olt-router-discovery.tsx'),/data-redirect="\/network\/router-topology\?site=1"/);
+ currentLocation={hash:'',search:''};
+ routeData=saved;
+}
 // Execute the route's exact matched-neighbor read on an independent database.
 const discoverySource=fs.readFileSync('app/routes/network-olt-router-discovery.tsx','utf8');
 const queryStart=discoverySource.indexOf('SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,');
@@ -741,6 +822,69 @@ assert.equal(polylines.length,2);assert.ok(polylines.every(line=>line[1].split('
 const closed=renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientNetworkDetails,{customerId:1,allowed:true})));
 assert.match(closed,/aria-expanded="false"/);assert.ok(!closed.includes('role="dialog"'),'Data disclosure is closed until explicitly opened');
 assert.equal(renderToStaticMarkup(React.createElement(ClientNetworkDetails,{customerId:1,allowed:false})), '','No unauthorized network disclosure');
+
+// Actual loader-to-render coverage for the one combined state below ON/OFF.
+// The shared SQL history semantics have their own isolated regressions.
+function assertSingleStatus(html,state,visible){
+  const row=html.match(/<tr data-client-id="999"[\s\S]*?<\/tr>/)?.[0];
+  assert.ok(row,'Synthetic history customer must render');
+  const control=row.match(/<td[^>]*data-roster-group="control"[\s\S]*?<\/td>/)?.[0];
+  assert.ok(control);
+  assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'History status appears exactly once in the row');
+  assert.ok(control.includes('data-connection-status="'+state+'"'));
+  assert.match(control,visible);
+  assert.doesNotMatch(row.replace(/<[^>]*>/g,''),/Last Seen|Offline duration|Online duration/,'Other columns contain no duplicate timer label');
+  return row;
+}
+customer(999);
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='offline',last_checked_at=?,last_online_at=NULL,online_since=NULL,offline_since=? WHERE customer_id=999").run(time(-5),time(-11050));
+principal=actor(1,'admin',['*']);
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients.length,1);assert.equal(routeData.clients[0].connection_history.state,'never');
+assertSingleStatus(renderPage(),'never',/<span aria-hidden="true">○<\/span><span>Never<\/span>/);
+assert.match(renderPage(),/aria-label="Never connected"/,'Compact Never retains its full accessible description');
+sqlite.prepare("UPDATE customer_connection_state SET last_checked_at=? WHERE customer_id=999").run(time(-900));
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].live_status,'unknown');
+assertSingleStatus(renderPage(),'never',/<span aria-hidden="true">○<\/span><span>Never<\/span>/);
+assert.doesNotMatch(renderPage(),/data-connection-status="offline"/,'Historical absence never fabricates an offline timer');
+session(999,{status:'closed',ended:time(-3600),start:time(-7200)});
+sqlite.prepare("UPDATE customer_connection_state SET last_checked_at=? WHERE customer_id=999").run(time(-5));
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].connection_history.state,'connected');
+assert.doesNotMatch(renderPage(),/Never connected/);
+assertSingleStatus(renderPage(),'offline',/<span aria-hidden="true">●<\/span><span>00\.01\.00\.\d{2}<\/span>/);
+routeData={...routeData,canInternet:false};
+assert.doesNotMatch(assertSingleStatus(renderPage(),'offline',/<span aria-hidden="true">●<\/span><span>00\.01\.00\.\d{2}<\/span>/),/role="switch"/,'Read-only permissions retain the verified status without Internet controls');
+routeData={...routeData,canNetworkDetails:false};
+assertSingleStatus(renderPage(),'unknown',/<span aria-hidden="true">○<\/span><span>Unknown<\/span>/);
+assert.doesNotMatch(renderPage(),/00\.01\.00\.\d{2}/,'Revoked history permission hides cached duration evidence');
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='online',online_since=NULL,last_checked_at=? WHERE customer_id=999").run(time(-5));
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].online_since,null,'Historical sessions cannot become a current online start');
+assertSingleStatus(renderPage(),'online',/<span aria-hidden="true">●<\/span><span>Online<\/span>/);
+const current999=session(999,{id:'current-999',start:time(-11050),duration:11020});
+sqlite.prepare("UPDATE customer_connection_state SET last_session_id=?,online_since=?,last_online_at=? WHERE customer_id=999").run(current999.id,time(-15),time(-5));
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].online_since,null,'An accounting observation before the known online transition cannot supply current-session uptime');
+sqlite.prepare("UPDATE network_pppoe_sessions SET last_seen_at=?,duration_seconds=11045 WHERE id=?").run(time(-5),current999.rowId);
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].online_since,time(-11050),'The loader uses actual active-session start, not first observation or last check');
+assertSingleStatus(renderPage(),'online',/<span aria-hidden="true">●<\/span><span>00\.03\.04\.\d{2}<\/span>/);
+assert.match(renderPage(),/aria-label="Online uptime: 00\.03\.04\.\d{2} \(DD\.HH\.MM\.SS\)"/);
+routeData={...routeData,canInternet:false};
+assert.doesNotMatch(assertSingleStatus(renderPage(),'online',/<span aria-hidden="true">●<\/span><span>00\.03\.04\.\d{2}<\/span>/),/role="switch"/,'Read-only Internet access retains authorized real uptime');
+routeData={...routeData,canNetworkDetails:false};
+assertSingleStatus(renderPage(),'online',/<span aria-hidden="true">●<\/span><span>Online<\/span>/);
+assert.doesNotMatch(renderPage(),/Online uptime:|00\.03\.04\.\d{2}/,'Revoked session permission hides cached online start');
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='offline',last_online_at=NULL,online_since=NULL WHERE customer_id=999").run();
+failedQuery='FROM bandwidth_sessions';
+sqlite.prepare('DELETE FROM network_pppoe_sessions WHERE customer_id=999').run();
+routeData=await call('?q=client-999');
+assert.equal(routeData.clients[0].connection_history.state,'unknown');
+assert.doesNotMatch(renderPage(),/Never connected/,'Unavailable optional history is never rendered as an empty lifetime history');
+assertSingleStatus(renderPage(),'unknown',/<span aria-hidden="true">○<\/span><span>Unknown<\/span>/);
+failedQuery='';
 
 if(process.env.ERP_MONITORING_PREVIEW){
   const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';

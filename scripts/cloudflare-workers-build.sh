@@ -30,6 +30,7 @@ npm run test:appearance
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
+node scripts/test-central-overview.cjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
@@ -84,6 +85,7 @@ node scripts/test-expired-portal.cjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
+node --experimental-vm-modules --experimental-strip-types scripts/test-package-network-options.mjs
 node scripts/test-pop-authorization.mjs
 python3 scripts/test-pop-security.py
 python3 scripts/test-pop-financial-scope.py
@@ -118,8 +120,17 @@ node scripts/test-oracle-setup-ui.cjs
 node scripts/test-bill-receive-customizer.cjs
 node scripts/test-mikrotik-router-records.cjs
 node scripts/test-mikrotik-workspace.cjs
+node scripts/test-mikrotik-api-profiles.cjs
+node scripts/test-mikrotik-api-observations.cjs
+node scripts/test-mikrotik-direct-operations.cjs
+node scripts/test-mikrotik-pppoe-freeze.mjs
+node scripts/test-owner-design.mjs
+node scripts/test-collector-schedule-hook.mjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
+# Existing host assembly, persistent read receipts and control-plane regression gates.
+python3 scripts/test-collector-node.py
+node scripts/test-collector-host-control.cjs
 python3 scripts/test-olt-collector-contract.py
 node scripts/test-olt-onu-distance.mjs
 python3 scripts/test-upstream-failover.py
@@ -223,12 +234,12 @@ FONTCONFIG_EOF
   echo "Running mandatory Chromium visual regression with user-space libraries"
   node scripts/test-olt-switch-browser.cjs
   node scripts/test-client-roster-browser.cjs
+  node scripts/test-brand-shell-browser.cjs
 )
 npm run build
 node scripts/test-worker-navigation.mjs
 node scripts/test-portable-runtime.mjs
-npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
-npm run build:mobile
-echo "All configured release checks and ERP/mobile builds passed: $release_sha"
+node scripts/test-sidebar-menu.cjs
+echo "All configured web ERP release checks and builds passed: $release_sha"
 # Workers Builds performs a separate version upload. Do not add wrangler deploy,
 # D1 migrations, secret rotation or device/collector operations here.

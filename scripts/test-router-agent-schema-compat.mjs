@@ -18,6 +18,7 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}};
     if (name.endsWith("/mikrotik-workspace")) return localModule("mikrotik-workspace");
     if (name.endsWith("/payment-tenant-policy.server")) return localModule("payment-tenant-policy.server");
     if (name.endsWith("ipam-router-binding.server")) return {
@@ -27,6 +28,7 @@ runInNewContext(js, {
     if (name.endsWith("mikrotik-cascade.server")) return {modesFor:async()=>[]};
     if (name.endsWith("onu-bridge.server")) return {recordBridgeObservations:async()=>0};
     if (name.endsWith("mikrotik-collection.server")) return localModule("mikrotik-collection.server");
+    if (name.endsWith("mikrotik-agent-operations-schema.server")) return localModule("mikrotik-agent-operations-schema.server");
     if (name.endsWith("customer-grace")) return localModule("customer-grace");
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => "" };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => {} };
@@ -38,7 +40,13 @@ runInNewContext(js, {
 function localModule(name){
  const source=readFileSync(new URL("../app/lib/"+name+".ts",import.meta.url),"utf8");
  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const exports={};runInNewContext(js,{exports});return exports;
+ const exports={};
+ runInNewContext(js,{exports,require(specifier){
+   if(specifier==="./collector-policy.server")return localModule("collector-policy.server");
+   assert.equal(specifier,"./mikrotik-collection");
+   return localModule("mikrotik-collection");
+ }});
+ return exports;
 }
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
@@ -58,6 +66,7 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
         values: [],
         bind(...values) { this.values = values; return this; },
         async first() {
+          if (sql.includes("FROM sqlite_schema") && sql.includes("mikrotik_agent_command_metadata")) return null;
           if (sql.includes("FROM mikrotik_sync_policy")) {
             if (legacy) throw new Error("D1_ERROR: no such table: mikrotik_sync_policy");
             return null;

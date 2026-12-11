@@ -1,3 +1,4 @@
+import {settingsTabAccess} from "../lib/payment-settings-access.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import { useEffect, useState } from "react";
@@ -14,7 +15,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,GROUP_CONCAT(r.role_key) AS assigned_roles FROM staff s LEFT JOIN staff_role_assignments a ON a.staff_id=s.id LEFT JOIN roles r ON r.id=a.role_id GROUP BY s.id ORDER BY s.name").all(),
     env.DB.prepare("SELECT p.permission_key,p.module,p.action,p.description,r.role_key,COALESCE(rp.allowed,0) AS allowed FROM permissions p CROSS JOIN roles r LEFT JOIN role_permissions rp ON rp.permission_id=p.id AND rp.role_id=r.id WHERE r.role_key NOT IN ('admin','super_admin') ORDER BY r.role_name,p.module,p.action").all()
   ]);
-  return {roles:roles.results,staff:staff.results,permissions:permissions.results};
+  return {roles:roles.results,staff:staff.results,permissions:permissions.results,tabs:await settingsTabAccess(env,session)};
 }
 
 type AccessLevel="none"|"read"|"write"|"full";
@@ -29,7 +30,7 @@ function permissionForLevel(action:string,level:AccessLevel) {
 
 export default function StaffPermissionsPage() {
     const { t } = useUiLanguage();
-const {roles,staff,permissions}=useLoaderData<typeof loader>();
+const {roles,staff,permissions,tabs}=useLoaderData<typeof loader>();
   const [staffId,setStaffId]=useState("");
   const [staffRole,setStaffRole]=useState("billing_staff");
   const [roleKey,setRoleKey]=useState("billing_staff");
@@ -69,7 +70,7 @@ const {roles,staff,permissions}=useLoaderData<typeof loader>();
   }
   const groups=new Map<string,any[]>();
   for(const p of selected){if(!groups.has(p.module))groups.set(p.module,[]);groups.get(p.module)!.push(p);}
-  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}><SettingsWorkspaceNav visible={{payments:true,mfs:true,roles:true,settlements:true}}/>
+  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}><SettingsWorkspaceNav visible={tabs}/>
     <header style={{marginBottom:20}}><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / Security</div><h1 style={{fontSize:25,margin:"6px 0"}}>{t("Staff Roles & Permissions")}</h1><p style={{color:"#64748b",margin:0}}>Control staff access by role and module with Read, Write and Full access levels.</p></header>
     {notice&&<p role="status" style={{padding:12,background:"#ecfdf5",color:"#047857",borderRadius:8}}>{notice}</p>}
     {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#b91c1c",borderRadius:8}}>{error}</p>}

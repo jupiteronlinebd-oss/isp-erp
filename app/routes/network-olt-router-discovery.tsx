@@ -1,11 +1,10 @@
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import {advertisedVendor} from "../lib/network-vendor";
-import RouterTopologyPanel from "../components/RouterTopologyPanel";
 import { UiText } from "../components/UiText";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
-import { Link, redirect, useLoaderData, useRevalidator } from "react-router";
+import { Link, Navigate, redirect, useLoaderData, useLocation, useRevalidator } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type Olt={id:number;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;ip_address:string|null;branch_name:string|null;pop_name:string|null};
@@ -216,7 +215,12 @@ const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,routerMetadataUnavailable=[],observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms,deviceInventoryUnavailable=false,candidateInventoryUnavailable=false}=useLoaderData<typeof loader>();
+ const {hash,search}=useLocation();
+ if(hash==="#router-topology")return <Navigate replace to={"/network/router-topology"+search}/>;
+ return <DiscoveryInventory/>;
+}
+function DiscoveryInventory(){
+ const {olts,routers,routerMetadataUnavailable=[],observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,deviceInventoryUnavailable=false,candidateInventoryUnavailable=false}=useLoaderData<typeof loader>();
  const {language}=useUiLanguage();
  const tr=(en:string,bn:string)=>language==="bn"?bn:en;
  const [deviceQuery,setDeviceQuery]=useState(""),[deviceKind,setDeviceKind]=useState("all"),[deviceRouter,setDeviceRouter]=useState("");
@@ -330,7 +334,6 @@ export default function OltRouterDiscovery(){
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
    <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
   {routerMetadataUnavailable.length>0&&<section role="status" style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1",color:"#80510e"}}><strong><UiText value={"Router inventory loaded; some discovery metadata is unavailable."}/></strong><p style={{...small,margin:"6px 0 0"}}>{routerMetadataUnavailable.map((source,i)=><span key={source}>{i>0?" · ":""}<UiText value={source}/></span>)}</p><p style={{...small,margin:"6px 0 0"}}><UiText value={"Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens."}/></p></section>}
-  <RouterTopologyPanel routers={routers} registered={registered} deviceLinks={deviceLinks} assigned={assigned} observations={topologyObservations} inferred={inferred} canViewNms={canViewNms}/>
   {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
    <h2 style={{fontSize:17,margin:"0 0 7px"}}><UiText value={"Why are Router / OLT matches showing zero?"} /></h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>

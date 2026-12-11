@@ -16,7 +16,7 @@ export function hardwareRouteRights(path:string):HardwareRight[]{
  if(path==="/network/olt-switch"||/^\/api\/olt-switches(?:\/|$)/.test(path))return ["olt.view","switch.view","mikrotik.view"];
  if(path==="/network#olt-topology-details")return ["olt.view"];
  path=path.split(/[?#]/)[0];
- if(path==="/modules/network"||path==="/network/olt-router-discovery")return ["olt.view","switch.view"];
+ if(path==="/modules/network"||path==="/network/olt-router-discovery"||path==="/network/router-topology")return ["olt.view","switch.view"];
  if(path==="/network/olt-snmp-monitoring"||path==="/api/olt-pon-power"||path==="/api/universal-olt")return ["olt.optical"];
  if(/^\/(?:modules\/olts|network\/olt-|api\/olt-)/.test(path))return ["olt.view"];
  if(/^\/(?:modules\/switches|network\/switch-|api\/switch-)/.test(path))return ["switch.view"];

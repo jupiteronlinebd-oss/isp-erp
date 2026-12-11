@@ -61,7 +61,7 @@ export function openSwitchSnmpSession(snmp,device,path,credential=null,env=proce
   const version=switchSnmpVersion(device);
   if(!resolveSnmpPaths(device,version).some(p=>p.mode===path.mode&&p.host===path.host&&p.port===path.port))
     throw Error("Switch SNMP path mismatch");
-  const options={port:path.port,timeout:3500,retries:1,transport:"udp4"};
+  const options={port:path.port,timeout:device.workspace_timeout_ms??3500,retries:1,transport:"udp4"};
   const fromEnv=name=>{
     if(typeof name!=="string"||!/^[A-Z][A-Z0-9_]*$/.test(name)||!env[name])
       throw Error("Missing protected Switch SNMP environment secret");
@@ -360,11 +360,12 @@ export async function collectWithQueue(endpoint,device,collect,token=process.env
   };
   const mode=device.snmp_version==="v3"?"snmp3":device.snmp_version==="v2c"?"snmp2":null;
   if(!mode)return collect();
-  let task=null;
-  try{({task}=await call({op:"poll",modes:[mode]}))}catch{console.warn("Device queue unavailable for device",device.device_id)}
-  if(!task)return collect();
+  const {task,collection,timeout,collect:permitted}=await call({op:"poll",modes:[mode]});
+  if(permitted===false)return false;
+  const configured=Number.isInteger(timeout)&&timeout>=1&&timeout<=300?{...collection,timeoutMs:timeout*1000}:collection;
+  if(!task)return collect(configured);
   if(task.device_id!==device.device_id||task.transport!==mode||!["probe","sync"].includes(task.operation)||!Number.isSafeInteger(task.id)||typeof task.lease!=="string")throw Error("Invalid device task.");
   let delivered=false;
-  try{delivered=await collect()===true;return delivered}
+  try{delivered=await collect(configured)===true;return delivered}
   finally{try{await call({op:"ack",job_id:task.id,lease:task.lease,status:delivered?"completed":"failed"})}catch{console.warn("Device task acknowledgement unavailable for device",device.device_id)}}
 }

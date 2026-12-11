@@ -1,21 +1,22 @@
 import {centralControls} from "./lib/enterprise-controls.server";
+import {canonicalRoute,menuNodes} from "./lib/sidebar-menu";
 import type {UiNavItem} from "./lib/ui-types";
 import { isSmsModuleEnabled } from "./lib/sms";
 import {FeatureFlagProvider} from "./components/FeatureFlagProvider";
 import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
-import {published,staffProjection} from "./lib/ui-settings.server";
+import {published,sidebarPublication,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
-import {imageUrl,routeKey,loginIdentity,defaultUi,destinations} from "./lib/ui-catalog";
+import {imageUrl,routeKey,loginIdentity,defaultUi,defaultMenu,destinations,iconText} from "./lib/ui-catalog";
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
-import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
+import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
-import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
+import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, hydrateConnectionAppearance, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
@@ -30,6 +31,7 @@ import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
 import StaffErpPageAudit from "./components/StaffErpPageAudit";
 import "./styles/jupiter-reference-ui.css";
+import "./styles/reference-workspaces.css";
 import "./styles/jupiter-brand.css";
 import "./styles/erp-responsive.css";
 import "./styles/client-list-shell.css";
@@ -51,14 +53,15 @@ const publicShellPath = (path: string) => ["/login", "/forgot-password", "/inter
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
     if (!row) return null;
-    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? value : null; } catch { return null; }
+    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? hydrateConnectionAppearance(value) : null; } catch { return null; }
   }).catch(() => null);
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
   // Published UI customization is presentation-only; its unavailable revision or
   // D1 read failure must not crash every ERP route or change staff authentication.
-  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
+  const publicShell=publicShellPath(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin";
+  const snapshot=await (publicShell?published(runtime.DB):sidebarPublication(runtime)).catch(() => null);
   // Published revisions and KV JSON can be stale or malformed despite a
   // successful read. The shared menu/theme renderers dereference deeply nested
   // values (preset palettes, typography, navigation children, widget styles).
@@ -121,11 +124,38 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const devicesVisible=await import("./lib/device-workspace.server").then(m=>m.deviceWorkspaceVisible(env,session)).catch(()=>false);
   const mikrotikVisible=await import("./lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace"));
   const hardware=await import("./lib/hardware-permissions.server").then(m=>m.hardwareAccess(env.DB,session)).then(a=>(Object.keys(hardwareRights) as HardwareRight[]).filter(r=>(mikrotikVisible||!r.startsWith("mikrotik."))&&hardwareAllowed(a,r))).catch(()=>[] as HardwareRight[]);
+  const enterpriseFlags=await import("./lib/enterprise-controls.server").then(m=>m.enterpriseFeatures(env)).catch(()=>[]);
+  const enterpriseRoutes=[
+    ...(enterpriseFlags.some(f=>f.id==="night_boost"&&f.enabled)&&["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))?["/customers/turbo-boost"]:[]),
+    ...(enterpriseFlags.some(f=>f.id==="churn_optical"&&f.enabled)&&hasPermission(session,"customers.retention.manage")?["/customer-retention"]:[])
+  ];
+  const hiddenEnterpriseRoutes=new Set(["/customers/turbo-boost","/customer-retention"].filter(p=>!enterpriseRoutes.includes(p)));
+  if(!showNocDesk) hiddenEnterpriseRoutes.add("/support/noc");
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
   const centralMenu=await centralControls(env).catch(()=>null);
-  const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu).catch(()=>null):null;
-  return { contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,devicesVisible,hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu,hiddenEnterpriseRoutes).catch(()=>null):null;
+  const contextualMenu = centralMenu === null || (!projection && (menuSource || Object.keys(centralMenu).some(k => k.startsWith("menu."))))
+    ? [] : routePermission ? projection?.navigation.items : null;
+  // Contextual shortcuts share the same published visibility as the sidebar.
+  const projectedItems = contextualMenu ?? projection?.navigation.items;
+  const projectedNodes = menuNodes(projectedItems ?? []);
+  const visibleKeys = new Set(projectedNodes.map(item => item.routeKey));
+  const menuTokens:Record<string,{key:string;icon:string}> = {};
+  for(const item of projectedNodes) {
+    const path = item.routeKey && destinations[item.routeKey]?.path;
+    if(path) menuTokens[path]={key:item.key,icon:iconText[item.icon] || ""};
+  }
+  const configuredItems = [...defaultMenu(), ...(menuSource?.config.navigation.items ?? [])];
+  const hiddenMenuPaths = projectedItems ? [...new Set(menuNodes(configuredItems).flatMap(item =>
+    item.routeKey && !visibleKeys.has(canonicalRoute(item.routeKey)) && destinations[item.routeKey]
+      ? [destinations[item.routeKey].path] : []))] : [];
+  const androidDownload = runtime.MOBILE_APP_DOWNLOADS || "PAYMENT_POLICY_MODE" in runtime
+    ? await import("./lib/android-download.server").then(m=>m.androidDownloadLink(runtime,request)).catch(()=>null) : null;
+  const collectorManager = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canManageCollector(env as AuthEnv,session));
+  const collectorOperator = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canOperateCollector(env as AuthEnv,session));
+  return { collectorManager,collectorOperator,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+    showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -197,7 +227,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell:not([data-theme="dark"]) .j-topbar{background:linear-gradient(100deg,#15264a,#233a70);border-bottom:1px solid #3c5891}
           .j-shell:not([data-theme="dark"]) .j-content{background:#f4f6fc}
           .j-shell:not([data-theme="dark"]) .j-sidebar .j-mobile-logout{background:#251e53;border-color:#534881}
-          @media(max-width:1100px){.j-shell:not([data-theme="dark"]) .j-sidebar{box-shadow:12px 0 35px #07142c55!important}}
+          @media(width < 1101px){.j-shell:not([data-theme="dark"]) .j-sidebar{box-shadow:12px 0 35px #07142c55!important}}
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh;border:0!important;border-right:0!important;box-shadow:none!important;outline:0!important;box-sizing:border-box}
           .j-brand{height:62px;min-height:62px;flex:0 0 62px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#12344a;border:0!important;border-bottom:3px solid #079bd3!important;border-radius:0!important;box-shadow:none!important;outline:0!important;overflow:hidden;box-sizing:border-box}
@@ -212,7 +242,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}.j-mobile-logout{display:none}.j-mobile-logout button{width:100%;border:1px solid #d5dee8;background:#fff;color:#173047;border-radius:8px;padding:12px 14px;font-weight:700;text-align:left;cursor:pointer}
           .j-content{padding:20px 24px;max-width:1600px;margin:0 auto;background:#f3f7fa;min-height:calc(100vh - 62px)}
-          @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:1101px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:1100px){.j-menu-toggle{display:inline-flex!important}.j-sidebar:not(.j-sidebar-open){visibility:hidden;pointer-events:none}.j-sidebar.j-sidebar-open{visibility:visible;pointer-events:auto}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
+          @media(width < 1101px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:1101px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(width < 1101px){.j-menu-toggle{display:inline-flex!important}.j-sidebar:not(.j-sidebar-open){visibility:hidden;pointer-events:none}.j-sidebar.j-sidebar-open{visibility:visible;pointer-events:auto}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
         .j-language-tabs{display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #d6dded;border-radius:999px;overflow:hidden;background:#fff;margin-left:4px}.j-language-tabs button{border:0;background:transparent;color:#475569;padding:8px 10px;min-height:34px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.j-language-tabs button.active{background:#6536bd;color:#fff}.j-language-tabs button:focus-visible{outline:2px solid #21b6e8;outline-offset:-2px}@media(max-width:620px){.j-language-tabs button{padding:7px 8px;font-size:10px}}`}</style>
       </head>
       <body><UiLanguageContext.Provider value={language}><FeatureFlagProvider ui={rootData?.ui}>{children}</FeatureFlagProvider></UiLanguageContext.Provider><ScrollRestoration /><Scripts /></body>
@@ -223,8 +253,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
 export default function App() {
   const rootData=useLoaderData<typeof loader>();
   const smsEnabled=Boolean(rootData && "smsModuleEnabled" in rootData && rootData.smsModuleEnabled===true);
-  const hardwareVisible=(path:string)=>{if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
-  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||((smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
+  const menuTokens = rootData && "menuTokens" in rootData ? rootData.menuTokens : undefined;
+  const menuToken = (path:string) => menuTokens?.[path] ?? menuTokens?.[path.split(/[?#]/)[0]];
+  const menuVisible = (href:string) => {
+    const hidden = rootData && "hiddenMenuPaths" in rootData ? rootData.hiddenMenuPaths : undefined;
+    return !hidden?.includes(href) && !hidden?.includes(href.split(/[?#]/)[0]);
+  };
+  const hardwareVisible=(path:string)=>{if(!menuVisible(path))return false;if(path==="/network/collector/ubuntu")return !!(rootData&&"collectorOperator" in rootData&&rootData.collectorOperator);if(path==="/network/collector")return !!(rootData&&"collectorManager" in rootData&&rootData.collectorManager);if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
+  const showNocLink=rootData&&"showNocDesk" in rootData&&rootData.showNocDesk&&menuVisible("/support/noc");
+  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.flatMap(item=>{
+    const path=item.routeKey&&destinations[item.routeKey]?.path;
+    if(path&&(!menuVisible(path)||(!smsEnabled&&path==="/modules/sms")))return [];
+    const children=visibleMenu(item.children);
+    const routeKey=path&&!hardwareVisible(path)?null:item.routeKey;
+    return routeKey||children.length?[{...item,routeKey,children}]:[];
+  });
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
   useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
@@ -232,15 +275,37 @@ export default function App() {
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
   const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
-  const networkSections=visibleNetworkSections(sessionRole,sessionPermissions,hardwareVisible);
-  const networkHome=networkSections[0]?.links[0]?.to;
   const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
   useEffect(()=>{if(!brand)return;
     const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));
     favicon.rel="icon";favicon.href=imageUrl(brand.faviconMode,brand.faviconAsset,"/jupiter-logo.svg")||"data:,";
     if(location.pathname!=="/login")document.title=brand.companyName+(monitoring?" | Network monitoring":" | ISP ERP");
   },[brand,location.pathname,monitoring]);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [drawerLayout, setDrawerLayout] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
+  const sidebarOpen = drawerLayout ? drawerOpen : desktopSidebarOpen;
+  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const media = window.matchMedia("(width < 1101px), (max-device-width: 760px)");
+    const syncLayout = () => {
+      setDrawerLayout(media.matches);
+      setDrawerOpen(false);
+    };
+    syncLayout();
+    media.addEventListener("change", syncLayout);
+    return () => media.removeEventListener("change", syncLayout);
+  }, []);
+  useEffect(() => {
+    if (!drawerLayout || !drawerOpen) return;
+    const dismiss = (event:KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setDrawerOpen(false);
+      sidebarTrigger.current?.focus();
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [drawerLayout, drawerOpen]);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const preferencesMenu = useRef<HTMLDivElement>(null);
   const preferencesTrigger = useRef<HTMLButtonElement>(null);
@@ -278,7 +343,7 @@ export default function App() {
   const names=assignedRoleNames?.length?assignedRoleNames:baseRole?[baseRole]:[];
   const roleLabel=[...new Set(names.map(t))].join(" / ");
   const dashboardTitle=[roleLabel,t("Dashboard")].filter(Boolean).join(" ");
-  useEffect(() => { setSidebarOpen(false); setPreferencesOpen(false); }, [location.pathname]);
+  useEffect(() => { setDrawerOpen(false); setPreferencesOpen(false); }, [location.pathname]);
   useEffect(() => {
     if (!preferencesOpen) return;
     const dismiss = (event:PointerEvent) => {
@@ -329,13 +394,14 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  const hasDirectorySearch = ["/customers", "/customers/left", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
   const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
-  const hasReferencePalette = hasDirectorySearch && (!ui || Boolean(selectedPreset && shippedPreset &&
-    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
+  const usesDefaultPalette = !ui || Boolean(selectedPreset && shippedPreset &&
+    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase()));
+  const hasReferencePalette=hasDirectorySearch&&usesDefaultPalette;
   useEffect(()=>{
     const focusSearch=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
@@ -352,22 +418,21 @@ export default function App() {
   </UnifiedAppShell>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} />{["/client","/client/usage"].includes(location.pathname)&&<SupportLauncher company={brand?.companyName}/>}</UnifiedAppShell>;
   return (
-    <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
-      <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
-      <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
+      <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (drawerLayout && drawerOpen ? " j-backdrop-open" : "")} onClick={() => {setDrawerOpen(false); sidebarTrigger.current?.focus();}} />
+      <aside id="staff-sidebar" className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="JupiterBD ERP dashboard">
           {brand?.logoMode!=="hidden"&&<span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src={brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg?v=20261122-ref"} alt="" /></span>}
           <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
         </a>
-        <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
-          {rootData && "showNocDesk" in rootData && rootData.showNocDesk && !ui?.customNav && <NavLink className="j-nav-item" data-menu-key="smart-noc" to="/support/noc">Smart NOC &amp; Live Chat</NavLink>}
+        <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setDrawerOpen(false); }}>
           {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.filter(item=>hardwareVisible(item.to)&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
+              {group.items.filter(item=>(item.to==="/network"||hardwareVisible(item.to)||(item.to==="/support"&&showNocLink))&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
                       ||sessionRole==="admin"||sessionRole==="super_admin"
                       ||sessionPermissions.includes("hrm.view")
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
@@ -379,7 +444,7 @@ export default function App() {
             <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-ip-log") || location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/reports/btrc-traffic-graph") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
               <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
               <div className="j-subnav">
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC Monthly DIS Report")}</NavLink><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
                 {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <><NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink><NavLink to="/reports/btrc-ip-log"><span className="j-nav-icon">◦</span>{t("Cloud IP Log Report")}</NavLink></>}
                 {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.traffic_graph.view")) && <NavLink to="/reports/btrc-traffic-graph"><span className="j-nav-icon">◦</span>{t("BTRC Traffic Graph")}</NavLink>}
                 {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
@@ -390,7 +455,7 @@ export default function App() {
                   </div>
                 </details>
               ) : item.label === "Network" ? (
-                networkHome?<NavLink key={item.to} to={networkWorkspaceActive?location.pathname:networkHome} end><span className="j-nav-icon" aria-hidden="true">{item.icon}</span>{uiLanguage==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</NavLink>:null
+          <NetworkManagementNav key={item.to} allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}/>
               ) : item.children ? (
                 <details
                   key={item.to}
@@ -400,21 +465,19 @@ export default function App() {
                     : item.label === "Billing"
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
-                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/settings/payments") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
-                        : item.label === "Network"
-                          ? location.pathname.startsWith("/network") || location.pathname.startsWith("/modules/mikrotik") || ["/modules/olts", "/modules/switches", "/modules/network"].includes(location.pathname)
-                          : undefined}
+                        ? location.pathname === item.to || item.children.some(child => location.pathname === child.to || child.children?.some(nested => location.pathname === nested.to)) || location.pathname.startsWith("/settings/") || location.pathname.startsWith("/configuration/")
+                        : item.to==="/support"?location.pathname.startsWith("/support"):undefined}
                 >
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
+                      if(child.to==="/network/collector"||child.to==="/network/collector/ubuntu")return hardwareVisible(child.to);
+                      if(child.to.startsWith("/settings/list-layout/"))return sessionPermissions.includes("*")||sessionPermissions.includes("settings.list_layout.manage");
                       if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
                       if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
                       if(child.to==="/settings/software-subscription")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.subscription.manage");
-                      if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
-                      if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
-                      if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
                         return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
                       if(item.label==="Billing"&&child.to==="/billing/payment-settlements")
@@ -438,24 +501,14 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || (child.to==="/modules/mikrotik" && location.pathname.startsWith("/modules/mikrotik/")) || Boolean(child.children?.some((nested) => {
-                      const hashIndex = nested.to.indexOf("#");
-                      const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
-                      const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
-                      return location.pathname === nestedPath && (!nestedHash || location.hash === nestedHash);
-                    })) || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/traffic-graphs")) || location.pathname.startsWith("/configuration/")}>
+                    <details key={child.label} className="j-nav-parent" open={location.pathname===child.to || child.children.some(nested=>location.pathname===nested.to) || location.pathname.startsWith("/configuration/")}>
                       <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                      <div className="j-subnav">{child.children.filter((nested) => {
-                        if (item.label !== "Network") return true;
-                        const isAdmin = sessionRole === "admin" || sessionRole === "super_admin";
-                        const can = (permission: string) => sessionPermissions.includes(permission) || sessionPermissions.includes("*");
-                        if (nested.to === "/network/nms") return isAdmin || can("network.nms.view");
-                        if (nested.to === "/network/olt-dashboard" || nested.to === "/network/olt-router-discovery") return isAdmin || can("network.olt.view");
-                        if (nested.to === "/modules/olts") return isAdmin || can("network.olt.view") || can("network.olt.manage");
-                        return true;
-                      }).map((nested) => <NavLink key={nested.to} to={nested.to} end={child.to==="/modules/mikrotik"}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}
+                    {item.to==="/support" && showNocLink &&
+                      <NavLink data-menu-key="smart-noc" to="/support/noc">{t("Smart NOC & Live Chat")}</NavLink>}
+                  </div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -470,22 +523,14 @@ export default function App() {
               ))}
             </section>
           ))}
-          {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
+          {rootData && "showBackupShortcut" in rootData && rootData.showBackupShortcut && (sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
             <div className="j-nav-label">SYSTEM</div>
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
           </section>}
           {sessionRole && <section className="j-nav-group">
-            <div className="j-nav-label">JOS AI</div>
-            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
-          </section>}
-          {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">MOBILE APP</div>
             <a href="/mobile-app/" target="_blank" rel="noreferrer"><span className="j-nav-icon">▣</span>Open Mobile App</a>
-            <a href="/mobile-app/android.apk"><span className="j-nav-icon">↓</span>Download Android APK</a>
-          </section>}
-          {sessionRole === "super_admin" && <section className="j-nav-group">
-            <div className="j-nav-label">JOS AI CONTROL</div>
-            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
+            {rootData && "androidDownload" in rootData && rootData.androidDownload && <a href={rootData.androidDownload}><span className="j-nav-icon">↓</span>Download Android APK</a>}
           </section>}
           <AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>
         </nav>
@@ -495,8 +540,9 @@ export default function App() {
       <section className="j-main">
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
-          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
+          <button type="button" ref={sidebarTrigger} className="j-menu-toggle" aria-controls="staff-sidebar" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => drawerLayout ? setDrawerOpen(v => !v) : setDesktopSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
+          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{brand?.companyName||"JupiterBD ERP"}</b><small className="ref-bill-platform">{t("ISP Management Platform")}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
+          {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
             {(location.pathname !== "/" || !(appliedAppearance ?? appearance)?.studio?.button_placements_json.pin_dashboard_top_bar) && (
@@ -512,44 +558,38 @@ export default function App() {
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
             {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
 
-            <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
+            <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}</div></div>{location.pathname !== "/" && <NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>}{!ui?.customNav && networkHome && (sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p))) && <NavLink className="j-top-link" to={networkHome}>▣ {t("Network Monitoring")}</NavLink>}{(ui?.customNav||!networkHome)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
-          <details className="j-monitor-menu" style={{position:"relative",flexShrink:0}}>
-            <summary data-menu-key="monitoring" className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
-            <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
-                 style={{position:"absolute",top:"calc(100% + 8px)",right:0,zIndex:1200,width:252,padding:7,background:"#fff",color:"#19374f",border:"1px solid #d9e4eb",borderRadius:10,boxShadow:"0 12px 30px #071d3440",display:"grid",gap:3}}>
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>p.startsWith("network.")&&p.endsWith(".view")))&&
-                <NavLink to="/network" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Network Monitoring")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-dashboard" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Dashboard")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-router-discovery" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Router Auto Discovery")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
-                <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&
-                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Client Online / Offline")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
-            </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
+            </a>}</div></div>{menuVisible("/support") && <NavLink className="j-top-icon" data-menu-key={menuToken("/support")?.key} to="/support" aria-label="Open tickets"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink>}{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label="Unpaid invoices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}>
-          <NetworkManagementNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+        <main className="j-content" data-network-page={networkWorkspaceActive||undefined}><UiLanguageContext.Provider value={uiLanguage}>
+          {networkWorkspaceActive&&sessionRole&&<NetworkWorkspaceNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}
+            items={rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?visibleMenu(rootData.contextualMenu):ui?.customNav?visibleMenu(ui.navigation.items):undefined}/>}
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
           </section>}
-          <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+          <Outlet context={{ stats, dashboardTitle, roleLabel, showMenuManager:rootData&&"showMenuManager" in rootData&&rootData.showMenuManager }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
+      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
+       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"||(path==="/network"&&/^\/network\/online-clients(?:\/|$)/.test(location.pathname))} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{t(name)}</small></NavLink>)}
+       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}><span aria-hidden="true">•••</span><small>{t("More")}</small></button>
+      </nav>}
     </UnifiedAppShell>
   );
 }
 
 
+const dockIconPaths:Record<string,string>={
+ "⌂":"M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9",
+ "♙":"M17 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 6a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2",
+ "▤":"M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm4 5h6m-6 4h6",
+ "⌁":"M2 12h5l3-8 4 16 3-8h5",
+ "◇":"M9 2h6v5H9zM3 17h6v5H3zM15 17h6v5h-6zM12 7v5M6 17v-5h12v5"
+};
 export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;

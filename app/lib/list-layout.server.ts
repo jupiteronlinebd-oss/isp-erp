@@ -48,7 +48,7 @@ const protectedKeys:Record<string,string[]> = {
   "Package / Speed":["package_name","speed_mbps"],"Package":["package_name"],"Speed":["speed_mbps"],"MikroTik Profile":["mikrotik_profile"],
   "Device MAC / Serial":["device_serial"],"Expire Date":["expire_date"],"Monthly Bill":["monthly_bill"],"Received":["received"],
   "Due":["due","balance"],"Advance":["advance"],"Payment Date":["last_payment"],"Server":["server_name"],"B.Status":["billing_status"],"C.Status":["connection_status"],
-  "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","online_since","offline_since","live_traffic"],"R.Days":["expire_date"],
+  "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","last_online_at","online_since","offline_since","connection_history","live_traffic"],"R.Days":["expire_date"],
 };
 export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout, env?:import("./auth.server").AuthEnv) {
   const layout=normalizeRosterLayout(list,saved||await readListLayout(db,list));

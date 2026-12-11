@@ -309,7 +309,7 @@ const [data, setData] = useState<Payload | null>(null);
     {view==="setup"&&<section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>
-      <p><a href="/modules/mikrotik#https-router-setup">{t("Add or edit a MikroTik router")}</a></p>
+      <p><a href="/modules/mikrotik">{t("Add or edit a MikroTik router")}</a></p>
       <label style={{fontSize:12,fontWeight:650}}>{t("MikroTik Router")}
         <select disabled={ingestBusy} value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">{t("Select router")}</option>
@@ -362,7 +362,7 @@ const [data, setData] = useState<Payload | null>(null);
           </select>
         </div>
         <p style={{fontSize:11,color:"#64748b"}}>{t("This script reports router identity/model, RouterOS version, uptime, CPU/RAM, ICMP probes to Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare, and interface UP/DOWN status. It also reports gateway, source, and destination IPs. Deploying ERP does not change scripts already running on the router. Keep the router clock synchronized to Bangladesh time (+06:00) with NTP. Share scripts containing a token only with trusted RouterOS administrators.")}</p>
-        {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>{t("Use the combined installer when Router Agent is active.")}</strong> {t("MikroTik Servers → Install 2 Scripts / Stage Key installs jos-erp-router-agent and the read-only telemetry script together. This Network Map token/script flow is only for legacy standalone telemetry; never paste the josmt_ Router Agent key here.")}</div>:null}
+        {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>{t("Use the combined installer when Router Agent is active.")}</strong> {t("MikroTik Management → 1-Line Installer sets up PPPoE and read-only monitoring together. This Network Map token/script flow is only for legacy standalone telemetry; never paste the josmt_ Router Agent key here.")}</div>:null}
         {!ingestToken&&<label style={{display:"grid",gap:4,marginBottom:8}}>{t("Existing HTTPS sender token (local script only)")}
           <input name="local-sender-credential" type="password" autoComplete="off" spellCheck={false} maxLength={64} value={existingSenderToken}
             onChange={e=>setExistingSenderToken(e.target.value.trim())}/></label>}

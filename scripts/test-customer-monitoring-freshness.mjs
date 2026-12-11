@@ -218,11 +218,11 @@ console.log("PASS compact Monitoring: verified subscriber address, adaptive rate
 // Exercise the real loader around the location-table fallback and the shared
 // read-only observation service. No live D1, router or HTTP access is used.
 async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scoped=true}={}){
- const calls=[],observations=[],values={};
+ const calls=[],observations=[],histories=[],values={};
  const db={prepare(sql){const call={sql,args:[]};calls.push(call);return {bind(...args){call.args=args;return this;},async first(){
   if(sql.includes("SELECT c.id FROM customers c"))return scoped?{id:7}:null;
   if(sql.includes("LEFT JOIN config_options"))throw Error("no such table: config_options");
-  if(sql.includes("SELECT c.*,p.name AS package_name"))return {id:7,name:"Fixture",package_name:"Saved 20 Mbps",speed_mbps:20,package_mikrotik_router_id:3,custom_form_data:"{}"};
+  if(sql.includes("SELECT c.*,CASE WHEN p.display_on_profile=1 THEN p.name END AS package_name"))return {id:7,name:"Fixture",package_name:"Saved 20 Mbps",speed_mbps:20,package_mikrotik_router_id:3,custom_form_data:"{}"};
   if(sql.includes("SELECT * FROM customers WHERE id"))throw Error("A missing optional location table must not discard the existing package");
   return null;
  },async all(){return {results:[]};},async run(){return {success:true};}};}};
@@ -236,13 +236,16 @@ async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scop
   if(name==="../lib/customer-branch-scope.server")return {STAFF_CUSTOMER_SCOPE_SQL:"EXISTS (SELECT 1 FROM fixture_scope WHERE staff_id=?)"};
   if(name==="../lib/customer-entry-storage")return {attachEntryValues:async()=>{}};
   if(name==="../lib/customer-entry.server")return {readEntryLayout:async()=>({fields:[]})};
-  if(name==="../lib/online-client-monitoring.server")return {loadClientNetworkObservations:async(_db,ids,actor,allocations)=>{observations.push({ids,actor,allocations});return {observations:new Map([[7,{live_pppoe_ip:"192.0.2.7",ip_state:"live"}]])};}};
+  if(name==="../lib/online-client-monitoring.server")return {
+   loadClientNetworkObservations:async(_db,ids,actor,allocations)=>{observations.push({ids,actor,allocations});return {observations:new Map([[7,{live_pppoe_ip:"192.0.2.7",ip_state:"live"}]])};},
+   loadClientConnectionHistory:async(_db,ids,actor)=>{histories.push({ids,actor});return new Map([[7,{state:"unknown",lastConnectedAt:null,lastDisconnectedAt:null}]]);},
+  };
   if(name==="../lib/traffic-graph")return traffic;
   return {};
  }},{timeout:2000});
  const pending=values.loader({context:{cloudflare:{env:{DB:db}}},params:{customerId:"7"},request:{url:"https://example.invalid/customers/7?tab="+tab+"&from=2026-11-01&to=2026-11-15"}});
- if(!allowed||!scoped){await assert.rejects(pending,error=>error.status===(!allowed?403:404));return {calls,observations};}
- return {data:await pending,calls,observations};
+ if(!allowed||!scoped){await assert.rejects(pending,error=>error.status===(!allowed?403:404));return {calls,observations,histories};}
+ return {data:await pending,calls,observations,histories};
 }
 const overviewLoader=await loadProfileFixture();
 assert.equal(overviewLoader.data.customer.package_name,"Saved 20 Mbps");
@@ -250,11 +253,52 @@ assert.equal(overviewLoader.data.customer.package_mikrotik_router_id,3,"Router f
 assert.equal(overviewLoader.observations.length,1);assert.deepEqual(Array.from(overviewLoader.observations[0].ids),[7]);
 assert.equal(overviewLoader.observations[0].allocations,false,"No saved allocation is requested as a live subscriber IP");
 assert.equal(overviewLoader.data.networkObservation.live_pppoe_ip,"192.0.2.7");
+assert.equal(overviewLoader.data.customer.connection_history.state,"unknown","Optional unavailable history is not converted into Never connected by the loader");
+assert.deepEqual(Array.from(overviewLoader.histories[0].ids),[7],"History lookup is limited to the authorized customer");
 assert.deepEqual(Array.from(overviewLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,null,null,null,null],"Historical URL filters do not hide current overview totals");
 const historyLoader=await loadProfileFixture({tab:"usage",admin:false});
 assert.equal(historyLoader.observations[0].actor.allBranches,false);assert.equal(historyLoader.observations[0].actor.staffId,4);
+assert.equal(historyLoader.histories[0].actor.allBranches,false);assert.equal(historyLoader.histories[0].actor.staffId,4);
 assert.deepEqual(Array.from(historyLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,"2026-11-01","2026-11-01","2026-11-15","2026-11-15"],"Usage history retains date filters");
 assert.equal((await loadProfileFixture({tab:"service"})).observations.length,0,"Other profile views do not add monitoring reads");
 const deniedLoader=await loadProfileFixture({allowed:false});assert.equal(deniedLoader.calls.length,0);assert.equal(deniedLoader.observations.length,0);
+assert.equal(deniedLoader.histories.length,0,"Denied profile reads cannot retrieve connection history");
 assert.equal((await loadProfileFixture({admin:false,scoped:false})).observations.length,0,"Out-of-scope customers never reach the observation service");
+assert.equal((await loadProfileFixture({admin:false,scoped:false})).histories.length,0,"Out-of-scope customers never reach the history service");
 console.log("PASS profile loader: optional location fallback preserves packages/router, exact authorized customer observation, no allocation substitution and correct history filters.");
+
+
+// Profile uses the actual shared roster control, not a second switch.
+// Customer lifecycle remains informational here, and independent of Internet state.
+{
+ const view=profileFixture({tab:"service"});
+ const history={state:"online",currentSessionStartedAt:stamp(60000)};
+ view.data.canInternet=true;view.data.canToggle=true;
+ Object.assign(view.data.customer,{id:7,name:"Fixture Client",client_code:"FIX-7",username:"fixture-pppoe",status:"active",billing_status:"active",connection_status:"online",connection_history:history,offline_since:null});
+ for(const status of ["active","inactive"]){
+  view.data.customer.status=status;view.render();
+  const summary=elements(view.tree,node=>node.props.className==="cp-summary");
+  assert.equal(summary.length,1);
+  const connection=elements(summary[0],node=>node.props.className==="cp-connection-row");
+  assert.equal(connection.length,1);
+  const controls=elements(connection[0],node=>node.props.presentation==="list"&&node.props.customerId===7);
+  assert.equal(controls.length,1,"Use one canonical compact roster connection control");
+  const props=controls[0].props;
+  assert.equal(props.compact,true);assert.equal(props.allowed,true);
+  assert.equal(props.customerName,"Fixture Client");assert.equal(props.customerCode,"FIX-7");
+  assert.equal(props.observedStatus,"online");assert.equal(props.connectionHistory,history);
+  assert.equal(props.onlineSince,history.currentSessionStartedAt);
+  assert.equal(elements(connection[0],node=>node.props.neverLabel!==undefined).length,0,"No duplicate duration below shared control");
+  assert.equal(elements(summary[0],node=>node.props.id===7&&node.props.status===status).length,0,"No separate lifecycle mutation control");
+  const html=renderToStaticMarkup(summary[0]);
+  assert.match(html,/Client Status/);assert.match(html,new RegExp(">"+status+"<","i"));
+ }
+ view.data.canInternet=false;view.render();
+ assert.equal(elements(view.tree,node=>node.props.className==="cp-connection-row").length,0,"Preserve Internet permission gating");
+ view.unmount();
+ assert.doesNotMatch(code,/CustomerStatusToggle/,"Profile must not import/render redundant lifecycle toggle");
+ const profileCss=readFileSync(new URL("../app/styles/client-premium.css",import.meta.url),"utf8");
+ assert.doesNotMatch(profileCss,/\.cp-summary\s+div\{|\.cp-summary>div:not\(\.cp-actions\)\s+span\{/,"Profile styles must not override nested shared switch geometry or typography");
+ assert.match(code,/\.cp-summary>\.cp-connection-row\{align-items:flex-start;flex-wrap:wrap\}/);
+ console.log("PASS profile uses one canonical list ON/OFF, one observed status and duration, read-only lifecycle display, permission gate and isolated CSS");
+}

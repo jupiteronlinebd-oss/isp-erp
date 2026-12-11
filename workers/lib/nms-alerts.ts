@@ -1,3 +1,4 @@
+import {claimCollectorHostAlertDelivery,finishCollectorHostAlertDelivery} from "../../app/lib/collector-offline-alerts.server";
 type AlertMetric={device_id:number;entity_kind:string;entity_key:string;metric_key:string;metric_value:number|null;metric_text?:string|null};
 type AlertOnu={id:number;olt_device_id:number;pon_port_key:string;onu_key:string;status:string;rx_power_dbm:number|null};
 const powerText=(v:number|null)=>v==null?"unknown":`${v.toFixed(2)} dBm`;
@@ -15,9 +16,35 @@ export async function evaluateNmsAlerts(db:D1Database,deviceId:number,metrics:Al
 }
 async function upsert(db:D1Database,ruleId:number,deviceId:number,onuId:number|null,splitterId:number|null,severity:string,message:string,entityKind:string|null=null,entityKey:string|null=null){const existing=await db.prepare("SELECT id FROM nms_alert_events WHERE rule_id=? AND device_id=? AND COALESCE(onu_id,0)=COALESCE(?,0) AND COALESCE(splitter_id,0)=COALESCE(?,0) AND COALESCE(entity_kind,'')=COALESCE(?,'') AND COALESCE(entity_key,'')=COALESCE(?,'') AND resolved_at IS NULL LIMIT 1").bind(ruleId,deviceId,onuId,splitterId,entityKind,entityKey).first<any>();if(existing)return;await db.prepare("INSERT INTO nms_alert_events(rule_id,device_id,onu_id,splitter_id,entity_kind,entity_key,severity,message,delivery_status) VALUES(?,?,?,?,?,?,?,?, 'pending')").bind(ruleId,deviceId,onuId,splitterId,entityKind,entityKey,severity,message).run();}
 
-export async function deliverNmsAlerts(db:D1Database,limit=15):Promise<void>{
- const rows=(await db.prepare("SELECT e.id,e.message,e.severity,r.webhook_url,r.webhook_kind FROM nms_alert_events e JOIN nms_alert_rules r ON r.id=e.rule_id WHERE e.delivery_status='pending' AND r.is_enabled=1 AND r.webhook_url IS NOT NULL ORDER BY e.detected_at LIMIT ?").bind(limit).all<any>()).results||[];
- for(const row of rows){try{const url=new URL(String(row.webhook_url));const host=url.hostname.toLowerCase();if(url.protocol!=="https:"||host==="localhost"||host.endsWith(".local")||host==="::1"||/^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(host))throw new Error("Webhook URL is not an allowed public HTTPS address");const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({source:"JOS ERP NMS",severity:row.severity,message:row.message,alert_id:row.id})});if(!response.ok)throw new Error(`Webhook returned ${response.status}`);await db.prepare("UPDATE nms_alert_events SET delivery_status='sent' WHERE id=?").bind(row.id).run();}catch(error){await db.prepare("UPDATE nms_alert_events SET delivery_status='failed' WHERE id=?").bind(row.id).run();console.error("NMS webhook delivery failed",{alertId:row.id,error:error instanceof Error?error.message:String(error)});}}
+export async function deliverNmsAlerts(db:D1Database,limit=15,scope?:"collector_host",tenant?:string):Promise<void>{
+ const hostScope=scope==="collector_host";if(hostScope&&!tenant)return;
+ const lane=hostScope?" AND e.entity_kind='collector_host' AND CASE WHEN json_valid(e.entity_key) THEN json_extract(e.entity_key,'$[0]') END=? AND NOT EXISTS(SELECT 1 FROM collector_host_alert_deliveries d WHERE d.alert_id=e.id)":" AND coalesce(e.entity_kind,'')<>'collector_host'";
+ const rows=(await db.prepare("SELECT e.id,e.message,e.severity,e.entity_kind,r.webhook_url,r.webhook_kind FROM nms_alert_events e JOIN nms_alert_rules r ON r.id=e.rule_id WHERE e.delivery_status='pending' AND r.is_enabled=1 AND r.webhook_url IS NOT NULL"+lane+" ORDER BY e.detected_at,e.id LIMIT ?").bind(...(hostScope?[tenant!]:[]),limit).all<any>()).results||[];
+ for(const row of rows){
+  const hostEvent=row.entity_kind==="collector_host";let attempted=false,knownRejection=false;
+  try{
+   const url=new URL(String(row.webhook_url)),host=url.hostname.toLowerCase();
+   if(url.protocol!=="https:"||host==="localhost"||host.endsWith(".local")||host==="::1"||/^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(host))throw new Error("Webhook URL is not an allowed public HTTPS address");
+   if(hostEvent&&!await claimCollectorHostAlertDelivery(db,tenant!,row.id,String(row.webhook_url),row.webhook_kind))continue;
+   // The durable claim precedes the only POST. A lost response or timeout may
+   // follow acceptance by the relay, so its outcome remains unknown for review.
+   attempted=true;
+   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({source:"JOS ERP NMS",severity:row.severity,message:row.message,alert_id:row.id}),
+    ...(hostEvent?{redirect:"error" as const,signal:AbortSignal.timeout(10000)}:{})});
+   if(!response.ok){knownRejection=true;throw new Error(`Webhook returned ${response.status}`);}
+   await db.prepare("UPDATE nms_alert_events SET delivery_status='sent' WHERE id=?").bind(row.id).run();
+   if(hostEvent)await finishCollectorHostAlertDelivery(db,row.id,true);
+  }catch(error){
+   if(hostEvent&&attempted&&!knownRejection){
+    // Keep the claim; SELECT excludes it so it cannot replay or starve others.
+    console.error("NMS host webhook outcome unknown; review required",{alertId:row.id});continue;
+   }
+   await db.prepare("UPDATE nms_alert_events SET delivery_status='failed' WHERE id=?").bind(row.id).run();
+   if(hostEvent)await finishCollectorHostAlertDelivery(db,row.id,false);
+   console.error("NMS webhook delivery failed",{alertId:row.id,error:error instanceof Error?error.message:String(error)});
+  }
+ }
 }
 export async function detectNmsDeviceOutages(db:D1Database):Promise<void>{
  const rules=(await db.prepare("SELECT id,threshold,branch_id,pop_id FROM nms_alert_rules WHERE is_enabled=1 AND rule_type='device_down'").all<any>()).results||[];if(!rules.length)return;

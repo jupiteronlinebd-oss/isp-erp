@@ -27,11 +27,23 @@ const listLayoutModule=await import('../app/lib/list-layout.ts');
 context.columnNames=listLayoutModule.columnNames;
 context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
+context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
+context.ACTIVE_BILLING_CUSTOMER_SQL=(await import('../app/lib/billing-eligibility.ts')).ACTIVE_BILLING_CUSTOMER_SQL;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
+Object.assign(context,await import('../app/lib/ledger-network.ts'));
+const extraReader=fs.readFileSync('app/lib/ledger-network.server.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(extraReader,{mode:'strip'}).replace('export async function fillLedgerNetwork','async function fillLedgerNetwork')+'\nglobalThis.fillLedgerNetwork=fillLedgerNetwork;',context);
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
+const historyCalls=[];
+let historySamples=new Map();
+context.loadClientConnectionHistory=async(db,ids,scope)=>{
+  assert.equal(db,env.DB,'History uses the same authenticated tenant D1 binding as the scoped loader');
+  historyCalls.push({ids:Array.from(ids),scope:{...scope}});
+  return new Map(ids.map(id=>[id,historySamples.get(id)||{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}]));
+};
 let networkReads=0,networkSamples=new Map();
 context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {observations:new Map(ids.map(id=>[id,networkSamples.get(id)||{live_pppoe_ip:null,ip_state:'waiting',download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))};};
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
@@ -43,12 +55,12 @@ const sqlite = new DatabaseSync(':memory:');
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code TEXT,username TEXT,name TEXT,phone TEXT,mobile_number TEXT,address TEXT,email TEXT,fiber_code TEXT,device_serial TEXT,status TEXT,billing_status TEXT,server_name TEXT,protocol_type TEXT,connection_type TEXT,client_type TEXT,client_profile TEXT,is_vip INTEGER,assigned_to INTEGER,expire_date TEXT,monthly_bill REAL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,created_at TEXT);
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,speed_mbps INTEGER,is_active INTEGER,mikrotik_router_id INTEGER);
-  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT,description TEXT);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
-  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT,due_date TEXT);
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT,payment_date TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_online_at TEXT,last_checked_at TEXT,offline_since TEXT,online_since TEXT,status_source TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
@@ -59,37 +71,40 @@ sqlite.exec(`
 `);
 const timestamp = new Date().toISOString();
 const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit' }).format(new Date());
+for (const label of ['Active','Inactive','Pending','Left','Free','Personal']) sqlite.prepare("INSERT INTO config_options(name,category,status,code) VALUES(?,'billing-status','active',?)").run(label,label.toLowerCase());
 const ledger = new Map();
 for (let id = 1; id <= 14; id++) {
+  for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']]) sqlite.prepare("INSERT INTO config_options(id,name,category,status) VALUES(?,?,?,'active')").run(5000+id*10+['protocol','connection','type'].indexOf(prefix),prefix+'-'+id,category);
   const router = ({ 1: 10, 2: 20, 4: 11, 6: 10, 7: 10, 8: 30, 12: 10, 13: 0, 14: 10 })[id] ?? null;
   const packageRouter = [3, 10].includes(id) ? 10 : id === 13 ? 0 : null;
   sqlite.prepare('INSERT INTO packages VALUES(?,?,100,1,?)').run(id, `Package ${id}`, packageRouter);
   for (const [offset, category, parent] of [[1000, 'zone', null], [2000, 'sub-zone', 1000 + id], [3000, 'box', 2000 + id]]) {
-    sqlite.prepare("INSERT INTO config_options VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
+    sqlite.prepare("INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
   }
   sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
-    id === 14 ? 'inactive' : 'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
+    'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
     `${period}-28`, 1000 + id, id, 3000 + id, router, id === 6 ? '2026-01-01' : null, timestamp
   );
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
   const received = id === 3 ? 1100 + id : 100 + id;
   const discount = id === 3 ? 0 : 10;
-  sqlite.prepare('INSERT INTO invoices VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
+  sqlite.prepare('INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
   sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
   sqlite.prepare("INSERT INTO customer_connection_state VALUES(?,'online',?,?,NULL,?,'agent')").run(id, timestamp, timestamp, timestamp);
-  ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: id === 14 ? 0 : 1000 + id });
+  ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: 1000 + id });
 }
 sqlite.exec(`
   INSERT INTO customer_network_devices VALUES(7,20,'active'),(9,10,'active'),(10,20,'active'),(11,10,'active'),(11,20,'active'),(12,20,'retired'),(13,10,'active');
   INSERT INTO packages VALUES(99,'Unused package',100,1,NULL);
-  INSERT INTO config_options VALUES(999,'Unused zone',NULL,'zone','active',NULL);
+  INSERT INTO config_options(id,name,parent_id,category,status,code) VALUES(999,'Unused zone',NULL,'zone','active',NULL);
 `);
 // Older debt must still count; pending payments and archived invoices must not.
-sqlite.prepare("INSERT INTO invoices VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT");
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
 sqlite.prepare("INSERT INTO payments VALUES(100,100,1,50,5,'completed','2000-01-02')").run();
 sqlite.prepare("INSERT INTO payments VALUES(101,1,1,5000,0,'pending',?)").run(`${period}-02`);
-sqlite.prepare("INSERT INTO invoices VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
 // Legacy orphan transactions stay visible to admins only; never a scoped user.
 sqlite.prepare("INSERT INTO payments VALUES(102,NULL,999,7000,0,'completed',?)").run(`${period}-02`);
 ledger.get(1).due += 445;
@@ -133,7 +148,10 @@ sqlite.exec("UPDATE payments SET payment_method=CASE WHEN id=3 THEN 'bkash' WHEN
 const north = [1, 3, 9, 12, 13, 14];
 for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
   principal = actor(staffId);
+  const beforeHistory=historyCalls.length;
   const data = await call('?limit=all');
+  assert.equal(historyCalls.length-beforeHistory,ids.length?1:0,'Only a nonempty already-scoped page requests connection history');
+  if(ids.length){assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),ids);assert.deepEqual(historyCalls.at(-1).scope,{staffId,allBranches:false},'Wildcard capability never grants all-branch history scope');}
   assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
   assert.equal(data.rows.find(row=>row.id===3)?.advance ?? 0,ids.includes(3)?100:0);
   assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
@@ -146,7 +164,7 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   for (const [key, prefix] of [['servers', 'server'], ['protocols', 'protocol'], ['connections', 'connection'], ['clients', 'type']]) {
     assert.deepEqual(Array.from(data[key], row => row.value).sort(), ids.map(id => `${prefix}-${id}`).sort(), `${key} values must originate from authorized customers`);
   }
-  assert.equal(data.billings.length, 5, 'Shared configured status vocabulary remains available');
+  assert.deepEqual(Array.from(data.billings,r=>r.value).sort(), ['active','free','inactive','left','pending','personal'], 'All six enabled tenant billing statuses including Pending are available');
   assert.equal(data.smsConfigured, false);
   assert.equal(data.canPay, false);
   assert.equal(data.canBulk, false);
@@ -173,7 +191,20 @@ assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), nort
 
 // V4 period values follow invoice billing month, include only completed receipts,
 // preserve older debt separately, and never expose pending entries as paid.
+sqlite.exec("SAVEPOINT ledger_sort_sample");
+try{
+ const values=[1200,630,100,500,1500,20,900,75,700,1000,500,2200,10];
+ for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
+ for(const dir of ["asc","desc"]){const q="?q=Fixture%20Grid%20Sort&sort=monthly&dir="+dir+"&limit=10&page=";const a=await call(q+"1"),b=await call(q+"2");assert.equal(a.total,values.length);assert.deepEqual([...a.rows,...b.rows].map(c=>c.monthly_bill),[...values].sort((x,y)=>dir==="asc"?x-y:y-x),"Numeric monthly bill order spans pages, with repeated values");}
+}finally{sqlite.exec("ROLLBACK TO ledger_sort_sample; RELEASE ledger_sort_sample")}
 const periodView=await call();
+for(const [sort,field] of [["monthly","monthly_bill"],["amount","period_amount"],["received","period_received"],["due","period_due"]]){
+ for(const dir of ["asc","desc"]){
+  const ranked=await call("?sort="+sort+"&dir="+dir+"&limit=10");
+  const values=Array.from(ranked.rows,x=>x[field]);assert.deepEqual(values,[...values].sort((a,b)=>dir==="asc"?a-b:b-a));
+  assert.deepEqual(sortedIds(ranked.rows),north,"Sorting must keep the same Branch/POP scope");
+ }
+}
 assert.equal(periodView.periodSummary.total_bills,north.length);
 assert.equal(periodView.periodSummary.paid_clients,1);
 assert.equal(periodView.periodSummary.partial_clients,1);
@@ -198,7 +229,7 @@ context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',per
 const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
 context.readListLayout=normalLayout;principal=actor(100);
 const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
-sqlite.prepare("INSERT INTO invoices VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
+sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
 const mixed=await call();
 assert.equal(mixed.periodSummary.total_bills,north.length+1);assert.equal(mixed.periodSummary.billed_clients,north.length,'Invoice count and customer denominator are distinct');
 assert.equal(mixed.rows.find(row=>row.id===3).period_payment_status,'partial','Paid and unpaid invoices in one month form a partially paid client');
@@ -209,7 +240,7 @@ assert.equal(mixed.periodSummary.paid_clients+mixed.periodSummary.unpaid_clients
 sqlite.exec('DELETE FROM invoices WHERE id=777');
 // Existing zero-balance invoices are billed, even if their stored status has
 // not yet changed to paid. Only an absent invoice may be called No invoice.
-sqlite.exec(`INSERT INTO invoices VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
+sqlite.exec(`INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
  (902,3,500,'unpaid',NULL,'2099-11','2099-11-01'),(903,9,500,'unpaid',NULL,'2099-11','2099-11-01');
  INSERT INTO payments(id,invoice_id,customer_id,amount,discount_amount,payment_status,payment_date,advance_amount)
  VALUES(902,902,3,450,50,'completed','2099-11-02',0),(903,903,9,500,0,'pending','2099-11-02',0);`);
@@ -261,15 +292,41 @@ assert.ok(hiddenServer.rows.every(row=>!('server_name' in row)));
 assert.ok(executed.slice(serverReads).every(sql=>!sql.includes('SELECT DISTINCT c.server_name')),'Denied Server options are not fetched');
 await assert.rejects(call('?server=server-1'),error=>error.status===403);
 context.readListLayout=denyField('c18','resourcePermission');
+const beforeHiddenHistory=historyCalls.length;
 const hiddenConnection=await call();
+assert.equal(historyCalls.length,beforeHiddenHistory,'Denied M.Status never requests lifetime history');
 assert.equal(hiddenConnection.canFilterConnection,false);
-for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
+for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','connection_history','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
 for(const state of ['online','offline','unknown'])await assert.rejects(call('?connection_status='+state),error=>error.status===403);
 context.readListLayout=normalLayout;
 const restored=await call();
 assert.deepEqual(plain(restored.summary),expectedSummary(north),'Allowed financial totals are unchanged');
 assert.equal(restored.servers.length,north.length);assert.equal(restored.canFilterServer,true);assert.equal(restored.canFilterConnection,true);
 console.log('PASS Billing field permissions: real row projection, financial aliases and legacy summaries, server options, and blind filter/sort rejection.');
+
+// History is only an enrichment of the already authorized row IDs and remains
+// tied to the same actor, tenant D1 binding and source column as observed status.
+const neverHistory={state:'never',lastConnectedAt:null,lastDisconnectedAt:null};
+const verifiedSessionStart=new Date(Date.now()-11_050_000).toISOString();
+const connectedHistory={state:'connected',lastConnectedAt:'2026-01-01T01:00:00Z',lastDisconnectedAt:'2026-01-01T02:00:00Z',currentSessionStartedAt:verifiedSessionStart};
+historySamples=new Map([[1,neverHistory],[3,connectedHistory],[2,{state:'connected',lastConnectedAt:'foreign-customer-proof',lastDisconnectedAt:null}]]);
+const withHistory=await call('?limit=all');
+assert.deepEqual(plain(withHistory.rows.find(row=>row.id===1).connection_history),neverHistory);
+assert.deepEqual(plain(withHistory.rows.find(row=>row.id===3).connection_history),connectedHistory);
+assert.equal(withHistory.rows.find(row=>row.id===3).online_since,verifiedSessionStart,'Status-only permission receives the verified current start from the scoped helper');
+assert.equal(withHistory.rows.find(row=>row.id===1).online_since,null,'A missing current-session start never falls back to first-observed cache time');
+assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),north);
+assert.deepEqual(historyCalls.at(-1).scope,{staffId:100,allBranches:false});
+assert.doesNotMatch(JSON.stringify(withHistory.rows),/foreign-customer-proof/,'A foreign history record cannot enter a scoped roster');
+for(const key of ['permission','resourcePermission']){
+ context.readListLayout=denyField('c18',key);
+ const before=historyCalls.length,denied=await call();
+ assert.equal(historyCalls.length,before,'Denied '+key+' prevents the history read');
+ assert.ok(denied.rows.every(row=>!('connection_history' in row)),'Denied source field never serializes connection history');
+}
+context.readListLayout=normalLayout;historySamples=new Map();
+console.log('PASS Billing history projection: same tenant binding, scoped page IDs/actor, positive or empty evidence and source permission redaction.');
+
 
 // The existing scoped observation batch is the sole Remote IP source. Neither a
 // stale sample nor a saved allocation may masquerade as the current remote IP.
@@ -304,7 +361,8 @@ for(const [status,lastChecked,expected] of [
   ['invalid',new Date(Date.now()-60_000).toISOString(),'unknown'],
 ]){
   sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(status,lastChecked);
-  assert.equal((await call()).rows.find(row=>row.id===1).connection_status,expected);
+  const snapshot=await call();assert.equal(snapshot.rows.find(row=>row.id===1).connection_status,expected);
+  for(const state of ['online','offline'])assert.equal(snapshot.periodSummary[state+'_clients'],(await call('?connection_status='+state)).total,'Scoped observation count matches filtered directory');
   for(const filter of ['online','offline','unknown'])assert.equal((await call('?connection_status='+filter)).rows.some(row=>row.id===1),filter===expected,'Rendered state and '+filter+' filter agree for '+String(lastChecked));
 }
 sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(originalConnection.connection_status,originalConnection.last_checked_at);
@@ -329,6 +387,15 @@ sqlite.exec(`
   INSERT INTO nms_onu_pppoe_mappings VALUES(101,1,'client1','manual',NULL),(103,3,'client3','auto_mac','aa-bb-cc-00-00-03'),(102,2,'client2','manual',NULL);
   INSERT INTO network_device_router_links VALUES(10,10,NULL);
 `);
+sqlite.exec("ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN tx_power_dbm REAL;ALTER TABLE nms_olt_onus ADD COLUMN last_seen_at TEXT;");
+sqlite.exec("UPDATE nms_olt_onus SET rx_power_dbm=-19.25,tx_power_dbm=2.15,last_seen_at=datetime('now')");
+principal=actor(100,["billing.view","customers.view","network.nms.view","network.olt.view"]);
+let opticalList=await call("?ledger_info=opticalRx");assert.ok(opticalList.ledgerNetwork.includes("opticalRx"));assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{opticalRx:-19.25});assert.ok(!opticalList.rows.some(r=>r.id===2));
+opticalList=await call("?ledger_info=pon,olt,opticalTx");assert.deepEqual({...opticalList.rows.find(r=>r.id===1).ledgerNetworkValues},{olt:"SearchOnlyNorthOLT",pon:"PON-1",opticalTx:2.15});
+sqlite.exec("UPDATE nms_olt_onus SET last_seen_at=datetime('now','-6 minutes') WHERE id=101");
+assert.equal((await call("?ledger_info=opticalTx")).rows.find(r=>r.id===1).ledgerNetworkValues,undefined);
+principal=actor(100,["billing.view","customers.view","network.nms.view"]);const noLaser=await call("?ledger_info=opticalTx,olt");assert.ok(!noLaser.ledgerNetwork.includes("opticalTx")&&noLaser.rows.every(r=>!r.ledgerNetworkValues));
+console.log("PASS selected RX/TX, PON and OLT values only; stale, unauthorized and foreign-scope observations excluded");
 for(const [term,ids] of [['SearchOnlyNorthOLT',[1,3]],['ONU-ONE',[1]],['ONT-SEARCH-THREE',[3]],['AA-BB-CC-00-00-01',[1]],['aabbcc000003',[3]],['SearchOnlyForeignOLT',[]],['ONU-FOREIGN',[]]])assert.deepEqual(sortedIds((await call('?q='+encodeURIComponent(term))).rows),ids,'Verified network lookup '+term);
 for(const permissions of [['billing.view'],['billing.view','network.nms.view']]){
   principal=actor(100,permissions);const before=executed.length;
@@ -340,9 +407,9 @@ sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='stale-identity' W
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20 WHERE id=101");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10 WHERE id=101");
 sqlite.exec("INSERT INTO nms_onu_pppoe_mappings VALUES(104,1,'client1','manual',NULL)");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Multiple eligible mappings fail closed');sqlite.exec('DELETE FROM nms_onu_pppoe_mappings WHERE onu_id=104');
 sqlite.exec("UPDATE network_device_router_links SET removed_at='2026-01-01'");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Automatic MAC mapping needs an active router/OLT link');assert.deepEqual(sortedIds((await call('?q=ONT-SEARCH-ONE')).rows),[1],'Explicit manual mapping retains its approved behavior');sqlite.exec('UPDATE network_device_router_links SET removed_at=NULL');
-sqlite.exec("INSERT INTO nms_olt_onus VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
+sqlite.exec("INSERT INTO nms_olt_onus(id,olt_device_id,pon_port_key,onu_key,serial_number,learned_mac) VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
 context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c17').permission='network.secret';return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Source column permission also gates blind searches');
-context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
+context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};const hiddenPresence=await call();assert.equal(hiddenPresence.canFilterConnection,false);assert.ok(!('online_clients' in hiddenPresence.periodSummary)&&!('offline_clients' in hiddenPresence.periodSummary));await assert.rejects(call('?connection_status=online'),e=>e.status===403);assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
 context.readListLayout=async()=>networkLayout();sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN serial_number TO unavailable_serial');assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Older optional schema falls back to ordinary search');sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN unavailable_serial TO serial_number');
 context.readListLayout=normalLayout;principal=actor(100);
 console.log('PASS Billing NMS search: scoped verified customer/router/OLT/MAC identities, mapping ambiguity, permission/field gates, and absent or older schema fallback.');
@@ -354,6 +421,8 @@ for (const role of ['admin', 'super_admin']) {
   principal = actor(1, ['*'], role);
   const data = await call('?limit=all');
   assert.deepEqual(sortedIds(data.rows), allUnarchived, 'Admin preserves visibility of unmapped or conflicting legacy customers');
+  assert.deepEqual(historyCalls.at(-1).scope,{staffId:1,allBranches:true},'Only an admin role grants all-branch history reads');
+  assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),allUnarchived);
   assert.equal(data.summary.received, [...ledger.values()].reduce((sum, row) => sum + row.received, 0) + 7000, 'Admin historical financial summary preserves archived/orphan records');
   assert.equal(data.auditRows.length, auditTargets.length, 'Admin keeps legacy audit history visible without changing it');
   assert.equal(data.packages.length, 15); assert.equal(data.zones.length, 15); assert.equal(data.staff.length, 7);
@@ -366,6 +435,26 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+const durationLibrary=await import('../app/lib/connection-duration.ts');
+const durationComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/connection-duration.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:durationComponents,Date,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name.endsWith('/connection-duration'))return durationLibrary;
+    throw Error('Unexpected duration rendering dependency: '+name);
+  },
+});
+const connectionComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/customer-connection-control.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:connectionComponents,require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
+    if(name==='./connection-duration')return durationComponents;
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected connection rendering dependency: '+name);
+  },
+});
 let renderActualGroups=false;
 const brandComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BrandIcon.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
@@ -400,10 +489,20 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children,RosterPhoto:({name,className})=>React.createElement("span",{className},name)};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
   },
+});
+const billingReferenceComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BillingReferenceListFrame.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+ exports:billingReferenceComponents,
+ require(name){if(name==='react'||name==='react/jsx-runtime')return require(name);throw Error('Unexpected Billing frame dependency: '+name);}
 });
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
@@ -413,13 +512,19 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
     if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:props=>renderActualGroups?React.createElement(listComponents.ListColumns,props):null,ListCells:({children})=>children,GroupedListCells:props=>renderActualGroups?React.createElement(listComponents.GroupedListCells,props):props.children};
-    if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
+    if(name.endsWith('/connection-duration'))return durationComponents;
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/StaffLedgerCells'))return {StaffLedgerCells:()=>null,StaffLedgerProvider:({children})=>children,RosterPhoto:({name,className})=>React.createElement("span",{className},name)};
+    if(name.endsWith('/StaffSummaryCards'))return {StaffSummaryCards:({children})=>children};
+    if(name.endsWith('/StaffListTools'))return {StaffListTools:()=>null};
+    if(name.endsWith('/ReferenceDesign'))return {ReferenceIcon:()=>null};
+    if(name.endsWith('/ConfiguredBillingStatus'))return {ConfiguredBillingStatus:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
+    if(name.endsWith('/BillingReferenceListFrame'))return billingReferenceComponents;
     if(name.endsWith('/UnifiedSearchBar'))return require('./unified-search-fixture.cjs');
     throw Error('Unexpected billing view dependency: '+name);
   },
@@ -463,7 +568,8 @@ const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-expo
 assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
 assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
 const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
-for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.ok(!moreMenu.includes('data-menu-key="billing-refresh"'),'Default Refresh is visible beside the month without a duplicate');
+for(const key of ['billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
 assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
 const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
 assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
@@ -495,13 +601,21 @@ console.log('PASS Billing invoice coverage labels: all customers versus billed/m
 const originalPageData=pageData;
 const presenceFields=[{id:'c17',place:'column',label:'Server'},{id:'c18',place:'column',label:'M.Status / Last Seen'}];
 const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
-  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
+  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',online_since:null,last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
   return renderToStaticMarkup(React.createElement(pageExports.default));
 };
 const onlineHtml=presenceHtml();
-assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
-assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
-assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
+assert.doesNotMatch(onlineHtml,/<span class="roster-presence-dot/);
+// BEGIN owner-freeze: billing-online-control-test
+assert.match(onlineHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="online"[^>]*><span aria-hidden="true">●<\/span><span>Online<\/span><\/span>/);
+assert.equal((onlineHtml.match(/data-connection-status="online"/g)||[]).length,1,'Actual Online appears once below the shared control');
+assert.match(onlineHtml,/data-control-presentation="list"/,'The Billing row opts into the same clean pill as Client List');
+// END owner-freeze: billing-online-control-test
+const knownOnlineHtml=presenceHtml({online_since:verifiedSessionStart,offline_since:new Date(Date.now()-3_600_000).toISOString(),connection_history:connectedHistory});
+assert.match(knownOnlineHtml,/data-connection-status="online"[^>]*aria-label="Online uptime: 00\.03\.04\.\d{2} \(DD\.HH\.MM\.SS\)"[^>]*><span aria-hidden="true">●<\/span><span>00\.03\.04\.\d{2}<\/span>/,'The known current-session start renders an online clock, not the old disconnect or historical login');
+assert.equal((knownOnlineHtml.match(/data-connection-status="online"/g)||[]).length,1,'Known online uptime also has one display');
+assert.match(presenceHtml({online_since:null,connection_history:connectedHistory}),/data-connection-status="online"[^>]*><span aria-hidden="true">●<\/span><span>Online<\/span>/,'Historical connections never replace a missing current-session start');
+assert.match(onlineHtml,/data-observed-control="online"/);assert.doesNotMatch(onlineHtml,/data-observed-duration=|bl-control-duration/);
 assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
 assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
 assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
@@ -511,19 +625,32 @@ assert.match(onlineHtml,/<\/span><button[^>]*aria-label="Copy PPPoE username"/,'
 const staleIpHtml=presenceHtml({live_traffic:{live_pppoe_ip:'192.0.2.199',ip_state:'stale',allocated_ip:'198.51.100.199'}});
 assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key="client-remote-ip"/,'Stale and allocated addresses never replace a live remote IP');
 assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
-const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
-assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
-assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
-assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
+const endedAt=new Date(Date.now()-3600000).toISOString();
+const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01',offline_since:endedAt,connection_history:{state:'connected',lastConnectedAt:new Date(Date.now()-7200000).toISOString(),lastDisconnectedAt:endedAt}});
+assert.doesNotMatch(offlineHtml,/<span class="roster-presence-dot/);
+// BEGIN owner-freeze: billing-offline-badge-test
+assert.match(offlineHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="offline"[^>]*><span aria-hidden="true">●<\/span><span>00\.01\.00\.\d{2}<\/span><\/span>/);
+assert.equal((offlineHtml.match(/data-connection-status="offline"/g)||[]).length,1,'Known offline duration appears once below the shared control');
+// END owner-freeze: billing-offline-badge-test
+assert.match(offlineHtml,/data-observed-control="offline"/);assert.doesNotMatch(offlineHtml,/data-observed-duration=|bl-control-duration/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
-  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
+// BEGIN owner-freeze: billing-unknown-badge-test
+  assert.match(unknownHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="unknown"[^>]*><span aria-hidden="true">○<\/span><span>Unknown<\/span><\/span>/);
+  assert.equal((unknownHtml.match(/data-connection-status="unknown"/g)||[]).length,1);
+// END owner-freeze: billing-unknown-badge-test
   assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
-  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
+  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.doesNotMatch(unknownHtml,/data-observed-duration=|bl-control-duration/);
 }
+const neverHtml=presenceHtml({connection_status:'offline',offline_since:endedAt,connection_history:neverHistory});
+assert.match(neverHtml,/data-connection-status="never"[^>]*><span aria-hidden="true">○<\/span><span>Never<\/span>/);
+assert.equal((neverHtml.match(/data-connection-status="never"/g)||[]).length,1);
+assert.doesNotMatch(neverHtml,/Offline duration:|data-observed-duration=/,'A default offline timestamp cannot create a timer without connection proof');
 const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
-assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
+// BEGIN owner-freeze: billing-observed-privacy-test
+assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|connection-actual-status connection-status-badge)/,'Denied M.Status prevents duplicated state disclosure');
+// END owner-freeze: billing-observed-privacy-test
 assert.doesNotMatch(redactedPresenceHtml,/data-network-mode=/,'Denied M.Status also prevents moved network triggers');
 assert.doesNotMatch(redactedPresenceHtml,/data-menu-key="client-remote-ip"/,'Denied M.Status suppresses the duplicate Remote IP presentation');
 assert.match(redactedPresenceHtml,/<span class="bl-pppoe">PPP: client1<\/span>/,'Denied network fields preserve the permitted plain PPPoE username');
@@ -546,18 +673,83 @@ principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualG
 const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
 const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
 const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,16,'Authorized Billing roster includes the existing groups and seven projected invoice fields');
 assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
-assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
-const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+assert.ok(rosterHead.includes('Package')&&rosterHead.includes('Invoice Month')&&rosterHead.includes('Paid Amount'));
+const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
- assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
- assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
+ assert.equal((row.match(/<td\b/g)||[]).length,16,'Each authorized row has its grouped fields and the same projected invoice fields as the header');
+ const controlCell=row.match(/<td\b[^>]*data-roster-group="control"[\s\S]*?<\/td>/)?.[0];
+ const statusCell=row.match(/<td\b[^>]*data-roster-group="status"[\s\S]*?<\/td>/)?.[0];
+ assert.ok(controlCell,'The single observation belongs to the control column');
+ assert.equal((controlCell.match(/data-connection-status=/g)||[]).length,1);
+ assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'One status/timer for the whole Billing row');
+ assert.doesNotMatch(statusCell||'',/connection-status-line|Last Seen|Offline duration/,'Payment action has no duplicate observed status');
+ assert.doesNotMatch(row,/data-control-details=|bl-control-duration/,'No separate duration disclosure duplicates the under-pill status');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+console.log('PASS actual Billing grouping: invoice fields and original controls, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
+
+// Both current Left classifications are excluded from the ordinary roster for
+// every role, without deleting any invoice or payment history.
+principal=actor(1,['*'],'admin');
+const beforeLeft=await call('?limit=100');
+const previousInvoices=sqlite.prepare('SELECT COUNT(*) n FROM invoices').get().n;
+const previousPayments=sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n;
+try {
+  sqlite.exec("UPDATE customers SET status='left' WHERE id=1; UPDATE customers SET billing_status='left' WHERE id=3");
+  for(const who of [actor(1,['*'],'admin'),actor(100)]){
+    principal=who;
+    const list=await call('?limit=100');
+    assert.ok(!list.rows.some(row=>[1,3].includes(row.id)));
+    assert.equal((await call('?q=C1&limit=100')).rows.some(row=>row.id===1),false);
+    assert.equal((await call('?billing_status=left')).rows.length,0);
+    if(who.role==='admin')assert.equal(Number(list.periodSummary.total_clients),Number(beforeLeft.periodSummary.total_clients)-2);
+  }
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM invoices').get().n,previousInvoices);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n,previousPayments);
+} finally { sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3"); }
+console.log('PASS ordinary Billing excludes both Left classifications, without changing financial records');
+
+ // Preserve original scope/financial regression fixtures. Independently exercise every
+ // excluded billing classification (and legacy inactive service) against the actual loader.
+ principal=actor(100);
+ const beforeStatus=await call('?limit=100');
+ const historyInvoices=plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all());
+ const historyPayments=plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all());
+ try{
+   for(const value of ['pending','inactive','free','personal','left','unknown',null]){
+     sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=14").run(value);
+     const result=await call('?limit=100');
+     assert.deepEqual(sortedIds(result.rows),north.filter(id=>id!==14));
+     assert.equal(result.total,beforeStatus.total-1);
+     assert.equal(Number(result.periodSummary.total_clients),Number(beforeStatus.periodSummary.total_clients)-1);
+   }
+   sqlite.exec("UPDATE customers SET billing_status='active',status='inactive' WHERE id=14");
+   assert.deepEqual(sortedIds((await call('?limit=100')).rows),north.filter(id=>id!==14));
+   sqlite.exec("UPDATE customers SET status='active',client_type='Personal' WHERE id=14");
+   assert.deepEqual(sortedIds((await call('?limit=100')).rows),north.filter(id=>id!==14));
+   assert.deepEqual(plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all()),historyInvoices);
+   assert.deepEqual(plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all()),historyPayments);
+ }finally{sqlite.exec("UPDATE customers SET status='active',billing_status='active',client_type='type-14' WHERE id=14");}
+ const statusExports={},statusLabels=await import('../app/lib/billing-status.ts');
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ConfiguredBillingStatus.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+   exports:statusExports,require(name){
+     if(name==='react'||name==='react/jsx-runtime')return require(name);
+     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
+     if(name.endsWith('/billing-status'))return statusLabels;
+     throw Error('Unexpected status component dependency '+name);
+   }
+ });
+ const statusOptions=['Active','Inactive','Pending','Free','Personal','Left'].map(label=>({value:label.toLowerCase(),label}));
+ for(const option of statusOptions)for(const canEdit of [true,false]){
+   const html=renderToStaticMarkup(React.createElement(statusExports.ConfiguredBillingStatus,{options:statusOptions,value:option.value,customerId:1,canEdit}));
+   assert.equal(html,'<span class="customer-status">'+option.label+'</span>');
+ }
+ console.log('PASS active-only Billing rows/KPIs and current-only status display; lifetime records unchanged');
+
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

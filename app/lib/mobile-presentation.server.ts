@@ -23,7 +23,7 @@ export function normalizeMobile(raw:unknown){
   p[key]=val;
  }
  const n=(v:string)=>v.split(".").reduce((a,b)=>a*10000+Number(b),0);
- if(p.minimum&&(!p.android||!p.ios||!p.release||n(p.release)<n(p.minimum)))return fail();
+ if(p.minimum&&(!(p.android||p.ios)||!p.release||n(p.release)<n(p.minimum)))return fail();
  return p;
 }
 export async function readMobileProfile(env:AuthEnv){

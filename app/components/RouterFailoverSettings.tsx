@@ -5,7 +5,7 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
 type SettingsResult={maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
-const labels={direct_rest:"HTTPS / REST",tunnel_rest:"VPN / Tunnel",outbound_agent:"2-Script Agent"};
+const labels={direct_rest:"HTTPS / REST",tunnel_rest:"VPN / Tunnel",outbound_agent:"Router Agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false,endpointsOnly=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean;endpointsOnly?:boolean}){
   const {t}=useUiLanguage();
@@ -88,7 +88,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           {state.last_checked_at&&<small>{t("Last checked")} · {state.last_checked_at} UTC</small>}
         </>}
         {m.mode_key==="outbound_agent"&&<small>{t("Last seen")} · {state.last_seen_at?state.last_seen_at+" UTC":t("Never")}</small>}
-        {m.mode_key==="outbound_agent"&&!!state.enabled&&canManage&&onInstall&&<button type="button" onClick={onInstall}>{t("Set up two router scripts")}</button>}
+        {m.mode_key==="outbound_agent"&&!!state.enabled&&canManage&&onInstall&&<button type="button" onClick={onInstall}>{t("1-Line Installer")}</button>}
         {!!state.last_error&&<small>{state.last_error}</small>}
       </fieldset>;
     })}

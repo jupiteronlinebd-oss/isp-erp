@@ -1,0 +1,152 @@
+import type { UiNavItem } from "./ui-types";
+
+// Menu identities only. Bookmarks still reach the original HTTP routes, queries and fragments.
+export function canonicalRoute(route: string): string {
+  switch (route) {
+    case "network-packet-loss-targets": return "network-packet-loss";
+    case "network-olt-topology-details": return "network-ftth-gis";
+    case "modules-network": return "network-olt-router-discovery";
+    case "modules-network-router-topology":
+    case "network-olt-router-discovery-router-topology": return "network-router-topology";
+    case "modules-mikrotik-telemetry-setup-mikrotik-agent-setup": return "modules-mikrotik-telemetry-setup";
+    case "modules-mikrotik-telemetry-live-mikrotik-operations": return "modules-mikrotik-telemetry-live";
+    case "sms-management": return "sms-management";
+    default: return route;
+  }
+}
+
+export type MenuAliases = Record<string, string[]>;
+
+export function isRetiredSidebarRoute(route:string|null){
+  const key=route&&canonicalRoute(route);
+  return key==="modules-mikrotik-telemetry-live"||key==="modules-mikrotik-telemetry-setup"||
+    key==="network-ip-management"||key==="settings-upstream-failover";
+}
+
+// Rehome the existing network destinations without discarding saved labels, keys,
+// hidden ancestors or unrelated menus. New network entry points are additive.
+export function networkMenu(items:UiNavItem[],defaults:UiNavItem[]):UiNavItem[]{
+  const source=canonicalMenu(items),seed=defaults.find(n=>n.key==="nav0.4");
+  if(!seed)return source;
+  const sourceNodes=menuNodes(source);
+  const oldRoot=sourceNodes.find(n=>n.key===seed.key)??sourceNodes.find(n=>n.routeKey==="network"&&n.children.length>0);
+  if(!oldRoot)return source;
+  const rootKey=oldRoot.key;
+  const settingsSeed=defaults.find(n=>n.routeKey==="modules-settings");
+  const relocated=new Set(["network-collector-ubuntu","network-collector","network-ip-management","settings-upstream-failover"]);
+  const expected=new Set([...menuNodes(seed.children).flatMap(n=>n.routeKey?[n.routeKey]:[]),...relocated]);
+  const byRoute=new Map<string,UiNavItem>();
+  const folderVisibility=new Map<string,boolean>();
+  let rootVisible=oldRoot.visible;
+  function collect(nodes:UiNavItem[],visible=true){
+    for(const n of nodes){
+      const shown=visible&&n.visible;
+      if(n.key===rootKey)rootVisible=shown;
+      if(!n.routeKey)folderVisibility.set(n.key,shown);
+      if(n.routeKey&&expected.has(n.routeKey))byRoute.set(n.routeKey,{...n,visible:shown,children:[]});
+      collect(n.children,shown);
+    }
+  }
+  collect(source);
+  const newRoutes=new Set(["network-devices","network-vpn-nodes","network-collector","network-collector-ubuntu"]);
+  const destination=(n:UiNavItem)=>{
+    if(!n.routeKey)return null;
+    const saved=byRoute.get(n.routeKey);
+    const oldFolder=["network-devices","network-vpn-nodes"].includes(n.routeKey)?"nav0.4.devices":"nav0.4.settings";
+    return saved?{...saved,key:saved.key===rootKey?n.key:saved.key}:newRoutes.has(n.routeKey)?{...n,visible:rootVisible&&folderVisibility.get(oldFolder)!==false}:null;
+  };
+  const sections=seed.children.map(section=>({
+    ...section,
+    // Section names describe the owner-selected workspace structure. Child names
+    // and their resource identities retain the published installation settings.
+    children:section.children.flatMap(n=>{const saved=destination(n);return saved?[saved]:[];})
+  }));
+  const extraLinks:UiNavItem[]=[];
+  function extras(nodes:UiNavItem[],visible:boolean){
+    for(const n of nodes){
+      const shown=visible&&n.visible;
+      if(n.routeKey&&!expected.has(n.routeKey))extraLinks.push({...n,visible:shown,children:[]});
+      extras(n.children,shown);
+    }
+  }
+  extras(oldRoot.children,rootVisible);
+  sections.find(n=>n.key==="nav0.4.devices")?.children.push(...extraLinks);
+  const settingsLinks=settingsSeed?.children.filter(n=>n.routeKey&&relocated.has(n.routeKey))
+    .flatMap(n=>{const saved=destination(n);return saved?[saved]:[];})??[];
+  function strip(nodes:UiNavItem[]):UiNavItem[]{
+    return nodes.flatMap(n=>{
+      if(n.key===rootKey)return [{...n,routeKey:null,children:sections}];
+      const children=strip(n.children);
+      if(n.routeKey&&expected.has(n.routeKey))return children;
+      if(n.routeKey==="modules-settings"||n.key===settingsSeed?.key)return [{...n,children:[...children,...settingsLinks]}];
+      return [{...n,children}];
+    });
+  }
+  const result=strip(source);
+  if(settingsLinks.length&&settingsSeed&&!menuNodes(result).some(n=>n.routeKey==="modules-settings"||n.key===settingsSeed.key))
+    result.push({...settingsSeed,routeKey:null,children:settingsLinks});
+  return canonicalMenu(result);
+}
+
+export function menuNodes(items: UiNavItem[]): UiNavItem[] {
+  return items.flatMap((item) => [item, ...menuNodes(item.children)]);
+}
+
+// The first occurrence owns the destination and its configured position.
+// When duplicate folders contain different children, retain both sets.
+export function canonicalMenu(items: UiNavItem[]): UiNavItem[] {
+  const byKey = new Map<string, UiNavItem>();
+  const byRoute = new Map<string, UiNavItem>();
+  const roots: UiNavItem[] = [];
+  const hiddenOccurrences = new Set<UiNavItem>();
+  function visit(
+    nodes: UiNavItem[],
+    parent: UiNavItem | undefined,
+    inherited: boolean,
+  ) {
+    for (const entry of nodes) {
+      const source=entry.routeKey?{...entry,routeKey:canonicalRoute(entry.routeKey)}:entry;
+      let node =
+        byKey.get(source.key) ||
+        (source.routeKey ? byRoute.get(source.routeKey) : undefined);
+      const visible = inherited && source.visible === true;
+      if (!node) {
+        node = { ...source, children: [] };
+        (parent ? parent.children : roots).push(node);
+      } else if (!visible || hiddenOccurrences.has(node)) {
+        node.visible = false;
+      }
+      if (!visible) hiddenOccurrences.add(node);
+      byKey.set(source.key, node);
+      if (source.routeKey) byRoute.set(source.routeKey, node);
+      visit(source.children, node, visible);
+    }
+  }
+  visit(items, undefined, true);
+  return roots;
+}
+
+// Retired keys can still carry an administrator's role or central policy.
+export function menuAliases(
+  items: UiNavItem[],
+  previous: MenuAliases = {},
+): MenuAliases {
+  const aliases = new Map<string,Set<string>>();
+  for(const [route,keys] of Object.entries(previous)){
+    const key=canonicalRoute(route);aliases.set(key,new Set([...(aliases.get(key)??[]),...keys]));
+  }
+  function visit(nodes:UiNavItem[],folders:string[]=[]){
+    for(const n of nodes){
+      if(n.routeKey){
+        const route=canonicalRoute(n.routeKey),keys=aliases.get(route)||new Set<string>();
+        keys.add(n.key);for(const key of folders)keys.add(key);
+        aliases.set(route,keys);
+      }
+      visit(n.children,[...folders,n.key]);
+    }
+  }
+  visit(items);
+  return Object.fromEntries(
+    [...aliases].map(([route, keys]) => [route, [...keys]]),
+  );
+}

@@ -7,6 +7,7 @@ source values or raw data. This does not establish live ingestion or identity.
 """
 import argparse
 from collections import Counter
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -33,7 +34,7 @@ def inspect(path, limit):
     counts = Counter()
     fields = Counter()
     # URI read-only preserves normal WAL visibility, unlike immutable mode.
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.execute("PRAGMA query_only=ON")
         columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
         if not {"event_id", "source", "payload", "received_at"} <= columns:
@@ -88,7 +89,7 @@ def self_test():
         event = {"event_id": "PRIVATE_ID", "source": "PRIVATE_SOURCE",
                  "payload": {"event_type": "flow_batch", "records": [
                      {"source_ip": "192.0.2.1", "PRIVATE_UNKNOWN_KEY": "PRIVATE_VALUE"}]}}
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE events(event_id TEXT, source TEXT, payload TEXT, received_at TEXT)")
             db.execute("INSERT INTO events VALUES (?, ?, ?, ?)",
                        ("PRIVATE_ID", "PRIVATE_SOURCE", json.dumps(event), "2026-01-01"))

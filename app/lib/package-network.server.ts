@@ -2,6 +2,13 @@ import type {StaffSession} from "./auth.server";
 import {readEntryLayout} from "./customer-entry.server";
 import {customerPackages} from "./customer-onboarding-options.server";
 import {networkFieldNames,protocolNames,type NetworkPolicy,type Protocol,type NetworkField} from "./package-network";
+import {legacyPolicy,validPolicy} from "./mikrotik-workspace";
+import {effectiveRouterPolicy,deviceOverrides} from "./device-visibility.server";
+import {parseCollection,effectiveInventoryCollectionSql} from "./mikrotik-collection.server";
+import {collectionAllowedSql} from "./collector-policy.server";
+import {ROUTER_CONNECTION_MAX_AGE_MS,routerConnectionState,routerTimestamp} from "./router-card";
+
+import {routerEvidenceColumns,legacyModeEvidenceSql,routerConfigBoundary,directConnectionState,type LegacyModeEvidence} from "./router-connection-evidence.server";
 
 export async function headquarters(db:D1Database,actor:StaffSession){
  return ["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
@@ -26,29 +33,78 @@ export async function networkPolicy(db:D1Database,submission?:{form:FormData;pac
  policy.fields=policy.fields.filter(f=>!hidden.has(f==="mikrotik_router_id"?"package_server":f));
  return policy;
 }
-export async function networkInventory(db:D1Database,actor:StaffSession){
+type EvidenceState="online"|"offline"|"stale"|"unknown";
+async function inventorySources(db:D1Database,actor:StaffSession,requiredTenant?:string){
  const all=await headquarters(db,actor);
  const scope=all?"1":"EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))";
- const args=all?[]:[actor.staffId];
  // Telemetry and profile sync are optional on a billing-only installation.
- // A missing collector table supplies no evidence that a router is online.
- const routersForScope=async()=>{
-  try{return await db.prepare(`SELECT r.id,r.name,CASE WHEN EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=r.id AND t.is_active=1 AND t.last_seen_at BETWEEN datetime('now','-45 seconds') AND datetime('now')) OR EXISTS(SELECT 1 FROM mikrotik_router_connection_modes m WHERE m.router_id=r.id AND m.enabled=1 AND m.health_status='connected' AND m.last_checked_at BETWEEN datetime('now','-45 seconds') AND datetime('now')) THEN 1 ELSE 0 END online FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope} ORDER BY r.name`).bind(...args).all<{id:number;name:string;online:number}>();}
-  catch(error){
-   if(!/no such table: (?:main\.)?(?:mikrotik_router_agent_tokens|mikrotik_router_connection_modes)\b/i.test(String(error)))throw error;
-   return db.prepare(`SELECT r.id,r.name,0 AS online FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope} ORDER BY r.name`).bind(...args).all<{id:number;name:string;online:number}>();
-  }
+ // Inspect only the known optional tables; unrelated SQL errors still surface.
+ const tables=new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('reseller_wallet_installation','mikrotik_managed_routers','mikrotik_router_agent_tokens','mikrotik_router_connection_modes','mikrotik_sync_policy','mikrotik_sync_health','mikrotik_sync_monitor','mikrotik_sync_snapshots','network_workspace_visibility','network_ingest_routers')").all<{name:string}>()).results.map(row=>row.name));
+ const {configTime,sslTest}=await routerEvidenceColumns(db);
+ const tenant=tables.has("reseller_wallet_installation")?(await db.prepare("SELECT tenant_id FROM reseller_wallet_installation WHERE singleton=1").first<{tenant_id:string}>())?.tenant_id??null:null;
+ if(requiredTenant && tenant!==requiredTenant)throw Error("Router installation not verified");
+ const tenantSql=tables.has("reseller_wallet_installation")?"(SELECT tenant_id FROM reseller_wallet_installation WHERE singleton=1)":"NULL";
+ const args=[...(all?[]:[actor.staffId]),tenant];
+ const owned=` AND ${tenantSql} IS ?`+(tables.has("mikrotik_managed_routers")?` AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.id AND owner.tenant_id IS NOT ${tenantSql})`:"");
+ const disabled=tenant&&tables.has("network_workspace_visibility")?await deviceOverrides(db,tenant,actor.role):[];
+ const optional=(table:string,query:string,fallback="NULL")=>tables.has(table)?query:fallback;
+ type EvidenceRow={id:number;name:string;updated_at:string|null;ssl_test:string|null;legacy:string;agent_seen:string|null;policy:string|null;health:string;monitor:string|null;snapshot:string|null;collection:string|null};
+ const routersForScope=async(clientBinding=false)=>{
+  const rows=await db.prepare(`SELECT r.id,r.name,${configTime} updated_at,${sslTest} ssl_test,
+   ${optional("mikrotik_router_connection_modes",legacyModeEvidenceSql,"'[]'")} legacy,
+   ${optional("mikrotik_router_agent_tokens","(SELECT last_seen_at FROM mikrotik_router_agent_tokens WHERE router_id=r.id AND is_active=1)")} agent_seen,
+   ${optional("mikrotik_sync_policy",`(SELECT config_json FROM mikrotik_sync_policy WHERE router_id=r.id AND tenant_id=${tenantSql})`)} policy,
+   ${optional("mikrotik_sync_health",`(SELECT json_group_array(json_object('mode',mode,'status',status,'checked_at',checked_at)) FROM mikrotik_sync_health WHERE router_id=r.id AND tenant_id=${tenantSql})`,"'[]'")} health,
+   ${optional("mikrotik_sync_monitor",`(SELECT measurement FROM mikrotik_sync_monitor WHERE router_id=r.id AND tenant_id=${tenantSql})`)} monitor,
+   ${optional("mikrotik_sync_snapshots",`(SELECT json_object('mode',transport,'checkedAt',collected_at) FROM mikrotik_sync_snapshots WHERE router_id=r.id AND tenant_id=${tenantSql})`)} snapshot,
+   ${tables.has("network_ingest_routers")?effectiveInventoryCollectionSql:`CASE WHEN ${collectionAllowedSql("inventory","r.id")} THEN (SELECT value FROM settings WHERE key='network.mikrotik.collection.inventory.'||r.id) ELSE '{"discovery":false,"ping":false,"graph":false,"monitoring":false}' END`} collection
+   FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope}${owned} ORDER BY r.name`).bind(...args).all<EvidenceRow>();
+  return {results:rows.results.map(row=>{
+   const result={id:row.id,name:row.name,online:0,state:"unknown" as EvidenceState,tunnel:null as EvidenceState|null};
+   if(!tenant||disabled.includes("family.mikrotik"))return result;
+   const legacy:LegacyModeEvidence[]=JSON.parse(row.legacy),saved:unknown=row.policy?JSON.parse(row.policy):null;
+   if(row.policy&&!validPolicy(saved))return result;
+   const policy=effectiveRouterPolicy(validPolicy(saved)?saved:legacyPolicy(legacy,false),disabled),collection=parseCollection(row.collection);
+   const health:{mode:string;status:string;checked_at:string}[]=JSON.parse(row.health);
+   const monitor:{mode:string;checkedAt:string;startedAt?:string}|null=row.monitor?JSON.parse(row.monitor):null;
+   const snapshot:{mode:string;checkedAt:string}|null=row.snapshot?JSON.parse(row.snapshot):null;
+   // A changed endpoint or policy must be checked again. Policy writers update
+   // the legacy preference timestamps in the same transaction.
+   const boundary=routerConfigBoundary(row.updated_at,legacy);
+   const states:EvidenceState[]=[];
+   for(const route of policy.routes){
+    if(!route.enabled||clientBinding&&route.key==="snmp")continue;
+    if(route.key==="outbound_agent"){
+     const observation=routerConnectionState([{at:row.agent_seen,verified:true}],{maxAge:45000});
+     states.push(observation.status==="Active"?"online":observation.seen?"stale":"unknown");continue;
+    }
+    const observation=directConnectionState(route.key,boundary,legacy,health,collection.monitoring?monitor:null,collection.discovery?snapshot:null,row.ssl_test);
+    const state=observation.status==="Active"?"online":!observation.seen?"unknown":Date.now()-routerTimestamp(observation.seen)>ROUTER_CONNECTION_MAX_AGE_MS?"stale":"offline";
+    states.push(state);if(route.key==="tunnel_rest")result.tunnel=state;
+   }
+   result.state=states.includes("online")?"online":states.includes("stale")?"stale":states.length&&states.every(s=>s==="offline")?"offline":"unknown";
+   result.online=Number(result.state==="online");
+   return result;
+  })};
  };
  const profilesForScope=async()=>{
-  try{return await db.prepare(`SELECT p.router_id,p.profile_name FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id WHERE r.is_active=1 AND ${scope} ORDER BY p.profile_name`).bind(...args).all<{router_id:number;profile_name:string}>();}
+  try{return await db.prepare(`SELECT p.router_id,p.profile_name FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id WHERE r.is_active=1 AND ${scope}${owned} ORDER BY p.profile_name`).bind(...args).all<{router_id:number;profile_name:string}>();}
   catch(error){
    if(!/no such table: (?:main\.)?mikrotik_ppp_profiles\b/i.test(String(error)))throw error;
    return {results:[] as {router_id:number;profile_name:string}[]};
   }
  };
+ return {routersForScope,profilesForScope};
+}
+export async function routerOverview(db:D1Database,actor:StaffSession,tenant:string){
+ const {routersForScope}=await inventorySources(db,actor,tenant);
+ return (await routersForScope()).results;
+}
+export async function networkInventory(db:D1Database,actor:StaffSession){
+ const {routersForScope,profilesForScope}=await inventorySources(db,actor);
  const [routers,profiles,packages]=await Promise.all([
-  routersForScope(),profilesForScope(),
+  routersForScope(true),profilesForScope(),
   customerPackages(db,actor)
  ]);
- return {routers:routers.results,profiles:profiles.results,packages:packages.results};
+ return {routers:routers.results.map(({id,name,online})=>({id,name,online})),profiles:profiles.results,packages:packages.results};
 }

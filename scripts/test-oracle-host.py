@@ -30,7 +30,7 @@ def load(name):
 
 def bundle(extra=""):
     files = []
-    for name in ("oracle-api-ssl-probe.py", "oracle-host-controller.py"):
+    for name in ("oracle-api-ssl-probe.py", "oracle-host-controller.py", "oracle-host-health.py"):
         source = (SCRIPTS / name).read_text() + (extra if name == "oracle-host-controller.py" else "")
         files.append({"name": name, "content": source, "sha256": hashlib.sha256(source.encode()).hexdigest()})
     version = hashlib.sha256("".join(f["name"] + ":" + f["sha256"] + "\n" for f in files).encode()).hexdigest()
@@ -130,11 +130,18 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.cycle()["failed"], 1)
         self.assertEqual(self.calls[-1]["reason"], "api_identity_or_resource_failed")
 
-    def test_private_policy_remains_authoritative(self):
+    def test_old_host_cidr_is_not_an_implicit_router_ip_lock(self):
         self.grant["host"] = self.item["host"] = "192.168.1.1"
+        self.assertEqual(self.cycle()["passed"], 1)
+        self.assertEqual(len(self.dials), 1)
+
+    def test_only_opted_in_router_binding_restricts_target(self):
+        self.grant["ip_binding"] = {"enabled": True, "cidrs": ["203.0.113.0/24"]}
         self.assertEqual(self.cycle()["failed"], 1)
         self.assertEqual(self.calls[-1]["reason"], "local_policy_rejected")
         self.assertEqual(self.dials, [])
+        self.grant["ip_binding"]["enabled"] = False
+        self.assertEqual(self.cycle()["passed"], 1)
 
     def test_tls_server_name_from_exact_grant_and_system_ca(self):
         self.grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", port=28729,
@@ -143,14 +150,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.cycle()["passed"], 1)
         self.assertEqual(self.dials[-1][0]["tls_server_name"], "router.example.net")
         self.assertEqual(self.dials[-1][2], "/etc/ssl/certs/ca-certificates.crt")
-        self.assertEqual(self.cycle({**policy(), "allow_public_api_ssl": False})["unavailable"], 1)
+        self.assertEqual(self.cycle({**policy(), "allow_public_api_ssl": False})["passed"], 1)
 
-    def test_no_public_plaintext_and_no_password_in_summary(self):
+    def test_explicit_api_can_use_nat_without_password_in_summary(self):
         self.grant["access_mode"] = self.item["access_mode"] = "dst_nat"
         self.grant["host"] = self.item["host"] = "8.8.8.8"
         result = self.cycle()
-        self.assertEqual(result["unavailable"], 1)
-        self.assertEqual(self.dials, [])
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(len(self.dials), 1)
         self.assertNotIn("PRIVATE-PASSWORD", json.dumps(result))
 
 

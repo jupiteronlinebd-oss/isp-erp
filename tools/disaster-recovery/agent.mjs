@@ -4,7 +4,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {seal,unseal,hashFile} from './archive.mjs';
+import {seal,unseal,hashFile,unsealNetworkConfigBundle} from './archive.mjs';
 const exec=promisify(execFile),helper=fileURLToPath(new URL('./snapshot.py',import.meta.url));
 const uuid=s=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
 const inside=(base,path)=>{const r=relative(base,path);return r!==''&&!r.startsWith('..'+sep)&&r!=='..'&&!isAbsolute(r)};
@@ -110,5 +110,10 @@ async function serve(config){
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- process.umask(0o077);await serve(process.argv[2]);
+ process.umask(0o077);
+ if(process.argv[2]==='--decrypt-network-config'){
+  const [source,target,keyEnv='BACKUP_ENCRYPTION_KEY']=process.argv.slice(3),hex=process.env[keyEnv];
+  if(!source||!target||!/^[A-Z][A-Z0-9_]*$/.test(keyEnv)||!/^[a-f0-9]{64}$/i.test(hex||''))throw Error('Provide an encrypted bundle, a new output path and an environment variable containing the existing backup key');
+  const key=Buffer.from(hex,'hex');try{const result=await unsealNetworkConfigBundle(source,target,key);console.log('Network configuration authenticated and decrypted to a new local file:',result)}finally{key.fill(0)}
+ }else await serve(process.argv[2]);
 }

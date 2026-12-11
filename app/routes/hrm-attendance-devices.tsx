@@ -1,3 +1,4 @@
+import {CollectorPresetSelect} from "../components/CollectorPresetSelect";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import {useEffect,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -89,6 +90,7 @@ export default function HrmAttendanceDevices(){
    {showAdd?<form onSubmit={e=>void add(e)} style={{display:"grid",gap:12,padding:13,background:"#f6f9fc",borderRadius:11,marginTop:13}}>
     <h3 style={{fontSize:16,margin:0}}>{t("Register hardware")}</h3>
     <div className="hrm-device-form">
+     <CollectorPresetSelect driver="attendance" apply={p=>setForm(v=>({...v,vendor:"Other",other_vendor:p.vendor,model:p.model,adapter_code:p.adapter}))}/>
      {label("Device name","device_name",true,"Head Office Attendance 01")}
      <label style={{display:"grid",gap:5,fontSize:12,fontWeight:750}}>{t("Vendor / Brand")}
       <select style={input} value={form.vendor} onChange={e=>setForm(v=>({...v,vendor:e.target.value}))}>

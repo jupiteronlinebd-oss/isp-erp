@@ -1,5 +1,20 @@
 /* The workspace frame is shared; existing pages keep their own loaders,
  * permissions, polling, controls and scroll behavior. */
+.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace{--nm-panel:var(--erp-card,var(--jos-paper,#fff));--nm-ink:var(--erp-text,var(--jos-ink,#173047));--nm-line:var(--erp-border,var(--jos-line,#dce5ee));--nm-muted:var(--erp-muted,#64748b);--nm-blue:var(--erp-accent,#0088CC);--nm-purple:var(--erp-secondary,#7A2382);color:var(--nm-ink)!important;min-width:0}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace){--nm-panel:var(--erp-card,#132336);--nm-ink:var(--erp-text,#e5edf5);--nm-line:var(--erp-border,#2b4157);--nm-muted:var(--erp-muted,#a8bbce)}
+.nm-ping-filters{padding:12px;border:1px solid var(--nm-line);border-top:3px solid var(--nm-blue);border-radius:10px;background:var(--nm-panel)}
+.nm-ping-filters label{display:grid;gap:5px;font-size:12px;font-weight:650;min-width:140px}
+.nm-ping-filters :is(select,input,button),.nm-graphs-workspace :is(select,input),.nm-health-workspace :is(select,input,textarea){color:var(--nm-ink)!important;background:var(--nm-panel)!important;border:1px solid var(--nm-line)!important;border-radius:6px;min-height:34px;box-sizing:border-box;padding:6px 9px}
+.nm-ping-filters :is(input,select,button):focus-visible,.nm-graphs-workspace :is(input,select,button,summary):focus-visible{outline:2px solid var(--nm-blue);outline-offset:2px}
+.nm-health-summary{align-items:stretch}.nm-health-summary>div{display:grid;align-content:space-between;min-height:78px;border-top:3px solid var(--nm-blue)!important;padding:12px!important;background:var(--nm-panel)!important;color:var(--nm-ink)}
+.nm-health-summary>div:nth-child(even){border-top-color:var(--nm-purple)!important}
+.nm-olt-summary{align-items:stretch}.nm-olt-summary>div{min-height:90px;display:flex;flex-direction:column;justify-content:space-between}
+.nm-olt-cards{align-items:stretch}.nm-olt-cards>article{height:100%;box-sizing:border-box;display:flex;flex-direction:column}.nm-olt-cards>article>div:last-child{margin-top:auto}
+.tg-setup>summary{cursor:pointer;display:flex;align-items:center;gap:12px;justify-content:space-between;font-size:13px;color:var(--nm-ink);list-style:none}
+.tg-setup>summary:before{content:"+";font-size:18px;color:var(--nm-purple)}.tg-setup[open]>summary:before{content:"−"}.tg-setup>summary strong{flex:1}.tg-setup>summary span{font-size:11px;font-weight:500;color:var(--nm-muted)}.tg-setup[open]>summary{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--nm-line)}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace) :is(section,div,article,table,th,td,p)[style*="background: rgb(255, 255, 255)"]{background:var(--nm-panel)!important;color:var(--nm-ink)!important;border-color:var(--nm-line)!important}
+.j-shell[data-theme="dark"] :is(.nm-ping-page,.nm-health-workspace,.nm-graphs-workspace) :is(p,small,span,label)[style*="color: rgb(100, 116, 139)"]{color:var(--nm-muted)!important}
+@media(max-width:680px){.nm-ping-page,.nm-health-workspace{padding:12px!important}.nm-ping-filters{gap:8px!important}.nm-ping-filters label{flex:1 1 145px}.nm-health-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important}.tg-setup>summary{flex-wrap:wrap;gap:7px}}
 .nm-workspace{--nm-paper:var(--jos-paper,#fff);--nm-ink:var(--jos-ink,#172b42);--nm-muted:#64748b;--nm-border:var(--jos-line,#dce5ee);--nm-accent:var(--erp-accent,#1689d5);margin:0 0 16px;border:1px solid var(--nm-border);border-radius:14px;overflow:hidden;background:var(--nm-paper);color:var(--nm-ink);box-shadow:0 5px 20px #142f5310;min-width:0}
 .nm-workspace-header{position:relative;display:flex;align-items:center;gap:13px;padding:18px 20px;background:linear-gradient(116deg,#122b48,#154963 66%,#17616a);color:#fff;isolation:isolate}
 .nm-workspace-header:after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:repeating-linear-gradient(115deg,transparent 0,transparent 35px,#ffffff08 36px,#ffffff08 37px)}
@@ -69,10 +84,9 @@
 .nm-dialog-footer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
 .nm-dialog-footer .nm-dialog-save{background:#1769c6!important;color:white!important;border:0;border-radius:7px;padding:11px 16px;font-weight:700}
 .nm-dialog-footer .nm-dialog-close{white-space:nowrap;font-size:13px}
-.nm-dialog-footer .nm-script-link{border-color:#8fa0af;text-decoration:none;font-weight:650}
 .nm-dialog-result{flex:1 1 150px;min-width:0;overflow-wrap:anywhere;font-size:11px}
 @media(max-width:800px){.nm-dialog-body .nm-router-primary-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:600px){.nm-router-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 20px)}.nm-dialog-header{padding:11px 12px}.nm-dialog-body{padding:10px;gap:9px}.nm-dialog-body .nm-router-identity .nm-router-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.nm-dialog-body .nm-router-identity .nm-router-fields>label:first-child{grid-column:1/-1}.nm-dialog-body .nm-router-fieldset{padding:8px}.nm-dialog-body .nm-router-fieldset legend{font-size:13px}.nm-dialog-footer{padding:10px;gap:7px}.nm-dialog-footer .nm-script-link{padding:8px}.nm-dialog-result{order:3;flex-basis:100%}.nm-dialog-footer-actions{gap:6px}.nm-dialog-footer .nm-dialog-save{padding:10px 12px}.nm-dialog-body .nm-router-fields :is(input:not([type=checkbox]),select),.nm-dialog-body .nm-router-oracle-form :is(input:not([type=checkbox]),select){font-size:16px!important}}
+@media(max-width:600px){.nm-router-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 20px)}.nm-dialog-header{padding:11px 12px}.nm-dialog-body{padding:10px;gap:9px}.nm-dialog-body .nm-router-identity .nm-router-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.nm-dialog-body .nm-router-identity .nm-router-fields>label:first-child{grid-column:1/-1}.nm-dialog-body .nm-router-fieldset{padding:8px}.nm-dialog-body .nm-router-fieldset legend{font-size:13px}.nm-dialog-footer{padding:10px;gap:7px}.nm-dialog-result{order:3;flex-basis:100%}.nm-dialog-footer-actions{gap:6px}.nm-dialog-footer .nm-dialog-save{padding:10px 12px}.nm-dialog-body .nm-router-fields :is(input:not([type=checkbox]),select),.nm-dialog-body .nm-router-oracle-form :is(input:not([type=checkbox]),select){font-size:16px!important}}
 
 /* The same reference card layout hosts the real saved-router controls. */
 .nm-router-dialog .nm-router-identity{border:0;background:transparent;padding:0 0 7px}
@@ -203,31 +217,31 @@
 
 /* Network page readability: scope to the existing rendered network workspace.
  * Do not recolor semantic status badges, graph series or device controls. */
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]){
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]){
  --nm-page-ink:var(--jos-ink,#172033);
  --nm-page-muted:var(--jos-muted,#475569);
  --nm-page-paper:var(--jos-paper,#fff);
  --nm-page-line:var(--jos-line,#dce5ee);
  min-width:0;max-inline-size:100%;font-size:var(--erp-body-size,15px);line-height:1.5;
 }
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(h1,h2,h3){color:var(--nm-page-ink)!important;line-height:1.35;overflow-wrap:anywhere}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:26px!important;font-weight:750}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h2{font-size:20px!important;font-weight:700}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h3{font-size:17px!important;font-weight:700}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,label,legend){font-size:14px!important;line-height:1.55}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,span,p,small,label,td,th,strong):is([style^="color:#64748b"],[style*=";color:#64748b"],[style^="color: rgb(100, 116, 139)"],[style*="; color: rgb(100, 116, 139)"],[style^="color:#718096"],[style*=";color:#718096"],[style^="color: rgb(113, 128, 150)"],[style*="; color: rgb(113, 128, 150)"],[style^="color:#78869d"],[style*=";color:#78869d"],[style^="color: rgb(120, 134, 157)"],[style*="; color: rgb(120, 134, 157)"],[style^="color:#8792a6"],[style*=";color:#8792a6"],[style^="color: rgb(135, 146, 166)"],[style*="; color: rgb(135, 146, 166)"],[style^="color:#697b8f"],[style*=";color:#697b8f"],[style^="color: rgb(105, 123, 143)"],[style*="; color: rgb(105, 123, 143)"],[style^="color:#66798a"],[style*=";color:#66798a"],[style^="color: rgb(102, 121, 138)"],[style*="; color: rgb(102, 121, 138)"],[style^="color:#5e7386"],[style*=";color:#5e7386"],[style^="color: rgb(94, 115, 134)"],[style*="; color: rgb(94, 115, 134)"],[style^="color:#728092"],[style*=";color:#728092"],[style^="color: rgb(114, 128, 146)"],[style*="; color: rgb(114, 128, 146)"],[style^="color:#748293"],[style*=";color:#748293"],[style^="color: rgb(116, 130, 147)"],[style*="; color: rgb(116, 130, 147)"],[style^="color:#61768a"],[style*=";color:#61768a"],[style^="color: rgb(97, 118, 138)"],[style*="; color: rgb(97, 118, 138)"],[style^="color:#627587"],[style*=";color:#627587"],[style^="color: rgb(98, 117, 135)"],[style*="; color: rgb(98, 117, 135)"],[style^="color:#667b8c"],[style*=";color:#667b8c"],[style^="color: rgb(102, 123, 140)"],[style*="; color: rgb(102, 123, 140)"],[style^="color:#687b8b"],[style*=";color:#687b8b"],[style^="color: rgb(104, 123, 139)"],[style*="; color: rgb(104, 123, 139)"],[style^="color:#627b90"],[style*=";color:#627b90"],[style^="color: rgb(98, 123, 144)"],[style*="; color: rgb(98, 123, 144)"],[style^="color:#94a3b8"],[style*=";color:#94a3b8"],[style^="color: rgb(148, 163, 184)"],[style*="; color: rgb(148, 163, 184)"]):not([data-tone]){color:var(--nm-page-muted)!important}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,span,p,small,label,td,th):is([style*="font-size:10px"],[style*="font-size: 10px"],[style*="font-size:11px"],[style*="font-size: 11px"],[style*="font-size:12px"],[style*="font-size: 12px"]){font-size:13px!important;line-height:1.5}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) table{font-size:14px!important;line-height:1.5}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) table:has(thead th:nth-child(5)){min-width:760px}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,td){font-size:14px!important;padding:10px!important;vertical-align:top}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) th{font-weight:700}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,section):has(>table){max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select,textarea){font-size:14px!important;max-inline-size:100%;min-inline-size:0;font-family:inherit;line-height:1.4}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-family:inherit;font-size:13px!important;font-weight:650;line-height:1.4;white-space:normal}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(.nt-stat,.nt-node,.nt-olt,.nt-pon,.nt-splitter,.nt-customer){background:var(--nm-page-paper)!important;color:var(--nm-page-ink);border-color:var(--nm-page-line)!important}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-customer{font-size:13px!important}
-.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-router-controls :is(button,select,input:not([type=checkbox])){min-height:38px}
-.j-shell[data-theme="dark"] .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]){--nm-page-muted:var(--jos-muted,#b8c9dc)}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(h1,h2,h3){color:var(--nm-page-ink)!important;line-height:1.35;overflow-wrap:anywhere}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:26px!important;font-weight:750}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h2{font-size:20px!important;font-weight:700}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h3{font-size:17px!important;font-weight:700}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,label,legend){font-size:14px!important;line-height:1.55}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,span,p,small,label,td,th,strong):is([style^="color:#64748b"],[style*=";color:#64748b"],[style^="color: rgb(100, 116, 139)"],[style*="; color: rgb(100, 116, 139)"],[style^="color:#718096"],[style*=";color:#718096"],[style^="color: rgb(113, 128, 150)"],[style*="; color: rgb(113, 128, 150)"],[style^="color:#78869d"],[style*=";color:#78869d"],[style^="color: rgb(120, 134, 157)"],[style*="; color: rgb(120, 134, 157)"],[style^="color:#8792a6"],[style*=";color:#8792a6"],[style^="color: rgb(135, 146, 166)"],[style*="; color: rgb(135, 146, 166)"],[style^="color:#697b8f"],[style*=";color:#697b8f"],[style^="color: rgb(105, 123, 143)"],[style*="; color: rgb(105, 123, 143)"],[style^="color:#66798a"],[style*=";color:#66798a"],[style^="color: rgb(102, 121, 138)"],[style*="; color: rgb(102, 121, 138)"],[style^="color:#5e7386"],[style*=";color:#5e7386"],[style^="color: rgb(94, 115, 134)"],[style*="; color: rgb(94, 115, 134)"],[style^="color:#728092"],[style*=";color:#728092"],[style^="color: rgb(114, 128, 146)"],[style*="; color: rgb(114, 128, 146)"],[style^="color:#748293"],[style*=";color:#748293"],[style^="color: rgb(116, 130, 147)"],[style*="; color: rgb(116, 130, 147)"],[style^="color:#61768a"],[style*=";color:#61768a"],[style^="color: rgb(97, 118, 138)"],[style*="; color: rgb(97, 118, 138)"],[style^="color:#627587"],[style*=";color:#627587"],[style^="color: rgb(98, 117, 135)"],[style*="; color: rgb(98, 117, 135)"],[style^="color:#667b8c"],[style*=";color:#667b8c"],[style^="color: rgb(102, 123, 140)"],[style*="; color: rgb(102, 123, 140)"],[style^="color:#687b8b"],[style*=";color:#687b8b"],[style^="color: rgb(104, 123, 139)"],[style*="; color: rgb(104, 123, 139)"],[style^="color:#627b90"],[style*=";color:#627b90"],[style^="color: rgb(98, 123, 144)"],[style*="; color: rgb(98, 123, 144)"],[style^="color:#94a3b8"],[style*=";color:#94a3b8"],[style^="color: rgb(148, 163, 184)"],[style*="; color: rgb(148, 163, 184)"]):not([data-tone]){color:var(--nm-page-muted)!important}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,span,p,small,label,td,th):is([style*="font-size:10px"],[style*="font-size: 10px"],[style*="font-size:11px"],[style*="font-size: 11px"],[style*="font-size:12px"],[style*="font-size: 12px"]){font-size:13px!important;line-height:1.5}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) table{font-size:14px!important;line-height:1.5}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) table:has(thead th:nth-child(5)){min-width:760px}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,td){font-size:14px!important;padding:10px!important;vertical-align:top}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) th{font-weight:700}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(div,section):has(>table){max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select,textarea){font-size:14px!important;max-inline-size:100%;min-inline-size:0;font-family:inherit;line-height:1.4}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-family:inherit;font-size:13px!important;font-weight:650;line-height:1.4;white-space:normal}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(.nt-stat,.nt-node,.nt-olt,.nt-pon,.nt-splitter,.nt-customer){background:var(--nm-page-paper)!important;color:var(--nm-page-ink);border-color:var(--nm-page-line)!important}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-customer{font-size:13px!important}
+.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-router-controls :is(button,select,input:not([type=checkbox])){min-height:38px}
+.j-shell[data-theme="dark"] .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]){--nm-page-muted:var(--jos-muted,#b8c9dc)}
 /* Preserve the existing online-client standard/compact view and selection actions. */
 .j-shell .j-content .ocm-page{font-size:14px;line-height:1.5}
 .j-shell .j-content .ocm-page .ocm-heading h1{font-size:26px!important;line-height:1.3}
@@ -236,14 +250,16 @@
 .j-shell .j-content .ocm-page .ocm-input{min-height:38px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap table{font-size:14px;min-width:760px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap :is(th,td){font-size:14px!important;line-height:1.45;padding:10px 12px!important}
-.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small,.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* BEGIN owner-freeze: connection-monitoring-typography-1 */
+.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small:not(.connection-status-badge),.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* END owner-freeze: connection-monitoring-typography-1 */
 .j-shell .j-content .ocm-page .ocm-compact-wrap .ocm-column-menu>div{max-width:calc(100vw - 32px)}
 @media(max-width:760px),(hover:none) and (pointer:coarse) and (orientation:portrait){
- .j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:24px!important}
- .j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,label,legend){font-size:15px!important}
- .j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select,textarea){font-size:16px!important;min-height:42px}
- .j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-size:14px!important;min-height:42px}
- .j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:24px!important}
+ .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,label,legend){font-size:15px!important}
+ .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select,textarea){font-size:16px!important;min-height:42px}
+ .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-size:14px!important;min-height:42px}
+ .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) .nt-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
  .j-shell .j-content .ocm-page .ocm-heading h1{font-size:23px!important}
  .j-shell .j-content .ocm-page .ocm-input{font-size:16px!important;min-height:44px}
  .j-shell .j-content .ocm-page :is(.ocm-btn,.ocm-tabs a,.ocm-column-menu summary){min-height:44px}
@@ -290,19 +306,23 @@
 .j-shell[data-theme=dark] .j-content .nm-workspace{--nm-muted:#c5d3e2}
 .j-shell .j-content .nm-router-setup{--nm-form-muted:#475569;--nm-settings-muted:#334155}
 .j-shell[data-theme=dark] .j-content .nm-router-setup{--nm-form-muted:#c5d3e2;--nm-settings-muted:#c5d3e2}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(h1,h2,h3,.nm-workspace-copy>strong),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(h1,h2,h3){font-weight:800!important;letter-spacing:normal}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(th,legend),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,legend){font-weight:750!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td,label),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td,label){font-weight:600}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td strong,td b,.roster-name,[data-tone],.ocm-status),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td strong,td b){font-weight:750!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button,.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(h1,h2,h3,.nm-workspace-copy>strong),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(h1,h2,h3){font-weight:800!important;letter-spacing:normal}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(th,legend),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,legend){font-weight:750!important}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td,label),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td,label){font-weight:600}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td strong,td b,.roster-name,[data-tone],.ocm-status),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td strong,td b){font-weight:750!important}
+/* BEGIN owner-freeze: connection-monitoring-typography-2 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button:not(.connection-pill),.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
+/* END owner-freeze: connection-monitoring-typography-2 */
+/* BEGIN owner-freeze: connection-monitoring-typography-3 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small:not(.connection-status-badge)),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+/* END owner-freeze: connection-monitoring-typography-3 */
 .j-shell .j-content .nm-router-table td:not(:last-child)>div{font-weight:550}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fields label,.nm-router-oracle-form label,.nm-failover-settings fieldset label){font-weight:700!important}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fieldset legend,.nm-failover-settings fieldset>legend,.router-collection-panel h3,.nm-failover-settings h3){font-weight:800!important}
 .j-shell .j-content .nm-router-setup :is(.nm-failover-settings fieldset>strong,.router-collection-grid label strong){font-weight:750!important}
 .j-shell .j-content .nm-router-setup :is(.nm-failover-settings fieldset summary,.nm-dialog-body a:not(.nm-dialog-save)){font-weight:700}
 .j-shell .j-content .nm-router-setup :is(.nm-router-help,.nm-dialog-note,.nm-failover-settings fieldset small,.router-collection-panel small,.router-collection-panel p){font-weight:550!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select){font-weight:600}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select){font-weight:600}
 .j-shell .j-content .nm-router-dialog :is(input:not([type=checkbox],[type=radio],[type=hidden]),select){border-color:var(--nm-settings-edge)!important}
 .j-shell .j-content .nm-router-dialog :is(input,select,textarea)::placeholder{color:var(--nm-settings-muted);opacity:1;font-weight:500}
 .j-shell .j-content .nm-router-dialog .nm-router-fields>*{min-width:0}
@@ -320,3 +340,5 @@
 @media (max-width:980px),(hover:none) and (pointer:coarse) and (orientation:portrait){
   .j-shell .j-content .nm-router-setup button{min-height:44px}
 }
+.nm-workspace[data-network-workspace] .nm-primary a{min-height:44px;font-size:14px;line-height:1.45}
+.nm-workspace[data-network-workspace] .nm-primary{max-width:100%;overscroll-behavior-inline:contain}

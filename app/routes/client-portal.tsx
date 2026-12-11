@@ -1,3 +1,4 @@
+import {androidDownloadLink} from "../lib/android-download.server";
 import {PaymentProviderLogo} from "../lib/payment-provider-logo";
 import {logoSources} from "../lib/payment-logo.server";
 import {approvedPayBills,dueForPortal,portalPppoeName} from "../lib/billing-portal.server";
@@ -60,7 +61,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const paymentProviders=[...new Set(approved.map(row=>row.provider))];
   const hosted=Object.fromEntries(paymentProviders.map(provider=>[provider,approved.find(r=>r.provider===provider&&r.url)?.url??null]));
   const paymentLogos=await logoSources(env,paymentProviders);
-  return {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
+  return {androidDownload:await androidDownloadLink(context.cloudflare.env,request).catch(()=>null),paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
 }
 export async function action({request,context}:ActionFunctionArgs){
   const headers={"Cache-Control":"no-store"};
@@ -83,7 +84,7 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export default function ClientPortalPage() {
     const { t } = useUiLanguage();
-const {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+const {androidDownload,paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
   const chatFetcher=useFetcher<any>();
   const revalidator=useRevalidator();
   const [drafts,setDrafts]=useState<Record<number,string>>({});
@@ -144,7 +145,7 @@ const {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,ann
     {announcements.length?<section aria-label={t("Service announcements")} style={{marginTop:16,padding:16,border:"1px solid #f3d17a",borderRadius:10,background:"#fff9e7",display:"grid",gap:9}}><h2 style={{fontSize:16,margin:0}}>{t("Service & Maintenance Notices")}</h2>{announcements.map((notice:any)=><article key={notice.id} style={{borderLeft:`4px solid ${notice.severity==="critical"?"#c62828":notice.severity==="warning"?"#df8b00":"#2582a5"}`,padding:"7px 10px",background:"#fff",borderRadius:5}}><strong>{notice.title}</strong><div style={{fontSize:13,whiteSpace:"pre-wrap",marginTop:4}}>{notice.body}</div><small style={{color:"#64748b"}}>{t(String(notice.severity))} · {String(notice.created_at||"").replace("T"," ").slice(0,19)}</small></article>)}</section>:null}
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><h1 style={{fontSize:24,margin:0}}>{t("Customer Portal")}</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
-      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><a href="/mobile-app/android.apk" style={{padding:"9px 14px",borderRadius:6,background:"#e8f3f8",color:"#21465e",fontWeight:700,textDecoration:"none"}}>{t("Download Android App")}</a><button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button></div>
+      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>{androidDownload && <a href={androidDownload} style={{padding:"9px 14px",borderRadius:6,background:"#e8f3f8",color:"#21465e",fontWeight:700,textDecoration:"none"}}>{t("Download Android App")}</a>}<button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button></div>
     </header>
     <section style={{marginTop:18,display:"grid",gridTemplateColumns:"minmax(220px,300px) minmax(0,1fr)",gap:16,alignItems:"start"}}>
       <aside style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,overflow:"hidden",boxShadow:"0 2px 8px #0f172a0d"}}>

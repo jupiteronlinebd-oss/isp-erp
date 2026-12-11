@@ -1,8 +1,10 @@
+import {paymentBranchScope,canViewPaymentSettings,canManageMfs} from "../lib/payment-settings-access.server";
 import {PaymentProviderLogo} from "../lib/payment-provider-logo";
 import {logoSources,changePaymentLogo} from "../lib/payment-logo.server";
 import {readPaymentPolicy,permitsGateway,permitsFeature,paymentPortalTenant,parseMerchantPortalGrants,type MerchantPortalGrant} from "../lib/payment-tenant-policy.server";
 import {encryptMerchant,decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData,useSearchParams} from "react-router";
 import {useEffect,useRef,useState} from "react";
@@ -19,15 +21,6 @@ const LEGACY_PAYBILL_PATHS:Readonly<Record<string,readonly string[]>>={
  BKASH_PAYBILL:["/api/bkash-billquery","/api/bkash-billpayment"],
  NAGAD_PAYBILL:["/api/nagad-billquery","/api/nagad-billpayment"],
 };
-// Standalone owner administrators have installation-wide scope when no explicit
-// assignment exists. Managed tenants and explicitly scoped admins remain restricted.
-async function paymentBranchScope(env:AuthEnv,s:import("../lib/auth.server").StaffSession){
- if(s.role==="super_admin")return null;
- const assigned=(await env.DB.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(s.staffId).all<{branch_id:number;pop_id:number|null}>()).results||[];
- const runtime=env as import("../lib/payment-tenant-policy.server").PaymentPolicyEnv;
- if(s.role==="admin"&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&runtime.PAYMENT_POLICY_MODE==="owner_standalone"&&!runtime.PAYMENT_POLICY_TENANT_ID&&!runtime.PAYMENT_POLICY_DB&&!assigned.length)return null;
- return assigned;
-}
 function paymentScopeAllows(assigned:Awaited<ReturnType<typeof paymentBranchScope>>,branch:number,pop:number|null){
  return assigned===null||assigned.some(a=>a.branch_id===branch&&(a.pop_id===null||a.pop_id===pop));
 }
@@ -85,7 +78,7 @@ const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"C
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return response({success:false,error:"Staff login required"},401);
- if(!hasPermission(s,"payment.view")||(!hasPermission(s,"payments.settlement.view")&&!hasPermission(s,"payments.settlement.settings")))
+ if(!canViewPaymentSettings(s))
   return response({success:false,error:"Settlement settings permission required"},403);
  const policy=await readPaymentPolicy(env);
  const allowedProviders=PROVIDERS.filter(p=>permitsGateway(policy,p));
@@ -121,7 +114,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return response({success:true,paymentLogos,extendedScopes,resellers,extendedScopesReady,effectiveFeatures,roleMappings,masterLink,allowedProviders,modes:modes.filter(m=>permitsGateway(policy,m.gateway)),branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)&&permitsGateway(policy,x.provider)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null,last_callback_at:callbackById.get(m.id)||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
-  canManageMfs:Boolean(scopeTenant)&&assigned===null&&permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
+  canManageMfs:canManageMfs(s,scopeTenant,assigned===null,policy),
   canEdit:permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
 }
@@ -338,7 +331,8 @@ function ApplicablePortals({rows,options,resellers,accountId,canEdit,ready}:{
   <div className="pg-portal-checks"><label><input type="checkbox" checked={selection.customer} disabled={!enabled} onChange={e=>setSelection(s=>({...s,customer:e.target.checked}))}/>Customer Portal</label>
   {(["pops","resellers","popClients"] as const).map(key=><div className="pg-portal-check" key={key}><label><input type="checkbox" checked={selection[key].length>0} disabled={!enabled} onChange={e=>toggle(key,e.target.checked)}/>{labels[key]} ({selection[key].length})</label><button type="button" aria-label={"Select "+labels[key]} disabled={!enabled} onClick={()=>open(key)}>+</button></div>)}</div>
   <small className="pg-muted" title="Merchant restrictions do not override provider verification, Branch/POP permissions or legacy gateway visibility. POP/reseller checkout requires verified authenticated adapters.">Provider visibility required · Checkout verification pending · Max 100 selections</small>
-  {modal&&<dialog className="pg-scope-dialog" ref={dialog} aria-label={labels[modal]} onCancel={e=>{e.preventDefault();close();}}><h3>{labels[modal]}</h3><label>Search<input value={search} onChange={e=>setSearch(e.target.value)} autoFocus placeholder="Search name or ID"/></label>
+  {modal&&<dialog className="pg-scope-dialog" ref={dialog} aria-label={labels[modal]} onCancel={e=>{e.preventDefault();close();}}><h3>{labels[modal]}</h3>
+    <UnifiedSearchBar value={search} onQuery={setSearch} autoFocus placeholder="Search name or ID"/>
     <div className="pg-scope-tools"><button type="button" disabled={allVisible.length>remaining||!filtered.length} onClick={()=>setPending(allVisible)}>Select All</button><small role="status">{pending.length} selected · {Math.max(0,remaining)} available in this scope</small><button type="button" onClick={()=>setPending(s=>s.filter(id=>!filtered.some(x=>x.id===id)))}>Clear visible</button>{modal!=="resellers"?<Link to="/pop/list">Manage POP</Link>:<small>Reseller registry management is not exposed in this ERP build.</small>}</div>
     <div className="pg-scope-options">{filtered.map(item=><label key={item.id}><input type="checkbox" checked={pending.includes(item.id)} disabled={!pending.includes(item.id)&&pending.length>=remaining} onChange={e=>setPending(s=>e.target.checked&&s.length<remaining?Array.from(new Set([...s,item.id])):e.target.checked?s:s.filter(id=>id!==item.id))}/>{item.name} · {item.id}</label>)}{!filtered.length&&<p>No authorized entries</p>}</div>
     <div className="pg-scope-tools"><button type="button" onClick={close}>Cancel</button><button type="button" className="pg-primary" disabled={exceedsLimit} onClick={()=>{setSelection(s=>({...s,[modal]:pending}));close();}}>Apply &amp; Close</button></div></dialog>}

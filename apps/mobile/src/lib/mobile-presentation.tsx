@@ -46,8 +46,8 @@ export function MobilePresentationProvider({children}:PropsWithChildren){
   useEffect(()=>{if(!profile||!splash)return;const timer=setTimeout(()=>setSplash(false),profile.splash?750:0);return()=>clearTimeout(timer)},[profile,splash]);
   const centered={flex:1,alignItems:'center' as const,justifyContent:'center' as const,padding:24,gap:16};
   if(!profile)return <View style={centered}>{error?<Pressable accessibilityRole="button" onPress={()=>void refresh()}><Text>App settings unavailable · Retry</Text></Pressable>:<ActivityIndicator/>}</View>;
-  if(Platform.OS!=='web'&&profile.minimum&&versionNumber(Constants.expoConfig?.version||'0.0.0')<versionNumber(profile.minimum)){
-    const store=Platform.OS==='ios'?profile.ios:profile.android;
+  const store=Platform.OS==='ios'?profile.ios:Platform.OS==='android'?profile.android:'';
+  if(store&&profile.minimum&&versionNumber(Constants.expoConfig?.version||'0.0.0')<versionNumber(profile.minimum)){
     return <View style={centered}><Text accessibilityRole="header">App update required</Text><Text>{profile.name} · {profile.minimum}</Text>{/^https:\/\//.test(store)&&<Pressable accessibilityRole="link" onPress={()=>void Linking.openURL(store)}><Text>Update app</Text></Pressable>}<Pressable onPress={()=>void refresh()}><Text>Check again</Text></Pressable></View>;
   }
   if(splash&&profile.splash)return <View style={[centered,{backgroundColor:profile.secondary||undefined}]}><Image source={{uri:profile.splash}} resizeMode="contain" accessibilityLabel={profile.name} style={{width:'85%',height:'60%'}} onError={()=>setSplash(false)}/></View>;

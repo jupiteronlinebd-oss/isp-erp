@@ -73,7 +73,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -127,20 +127,25 @@ const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link,useNavigate:()=>unexpected}:name==='./UnifiedSearchBar'?sharedSearch:require(name)});
-const networkNavModule = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText,{exports:networkNavModule,URLSearchParams,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
-// Test the actual shared network workspace visibility, not a copied menu.
-const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+const networkFixtureModule = {exports:{}};
+const networkFixture=require("esbuild").buildSync({
+  entryPoints:["app/components/NetworkManagementNav.tsx"],bundle:true,platform:"node",format:"cjs",
+  packages:"external",jsx:"automatic",loader:{".css":"empty"},write:false
+}).outputFiles[0].text;
+Function("module","exports","require",networkFixture)(networkFixtureModule,networkFixtureModule.exports,require);
+const networkNavModule=networkFixtureModule.exports;
+const renderNetwork=(role,permissions,url="/",allowed=()=>true)=>renderToStaticMarkup(
+  React.createElement(require("react-router").MemoryRouter,{initialEntries:[url]},
+    React.createElement(networkNavModule.NetworkManagementNav,{role,permissions,allowed,lang:"en"})));
+const sectionLinks=(role,permissions)=>[...renderNetwork(role,permissions).matchAll(/href="([^"]+)"/g)].map(match=>match[1]);
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
-assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
-const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
+const renderNetworkView=search=>renderNetwork("staff",["customers.view"],"/network/online-clients"+search);
 const compactNav=renderNetworkView('?view=network&q=sample');
-assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);
+assert.match(compactNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
 assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
 const standardNav=renderNetworkView('?q=sample');
 assert.match(standardNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
@@ -148,8 +153,26 @@ assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
 
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
-assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
-assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
+const oltSectionLinks=sectionLinks('staff',['network.olt.view']);
+assert.ok(oltSectionLinks.includes('/network/olt-dashboard'));
+assert.ok(!oltSectionLinks.includes('/network#olt-topology-details'),'The old bookmark remains supported without being a duplicate default menu');
+assert.ok(!oltSectionLinks.includes('/network/ftth-gis'),'OLT-only permission cannot link into the NMS-backed GIS API');
+assert.ok(sectionLinks('staff',['network.nms.view']).includes('/network/ftth-gis'));
+const opticalWorkspace=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,{initialEntries:['/network/olt-dashboard']},
+  React.createElement(networkNavModule.NetworkWorkspaceNav,{role:'staff',permissions:['network.olt.view'],allowed:()=>true,lang:'en'})));
+assert.match(opticalWorkspace,/href="\/network\/olt-dashboard"/);
+assert.match(opticalWorkspace,/href="\/network\/olt-snmp-monitoring"/);
+assert.doesNotMatch(opticalWorkspace,/href="\/network\/(?:ftth-gis|nms)"/);
+const catalogModule={exports:{}};
+Function('module','exports','require',require('esbuild').buildSync({entryPoints:['app/lib/ui-catalog.ts'],bundle:true,platform:'node',format:'cjs',packages:'external',write:false}).outputFiles[0].text)(catalogModule,catalogModule.exports,require);
+const networkCatalog=catalogModule.exports;
+assert.equal(networkCatalog.destinations[networkCatalog.routeKey('/network#olt-topology-details')].path,'/network#olt-topology-details','Existing bookmarked fragment stays in the route catalog');
+assert.ok(sectionLinks('admin',['*']).includes('/network/devices'));
+assert.equal(sectionLinks('admin',['*']).length,5);
+const workspaceMarkup=renderToStaticMarkup(React.createElement(require("react-router").MemoryRouter,{initialEntries:['/network/router-topology']},
+  React.createElement(networkNavModule.NetworkWorkspaceNav,{role:'staff',permissions:['network.olt.view'],allowed:()=>true,lang:'en'})));
+assert.match(workspaceMarkup,/href="\/network\/router-topology"/);
+assert.doesNotMatch(workspaceMarkup,/href="\/modules\/mikrotik"/);
 assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
 assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
 let shellPath = '/billing/list', shellData;
@@ -180,11 +203,17 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     throw Error('Unexpected shell dependency: '+name);
   },
 });
+const renderShell=()=>renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,{initialEntries:[shellPath]},React.createElement(shell.default)));
 for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
   shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
   for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
-    const html=renderToStaticMarkup(React.createElement(shell.default));
+    const html=renderShell();
+    if(role && pathname !== '/login') {
+      const sidebar=html.match(/<nav class="j-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0];
+      assert.ok(sidebar,'Expected the staff sidebar on '+pathname);
+      assert.doesNotMatch(sidebar,/Jos AI|href="\/jos-ai(?:-logs)?"/i,'JOS AI shortcuts must stay out of the sidebar for '+role);
+    }
     const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/search"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
     assert.equal(customerForms.length,role && pathname!=="/login" ? 1 : 0,"All staff pages expose one global search");
     for(const form of customerForms) {
@@ -197,6 +226,15 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
   }
 }
+shellPath='/network/collector/ubuntu';
+for(const [role,allowed] of [['super_admin',true],['admin',false]]){
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};
+  const html=renderShell();
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut");
+  assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,0);
+  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,0,"Engine links are rendered only in the permission-filtered Settings menu");
+  assert.doesNotMatch(html,/<summary data-menu-key="collector">/);
+}
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');
 
@@ -205,13 +243,13 @@ console.log('PASS actual App/CustomerSearch: one shared GET search on every staf
 const defaultConfig=JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'));
 shellData={ui:{...defaultConfig,revision:1,customNav:false},brand:null,appearance:null,stats:null,subscription:null,sessionRole:'admin',sessionPermissions:['*'],assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
 shellPath='/customers';
-assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
+assert.match(renderShell(),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
 shellData.ui.theme.presets[0].light.primary='#9844CC';
-assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'An explicit custom palette retains priority');
+assert.doesNotMatch(renderShell(),/data-list-reference="true"/,'An explicit custom palette retains priority');
 shellData.ui.theme.presets[0].light.primary='#195d7a';
-assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Colour case alone does not indicate customization');
+assert.match(renderShell(),/data-list-reference="true"/,'Colour case alone does not indicate customization');
 shellPath='/support';
-assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
+assert.doesNotMatch(renderShell(),/data-list-reference="true"/,'The list palette does not affect other pages');
 console.log('PASS actual shell palette selection: published default receives V4 theme; custom palette and non-list pages remain unchanged.');
 
 
@@ -230,6 +268,14 @@ void (async () => {
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
+  async function readPublication() {
+    if (fault === 'publication') throw new Error('D1 publication read failed');
+    if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
+    if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
+    if (fault === 'empty-presets') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, presets: [] } } };
+    if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
+    return fixtureUi;
+  }
   let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
   const rootExports = {};
   vm.runInNewContext(output, {
@@ -239,15 +285,11 @@ void (async () => {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/ui-catalog') return {defaultMenu:()=>[],destinations:{}};
+      if (name === './lib/sidebar-menu') return {menuNodes:items=>items.flatMap(n=>[n,...n.children])};
       if (name === './lib/ui-settings.server') return {
-        async published() {
-          if (fault === 'publication') throw new Error('D1 publication read failed');
-          if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
-          if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
-          if (fault === 'empty-presets') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, presets: [] } } };
-          if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
-          return fixtureUi;
-        },
+        sidebarPublication: readPublication,
+        published: readPublication,
         async staffProjection() {
           projectionChecks++;
           if (fault === 'projection') throw new Error('Optional capabilities query failed');
@@ -646,14 +688,14 @@ void (async () => {
         hasPermission:(s,p)=>s.permissions.includes(p),
         isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
       };
-      if(['./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
+      if(['./sidebar-menu','./sidebar-store.server','./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
       throw Error('Unexpected import: '+name);
     },
   });
   const api={};
   vm.runInNewContext(compile('app/routes/api.ui-settings.ts'),{
     exports:api,Response,
-    require(name){assert.equal(name,'../lib/ui-settings.server');return guard;},
+    require(name){if(name==='../lib/sidebar-store.server')return {sidebarTenant:unexpected};assert.equal(name,'../lib/ui-settings.server');return guard;},
   });
   const env={DB:{prepare(){dbCalls++;throw Error('Unexpected configuration read/write');}}};
   const args=(method='GET',origin='https://erp.jupiterbd.net')=>({
@@ -699,6 +741,8 @@ void (async () => {
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router'||name==='../lib/use-ui-language')return {};
       if(name==='../lib/disaster-recovery.server')return {linked:()=>recoveryLinked};
+      if(name==='../lib/network-config-backup.server')return {networkBackupBoard:async()=>({available:false,message:'Feature off'})};
+      if(name==='../components/NetworkConfigBackups')return {default:()=>null};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -715,7 +759,7 @@ void (async () => {
   const env={DB:{prepare(sql){
     assert.match(sql,/^SELECT /);
     reads++;
-    if(sql.includes('FROM staff_branch_scopes'))return {bind(staffId){
+    if(sql.includes('FROM enterprise_staff_scopes'))return {bind(staffId){
       assert.equal(staffId,session.staffId);
       return {first:async()=>branchScoped?{scope:1}:null};
     }};
@@ -831,7 +875,7 @@ void (async () => {
       if(name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
       if(name.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
-      if(name==='../components/UiText')return {};
+      if(name==='../components/UiText'||name==='../components/network-management-nav.css')return {};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -899,7 +943,7 @@ void (async () => {
     require(name){
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
-      if(name==='../lib/use-ui-language'||name==='../lib/traffic-graph')return {};
+      if(name==='../lib/use-ui-language'||name==='../lib/traffic-graph'||name==='../components/network-management-nav.css')return {};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);

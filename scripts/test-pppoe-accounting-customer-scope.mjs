@@ -13,7 +13,11 @@ const transpile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const collection = {};
-runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection});
+const collectionModel = {};
+const collectorPolicy = {};
+runInNewContext(transpile(read("app/lib/mikrotik-collection.ts")), {exports:collectionModel});
+runInNewContext(transpile(read("app/lib/collector-policy.server.ts")), {exports:collectorPolicy,Response});
+runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
 const workspace = {}, tenantPolicy = {};
@@ -25,6 +29,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:()=>assert.fail("Accounting attempted to select a boost"),acknowledgeTurboBoost:()=>assert.fail("Accounting attempted to acknowledge a boost")};
     if (name.endsWith("/mikrotik-workspace")) return workspace;
     if (name.endsWith("/payment-tenant-policy.server")) return tenantPolicy;
     if (name.endsWith("ipam-router-binding.server")) return {
@@ -32,6 +37,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
       acknowledgeAddressBinding:()=>assert.fail("Accounting attempted to acknowledge an IP binding"),
     };
     if (name.endsWith("mikrotik-collection.server")) return collection;
+    if (name.endsWith("mikrotik-agent-operations-schema.server")) return {mikrotikOperationSchema:()=>assert.fail("Accounting must not change PPPoE operations"),mikrotikOperationMetadataSchema:()=>assert.fail("Accounting must not query operation receipts")};
     if (name.endsWith("customer-grace")) return grace;
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => { throw new Error("Accounting must not change discovery"); } };

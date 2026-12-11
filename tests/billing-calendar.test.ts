@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { billingDate, dayBeforeBillingDate, daysInBillingMonth, isValidBillingDate } from "../app/lib/billing-calendar";
+import { billingDate, dayBeforeBillingDate, daysInBillingMonth, isValidBillingDate } from "../app/lib/billing-calendar.ts";
 describe("billing calendar", () => {
   it("clamps 31 to last day, including leap years", () => {
     assert.equal(billingDate(2026, 2, 31), "2026-02-28");

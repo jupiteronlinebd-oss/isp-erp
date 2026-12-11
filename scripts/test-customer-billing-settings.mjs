@@ -188,8 +188,8 @@ for(const protect of ['vip','grace','none']){
 const agentSource=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
 const deliverySource=agentSource.slice(agentSource.indexOf('  const commands: any[] = [];'),agentSource.indexOf('  let accountingRows:'));
 assert.ok(deliverySource.includes('automaticOff')&&deliverySource.includes('controlValid'));
-const deliveryCode=ts.transpileModule('async function deliver(env,pending,identity){const supportsProfileWarning=true;'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-const delivery={};vm.runInNewContext(deliveryCode,{exports:delivery,console,Date,Number,customerGraceSql:grace.customerGraceSql,dhakaDateString:()=>day(0),decryptPppoeSecret:()=>{throw Error('Fixture must not read a secret');}});
+const deliveryCode=ts.transpileModule('async function deliver(env,pending,identity){const supportsProfileWarning=true,supportsDefaultProfile=false,operation=null;'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const delivery={};vm.runInNewContext(deliveryCode,{exports:delivery,console,Date,Number,turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,customerGraceSql:grace.customerGraceSql,dhakaDateString:()=>day(0),decryptPppoeSecret:()=>{throw Error('Fixture must not read a secret');}});
 for(const kind of ['automatic','manual','legacy','legacy-manual'])for(const vip of [0,1]){
  const f=fixture(),money=financial(f);f.sql.prepare('UPDATE customers SET is_vip=? WHERE id=1').run(vip);
  f.sql.exec("INSERT INTO settings(key,value) VALUES('auto_off_enabled','true'),('auto_off_grace_days','0'); INSERT INTO mikrotik_agent_commands(id,customer_id,router_id,status) VALUES(1,1,10,'pending')");

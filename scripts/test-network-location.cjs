@@ -11,8 +11,11 @@ function compiled(source, globals = {}) {
   Function('exports', ...Object.keys(globals), js)(exports, ...Object.values(globals));
   return exports;
 }
-const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const collectionModel=compiled(read('app/lib/mikrotik-collection.ts'));
+const collectorPolicy=compiled(read('app/lib/collector-policy.server.ts'));
+const controls=compiled(read('app/lib/mikrotik-collection.server.ts'),{require:key=>{if(key==='./collector-policy.server')return collectorPolicy;assert.equal(key,'./mikrotik-collection');return collectionModel;}});
+const evidence=compiled(read('app/lib/router-connection-evidence.server.ts'),{require:()=>compiled(read('app/lib/router-card.ts'))});
+const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:key=>key==='./router-connection-evidence.server'?evidence:controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);

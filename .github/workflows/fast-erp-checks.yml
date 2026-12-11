@@ -1,5 +1,6 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 # Independent fast verification lane; no secrets, deployments or D1 writes.
-name: Fast ERP checks (GitHub hosted)
+name: Fast ERP checks (Oracle ARM64)
 on:
   push:
     branches: [main]
@@ -13,14 +14,22 @@ on:
 permissions:
   contents: read
 
+env:
+  # Type generation is local; CI must not send Cloudflare telemetry or publish artifacts there.
+  WRANGLER_SEND_METRICS: 'false'
+
 concurrency:
   group: fast-erp-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   client-roster-browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
+    # Actual ARM64 browser run reached the former 15-minute job limit after 110 PASS lines.
+    # Leave time for all remaining browser assertions and visual evidence; no checks waived.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,23 +39,67 @@ jobs:
         run: |
           npm install --include=optional
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
-          npx playwright install --with-deps chromium
+          # Chromium OS libraries are provisioned on the isolated runner, never via CI sudo.
+          npx playwright install chromium
       - name: Verify actual grouped fields and payment approval states
         run: |
           node scripts/test-client-roster-ui.cjs
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
-      - name: Save synthetic-data visual review evidence
+      - name: Render actual four-list Billing-reference matrix at 8 widths in both themes
+        run: node scripts/test-billing-reference-cross-list-browser.cjs
+      - name: Verify read-only OLT and Switch controls in Chromium (EN/BN)
+        run: |
+          BROWSER_BIN="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')" node scripts/test-olt-switch-browser.cjs
+      - name: Inventory and hash synthetic browser evidence
         if: always()
+        id: visual_manifest
+        run: |
+          test -d artifacts/client-roster
+          count="$(find artifacts/client-roster -type f | wc -l)"
+          test "$count" -gt 0
+          find artifacts/client-roster -type f -print0 | sort -z | xargs -0 sha256sum > artifacts/client-roster-sha256.txt
+          test -s artifacts/client-roster-sha256.txt
+          echo "Evidence files: $count" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save synthetic-data visual review evidence
+        if: always() && steps.visual_manifest.outcome == 'success'
+        id: visual_upload
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: client-roster-visual-review
-          path: artifacts/client-roster/
-          if-no-files-found: warn
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          if-no-files-found: error
           retention-days: 7
+      - name: Preserve visual evidence in separate Actions cache if artifact quota is full
+        if: always() && steps.visual_manifest.outcome == 'success' && steps.visual_upload.outcome == 'failure'
+        id: visual_cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            artifacts/client-roster/
+            artifacts/client-roster-sha256.txt
+          key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Enforce screenshot evidence retention
+        if: always()
+        run: |
+          test "${{ steps.visual_manifest.outcome }}" = "success"
+          if [ "${{ steps.visual_upload.outcome }}" = "success" ]; then
+            echo "Evidence archived as GitHub Actions artifact." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.visual_cache.outcome }}" = "success" ]; then
+            echo "GitHub artifact quota blocked upload; evidence saved in Actions cache with SHA256 manifest." >> "$GITHUB_STEP_SUMMARY"
+            echo "Cache key: erp-client-roster-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Evidence could not be preserved: fail closed." >&2
+            exit 1
+          fi
   security-and-billing:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +111,23 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Typecheck the complete web ERP without a Cloudflare Build
+        run: npm run typecheck
+      - name: Settings optional navigation and payment logo authorization
+        run: node scripts/test-payment-logo-security.mjs
+      - name: Native passkey and recovery-code tenant isolation
+        run: node scripts/test-native-staff-passkey.mjs
+      - name: Public billing mask and expired PPPoE portal
+        run: node scripts/test-expired-portal.cjs
+      - name: Double-entry accounting, immutable corrections, VAT and POP wallet fixtures
+        run: |
+          python scripts/test-accounting-journal.py
+          node scripts/test-accounting-corrections.mjs
+          python scripts/test-reseller-wallets.py
+      - name: SaaS settlement, trials, demo access and retention isolation
+        run: |
+          node scripts/test-saas-paybill.mjs
+          node scripts/test-phase2-business.mjs
       - name: POP authorization and scope
         run: |
           node scripts/test-pop-authorization.mjs
@@ -69,6 +139,10 @@ jobs:
         run: python scripts/test-manual-invoice-inactive.py
       - name: Client billing dates, scheduler and additive migration
         run: python scripts/test-client-billing-date-modes.py
+      - name: Pending/inactive billing activation, restriction plan and recurring coverage
+        run: |
+          node scripts/test-billing-proration.mjs
+          node scripts/test-client-billing-lifecycle.cjs
       - name: List expiry, grace and VIP settings with automatic-off protection
         run: node --experimental-vm-modules scripts/test-customer-billing-settings.mjs
       - name: Issued bill edits, allocation preservation and current-package synchronization
@@ -95,7 +169,9 @@ jobs:
         run: python scripts/test-nms-onu-pppoe-mapping.py
 
   network-and-mobile:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +183,16 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Interactive Fiber GIS and standalone monitoring profiles
+        run: |
+          node scripts/test-fiber-gis.mjs
+          node scripts/test-monitoring-profile.mjs
+      - name: Isolated encrypted backup, verification and export
+        run: |
+          node scripts/test-backup-isolated.mjs
+          node scripts/test-backup-d1-verify.mjs
+          node scripts/test-backup-d1-export.mjs
+          node scripts/test-network-config-backup.mjs
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
       - name: Session location policy and Worker boundary
@@ -121,6 +207,8 @@ jobs:
         run: node scripts/test-mobile-native-role-navigation.mjs
       - name: PPPoE control bridge
         run: python scripts/test-pppoe-control-bridge.py
+      - name: Temporary Turbo Boost authorization, queue delivery and restoration
+        run: node scripts/test-turbo-boost.mjs
       - name: MikroTik service-state migration
         run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema
@@ -137,13 +225,27 @@ jobs:
         run: python scripts/test-oracle-mikrotik-api-config.py
       - name: Oracle global host bootstrap, discovery and approved bundle contracts
         run: |
-          python scripts/test-oracle-host.py
+          # Diagnostic only: setup-python may need loader paths stripped by the launcher.
+          toolcache_python="$(command -v python)"
+          if env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$toolcache_python" -I -B -c 'import sys, ssl, hashlib; print(sys.version.split()[0])'; then
+            echo 'Toolchain Python starts with launcher environment'
+          else
+            echo 'Toolchain Python cannot start with launcher environment; see diagnostic above'
+          fi
+          # Qualify the actual systemd service interpreter, not the CI toolchain.
+          # No fallback, host package installation, credential inheritance or skipped assertions.
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -B -c 'import sys, ssl, hashlib; assert sys.version_info >= (3, 10); print(sys.version.split()[0])'
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B scripts/test-oracle-host.py
           node scripts/test-oracle-host-installer.mjs
           node scripts/test-oracle-setup-ui.cjs
       - name: Switch SNMP FIFO preservation and shared collector compatibility
         run: python scripts/test-network-discovery-switch-fifo.py
       - name: OLT and Switch shared delivery, counters and ACK contract
         run: python scripts/test-olt-collector-contract.py
+      - name: Verify OLT and Switch SNMP read-only API and collector enforcement
+        run: |
+          node scripts/test-olt-switch-management.cjs
+          python3 scripts/test-olt-switch-collector.py
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
@@ -164,9 +266,17 @@ jobs:
         run: node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
       - name: NID create edit persistence and failure safety
         run: node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
+      - name: Router verification for Client Add, Edit and API monitoring
+        run: |
+          node --experimental-vm-modules --experimental-strip-types scripts/test-package-network-options.mjs
+          node scripts/test-collector-schedule-hook.mjs
+          node scripts/test-mikrotik-api-profiles.cjs
+          node scripts/test-mikrotik-api-observations.cjs
 
   dashboard-and-billing-regressions:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +288,16 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Shared kiosk, attendance and staff audit isolation
+        run: |
+          node scripts/test-shared-browser-kiosk.mjs
+          npm run test:hrm-weekly-off
+          npm run test:hrm-login-geofence
+          npm run test:hrm-staff-audit
+      - name: Technician dispatch and tenant licensing foundations
+        run: |
+          node scripts/test-field-dispatch.mjs
+          node scripts/test-international-foundation.mjs
       - name: Selected customer payment form and action menu settings
         run: |
           node scripts/test-billing-pay-prefill.mjs

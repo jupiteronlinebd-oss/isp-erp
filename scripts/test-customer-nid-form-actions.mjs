@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import ts from 'typescript';
 import { stripTypeScriptTypes } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -12,6 +13,7 @@ let principal = null;
 let createCalls = 0;
 let failCreateResponse = false;
 let lastCreateInput = null;
+const realCreateFixtures = new WeakSet();
 const root = process.cwd();
 const modules = new Map();
 const context = vm.createContext({Response, Request, URL, Headers, FormData, File, Blob, crypto, Error, Date, Uint8Array, TextEncoder, TextDecoder, atob, console:{...console,error(){}}});
@@ -33,7 +35,12 @@ const mocks = {
     releaseReservedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
     reserveVerifiedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
   },
-  'db.ts': {createCustomer: async (db,input,_secretKey,_nidKey,override) => {
+  'db.ts': {createCustomer: async (db,input,_secretKey,_nidKey,override,...rest) => {
+    if(realCreateFixtures.has(db)){
+      const real=await load('app/lib/db.ts',{real:true});
+      if(real.status!=='evaluated')await real.evaluate();
+      return real.namespace.createCustomer(db,input,_secretKey,_nidKey,override,...rest);
+    }
     createCalls++;
     lastCreateInput = {...input};
     const result = await db.prepare('INSERT INTO customers(name,phone,client_code,username,package_id,status,monthly_bill,nid_photo_key,customer_photo_key,registration_form_photo_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -59,7 +66,7 @@ async function load(filename,{real=false}={}) {
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
-    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
+    const imports = source.split(/\r?\n/).filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});
@@ -75,7 +82,7 @@ async function load(filename,{real=false}={}) {
 }
 async function route(name){const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 
-const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
+const textColumns = 'name email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
 const originalFront='customers/1/11111111-1111-4111-8111-111111111111-nid';
 const originalBack='customers/1/22222222-2222-4222-8222-222222222222-nid-back';
 const profile = {
@@ -87,20 +94,20 @@ function fixture({history=true}={}) {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
-    CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT NOT NULL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
     CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER,speed_mbps INTEGER,mikrotik_profile_name TEXT);
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
     CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,role TEXT DEFAULT 'staff');
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
-    CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
+    CREATE TABLE config_options(id INTEGER PRIMARY KEY,description TEXT,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
     CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,action TEXT,changes_json TEXT);
     CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
     INSERT INTO staff(id,name,is_active) VALUES(100,'Fixture staff',1),(200,'Other branch staff',1);
     INSERT INTO erp_mikrotik_routers VALUES(10,'Fixture router',1,100,1,'direct_api'),(20,'Other router',2,200,1,'direct_api');
     INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(1,'Fixture package',1000,1,10,20),(2,'Other package',1000,1,20,20);
-    INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');
+
     INSERT INTO staff_branch_scopes VALUES(100,1,100),(200,2,200);
   `);
   sqlite.exec("CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_mode TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY); CREATE TABLE reseller_wallet_entries(id INTEGER PRIMARY KEY)");
@@ -109,16 +116,18 @@ function fixture({history=true}={}) {
   sqlite.exec("CREATE TABLE permissions(permission_key TEXT PRIMARY KEY,module TEXT,action TEXT,description TEXT)");
   sqlite.exec(fs.readFileSync("migrations/0145_customer_entry_fields.sql","utf8"));
   sqlite.exec(fs.readFileSync("migrations/0146_customer_entry_sections.sql","utf8"));
+  sqlite.exec(fs.readFileSync('migrations/2026-12-06-unified-configuration.sql','utf8'));
+  sqlite.exec("INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');");
   const columns=Object.keys(profile);
   sqlite.prepare(`INSERT INTO customers(id,${columns.join(',')},mikrotik_router_id,nid_photo_key) VALUES(1,${columns.map(()=>'?').join(',')},10,?)`).run(...Object.values(profile),originalFront);
-  sqlite.prepare("INSERT INTO customers(id,name,package_id,mikrotik_router_id,client_code,username,nid_photo_key) VALUES(2,'Other customer',2,20,'FIXTURE-2','fixture-2','other-branch-private-file')").run();
+  sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,client_code,username,nid_photo_key) VALUES(2,'Other customer','',2,20,'FIXTURE-2','fixture-2','other-branch-private-file')").run();
   if(history){
     sqlite.exec(fs.readFileSync('migrations/0123_customer_document_history.sql','utf8'));
     sqlite.prepare("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid',?,100)").run(originalBack);
   }
   const state={sqlite,puts:[],deletes:[],reads:[],writes:0,objects:new Map([[originalFront,Uint8Array.of(1)],[originalBack,Uint8Array.of(2)]])};
   function statement(sql,args=[]){return{sql,args,bind(...values){return statement(sql,values);},async first(){state.reads.push(sql);return sqlite.prepare(sql).get(...args)??null;},async all(){state.reads.push(sql);return{results:sqlite.prepare(sql).all(...args)};},async run(){const result=sqlite.prepare(sql).run(...args);state.writes++;return{success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};}
-  const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');let results;try{results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');}catch(error){sqlite.exec('ROLLBACK');throw error;}if(state.failAfterCommit)throw new Error('Fixture lost commit response');return results;}};
+  const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');let results;try{results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');}catch(error){state.batchError=error.message;sqlite.exec('ROLLBACK');throw error;}if(state.failAfterCommit)throw new Error('Fixture lost commit response');return results;}};
   const bucket={async put(key,body,options){const bytes=new Uint8Array(await new Response(body).arrayBuffer());state.puts.push({key,bytes,options});state.objects.set(key,bytes);return{key};},async delete(key){state.deletes.push(key);state.objects.delete(key);}};
   state.env={DB:db,CUSTOMER_DOCUMENTS:bucket};
   return state;
@@ -141,8 +150,218 @@ const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
 
+// Import leaves an unknown required-storage phone as empty text and mobile_number as NULL.
+{
+  const state=fixture(), code='IMP-'+crypto.randomUUID()+'-1', username='001fixture';
+  state.sqlite.prepare("UPDATE customers SET client_code=?,username=?,phone='',mobile_number=NULL,package_id=NULL WHERE id=1").run(code,username);
+  const {entryLayout}=await edit.loader(args(state,undefined,1,'GET'));
+  const save=(values={})=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(entryLayout.revision),client_code:code,username,phone:'',...values})));
+  // The selected package is valid for the imported customer's existing router.
+  const result=await save();
+  assertSaved(result,'An imported customer with a blank phone can be assigned a package. '+(state.batchError??''));
+  assert.equal(result.headers.get('Location'),'/customers/1?tab=logs');
+  assertSaved(await save({name:'Edited imported customer'}),'A subsequent name-only edit must save');
+  const saved=row(state);
+  assert.deepEqual([saved.name,saved.phone,saved.mobile_number,saved.client_code,saved.username,saved.package_id,saved.mikrotik_router_id],
+    ['Edited imported customer','',null,code,username,1,10]);
+  const audit=()=>JSON.parse(state.sqlite.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=1 AND action='profile_updated' ORDER BY id DESC LIMIT 1").get().changes_json);
+  assert.deepEqual(audit(),{name:{from:profile.name,to:saved.name}});
+  assert.equal(saved.nid_photo_key,originalFront);assert.equal(currentBack(state),originalBack);
+  assert.deepEqual([state.puts,state.deletes],[[],[]]);
+  assertSaved(await save({name:saved.name,phone:'01700000001'}),'A supplied phone must still save');
+  assert.equal(row(state).phone,'01700000001');assert.equal(row(state).mobile_number,null);
+  assert.deepEqual(audit().phone,{from:'',to:'01700000001'});
+  state.sqlite.exec("INSERT INTO config_options(category,name,code,status) VALUES('billing-status','Temporary Hold','temp-hold','active')");
+  const custom=()=>save({name:saved.name,phone:'01700000001',billing_status:'temp-hold'});
+  assertSaved(await custom(),'A newly configured billing status must save on an imported customer');
+  assert.equal(row(state).billing_status,'temp-hold');
+  assertSaved(await save({billing_status:'pending'}),'Pending is a configured choice');
+  state.sqlite.exec("UPDATE config_options SET status='inactive' WHERE code='temp-hold'");
+  assertFailure(await custom(),'A disabled code must not be newly assigned');
+  assert.equal(row(state).billing_status,'pending');
+  state.sqlite.close();
+}
+
+// BEGIN owner-freeze: customer-zone-roundtrip-test
+// Zone-only onboarding already retains exact configuration IDs in its creation
+// audit. Editing must recover that saved hierarchy without guessing or writing.
+{
+  const state=fixture();
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Other zone','zone','active',NULL),(92,'Saved subzone','sub-zone','active',90),(93,'Other subzone','sub-zone','active',91),(94,'Saved box','box','active',93),(95,'Retired zone','zone','inactive',NULL)");
+  const audit=state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'customer_created',?)");
+  audit.run(2,JSON.stringify({zone_id:91,sub_zone_id:93}));
+  let loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,'','No audit must not choose the first configured Zone or another customer’s Zone');
+  const writes=state.writes;
+  audit.run(1,JSON.stringify({zone_id:90,sub_zone_id:92}));
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,90);assert.equal(loaded.selectedSubZoneId,92);
+  assert.equal(state.writes,writes,'Location preselection is read-only');
+  for(const saved of ['{invalid',JSON.stringify({zone_id:95}),JSON.stringify({zone_id:999}),JSON.stringify({zone_id:true}),JSON.stringify({zone_id:[90]})]){
+    audit.run(1,saved);loaded=await edit.loader(args(state,undefined,1,'GET'));
+    assert.equal(loaded.selectedZoneId,'','Malformed, inactive or absent exact IDs must not be guessed');
+    assert.equal(loaded.selectedSubZoneId,'');
+  }
+  audit.run(1,JSON.stringify({zone_id:'90',sub_zone_id:93}));
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,90);assert.equal(loaded.selectedSubZoneId,'','A different parent Zone cannot supply the Sub Zone');
+  state.sqlite.prepare('UPDATE customers SET box_id=94 WHERE id=1').run();
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,91);assert.equal(loaded.selectedSubZoneId,93,'The currently assigned box hierarchy remains authoritative over an older creation audit');
+  state.sqlite.close();
+}
+
 // #826: exercise the same configured entry layout on a real existing-record update.
 // Missing hidden values, a forged hidden input, documents, balance and identity must survive.
+// A saved location must survive the full Edit → save → reload lifecycle,
+// including explicit clearing, box removal and a failed atomic commit.
+{
+  const state=fixture();
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Other zone','zone','active',NULL),(92,'Saved subzone','sub-zone','active',90),(93,'Other subzone','sub-zone','active',91),(94,'Saved box','box','active',93)");
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:92}));
+  const initial=await edit.loader(args(state,undefined,1,'GET'));
+  const parity=values=>form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),...values});
+  const locationCount=()=>state.sqlite.prepare("SELECT COUNT(*) n FROM customer_audit_logs WHERE customer_id=1 AND action='location_updated'").get().n;
+  const latestLocation=()=>JSON.parse(state.sqlite.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=1 AND action='location_updated' ORDER BY id DESC LIMIT 1").get().changes_json);
+  const editZone=parity({zone:'91',sub_zone:'',box_id:''});
+  assertSaved(await call(edit.action,args(state,editZone)),'Zone-only Edit must save even when no customer columns change');
+  let reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,'');assert.equal(row(state).box_id,null);
+  assert.equal(locationCount(),1);assert.equal(latestLocation().zone_id,91);
+  const writes=state.writes;
+  assertSaved(await call(edit.action,args(state,parity({zone:'91',sub_zone:'',box_id:''}))));
+  assert.equal(state.writes,writes,'An unchanged location is still a no-op');
+  assertSaved(await call(edit.action,args(state,parity({name:'Changed name only'}))));
+  assert.equal(locationCount(),1,'Omitted location fields retain the latest saved selection');
+  const hiddenFields=initial.entryLayout.fields.map(field=>['zone','sub_zone','box_id'].includes(field.id)?{...field,hidden:true}:field);
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(hiddenFields));
+  assertSaved(await call(edit.action,args(state,parity({zone:'90',sub_zone:'92',box_id:'94'}))));
+  assert.equal(locationCount(),1,'Forged hidden fields cannot change the stored selection');assert.equal(row(state).box_id,null);
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(initial.entryLayout.fields));
+  const beforeInvalid=state.writes;
+  assertFailure(await call(edit.action,args(state,parity({zone:'90',sub_zone:'93',box_id:''}))),'Mismatched Sub Zone');
+  assertFailure(await call(edit.action,args(state,parity({zone:'90',sub_zone:'92',box_id:'94'}))),'Mismatched Box');
+  assert.equal(state.writes,beforeInvalid,'Invalid hierarchy rejects before all writes');
+  assertFailure(await call(edit.action,args(state,parity({zone:'',sub_zone:'',box_id:''}))),'A populated required Zone cannot be cleared');
+  assert.equal(state.writes,beforeInvalid,'Required Zone validation is enforced on the server');
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(initial.entryLayout.fields.map(field=>field.id==='zone'?{...field,rule:'optional'}:field)));
+  assertSaved(await call(edit.action,args(state,parity({zone:'',sub_zone:'',box_id:''}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,'');assert.equal(reopened.selectedSubZoneId,'','Explicit null must shadow the creation audit');
+  assert.equal(latestLocation().zone_id,null);assert.equal(latestLocation().sub_zone_id,null);
+  assertSaved(await call(edit.action,args(state,form({box_id:'94'}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,93);
+  assertSaved(await call(edit.action,args(state,form({box_id:''}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,93,'Box-only removal retains its actual parents, not the original creation location');
+  const before=row(state),count=locationCount();
+  state.sqlite.exec("CREATE TRIGGER fixture_location_abort BEFORE INSERT ON customer_audit_logs WHEN NEW.action='location_updated' BEGIN SELECT RAISE(ABORT,'Fixture failed location commit'); END");
+  assertFailure(await call(edit.action,args(state,parity({name:'Must roll back',zone:'90',sub_zone:'92',box_id:''}))),'Failed location commit');
+  assert.deepEqual(row(state),before,'The customer update and saved location snapshot commit atomically');assert.equal(locationCount(),count);
+  state.sqlite.exec('DROP TRIGGER fixture_location_abort');
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'location_updated',?)").run('{invalid');
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,'','An invalid latest snapshot cannot silently revive an older saved location');
+  state.sqlite.close();
+}
+// END owner-freeze: customer-zone-roundtrip-test
+
+// A real Client Edit -> Save must accept observed API connectivity when the
+// control Agent is OFF. Exercise the route, scoped inventory and lock together.
+{
+  const workspace=await load('app/lib/mikrotik-workspace.ts');
+  if(workspace.status!=='evaluated')await workspace.evaluate();
+  const now=Date.now(),stamp=age=>new Date(now-age).toISOString();
+  const connectedFixture=(mode='api')=>{
+    const state=fixture();
+    state.sqlite.exec(`ALTER TABLE erp_mikrotik_routers ADD COLUMN updated_at TEXT;
+      CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture-isp');
+      CREATE TABLE mikrotik_managed_routers(router_id INTEGER,tenant_id TEXT);
+      CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER,priority INTEGER,health_status TEXT,last_checked_at TEXT,updated_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      CREATE TABLE mikrotik_sync_policy(tenant_id TEXT,router_id INTEGER,config_json TEXT);
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_sync_monitor(tenant_id TEXT,router_id INTEGER,measurement TEXT);
+      CREATE TABLE mikrotik_sync_snapshots(tenant_id TEXT,router_id INTEGER,transport TEXT,collected_at TEXT);
+      CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT);
+      UPDATE erp_mikrotik_routers SET connection_mode='api_ssl' WHERE id=10;`);
+    const policy=workspace.namespace.legacyPolicy([],false);
+    policy.routes.forEach(route=>route.enabled=route.key===mode);policy.interval=1;
+    state.sqlite.prepare('INSERT INTO mikrotik_sync_policy VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify(policy));
+    state.sqlite.prepare('INSERT INTO settings VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['pppoe'],fields:[]}));
+    state.policy=policy;
+    return state;
+  };
+  const health=(state,mode='api',age=70000,status='verified',tenant='fixture-isp')=>state.sqlite.prepare('INSERT INTO mikrotik_sync_health VALUES(?,?,?,?,?)').run(tenant,10,mode,status,stamp(age));
+  const monitor=(state,mode='api',age=70000)=>state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode,checkedAt:stamp(age),cpu:5}));
+  const save=state=>call(edit.action,args(state,form({name:'API verified customer',net_client_form_mode:'package'})));
+  principal=actor();
+  for(const mode of ['api','api_ssl','direct_rest','tunnel_rest']){
+    const state=connectedFixture(mode);health(state,mode);
+    if(mode==='api_ssl')state.sqlite.exec("UPDATE mikrotik_sync_health SET checked_at=replace(substr(checked_at,1,19),'T',' ')");
+    assertSaved(await save(state),mode+' successful Test Connection permits Edit Save with Agent OFF');
+    assert.equal(row(state).name,'API verified customer');assert.equal(row(state).mikrotik_router_id,10);
+  }
+  for(const kind of ['monitor','sync']){
+    const state=connectedFixture();health(state,'api',110000,'failed');
+    if(kind==='monitor')monitor(state);
+    else state.sqlite.prepare('INSERT INTO mikrotik_sync_snapshots VALUES(?,?,?,?)').run('fixture-isp',10,'api',stamp(70000));
+    assertSaved(await save(state),'Newer successful API '+kind+' supersedes older failure and legacy API-SSL preference');
+  }
+  {
+    const state=connectedFixture('direct_rest');
+    state.sqlite.prepare('INSERT INTO mikrotik_router_connection_modes VALUES(?,?,?,?,?,?,?)').run(10,'direct_rest',1,1,'connected',stamp(95000),stamp(600000));
+    assertSaved(await save(state),'Raw verified REST receipt at 95 seconds stays eligible through the direct verification window');
+  }
+  for(const scenario of ['stale','future','failed','unverified','saved-off','role-off','global-off','family-off','hidden-monitor','foreign-health','foreign-owner','endpoint-changed','policy-changed','inflight-monitor','newer-failure-after-monitor-start','missing']){
+    const state=connectedFixture();
+    if(scenario==='stale')health(state,'api',301000);
+    else if(scenario==='future')health(state,'api',-60000);
+    else if(scenario==='foreign-health')health(state,'api',70000,'verified','other-isp');
+    else if(scenario!=='missing'&&scenario!=='hidden-monitor')health(state);
+    if(['failed','unverified'].includes(scenario)){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');monitor(state);
+      health(state,'api',10000,scenario);
+    }
+    if(scenario==='saved-off'){
+      state.policy.routes.forEach(route=>route.enabled=false);
+      state.sqlite.prepare('UPDATE mikrotik_sync_policy SET config_json=?').run(JSON.stringify(state.policy));
+    }
+    if(['role-off','global-off'].includes(scenario))state.sqlite.prepare('INSERT INTO network_workspace_visibility VALUES(?,?,?)').run('fixture-isp',scenario==='role-off'?'manager':'*','["mode.api"]');
+    if(scenario==='family-off')state.sqlite.exec("INSERT INTO network_workspace_visibility VALUES('fixture-isp','manager','[\"family.mikrotik\"]')");
+    if(scenario==='hidden-monitor'){
+      monitor(state);state.sqlite.prepare('INSERT INTO settings VALUES(?,?)').run('network.mikrotik.collection.inventory.10','{"discovery":true,"monitoring":false,"ping":true,"graph":true}');
+    }
+    if(scenario==='foreign-owner')state.sqlite.exec("INSERT INTO mikrotik_managed_routers VALUES(10,'other-isp')");
+    if(scenario==='endpoint-changed')state.sqlite.prepare('UPDATE erp_mikrotik_routers SET updated_at=? WHERE id=10').run(stamp(10000));
+    if(scenario==='policy-changed')state.sqlite.prepare('INSERT INTO mikrotik_router_connection_modes VALUES(?,?,?,?,?,?,?)').run(10,'outbound_agent',0,1,'not_tested',null,stamp(10000));
+    if(scenario==='inflight-monitor'){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');
+      state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode:'api',startedAt:stamp(70000),checkedAt:stamp(5000)}));
+      state.sqlite.prepare('UPDATE erp_mikrotik_routers SET updated_at=? WHERE id=10').run(stamp(10000));
+    }
+    if(scenario==='newer-failure-after-monitor-start'){
+      state.sqlite.exec('DELETE FROM mikrotik_sync_health');
+      state.sqlite.prepare('INSERT INTO mikrotik_sync_monitor VALUES(?,?,?)').run('fixture-isp',10,JSON.stringify({mode:'api',startedAt:stamp(70000),checkedAt:stamp(5000)}));
+      health(state,'api',10000,'failed');
+    }
+    const before=row(state),writes=state.writes,result=await save(state);
+    assertFailure(result,scenario+' cannot bypass the connected-router lock');
+    if(scenario==='foreign-owner')assert.equal(result.error,'Router outside your assignment.');
+    else assert.equal(result.error,'A recently verified connected router is required.',scenario);
+    assert.deepEqual(row(state),before);assert.equal(state.writes,writes,scenario+' must stop before customer/audit writes');
+  }
+  for(const [age,accepted] of [[30000,true],[46000,false]]){
+    const state=connectedFixture('outbound_agent');
+    state.sqlite.prepare('INSERT INTO mikrotik_router_agent_tokens VALUES(?,?,?)').run(10,1,stamp(age));
+    const result=await save(state);
+    if(accepted)assertSaved(result,'The existing recent Agent heartbeat remains valid');
+    else assertFailure(result,'The Agent-only Edit Save fence remains 45 seconds');
+  }
+  console.log('PASS actual Client Edit Save: API/API-SSL/REST/Tunnel verification and API monitor/Sync accepted with Agent OFF; stale/future/error/OFF/foreign/changed-config refused before writes; Agent 45-second fence unchanged');
+}
+
 {
   const state=fixture();
   principal=actor(100,['*'],'admin');
@@ -476,6 +695,7 @@ for(const invalid of [new File(['fixture'],'bad.svg',{type:'image/svg+xml'}),new
   state.sqlite.close();
 }
 
+// BEGIN owner-freeze: customer-zone-scope-test
 // Missing permissions and out-of-scope customers cannot expose or mutate images.
 for(const [who,id] of [[actor(100,[]),1],[null,1],[actor(),2]]) {
   principal=who;
@@ -488,11 +708,13 @@ for(const [who,id] of [[actor(100,[]),1],[null,1],[actor(),2]]) {
     assert.equal(state.puts.length,0);assert.equal(state.writes,0);assert.equal(state.deletes.length,0);
     assert.ok(!state.reads.some(sql=>/FROM customer_(?:document_history|kyc_documents|kyc_extended_documents)/.test(sql)),name+' must reject before private document reads');
     assert.ok(!state.reads.some(sql=>/SELECT \* FROM customers/.test(sql)),name+' must reject before reading the full profile');
+    assert.ok(!state.reads.some(sql=>/FROM customer_audit_logs/.test(sql)),name+' must reject before reading saved Zone audit data');
     state.sqlite.close();
   }
 }
 principal=actor();
 
+// END owner-freeze: customer-zone-scope-test
 // Fail the append after the UPDATE has run: D1 batch rollback keeps both prior sides.
 {
   const state=fixture();
@@ -549,4 +771,196 @@ principal=actor();
   state.sqlite.close();
 }
 
-console.log('PASS: customer form actions save independent NID sides, retain prior versions, validate before writes, enforce edit scope and preserve committed images on failure');
+// BEGIN owner-freeze: customer-zone-component-test
+// Run the actual edit component with retained hooks. Only transport and child
+// components are stubbed; the location value/option/callback logic is unchanged.
+{
+  const definition=await load('app/lib/customer-entry.ts',{real:true});if(definition.status!=='evaluated')await definition.evaluate();
+  const source=ts.transpileModule(fs.readFileSync('app/routes/customers.$customerId.edit.tsx','utf8'),{
+    fileName:'customers.$customerId.edit.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true
+  });assert.equal(source.diagnostics?.length||0,0);
+  const original={customer:{...profile,id:1,box_id:null,custom_form_data:'{}'},policy:null,inventory:null,
+    entryLayout:{revision:1,sections:[{id:'address',label:'Location'}],fields:['zone','sub_zone','box_id'].map(id=>({id,label:id,kind:'standard',section:'address',rule:'optional',hidden:false}))},
+    packages:[],boxes:[],zones:[],subZones:[],staff:[],configOptions:[],routerOptions:[],publishedSections:[],publishedValues:{},publishedRevision:'fixture',used:[],
+    selectedZoneId:'',selectedSubZoneId:'',kycDocuments:[],onboardingConsents:[],canToggle:false,canInternet:false,canManageLocations:false,canManageFields:false};
+  let data=original,cursor=0,tree,dirty=false;const slots=[],effects=[];
+  const react={Fragment:Symbol('Fragment'),useState(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;
+    return[slots[i],next=>{const value=typeof next==='function'?next(slots[i]):next;if(!Object.is(value,slots[i])){slots[i]=value;dirty=true;}}];},
+    useRef(initial){const i=cursor++;return slots[i]??=( {current:initial} );},
+    useEffect(effect,deps){const i=cursor++,previous=slots[i];if(!previous||deps.some((v,n)=>!Object.is(v,previous[n]))){slots[i]=deps;effects.push(effect);}}
+  };
+  const unexpected=()=>{throw Error('Unexpected edit UI transport/server call');};
+  const imports=new Proxy({}, {get:()=>unexpected});const exports={};const jsx=(type,props)=>({type,props});
+  vm.runInNewContext(source.outputText,{exports,console,Response,Request,URL,
+    require(name){
+      if(name==='react')return{...react,default:react};
+      if(name==='react/jsx-runtime')return{jsx,jsxs:jsx,Fragment:react.Fragment};
+      if(name==='react-router')return{Form:'form',Link:'a',useLoaderData:()=>data,useActionData:()=>undefined,useFetcher:()=>({state:'idle',submit:unexpected}),redirect:unexpected};
+      if(name==='../lib/use-ui-language')return{useUiLanguage:()=>({t:value=>value})};
+      if(name==='../lib/customer-entry')return definition.namespace;
+      return imports;
+    }
+  });
+  function render(next=data){data=next;for(let turn=0;turn<8;turn++){cursor=0;dirty=false;tree=exports.default();for(const effect of effects.splice(0))effect();if(!dirty)return;}throw Error('Edit UI failed to settle');}
+  function find(node,name){if(!node||typeof node!=='object')return null;if(node.type==='select'&&node.props?.name===name)return node;for(const child of [node.props?.children].flat(Infinity)){const found=find(child,name);if(found)return found;}return null;}
+  const selected=name=>find(tree,name)?.props.value;
+  const choose=(name,value)=>{const node=find(tree,name);assert.ok(node,'The actual edit form must render '+name);node.props.onChange({target:{value}});render();};
+  render();assert.equal(selected('zone'),'');
+  const loaded={...original,zones:[{id:90,name:'Saved zone'},{id:91,name:'Other zone'}],subZones:[{id:92,parent_id:90,name:'Saved subzone'},{id:93,parent_id:91,name:'Other subzone'}],boxes:[{id:94,sub_zone_id:92,name:'Saved box'}],selectedZoneId:90,selectedSubZoneId:92};
+  render(loaded);assert.equal(selected('zone'),'90');assert.equal(selected('sub_zone'),'92','Late loader/options must hydrate the saved selection');
+  choose('box_id','94');assert.equal(selected('box_id'),'94');
+  choose('zone','');assert.equal(selected('sub_zone'),'');assert.equal(selected('box_id'),'');
+  assert.equal(find(tree,'sub_zone').props.disabled,true,'Clearing Zone disables its child selector');
+  // A disabled select is omitted by real form submission. The visible field's
+  // hidden fallback must carry the intentional empty child to the action.
+  const successfulLocationControls=[];
+  function collect(node){
+    if(!node||typeof node!=='object')return;
+    if(['input','select'].includes(node.type)&&['zone','sub_zone','box_id'].includes(node.props?.name)&&!node.props.disabled)successfulLocationControls.push([node.props.name,node.props.value]);
+    for(const child of [node.props?.children].flat(Infinity))collect(child);
+  }
+  collect(tree);
+  assert.deepEqual(successfulLocationControls,[['zone',''],['sub_zone',''],['box_id','']],'Cleared dependent values must survive disabled-select omission');
+  const clearState=fixture();
+  clearState.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(92,'Saved subzone','sub-zone','active',90)");
+  clearState.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:92}));
+  const beforeClear=await edit.loader(args(clearState,undefined,1,'GET'));
+  assert.equal(beforeClear.selectedZoneId,90);assert.equal(beforeClear.selectedSubZoneId,92);
+  clearState.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(beforeClear.entryLayout.fields.map(field=>field.id==='zone'?{...field,rule:'optional'}:field)));
+  const clearBody=form({intent:'entry-parity',entry_revision:String(beforeClear.entryLayout.revision)});
+  for(const [name,value] of successfulLocationControls)clearBody.set(name,value);
+  assertSaved(await call(edit.action,args(clearState,clearBody)),'Actual component clear payload with omitted disabled selects');
+  const afterClear=await edit.loader(args(clearState,undefined,1,'GET'));
+  assert.equal(afterClear.selectedZoneId,'');assert.equal(afterClear.selectedSubZoneId,'','A populated saved child must stay cleared after reload');
+  clearState.sqlite.close();
+  choose('zone','91');assert.equal(selected('sub_zone'),'');assert.equal(selected('box_id'),'','Changing Zone clears dependent selections');
+  render({...loaded,zones:[...loaded.zones,{id:96,name:'Fresh option'}]});
+  assert.equal(selected('zone'),'91','A revalidation/options update must preserve the operator’s unsaved choice');
+  choose('sub_zone','93');assert.equal(selected('sub_zone'),'93');
+  render({...loaded,customer:{...original.customer,id:2},selectedZoneId:90,selectedSubZoneId:92});
+  assert.equal(selected('zone'),'90');assert.equal(selected('sub_zone'),'92','Another customer must not inherit this customer’s draft location');
+  render(loaded);assert.equal(selected('zone'),'90','Returning after identity change must not revive an old unsaved draft');
+}
+
+// END owner-freeze: customer-zone-component-test
+// Run both existing Save actions with the connected-router lock enabled.
+for(const mode of ['api','api_ssl','direct_rest','outbound_agent','tunnel_rest']){
+  const state=fixture(),db=state.sqlite;
+  try{
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      UPDATE packages SET network_protocol='ipoe' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const error='A recently verified connected router is required.',before=state.writes;
+    const add=()=>call(create.action,args(state,newForm({net_client_form_mode:'package'})));
+    const update=()=>call(edit.action,args(state,form({net_client_form_mode:'package',name:'Verified edit'})));
+    assert.equal((await add()).error,error);assert.equal((await update()).error,error);
+    assert.equal(state.writes,before,'Rejected forms made no writes');
+    const at=new Date().toISOString();
+    if(mode==='outbound_agent')db.prepare('INSERT INTO mikrotik_router_agent_tokens VALUES(10,1,?)').run(at);
+    else if(mode==='api_ssl'){
+      for(const col of ['last_test_at','last_test_status','last_test_message','routeros_version','updated_at'])db.exec('ALTER TABLE erp_mikrotik_routers ADD COLUMN '+col+' TEXT');
+      db.prepare("UPDATE erp_mikrotik_routers SET last_test_status='connected',last_test_at=?,routeros_version='7.fixture',last_test_message='7.fixture',updated_at=? WHERE id=10").run(at,at);
+    }else db.prepare("INSERT INTO mikrotik_sync_health VALUES('fixture',10,?,'verified',?)").run(mode,at);
+    assertSaved(await add(),mode+' Client Add');assertSaved(await update(),mode+' Client Edit');
+    assert.equal(db.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,1);
+    assert.equal(row(state).name,'Verified edit');assert.equal(row(state).mikrotik_router_id,10);
+  }finally{db.close();}
+}
+console.log('PASS Client Add and Edit Save actions: both reject absent verification without writes, then save for each of five verified transports');
+console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');
+
+// Actual edit action: a stale/unavailable router cannot prevent ordinary
+// profile corrections when the saved binding and service identity are unchanged.
+{
+  const state=fixture(),db=state.sqlite;
+  try{
+    principal=actor();
+    db.exec(`CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture');
+      CREATE TABLE mikrotik_sync_health(tenant_id TEXT,router_id INTEGER,mode TEXT,status TEXT,checked_at TEXT);
+      CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
+      INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(3,'Second assigned package',1000,1,10,20);
+      UPDATE packages SET network_protocol='ipoe';
+      UPDATE customers SET protocol_type='ipoe',server_name='Fixture router' WHERE id=1;`);
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('customer.package.network',JSON.stringify({requireConnected:true,mode:'package',protocols:['ipoe'],fields:[]}));
+    const update=fields=>call(edit.action,args(state,form({net_client_form_mode:'package',...fields})));
+    const error='A recently verified connected router is required.',before=state.writes;
+    assert.equal((await call(create.action,args(state,newForm({net_client_form_mode:'package'})))).error,error);
+    for(const fields of [{username:'changed-user'},{pppoe_secret:'changed-password'},{status:'inactive'},{package_id:'3'}]){
+      assert.equal((await update(fields)).error,error,'Network/service change still requires verification');
+    }
+    assert.equal((await update({package_id:'2'})).error,'Select a package within your assignment.','A different branch remains out of scope');
+    assert.equal(state.writes,before,'Rejected changes did not write');
+    assertSaved(await update({name:'Contact corrected',phone:'01800000000',present_address:'Updated address'}),'Existing profile with unavailable router');
+    const saved=row(state);
+    assert.equal(saved.name,'Contact corrected');assert.equal(saved.phone,'01800000000');assert.equal(saved.present_address,'Updated address');
+    assert.equal(saved.package_id,1);assert.equal(saved.mikrotik_router_id,10);assert.equal(saved.protocol_type,'ipoe');assert.equal(saved.username,'fixture-1');
+  }finally{db.close();}
+}
+console.log('PASS existing profile edit without router evidence; new clients and changed service/network bindings still require verified connectivity');
+
+// A standard Bangla name follows the real Add/Edit actions, existing field
+// visibility and customer's own row. Only synthetic names are used.
+{
+  const state=fixture();
+  const {sqlite,env}=state;
+  try {
+    // Production already has this nullable column. Recreate the same shape only in the fixture.
+    sqlite.exec('ALTER TABLE customer_entry_values ADD COLUMN name_bn TEXT');
+    sqlite.prepare('INSERT INTO customer_entry_values(id,name_bn) VALUES(1,?)').run('বিদ্যমান নমুনা');
+    realCreateFixtures.add(env.DB);
+    principal=actor();
+    const layout=(await create.loader(args(state,undefined,1,'GET'))).layout;
+    const key='custom_11111111-1111-4111-8111-111111111111';
+    const fields=[...layout.fields,{id:key,label:'Test note',section:'identity',kind:'text',hidden:false,rule:'optional',source:'',equals:''}];
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields));
+    const requested=newForm({name_bn:'  নমুনা গ্রাহক  ',[key]:'Preserve this note'});
+    assertSaved(await call(create.action,args(state,requested)),'Add saves Bangla name with its configured extra fields');
+    const id=Number(sqlite.prepare("SELECT id FROM customers WHERE client_code='FIXTURE-NEW'").get().id);
+    const values=()=>sqlite.prepare('SELECT name_bn,custom_form_data FROM customer_entry_values WHERE id=?').get(id);
+    const reload=()=>edit.loader(args(state,undefined,id,'GET'));
+    const update=values=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(layout.revision),client_code:'FIXTURE-NEW',username:'fixture-new',protocol_type:'ipoe',...values}),id));
+    assert.equal((await reload()).customer.name_bn,'নমুনা গ্রাহক');
+    assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
+    assertSaved(await update({name_bn:'সংশোধিত নাম'}),'Edit saves Bangla name');
+    assert.equal((await reload()).customer.name_bn,'সংশোধিত নাম');
+    assert.equal((await edit.loader(args(state,undefined,1,'GET'))).customer.name_bn,'বিদ্যমান নমুনা');
+    assertSaved(await update({}),'An omitted field keeps the saved name');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    assert.equal((await update({name_bn:'ক'.repeat(151)})).field,'name_bn');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    principal=actor(200);
+    assert.ok((await call(edit.loader,args(state,undefined,id,'GET'))) instanceof Response,'An out-of-scope editor cannot read the stored name');
+    assert.ok((await update({name_bn:'অন্য শাখা'})) instanceof Response,'An out-of-scope editor cannot change the name');
+    principal=actor();
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields.map(f=>f.id==='name_bn'?{...f,hidden:true}:f)));
+    assert.equal((await reload()).customer.name_bn,undefined,'Disabled fields do not expose a saved name');
+    assert.equal((await update({name_bn:'অদৃশ্য ঘর'})).field,'name_bn');
+    assert.equal(values().name_bn,'সংশোধিত নাম');
+    sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields));
+    assertSaved(await update({name_bn:''}),'An explicitly cleared optional name stays empty');
+    assert.equal((await reload()).customer.name_bn,'');
+    assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
+  } finally { sqlite.close(); }
+}
+console.log('PASS Bangla name Add → Edit → reload, omission versus clear, field visibility, Branch/POP and custom data preservation');
+
+// Before the additive migration, name reads are compatible and explicit
+// Bangla-name saves fail atomically instead of claiming persistence.
+{
+  const state=fixture(), {sqlite,env}=state;
+  try {
+    realCreateFixtures.add(env.DB);
+    principal=actor();
+    const initial=await edit.loader(args(state,undefined,1,'GET'));
+    assert.equal(initial.customer.name_bn,'');
+    assertFailure(await call(create.action,args(state,newForm({name_bn:'নমুনা নাম'}))),'Missing name migration on Add');
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,0);
+    assertFailure(await call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),name:'Must remain unchanged',name_bn:'নমুনা নাম'}))),'Missing name migration on Edit');
+    assert.equal(row(state).name,profile.name,'A failed name write rolls back the rest of the edit');
+  } finally { sqlite.close(); }
+}
+console.log('PASS Bangla-name migration compatibility and atomic no-loss failures');

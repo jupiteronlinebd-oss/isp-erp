@@ -1,4 +1,5 @@
-import {collectionKeyPrefix,collectionPreset} from "./mikrotik-collection.server";
+import {collectionKeyPrefix,collectionPreset,type CollectionPolicy} from "./mikrotik-collection.server";
+import {routerConfigStamp} from "./router-connection-evidence.server";
 export type TelemetryRegistration = {
   id: number;
   name: string;
@@ -23,7 +24,7 @@ export async function listTelemetryRegistrations(db: D1Database, role: string, s
 // Create both identities in one D1 transaction. An older unassigned registration
 // can only be placed by an administrator who selects that registration explicitly.
 export async function registerScopedHttpsRouter(db: D1Database, session: {staffId: number; role: string},
-  name: string, branchId: number, popId: number | null, registrationId: number | null, collect = false): Promise<Response> {
+  name: string, branchId: number, popId: number | null, registrationId: number | null, collect: boolean | CollectionPolicy = true): Promise<Response> {
   const admin = session.role === "admin" || session.role === "super_admin";
   if (registrationId !== null && !admin) return Response.json({success:false,error:"Administrator permission required."},{status:403});
   const host = "router-agent-" + crypto.randomUUID() + ".invalid";
@@ -36,10 +37,11 @@ export async function registerScopedHttpsRouter(db: D1Database, session: {staffI
     named AS (SELECT r.* FROM erp_mikrotik_routers r JOIN location q ON r.branch_id=q.branch
       AND r.pop_id IS q.pop AND lower(trim(r.name))=lower(q.name)) `;
   const prepare = (sql: string) => db.prepare(context + sql).bind(...inputs);
+  const clock=await routerConfigStamp(db);
   const results = await db.batch([
     prepare("SELECT 1 AS allowed FROM location"),
-    prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,branch_id,pop_id)
-      SELECT q.name,q.host,0,'router-agent','','router_agent',q.branch,q.pop FROM location q
+    prepare(`INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,connection_mode,branch_id,pop_id${clock.column})
+      SELECT q.name,q.host,0,'router-agent','','router_agent',q.branch,q.pop${clock.value} FROM location q
       WHERE NOT EXISTS (SELECT 1 FROM named)
       AND (q.registration IS NULL OR EXISTS(SELECT 1 FROM network_ingest_routers t WHERE t.id=q.registration
         AND t.is_active=1 AND t.mikrotik_router_id IS NULL AND lower(trim(t.name))=lower(q.name)))
@@ -53,7 +55,7 @@ export async function registerScopedHttpsRouter(db: D1Database, session: {staffI
           AND EXISTS(SELECT 1 FROM named r JOIN location q ON r.host=q.host)`),
     db.prepare(context+`INSERT OR IGNORE INTO settings(key,value)
       SELECT ?||r.id,? FROM named r JOIN location q ON r.host=q.host WHERE q.registration IS NULL`)
-      .bind(...inputs,collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(collect))),
+      .bind(...inputs,collectionKeyPrefix+"inventory.",JSON.stringify(typeof collect==="boolean"?collectionPreset(collect):collect)),
     prepare(`SELECT t.id,t.name,t.is_active,t.last_seen_at,t.mikrotik_router_id FROM named r
       JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id JOIN location q
       WHERE r.is_active=1 AND t.is_active=1 AND (q.registration IS NULL OR q.registration=t.id)

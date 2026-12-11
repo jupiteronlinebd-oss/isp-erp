@@ -8,6 +8,9 @@ async function source(path){
 }
 const imp=await source("app/lib/hrm-legacy-employee-import.ts");
 const docs=await source("app/lib/hrm-staff-document-utils.ts");
+assert.equal(docs.validDocumentDate("2026-11-00"),false);
+assert.equal(docs.validDocumentDate("2026-02-29"),false);
+assert.equal(docs.validDocumentDate("2028-02-29"),true);
 const headers=imp.LEGACY_EMPLOYEE_HEADERS.join(",");
 const row=['E0030','Test Employee','01712345678','01812345678','Checked, comma note','Support','','Support Engineer','https://portal.jupiterbd.net/employee/details/40'];
 const encode=columns=>columns.map(x=>'"'+String(x).replaceAll('"','""')+'"').join(",");

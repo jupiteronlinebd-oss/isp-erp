@@ -3,8 +3,9 @@ import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import {readTenantLocalization,saveTenantLocalization,saveTenantTaxDraft} from "../lib/tenant-localization.server";
 import {localizationKeys} from "../lib/tenant-localization";
 import {hasPermission} from "../lib/auth.server";
-import {useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
+import {canonicalMenu} from "../lib/sidebar-menu";
 import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
 import {BillReceiveDesignEditor,BillReceiveDesignPreview} from "../components/BillReceiveDesignEditor";
 import {assertBillReceiveDesign} from "../lib/bill-receive-design";
@@ -16,7 +17,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import {downloadSettings,readSettings} from "../lib/ui-files.client";
 import {RolesPanel} from "../components/UiRoles";
 import type {UiConfig} from "../lib/ui-types";
-const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:tab==="localization"?10:0;
+const initialTabFor=(tab:string|null)=>tab==="menu"?2:tab==="login"?8:tab==="bill-receive"?9:tab==="localization"?10:0;
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as UiEnv,actor=await requireUi(env,request,"ui.customize");
  const canLocalize=["admin","super_admin"].includes(actor.role)&&hasPermission(actor,"ui.publish");
@@ -55,6 +56,7 @@ export default function Customizer(){
  const data=useLoaderData<typeof loader>(),{language}=useUiLanguage(),bn=language==="bn",l=(en:string,bd:string)=>bn?bd:en;
  const revalidator=useRevalidator(),[tab,setTab]=useState(data.initialTab),[config,setConfig]=useState(data.config),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
  const [billLanguage,setBillLanguage]=useState<"bn"|"en">(language==="bn"?"bn":"en");
+ useEffect(()=>setTab(data.initialTab),[data.initialTab]);
  const previousRequest=useRef({signature:"",id:""});
  const can=(p:string)=>data.permissions.includes("*")||data.permissions.includes(p);
  const changed=(c:UiConfig)=>{setConfig(c);setDirty(true);setMessage("");};
@@ -68,7 +70,7 @@ export default function Customizer(){
    if(!res.ok){const raw=await res.text();let error=raw;try{error=JSON.parse(raw).error||raw;}catch{}throw Error(error);}
    const result=await res.json() as {revision:number;version:number};
    if(op==="reset"||op==="restore"){window.location.reload();return;}
-   setConfig(next);setVersion(result.version);if(op!=="draft")setBase(result.revision);setDirty(false);
+   setConfig({...next,navigation:{...next.navigation,items:canonicalMenu(next.navigation.items)}});setVersion(result.version);if(op!=="draft")setBase(result.revision);setDirty(false);
    setMessage(op==="draft"?l("Draft saved","খসড়া সংরক্ষিত"):l("Published","প্রকাশিত"));await revalidator.revalidate();
   }catch(e){setMessage(String(e instanceof Error?e.message:e));}finally{setBusy(false);}
  }

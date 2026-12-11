@@ -1,23 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import {deviceMac,onuIdentifier} from "../lib/device-barcode";
 
 type BarcodeHit = { rawValue?: string };
 type Detector = { detect(source: HTMLVideoElement): Promise<BarcodeHit[]> };
 type DetectorConstructor = new (options?: { formats?: string[] }) => Detector;
 
-function extractMac(value: string) {
-  const match = value.match(/(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])/i);
-  if (!match) return "";
-  const hex = match[0].replace(/[^0-9a-f]/gi, "").toUpperCase();
-  if (hex.length !== 12) return "";
-  return hex.match(/.{2}/g)!.join(":");
-}
-
-export default function CustomerMacScanner({ targetName = "device_serial" }: { targetName?: string }) {
+export default function CustomerMacScanner({ targetName = "device_serial", mode="mac" }: { targetName?: string;mode?:"mac"|"onu" }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const activeRef = useRef(false);
+  const mountedRef = useRef(true);
+  const label=mode==="onu"?"ONU serial number or MAC":"MAC address";
 
   const stop = () => {
     activeRef.current = false;
@@ -27,10 +22,11 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
     setOpen(false);
   };
 
-  useEffect(() => () => {
+  useEffect(() => {mountedRef.current=true;return () => {
+    mountedRef.current=false;
     activeRef.current = false;
     streamRef.current?.getTracks().forEach(track => track.stop());
-  }, []);
+  }}, []);
 
   const start = async () => {
     const BarcodeDetector = (window as unknown as { BarcodeDetector?: DetectorConstructor }).BarcodeDetector;
@@ -39,12 +35,13 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
       return;
     }
     if (!BarcodeDetector) {
-      setStatus("This browser does not support live QR/barcode scanning. Enter the MAC address manually.");
+      setStatus("This browser does not support live QR/barcode scanning. Enter the "+label+" manually.");
       return;
     }
     try {
       const detector = new BarcodeDetector({ formats: ["qr_code", "code_128", "code_39", "ean_13", "upc_a", "upc_e"] });
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      if(!mountedRef.current){stream.getTracks().forEach(track=>track.stop());return}
       streamRef.current = stream;
       setOpen(true);
       setStatus("Point the back camera at the device label.");
@@ -61,16 +58,17 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
           try {
             const hits = await detector.detect(video);
             for (const hit of hits) {
-              const mac = extractMac(String(hit.rawValue || ""));
-              if (!mac) continue;
-              const form = video.closest("form") || document.querySelector("form[enctype='multipart/form-data']");
+              const raw=String(hit.rawValue||""),identifier=mode==="onu"?onuIdentifier(raw):null;
+              const value=mode==="onu"?(identifier?(identifier.kind==="serial"?"SN:":"MAC:")+identifier.value:""):deviceMac(raw);
+              if (!value) continue;
+              const form = video.closest("form") || (mode==="mac"?document.querySelector("form[enctype='multipart/form-data']"):null);
               const input = form?.elements.namedItem(targetName);
               if (input instanceof HTMLInputElement) {
-                input.value = mac;
+                input.value = value;
                 input.dispatchEvent(new Event("input", { bubbles: true }));
                 input.dispatchEvent(new Event("change", { bubbles: true }));
-              }
-              setStatus("MAC scanned: " + mac);
+              }else{setStatus("Scan field unavailable. Enter the label manually.");stop();return}
+              setStatus("Label scanned: " + value);
               stop();
               return;
             }
@@ -80,7 +78,7 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
       };
       requestAnimationFrame(() => { void scan(); });
     } catch {
-      setStatus("Camera permission was denied or the camera is unavailable. Enter the MAC address manually.");
+      setStatus("Camera permission was denied or the camera is unavailable. Enter the "+label+" manually.");
       stop();
     }
   };
@@ -90,9 +88,9 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
       Scan device QR / barcode
     </button>
     {status && <small role="status" style={{ color: "#475569" }}>{status}</small>}
-    {open && <div role="dialog" aria-label="Scan device MAC address" style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(15,23,42,.85)", display: "grid", placeItems: "center", padding: 18 }}>
+    {open && <div role="dialog" aria-label={"Scan device "+label} style={{ position: "fixed", inset: 0, zIndex: 3000, background: "rgba(15,23,42,.85)", display: "grid", placeItems: "center", padding: 18 }}>
       <div style={{ width: "min(100%, 520px)", background: "#fff", borderRadius: 14, padding: 14, display: "grid", gap: 10 }}>
-        <strong>Scan a QR code or barcode containing the MAC address</strong>
+        <strong>Scan a QR code or barcode containing the {label}</strong>
         <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: "65vh", objectFit: "cover", background: "#0f172a", borderRadius: 10 }} />
         <small>{status}</small>
         <button type="button" onClick={stop} style={{ minHeight: 44, border: 0, borderRadius: 8, background: "#21465e", color: "#fff", fontWeight: 700 }}>Close scanner</button>

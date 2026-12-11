@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: JOS Inventory Production D1 Read-only Preflight
 on:
   workflow_dispatch:
@@ -10,14 +11,12 @@ concurrency:
 
 jobs:
   preflight:
-    runs-on: windows-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     defaults:
       run:
-        shell: cmd
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Add Git Bash to PATH
-        run: echo C:\Program Files\Git\bin>>"%GITHUB_PATH%"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

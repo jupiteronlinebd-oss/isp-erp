@@ -5,7 +5,11 @@
   "compatibility_date": "2026-10-23",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  "vars": { "PAYMENT_POLICY_MODE": "owner_standalone" },
+  "vars": {
+    "PAYMENT_POLICY_MODE": "owner_standalone",
+    "STAFF_SESSION_D1_MODE": "authoritative",
+    "STAFF_WEBAUTHN_ORIGIN": "https://erp.jupiterbd.net"
+  },
   "previews": {
     "vars": { "PAYMENT_POLICY_MODE": "owner_standalone" },
     "d1_databases": [
@@ -25,7 +29,7 @@
     "directory": "./build/client"
   },
   "triggers": {
-    "crons": ["0 2 * * *", "*/5 * * * *", "5 18 * * *"]
+    "crons": ["0 2 * * *", "*/5 * * * *", "5 18 * * *", "* * * * *"]
   },
   "d1_databases": [
     {

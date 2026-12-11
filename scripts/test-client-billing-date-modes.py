@@ -29,7 +29,7 @@ def invoice_insert_sql(mode):
     due_period = CLIENT_DUE_PERIOD.replace("${effectiveCustomerBillingDay}", effective_day)
     due_expr = CLIENT_DUE_DATE.replace("${clientDuePeriod}", due_period)
     due_expr = due_expr.replace("${effectiveCustomerBillingDay}", effective_day)
-    return INSERT_TEMPLATE.replace("${ACTIVE_BILLING_CUSTOMER_SQL}", ELIGIBILITY).replace("${trackedFilter}", "").replace("${amount}","round(c.monthly_bill, 2)").replace("${activationFilter}","").replace(
+    return INSERT_TEMPLATE.replace("${scope.sql}", "").replace("${ACTIVE_BILLING_CUSTOMER_SQL}", ELIGIBILITY).replace("${trackedFilter}", "").replace("${amount}","round(c.monthly_bill, 2)").replace("${activationFilter}","").replace(
         "${billedOn}", issue_expr if mode == "client_billing_date" else "cycle.issue_date"
     ).replace(
         "${payableOn}", due_expr if mode == "client_billing_date" else "cycle.due_date"

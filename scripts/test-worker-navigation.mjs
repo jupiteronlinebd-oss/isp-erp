@@ -52,6 +52,11 @@ const env = {
   } }
 };
 const request = (path, options={}) => worker.fetch(new Request(origin+path, options),env,{});
+const installer=await request("/downloads/collector-node.py");
+assert.equal(installer.status,200);
+const py=await installer.text();
+assert.match(py,/^#!\/usr\/bin\/env python3/);assert.match(py,/^def host_health\(/m);
+assert.equal((await request("/api/collector/node",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).status,401);
 for (const page of ["/customers?status=active", "/billing/list", "/my-profile", "/client", "/client/login"]) {
   const response=await request(page);
   assert.equal(response.status,302);

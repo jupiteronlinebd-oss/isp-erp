@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,symlinkSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {exportReviewedSource,permittedExportPath} from "./export-clean-source.mjs";
@@ -13,9 +13,13 @@ try{
  writeFileSync(join(repo,"app/leak.ts"),bad);
  writeFileSync(join(repo,".env"),"SYNTHETIC=not-a-real-secret\n");
  writeFileSync(join(repo,"app/customer.sqlite"),"synthetic");
- symlinkSync("../.env",join(repo,"app/link.ts"));
  const git=(...args)=>execFileSync("git",["-C",repo,...args],{stdio:["ignore","pipe","pipe"]}).toString().trim();
- git("init");git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Synthetic export fixture");
+ git("init");git("-c","core.autocrlf=false","add",".");
+ // The exporter reads the committed tree. Stage a real Git symlink even on
+ // hosts that do not permit the test process to create filesystem symlinks.
+ const target=execFileSync("git",["-C",repo,"hash-object","-w","--stdin"],{input:"../.env",encoding:"utf8"}).trim();
+ git("update-index","--add","--cacheinfo","120000,"+target+",app/link.ts");
+ git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Synthetic export fixture");
  const sha=git("rev-parse","HEAD");
  const row=(path,content)=>({path,sha256:createHash("sha256").update(content).digest("hex")});
  const manifest=files=>({schema_version:1,commit_sha:sha,files});

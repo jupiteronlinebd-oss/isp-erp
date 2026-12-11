@@ -1,3 +1,5 @@
+import {readCentralOverview} from "../lib/central-overview.server";
+import {CentralOverview} from "../components/CentralOverview";
 import { AppearanceShortcut, useAppearanceShortcutVisible } from "../components/ThemeAppearanceProvider";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -238,6 +240,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   `).bind(todayDhaka,...scopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
   const canPunchAttendance=scopeAdmin || hasPermission(session,"hrm.attendance.self");
   return {
+    centralOverview:scopeAdmin?await readCentralOverview(env,session).catch(()=>null):null,
     expiringClients,
     todayCollection,
     optical, popExpenses, readPopExpenses,
@@ -603,8 +606,9 @@ export default function DashboardPage() {
     olt:isSuperUser || (allowedCards.has("network.view") && allowedCards.has("network.olt.view")),
     inventory:canViewModule("inventory"),reports:isSuperUser || ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key=>allowedCards.has(key))
   };
-  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string}|null>();
-  const roleDashboard=shell?.dashboardTitle ?? tr("Dashboard");
+  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;showMenuManager?:boolean}|null>();
+  const masterDashboard=["admin","super_admin"].includes(dashboardData.dashboardRole);
+  const roleDashboard=masterDashboard?(lang==="bn"?"মাস্টার ড্যাশবোর্ড":"Master Dashboard"):shell?.dashboardTitle??tr("Dashboard");
   const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>menuAccess[id]);
   const canSetOrder=loadedLayout!==null && ["admin","super_admin"].includes(dashboardData.dashboardRole);
   const cardLayout = useDashboardCardPreferences(dashboardData.staffId,sharedLayout.extras);
@@ -1001,9 +1005,10 @@ export default function DashboardPage() {
       }
     `}</style>
     <style>{workspaceStyles}</style>
-    <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
+    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"} presence={showCustomers?presence:undefined} traffic={showNetwork?trafficSamples:undefined} billed={showBilling?(billingHistory==null?null:Number(billingHistory.find((row:BillingMonth)=>row.month===dhakaCalendarDate(new Date()).slice(0,7))?.billed??0)):undefined}/>}
+    <div className="ref-dashboard-command"><header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
-        <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
+        <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{masterDashboard?roleDashboard:tr("Dashboard")}</h1>
       </div>
       <div className="jbd-command-actions">
         <AppearanceShortcut placement="pin_dashboard_top_bar" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"}/>
@@ -1014,7 +1019,7 @@ export default function DashboardPage() {
         })}
         <button type="button" className="jbd-settings-gear" onClick={()=>setSettingsTab("cards")} popoverTarget="dashboard-card-settings" aria-label={tr("Dashboard settings")} title={tr("Dashboard settings")}>⚙</button>
       </div>
-    </header>
+    </header></div>
     <DashboardCardRows order={sharedLayout.order}>
     <CardRow className="jbd-attendance-row">
       {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>
@@ -1113,6 +1118,7 @@ export default function DashboardPage() {
     <div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>
+    {settingsTab==="menu" && shell?.showMenuManager && <Link to="/settings/customizer?tab=menu">{lang==="bn"?"সাইডবার মেনু ম্যানেজার":"Sidebar Menu Manager"}</Link>}
     {settingsTab==="menu" && canSetOrder && <DashboardTopMenuEditor saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     {settingsTab==="team" && canSetOrder && <DashboardLayoutEditor cards={[...dashboardChoices,...extraChoices]} saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     <details className="jbd-appearance-details"><summary>{tr("Appearance & other metrics")}</summary>
@@ -1169,18 +1175,11 @@ export default function DashboardPage() {
     </details>
     {visibleFinanceCards.length>0&&<details className="jbd-legacy-details jbd-finance-details"><summary>Monthly Account Summary <span>View all existing finance cards ▾</span></summary><section className="jbd-panel">
       <div className="jbd-panel-head"><h2>▰ {tr("Monthly Account Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}><span className="jbd-pill">{tr("This month")}</span></span></div>
-      <div className="jbd-finance-grid">{financePreview.map(([label,value,note,to]:any,i:number)=><Link to={to} className="jbd-finance" key={label}><span className="jbd-fin-icon">{["▤","✓","◷","%","🛒","◇","↗","↘"][i]}</span><span><span className="jbd-fin-label">{tr(String(label))}</span><span className="jbd-fin-value">{financeValue(String(label),String(value))}</span><span className="jbd-fin-note">{tr(String(note))}</span></span></Link>)}</div>
+      <div className="jbd-finance-grid">{financePreview.map(([label,value,note,to]:any,i:number)=><Link to={to} className="jbd-finance" data-brand-hero={label==="Monthly Bill"||label==="Collected Bill"?"true":undefined} key={label}><span className="jbd-fin-icon">{["▤","✓","◷","%","🛒","◇","↗","↘"][i]}</span><span><span className="jbd-fin-label">{tr(String(label))}</span><span className="jbd-fin-value">{financeValue(String(label),String(value))}</span><span className="jbd-fin-note">{tr(String(note))}</span></span></Link>)}</div>
     </section></details>}
     </details>
     </div>
-    <nav className="jbd-bottom-nav" aria-label="Mobile navigation">
-      <Link className="active" to="/" aria-current="page" title={roleDashboard}><span aria-hidden="true">⌂</span><span>{roleDashboard}</span></Link>
-      {(menuAccess.customers) && <Link to="/customers"><span>♙</span><span>{tr("Customers")}</span></Link>}
-      {(isSuperUser || allowedCards.has("billing.view")) && <Link to="/billing"><span>▤</span><span>{tr("Billing")}</span></Link>}
-      {(isSuperUser || allowedCards.has("network.view")) && <Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>}
-      {(menuAccess.reports) && <Link to="/modules/reports"><span>▥</span><span>{tr("Reports")}</span></Link>}
-      {(canViewModule("settings")) && <Link to="/modules/settings"><span>•••</span><span>{tr("More")}</span></Link>}
-    </nav>
+
   </div>;
 }
 

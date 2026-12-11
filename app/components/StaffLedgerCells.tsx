@@ -1,0 +1,80 @@
+import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
+import {ledgerNetworkLabels,type NetworkField} from "../lib/ledger-network";
+import {Link,useSearchParams} from "react-router";
+import {createPortal} from "react-dom";
+import {useUiLanguage} from "../lib/use-ui-language";
+import {columnNames} from "../lib/list-layout";
+import type {ListView} from "./ListColumns";
+
+export const ledgerColumns=[
+ ["code","C.Code",0,0],["username","ID/IP",1,1],["name","Cus. Name",2,2],["phone","MobileNumber",3,3],["zone","Zone",4,4],
+ ["clientType","Cus. Type",5,5],["connectionType","Conn. Type",6,6],["package","Package",8,8],["speed","Speed",8,9],["expire","Ex.Date",11,10],
+ ["monthly","M.Bill",12,11],["received","Received",13,12],["vat","VAT",14,13],["due","BalanceDue",15,14],["advance","Advance",16,15],
+ ["paymentDate","PaymentDate",17,16],["server","Server",18,17],
+] as const;
+export const ledgerOrder=["select",...ledgerColumns.map(([key])=>"ledger-"+key),"control","status","actions"];
+type LedgerList="clients"|"billing"|"monitoring";
+type Combined=Record<string,string[]>;
+type Field={key:string;label:string;field:string};
+const extras=[["address","Address",7,7],["presence","M.Status",19,18],["billState","B.Status",22,19]] as const;
+const combinations=createContext({sources:[] as Field[],groups:{} as Combined,update:(_v:Combined)=>{}});
+export const useLedgerGroups=()=>useContext(combinations);
+type Presence = "online"|"offline"|"unknown";
+const portraitRefresh=createContext<{visible:boolean;pending:number|null;failed:number|null;read:(id:number)=>void}>({visible:false,pending:null,failed:null,read:()=>{}});
+export function StaffLedgerProvider({list,owner,view,fields,children,showPresence=false,revalidate,networkFields}:{networkFields?:NetworkField[];showPresence?:boolean;revalidate?:()=>Promise<void>;list:LedgerList;owner?:string;view?:ListView;fields?:Record<string,boolean>;children:ReactNode}){
+ const {t}=useUiLanguage(),[groups,setGroups]=useState<Combined>({}),[storage,setStorage]=useState("");
+ const sources:Field[]=[...ledgerColumns,...extras].flatMap(([key,label,c,b])=>{const field="c"+(list==="billing"?b:c),item=view?.items.find(x=>x.place==="column"&&x.id===field);
+  if(view&&(!item||item.enabled===false)||fields?.[key]===false)return [];
+  return [{key,label:item&&item.label!==columnNames[list==="billing"?"billing":"clients"][list==="billing"?b:c]?t(item.label):t(label),field}];
+ });
+ for(const key of networkFields||[])sources.push({key,label:t(ledgerNetworkLabels[key]),field:"c"+(list==="billing"?18:19)});
+ const [params,setParams]=useSearchParams();
+ const wanted=[...new Set(Object.entries(groups).filter(([dst])=>sources.some(s=>s.key===dst)).flatMap(([,keys])=>keys).filter(k=>networkFields?.includes(k as NetworkField)))].sort().join(",");
+ useEffect(()=>{if(!storage||!owner||storage!=="jupiter.ledger-groups.v1."+location.host+"."+encodeURIComponent(owner)+"."+list||(params.get("ledger_info")||"")===wanted)return;const q=new URLSearchParams(params);if(wanted)q.set("ledger_info",wanted);else q.delete("ledger_info");setParams(q,{replace:true,preventScrollReset:true})},[storage,owner,list,params,setParams,wanted]);
+ const valid=(v:unknown):Combined=>{if(!v||typeof v!=="object")return {};const pairs:Combined={};for(const [dst,src] of Object.entries(v)){if(!ledgerColumns.some(c=>c[0]===dst)||!Array.isArray(src))continue;pairs[dst]=[...new Set(src.filter((k):k is string=>typeof k==="string"&&k!==dst&&([...ledgerColumns,...extras].some(c=>c[0]===k)||Object.hasOwn(ledgerNetworkLabels,k))))];}return pairs};
+ useEffect(()=>{const k=owner?"jupiter.ledger-groups.v1."+location.host+"."+encodeURIComponent(owner)+"."+list:"";let saved:Combined={};try{if(k)saved=valid(JSON.parse(localStorage.getItem(k)||"{}"))}catch{}setStorage(k);setGroups(saved)},[list,owner]);
+ const update=(value:Combined)=>{const next=valid(value);setGroups(next);try{if(storage)localStorage.setItem(storage,JSON.stringify(next))}catch{}};
+ const active=useRef<number|null>(null),[pending,setPending]=useState<number|null>(null),[failed,setFailed]=useState<number|null>(null);
+ const visible=showPresence&&sources.some(s=>s.key==="presence" );
+ const read=async(id:number)=>{
+  if(!visible||!revalidate||active.current!==null)return;
+  active.current=id;setPending(id);setFailed(null);
+  try{await revalidate()}catch{setFailed(id)}finally{active.current=null;setPending(null)}
+ };
+ return <portraitRefresh.Provider value={{visible,pending,failed,read}}><combinations.Provider value={{sources,groups,update}}>{children}</combinations.Provider></portraitRefresh.Provider>;
+}
+const money=(v:unknown)=>v==null||v===""||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
+const text=(v:unknown)=>v==null||v===""?"—":String(v);
+const ledgerDate=(v:unknown,day=false)=>{const s=text(v),m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s);if(!m)return s;const month=Number(m[2]);if(month<1||month>12)return s;return day?String(Number(m[3])):["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][month-1]+"-"+m[3]+"-"+m[1]};
+/** Authorized photo only. The existing scoped document route remains the
+ * source of truth; no NID/document keys or external storage URLs are exposed. */
+export function RosterPhoto({id,name,photo,className,children}:{id:number;name:string;photo:boolean;className:string;children?:ReactNode}){
+ const {t}=useUiLanguage(),trigger=useRef<HTMLButtonElement>(null),dialog=useRef<HTMLDialogElement>(null);
+ const [failed,setFailed]=useState(""),[container,setContainer]=useState<HTMLElement|null>(null);
+ const src="/api/customer-documents/"+Number(id)+"/photo";
+ const initials=name.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]).join("");
+ const available=photo&&Number.isSafeInteger(id)&&id>0&&failed!==src;
+ useEffect(()=>{if(container&&available&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[container,available,src]);
+ useEffect(()=>{if(!available)setContainer(null)},[available]);
+ const close=()=>{setContainer(null);trigger.current?.focus({preventScroll:true});};
+ return <span className={className}><span aria-hidden="true">{initials||"•"}</span>{available&&<button ref={trigger} className="roster-photo-trigger" type="button" aria-label={t("View customer photo")+" · "+name} aria-haspopup="dialog" onClick={event=>{event.stopPropagation();const shell=event.currentTarget.closest<HTMLElement>(".j-shell");if(shell)setContainer(shell);}}><img src={src} alt="" loading="lazy" decoding="async" onError={()=>setFailed(src)}/></button>}{children}
+ {container&&available&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={t("Customer photo")+" · "+name} onClose={close} onClick={event=>{if(event.target===event.currentTarget)event.currentTarget.close()}}><header><strong>{name}</strong><button type="button" autoFocus onClick={()=>dialog.current?.close()}>{t("Close")}</button></header><img src={src} alt={name} onError={()=>setFailed(src)}/></dialog>,container)}</span>;
+}
+function LedgerName({id,name,photo,status,checkedAt}:{id:number;name:string;photo:boolean;status:unknown;checkedAt:unknown}){
+ const {t}=useUiLanguage(),refresh=useContext(portraitRefresh);
+ const raw=String(checkedAt??"").trim().replace(" ","T"),ts=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");
+ const age=Date.now()-ts,busy=refresh.pending===id;
+ const presence:Presence=refresh.failed!==id&&age>=0&&age<=300_000&&(status==="online"||status==="offline")?status:"unknown";
+ const [,tick]=useState(0);
+ useEffect(()=>{if(!refresh.visible||presence==="unknown")return;const timer=window.setTimeout(()=>tick(n=>n+1),Math.max(0,ts+300_001-Date.now()));return ()=>window.clearTimeout(timer)},[refresh.visible,presence,ts]);
+ const label=t(presence==="online"?"Online":presence==="offline"?"Offline":"Unknown");
+
+ return <span className="staff-ledger-person"><RosterPhoto id={id} name={name} photo={photo} className="ledger-portrait">
+ {refresh.visible&&<><span className="ledger-presence-dot" data-presence={presence} role="img" aria-label={label} title={label}/><button type="button" className="ledger-photo-sync" aria-label={t("Refresh connection status")+" · "+name} title={t("Refresh connection status")+" · "+label} aria-busy={busy} aria-disabled={refresh.pending!==null} onClick={event=>{event.stopPropagation();refresh.read(id)}}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 13-2L20 9M4 15l1.5 3a7.5 7.5 0 0 0 13-2"/></svg></button></>}</RosterPhoto><Link className="staff-ledger-name ledger-name-text" to={"/customers/"+id}>{name}</Link></span>;
+}
+export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing"|"monitoring",view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>}){
+ const {t}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={...r.ledgerNetworkValues,code:r.client_code,username:r.username||r.network?.live_pppoe_ip,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:bill?r.period_payment_status:r.payment_status||r.list_payment_status||r.billing_status};
+ return <>{ledgerColumns.map(([key,label,clientId,billId])=>{const field="c"+(bill?billId:clientId),item=view?.items.find(x=>x.place==="column"&&x.id===field);if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
+ const attr={"data-list-col":field,"data-ledger-key":key,className:"staff-ledger-cell","data-list-ink":item?.text||undefined,"data-list-paper":item?.background||undefined};
+ return row?<td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>{key==="name"&&row.id?<LedgerName id={row.id} name={text(value[key])} photo={Number(row.has_profile_photo)===1} status={list==="monitoring"?r.live_status:r.connection_status} checkedAt={r.last_checked_at}/>:text(value[key])}{(groups[key]||[]).map(id=>{const src=sources.find(f=>f.key===id);if(!src)return null;const v=text(value[id]);if(!v.trim()||v==="—")return null;return <span key={id} className="ledger-extra-line" data-ledger-extra={id} data-source-field={src.field}>{v}</span>})}</td>:<th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][bill?billId:clientId]?t(item.label):t(label)}</th>})}</>
+}

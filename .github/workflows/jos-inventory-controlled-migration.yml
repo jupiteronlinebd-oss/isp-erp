@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: JOS Inventory Phase 1 Controlled D1 Migration
 on:
   pull_request:
@@ -18,15 +19,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inventory-migration:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'APPLY-JOS-INVENTORY')
-    runs-on: windows-latest
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'APPLY-JOS-INVENTORY')
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     defaults:
       run:
-        shell: cmd
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Add Git Bash to PATH
-        run: echo C:\Program Files\Git\bin>>"%GITHUB_PATH%"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,26 +37,34 @@ jobs:
           ref: 46e4a15630967bc86d033ddff425900cf8543dc5
           path: inventory-reviewed
           persist-credentials: false
-      - name: Validate reviewed additive SQL (Windows-safe and read-only)
-        shell: pwsh
+      - name: Verify preinstalled Python 3
         run: |
-          $ErrorActionPreference = 'Stop'
-          $foundationSql = Get-Content -Raw -LiteralPath 'inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql'
-          $branchSql = Get-Content -Raw -LiteralPath 'inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql'
-          if ($foundationSql -notmatch 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units') { throw 'Serial unit table not found' }
-          if ($branchSql -notmatch 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock') { throw 'Branch stock table not found' }
-          $combined = $foundationSql + [Environment]::NewLine + $branchSql
-          $withoutComments = [regex]::Replace($combined, '(?m)^\s*--.*(?:\r?\n|$)', '')
-          $statements = @($withoutComments.Split(';') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
-          if ($statements.Count -eq 0) { throw 'No SQL statements found' }
-          foreach ($statement in $statements) {
-            $safeTable = $statement -match '(?is)^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+jos_inventory_[a-z0-9_]+\s*\('
-            $safeIndex = $statement -match '(?is)^CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_jos_[a-z0-9_]+\s+ON\s+jos_inventory_[a-z0-9_]+\s*\('
-            if (-not ($safeTable -or $safeIndex)) {
-              throw "Blocked non-additive inventory SQL: $($statement.Substring(0, [Math]::Min(100, $statement.Length)))"
-            }
-          }
-          Write-Output "Validated $($statements.Count) strictly additive pinned inventory SQL statements."
+          command -v python3 >/dev/null || { echo "::error::Install Python 3 on the approved self-hosted runner before running this workflow"; exit 1; }
+          python3 --version
+      - name: Validate reviewed additive SQL (read-only)
+        run: |
+          python3 <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          foundation_sql = Path('inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql').read_text(encoding='utf-8-sig')
+          branch_sql = Path('inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql').read_text(encoding='utf-8-sig')
+          if not re.search(r'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units', foundation_sql, re.IGNORECASE):
+              raise SystemExit('Serial unit table not found')
+          if not re.search(r'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock', branch_sql, re.IGNORECASE):
+              raise SystemExit('Branch stock table not found')
+          combined = foundation_sql + '\n' + branch_sql
+          without_comments = re.sub(r'(?m)^\s*--.*(?:\r?\n|$)', '', combined)
+          statements = [part.strip() for part in without_comments.split(';') if part.strip()]
+          if not statements:
+              raise SystemExit('No SQL statements found')
+          for statement in statements:
+              safe_table = re.match(r'^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+jos_inventory_[a-z0-9_]+\s*\(', statement, re.IGNORECASE | re.DOTALL)
+              safe_index = re.match(r'^CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_jos_[a-z0-9_]+\s+ON\s+jos_inventory_[a-z0-9_]+\s*\(', statement, re.IGNORECASE | re.DOTALL)
+              if not (safe_table or safe_index):
+                  raise SystemExit(f'Blocked non-additive inventory SQL: {statement[:100]}')
+          print(f'Validated {len(statements)} strictly additive pinned inventory SQL statements.')
+          PYTHON
       - name: Apply only additive JOS Inventory tables
         if: github.event_name == 'workflow_dispatch' && inputs.confirmation == 'APPLY-JOS-INVENTORY'
         env:

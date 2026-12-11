@@ -1,7 +1,10 @@
+import { domainToUnicode } from "node:url";
+
 function canonicalInstallationDnsHostname(value) {
   if (typeof value !== "string" || value.length > 253 || !value.includes(".") ||
     !/[a-z]/.test(value.split(".").at(-1)) || !value.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.exec(label)?.[0]===label)) return false;
   // Reject alternate IPv4 spellings and invalid DNS/IDNA labels consistently.
+  if (value.split(".").some(label => label.startsWith("xn--") && !/[^\x00-\x7f]/.test(domainToUnicode(label)))) return false;
   try { return new URL("https://" + value).hostname === value; } catch { return false; }
 }
 // Offline declaration preflight only. This cannot attest to actual Cloudflare

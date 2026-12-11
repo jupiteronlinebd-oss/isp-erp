@@ -3,3 +3,36 @@
   color: var(--erp-primary, currentColor);
   border-bottom-color: currentColor;
 }
+
+.j-nav .j-nav-parent > summary::after {
+  content: "";
+  margin-inline-start: auto;
+  width: .4rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.j-nav .j-nav-parent[open] > summary::after { transform: rotate(225deg); }
+.j-nav .j-nav-parent > summary:has(> span:last-child:not(.j-nav-icon))::after { display: none; }
+[data-section-key="isp-collector-setup"] {
+  padding: 1rem;
+  margin-block: 1rem;
+  border: 1px solid var(--erp-border, currentColor);
+  border-radius: .6rem;
+}
+[data-section-key="isp-collector-setup"] summary { cursor: pointer; font-weight: 650; }
+[data-section-key="isp-collector-setup"] fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%,15rem),1fr));
+  align-items: end;
+  gap: .75rem;
+  border: 0;
+  padding: 1rem 0 0;
+  min-width: 0;
+}
+[data-section-key="isp-collector-setup"] label { display: grid; gap: .35rem; min-width: 0; }
+[data-section-key="isp-collector-setup"] label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+[data-section-key="isp-collector-setup"] textarea { width: 100%; box-sizing: border-box; font-family: monospace; }
+[data-section-key="collector-live-status"] { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; }
+[data-section-key="collector-live-status"] dd { margin: 0; }

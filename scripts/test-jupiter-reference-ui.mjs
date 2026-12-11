@@ -34,7 +34,7 @@ for (const section of ["Personal Information", "Contact Information", "Network &
 }
 for (const name of ["name","phone","username","client_code","package_id","billing_status","pppoe_secret","customer_photo","registration_form_photo"]) {
   assert.ok(add.includes('name="' + name + '"'), "Existing new-client field missing: " + name);
-  assert.ok(edit.includes('name="' + name + '"') || edit.includes('fieldNode("' + name + '"') || edit.includes('select("' + name + '"'), "Existing edit-client field missing: " + name);
+  assert.ok(edit.includes('name="' + name + '"') || edit.includes('fieldNode("' + name + '"') || edit.includes('select("' + name + '"') || edit.includes('configuredSelect("' + name + '"'), "Existing edit-client field missing: " + name);
 }
 assert.ok(add.includes("<CustomerNidDocuments") && edit.includes("<CustomerNidDocuments"), "Both multipart forms must render the shared NID fields");
 for (const name of ["nid_photo", "nid_back_photo"]) {
@@ -79,6 +79,8 @@ vm.runInNewContext(ts.transpileModule(read("app/components/PublishedUi.tsx"), {
   require(name) {
     if (name === "react/jsx-runtime") return require(name);
     if (name === "react-router") return {};
+    if (name === "../lib/sidebar-menu") return require("../app/lib/sidebar-menu.ts");
+    if (name === "../lib/ui-navigation") return require("../app/lib/ui-navigation.ts");
     if (name.endsWith("/ui-catalog")) return { routeKey: path => path.replace(/^\//, "").replace(/[^a-zA-Z0-9_.:-]/g, "-") };
     throw new Error("Unexpected published-rules dependency: " + name);
   },

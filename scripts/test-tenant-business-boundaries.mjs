@@ -28,20 +28,23 @@ const payment=loadTs("app/lib/payment-settlement.server.ts",{
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
  "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts")
 });
-const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
+const installation=loadTs("app/lib/installation-identity.server.ts",{"./payment-tenant-policy.server":policy});
+const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts",{"./installation-identity.server":installation});
 const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
+ "../../app/lib/turbo-boost.server":{turboDeliveryProfile:deny,acknowledgeTurboBoost:deny},
  "../../app/lib/mikrotik-workspace":loadTs("app/lib/mikrotik-workspace.ts"),
  "../../app/lib/payment-tenant-policy.server":policy,
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},
- "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts"),
+ "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts",{"./mikrotik-collection":loadTs("app/lib/mikrotik-collection.ts"),"./collector-policy.server":loadTs("app/lib/collector-policy.server.ts")}),
  "../../app/lib/router-maintenance.server":{routerMaintenance:deny},
  "../../app/lib/mikrotik-cascade.server":{modesFor:deny},
  "../../app/lib/onu-bridge.server":{recordBridgeObservations:deny},
  "../../app/lib/customer-grace":loadTs("app/lib/customer-grace.ts"),
  "../../app/lib/pppoe-secret.server":{decryptPppoeSecret:deny},
  "../../app/lib/olt-router-discovery.server":{recordRouterOltNeighbors:deny},
- "../../app/lib/network-discovery.server":{recordNetworkDiscovery:deny}
+ "../../app/lib/network-discovery.server":{recordNetworkDiscovery:deny},
+ "../../app/lib/mikrotik-agent-operations-schema.server":loadTs("app/lib/mikrotik-agent-operations-schema.server.ts")
 });
 const code="CLIENT1001",pppoe="user1001",privateIp="192.168.1.10",sharedHost="198.51.100.10";
 function assignment(tag,digit){

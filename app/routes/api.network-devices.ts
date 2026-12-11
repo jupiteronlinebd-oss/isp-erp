@@ -1,3 +1,4 @@
+import {canManageCollector} from "../lib/collector-profiles.server";
 import {addVendorProfile} from "../lib/network-vendors.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -14,6 +15,13 @@ async function contextOf(args:ActionFunctionArgs|LoaderFunctionArgs){
 export async function loader(args:LoaderFunctionArgs){
  try{
   const {env,s}=await contextOf(args),data=await deviceInventory(env,s),q=new URL(args.request.url).searchParams;
+  if(q.get("workspace")==="1"&&q.has("edit_id")){
+    const family=q.get("family"),id=q.get("edit_id");
+    if(family!=="switch"&&family!=="olt")return unavailable(400,"Unknown device family.");
+    const devices=data.devices.filter(d=>d.family===family&&d.canEdit&&String(d.id)===id);
+    if(id?!devices.length:!data.canAdd.includes(family))return unavailable(403,"Device settings unavailable.");
+    return json({...data,devices,vendors:data.vendors.filter(v=>v.family===family),canAdd:data.canAdd.filter(f=>f===family)});
+  }
   if(!q.has("tab"))return json(data);
   const tab=q.get("tab") as Tab;
   if(!Object.hasOwn(tabs,tab)||!allowed(s.disabled,"tab."+tab))return unavailable(403,"Tab unavailable.");
@@ -28,7 +36,10 @@ export async function action(args:ActionFunctionArgs){
   if(args.request.method!=="POST"||!isSameOrigin(args.request))return unavailable(403,"Same-origin POST required.");
   const {env,s}=await contextOf(args),data=await args.request.json<Parameters<typeof saveDevice>[2]&Parameters<typeof deviceOperation>[2]&{disabled?:unknown}>().catch(()=>null);
   if(!data||typeof data!=="object"||"tenant_id" in data)return unavailable(400,"Invalid request.");
-  if(data.op==="add_vendor")return json(await addVendorProfile(env.DB,s,data));
+  if(data.op==="add_vendor"){
+    if(!canManageCollector(env,s.actor))return unavailable(403,"Collector Super Admin permission required.");
+    return json(await addVendorProfile(env.DB,s,data));
+  }
   if(data.op==="visibility"){await saveVisibility(env.DB,s,data.disabled);return json({message:"Visibility saved."})}
   if(data.op==="save")return json(await saveDevice(env,s,data));return json(await deviceOperation(env,s,data));
  }catch(err){return fault(err)}

@@ -45,8 +45,28 @@ export type CustomerDirectoryFilters = {
   server?: string; protocol?: string; profile?: string; zone?: string; subZone?: string;
   box?: string; packageId?: string; clientType?: string; connectionType?: string;
   billingStatus?: string; connectionStatus?: string; internetState?: string; paymentStatus?: string; assignedTo?: string;
-  expireFrom?: string; expireTo?: string;
+  expireFrom?: string; expireTo?: string; routerId?: string; branchId?: string; popId?: string;
+  attention?: "expired_due" | "disabled" | "";
+  /** Server-resolved verified session matches; never accepted directly from a URL. */
+  verifiedSessionIds?: number[];
+  /** Ordinary staff roster only; historical/accounting callers retain their existing scope. */
+  excludeLeft?: boolean;
 };
+
+/** Shared read-only directory mapping. A name is never a router identifier;
+ * customer, package and device evidence must resolve to one active router in
+ * this installation. The outer query must still apply the staff scope. */
+export const CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL = `directory_router.id=COALESCE(
+  NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),
+  (SELECT device.router_id FROM customer_network_devices device
+    WHERE device.customer_id=c.id AND device.router_id IS NOT NULL AND device.status!='retired' LIMIT 1))
+  AND directory_router.is_active=1
+  AND NOT EXISTS(SELECT 1 FROM customer_network_devices conflict
+    WHERE conflict.customer_id=c.id AND conflict.router_id IS NOT NULL AND conflict.status!='retired'
+      AND conflict.router_id<>directory_router.id)
+  AND EXISTS(SELECT 1 FROM reseller_wallet_installation installation WHERE installation.singleton=1
+    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers managed
+      WHERE managed.router_id=directory_router.id AND managed.tenant_id<>installation.tenant_id))`;
 
 export async function getCustomersPaginated(
   db: D1Database,
@@ -57,7 +77,8 @@ export async function getCustomersPaginated(
   filters: CustomerDirectoryFilters = {},
   sortKey = "default",
   sortDirection = "desc",
-  session?: StaffSession | null
+  session?: StaffSession | null,
+  includePhoto = false
 ) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(Number(pageSize) || 20)));
@@ -65,12 +86,14 @@ export async function getCustomersPaginated(
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
+  if (filters.excludeLeft) conditions.push("lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'");
   const searchParams: (string | number)[] = [];
   const scope = customerReadScope(session);
   conditions.push(scope.sql);
   searchParams.push(...scope.args);
   if (term) {
     const pattern = `%${term}%`;
+    const verifiedIds = [...new Set(filters.verifiedSessionIds || [])].filter(id => Number.isSafeInteger(id) && id > 0);
     conditions.push(`(
       c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.client_code LIKE ? OR
       c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
@@ -85,9 +108,10 @@ export async function getCustomersPaginated(
         LEFT JOIN config_options ssz ON ssz.id = sb.parent_id
         LEFT JOIN config_options sz ON sz.id = ssz.parent_id
         WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
-      )
+      ) ${verifiedIds.length ? "OR c.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" : ""}
     )`);
     searchParams.push(...Array(27).fill(pattern));
+    if (verifiedIds.length) searchParams.push(JSON.stringify(verifiedIds));
   }
   if (safeStatus) { conditions.push("lower(trim(COALESCE(c.status,''))) = ?"); searchParams.push(safeStatus); }
 
@@ -107,6 +131,20 @@ export async function getCustomersPaginated(
     const value = String(filters[key] || "");
     if (/^\d+$/.test(value)) { conditions.push(`${column} = ?`); searchParams.push(Number(value)); }
   }
+  const routerFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
+    ["routerId", "directory_router.id"], ["branchId", "directory_router.branch_id"], ["popId", "directory_router.pop_id"],
+  ];
+  const networkConditions: string[] = [];
+  for (const [key, column] of routerFilters) {
+    const value = String(filters[key] || "");
+    if (/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) {
+      networkConditions.push(`${column}=?`); searchParams.push(Number(value));
+    }
+  }
+  if (networkConditions.length) conditions.push(`EXISTS(SELECT 1 FROM erp_mikrotik_routers directory_router
+    WHERE ${CUSTOMER_DIRECTORY_ROUTER_MATCH_SQL} AND ${networkConditions.join(" AND ")})`);
+  if (filters.attention === "disabled") conditions.push("lower(trim(COALESCE(c.status,''))) IN ('blocked','deactivated')");
+  if (filters.attention === "expired_due") conditions.push("(date(c.expire_date)<date('now','+6 hours') OR COALESCE(inv.due,0)>0)");
   const assignedTo = String(filters.assignedTo || "").trim().slice(0, 150);
   if (assignedTo) {
     conditions.push("instr(';' || replace(replace(COALESCE(c.assigned_to,''),'; ',';'),', ',';') || ';',';' || ? || ';') > 0");
@@ -160,13 +198,13 @@ export async function getCustomersPaginated(
   const currentPage = Math.min(safePage, Math.max(1, totalPages));
   const offset = (currentPage - 1) * safePageSize;
   const sortColumns: Record<string, string> = {
-    code: "c.client_code", username: "c.username", zone: "z.name", expire: "c.expire_date", due: "COALESCE(inv.due,0)",
+    code: "c.client_code", username: "c.username", zone: "z.name", expire: "c.expire_date", due: "COALESCE(inv.due,0)", name:"c.name COLLATE NOCASE", package:"p.name COLLATE NOCASE", amount:"c.monthly_bill",received:"COALESCE(pay.received,0)",state:"list_payment_status",presence:"connection_status",server:"c.server_name COLLATE NOCASE",monthly:"c.monthly_bill",phone:"c.phone",clientType:"c.client_type COLLATE NOCASE",connectionType:"c.connection_type COLLATE NOCASE",speed:"p.speed_mbps",advance:"advance",paymentDate:"pay.last_payment",
   };
   const orderColumn = sortColumns[sortKey] || "c.created_at";
   const direction = sortDirection === "asc" ? "ASC" : "DESC";
   const orderBy = sortColumns[sortKey] ? `${orderColumn} ${direction},c.created_at DESC,c.id DESC` : "c.created_at DESC,c.id DESC";
   const { results } = await db.prepare(`
-    SELECT c.id, c.name, c.phone, c.email, c.address, c.present_address, c.permanent_address,
+    SELECT c.id, c.name, c.phone, c.email, c.address, ${includePhoto?"CASE WHEN length(trim(c.customer_photo_key))>0 THEN 1 ELSE 0 END AS has_profile_photo,":""} c.present_address, c.permanent_address,
       c.package_id,c.status,c.billing_status,c.client_type,c.client_profile,c.mikrotik_profile,c.connection_type,
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
@@ -184,7 +222,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, firstBillInput?:{get(name:string):unknown}) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "", firstBillInput?:{get(name:string):unknown}) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -279,7 +317,11 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
-  if(customValues && Object.keys(customValues).length) {
+  // Keep the optional Bangla name and configurable fields in one row.
+  // Put this directly after the customer INSERT, before other extension writes.
+  const banglaEntry = nameBn ? db.prepare("INSERT INTO customer_entry_values(id,name_bn,custom_form_data) SELECT last_insert_rowid(),?,? WHERE changes()=1")
+    .bind(nameBn,JSON.stringify(customValues??{})) : null;
+  if(!banglaEntry && customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
   }
@@ -288,6 +330,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
       SELECT CAST(last_insert_rowid() AS TEXT),?,? WHERE changes()=1`).bind(binding.pppoe_server,binding.ip_pool);
     extensions=[profile,...extensions];
   }
+  let activationRequestMark:D1PreparedStatement|undefined;
   const billable=billableCustomer("active",value("billing_status",30)||"pending",monthlyBill,value("client_type",60));
   if(billable){
     if(!firstBillInput)throw new CustomerFieldError("","Review the first bill in Client Add before saving.");
@@ -299,8 +342,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     const requestId=firstBillInput.get("first_bill_request_id");
     if(typeof requestId!=="string"||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId))
       throw new CustomerFieldError("","Reload Client Add to start a new first bill review.");
-    const mark=db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
-    extensions=[mark,...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},opening.plan,opening.dueDay,{sms:false,email:false},null,true,requestId)];
+    activationRequestMark=db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
+    extensions=[...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},opening.plan,opening.dueDay,{sms:false,email:false},null,true,requestId)];
   }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined
@@ -308,7 +351,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
+  const extraWrites=[...(activationRequestMark?[activationRequestMark]:[]),...(banglaEntry?[banglaEntry]:[]),...extensions];
+  const result=extraWrites.length?(await db.batch([statement,...extraWrites]))[0]:await statement.run();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }

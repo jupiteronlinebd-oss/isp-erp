@@ -1,3 +1,4 @@
+import {choicesSql,configuredProtocols,invalidConfiguration} from "../lib/configuration-options";
 import {featureEnabled} from "../lib/enterprise-controls.server";
 import {headquarters,networkPolicy,networkInventory} from "../lib/package-network.server";
 import {resolvePackageNetwork} from "../lib/package-network";
@@ -102,10 +103,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   try {
     const keys = env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
-    const policy=await networkPolicy(env.DB);
+    const basePolicy=await networkPolicy(env.DB);
+    const policy=basePolicy?configuredProtocols(basePolicy,(await env.DB.prepare(choicesSql).all<{category:string;name:string;code:string;status:string}>()).results):null;
     const binding=policy?resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),input):undefined;
     if(binding)Object.assign(input,binding);
-    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding,{get:name=>input[name]});
+    const invalid=await invalidConfiguration(env.DB,input);
+    if(invalid)return Response.json({success:false,message:"Select an active configured option.",field:invalid},{status:400});
+    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding,"",{get:name=>input[name]});
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }

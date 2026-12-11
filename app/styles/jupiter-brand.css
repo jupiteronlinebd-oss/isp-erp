@@ -178,6 +178,11 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   font-size:calc(var(--erp-body-size,14.5px) - 1px); font-weight:600;
   padding:9px 10px;
 }
+/* A parent route's landing link is emitted without an icon by PublishedMenu.
+   Reserve the same icon column as its sibling links, independently of selection. */
+.j-shell[data-theme] .j-sidebar .j-nav .j-subnav > a:not(:has(> .j-nav-icon))::before {
+  content:""; display:block; width:22px; height:22px; flex:0 0 22px;
+}
 .j-shell[data-theme] .j-sidebar .j-nav a.active {
   background:var(--jos-sidebar-selected,var(--jos-nav-active)) !important;
   color:var(--jos-sidebar-selected-text,var(--jos-nav-current)) !important;
@@ -672,4 +677,139 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 .j-shell .j-content .ocm-page :is(.ocm-table-wrap th,.ocm-table th) {
   background:var(--jos-wash);color:var(--jos-ink);
+}
+
+/* Approved JupiterBD staff defaults. Appearance Studio supplies the same tokens for tenant overrides.
+   The selector stays inside the authenticated shell, leaving portals, print and dialogs independent. */
+@media screen {
+ .j-shell[data-jupiter-brand][data-theme] { --brand-positive-bg:#d1fae5; --brand-positive-ink:#065f46; --brand-negative-bg:#ffe4e6; --brand-negative-ink:#9f1239; --brand-warning-bg:#fef3c7; --brand-warning-ink:#92400e; }
+ .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-content,.jbd-dashboard) {background-color:var(--bg-app)!important}
+ .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar,.j-sidebar .j-brand,.j-sidebar .j-nav,.j-sidebar .j-side-foot,.j-staff-dock) {background:linear-gradient(175deg,var(--bg-sidebar),var(--nav-end))!important;color:var(--color-sidebar-text)!important}
+ .j-shell[data-jupiter-brand="default"][data-theme] .j-sidebar :is(.j-nav a,.j-nav summary,.j-nav-label,.j-brand-name,.j-brand-sub) {color:var(--color-sidebar-text)!important}
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar .j-nav a.active,.j-sidebar a[aria-current="page"],.j-staff-dock a.active) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:12px}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {position:sticky!important;top:0;z-index:95}
+ .j-shell[data-jupiter-brand][data-theme] :is(.central-overview>.jbd-panel-head,[data-brand-hero="true"],.bl-blue,.mk-w-primary,.vn-primary,.cw-primary,.nt-primary,[data-brand-primary]) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:var(--radius-card)}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head {padding:12px 16px}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head :is(h2,small,span) {color:inherit}
+ .j-shell[data-jupiter-brand][data-theme] :is(.jbd-panel,.jbd-kpi,.bl-card,.nt-stat,.nt-olt,.cw-panel,.cw-stat,.vn-section,.vn-summary,[data-erp-style^="item:configuration-"]>section) {border:1px solid var(--surface-border);border-radius:var(--radius-card);background-color:var(--bg-surface)}
+ .j-shell[data-jupiter-brand][data-theme] :is(.is-paid,.is-online,.customer-status.active,[data-status="online"]) {background-color:var(--brand-positive-bg);color:var(--brand-positive-ink);border-radius:999px}
+ .j-shell[data-jupiter-brand][data-theme] :is(.is-due,.is-offline,[data-status="offline"]) {background-color:var(--brand-negative-bg);color:var(--brand-negative-ink);border-radius:999px}
+ .j-shell[data-jupiter-brand][data-theme] :is(.is-partial,.is-alert,[data-status="alert"]) {background-color:var(--brand-warning-bg);color:var(--brand-warning-ink);border-radius:999px}
+ .j-staff-dock {display:none}
+}
+@media screen and (min-width:1180px){
+ .j-shell[data-jupiter-brand] :is(.jbd-kpis,.bl-stats,.nt-summary-grid,.cw-stats) {display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+}
+@media screen and (max-width:850px){
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] .j-main>.j-topbar {background:var(--brand-gradient)!important;color:white}
+ .j-shell[data-jupiter-brand][data-theme] .j-staff-dock {display:flex!important;position:fixed;inset:auto 0 0;z-index:91;align-items:center;justify-content:space-evenly;padding:4px 3px calc(4px + env(safe-area-inset-bottom));border-top:1px solid var(--surface-border)}
+ .j-shell[data-jupiter-brand][data-theme] .j-staff-dock :is(a,button) {flex:1;display:grid;place-items:center;align-content:center;gap:1px;min-width:0;min-height:44px;padding:2px;border:0;background:transparent;color:inherit;text-decoration:none;font-family:inherit;font-weight:600;line-height:1.15}
+ .j-staff-dock small {font-size:10px;line-height:1.2}
+ .j-shell[data-jupiter-brand]>.j-main {padding-bottom:calc(62px + env(safe-area-inset-bottom))}
+}
+@media screen and (max-width:480px){
+ .j-shell[data-jupiter-brand] :is(.cw-row-actions,.vn-actions,.mk-w-toolbar,.bl-head-actions){display:flex;flex-wrap:nowrap;align-items:center;gap:4px;max-width:100%;overflow-x:auto}
+ .j-shell[data-jupiter-brand] :is(.cw-row-actions,.vn-actions,.mk-w-toolbar,.bl-head-actions)>*{flex:0 0 auto}
+ .j-shell[data-jupiter-brand] :is(.cw-table-scroll,.vn-table-wrap,.mk-w-table) {max-width:100%;min-width:0}
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-device-key]) {display:block;width:100%;min-width:0}
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-device-key]) thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-device-key]) tbody{display:grid;gap:8px}
+ .j-shell[data-jupiter-brand] .cw-table-scroll tr[data-device-key]{display:grid;gap:4px;padding:9px;border:1px solid var(--surface-border);border-radius:var(--radius-card);background:var(--bg-surface)}
+ .j-shell[data-jupiter-brand] .cw-table-scroll tr[data-device-key] td{display:block;border:0;white-space:normal}
+}
+
+@media screen {
+ .j-shell[data-jupiter-brand][data-theme] [data-brand-hero="true"] :is(h1,.jbd-fin-label,.jbd-fin-value,.jbd-fin-note) {color:inherit}
+ .j-shell[data-jupiter-brand][data-theme] .vn-node-list>button {border:1px solid var(--surface-border);border-radius:var(--radius-card);background-color:var(--bg-surface)}
+ .j-shell[data-jupiter-brand][data-theme] .vn-node-list>button[aria-current="true"] {border-color:var(--color-primary)}
+ .j-shell[data-jupiter-brand][data-theme] :is([data-menu-key="mikrotik-sync-now"],[data-menu-key="billing-generate-bill"],[data-brand-primary="true"]){background:var(--brand-gradient)!important;color:white!important}
+}
+@media screen and (max-width:480px) {
+ .j-shell[data-jupiter-brand] :is(.vn-node-list,.cw-list) {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+}
+
+@media screen {
+ .j-shell[data-jupiter-brand][data-theme] .bl-head[data-brand-hero] {padding:12px 14px;gap:10px}
+ .j-shell[data-jupiter-brand][data-theme] .bl-head[data-brand-hero] :is(.bl-breadcrumb,.bl-period,.bl-period strong,.bl-muted) {color:#fff}
+}
+
+@media screen and (min-width:851px) {
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme]:not([data-theme="dark"]) .j-main>.j-topbar {background:var(--staff-divider,var(--bg-surface))!important;color:var(--text-main);border-bottom:1px solid var(--surface-border)}
+}
+@media screen {
+ .j-shell[data-jupiter-brand][data-theme] .bl-page>.bl-stats .bl-stat[data-status] {border:1px solid var(--surface-border);border-radius:12px;background:var(--bg-surface)}
+ .j-shell[data-jupiter-brand][data-theme]:not([data-theme="dark"]) .bl-page>.bl-stats .bl-stat[data-status=paid] {background:linear-gradient(110deg,#e9faf3,#fff)}
+ .j-shell[data-jupiter-brand][data-theme]:not([data-theme="dark"]) .bl-page>.bl-stats .bl-stat[data-status=due] {background:linear-gradient(110deg,#ffedf2,#fff)}
+ .j-shell[data-jupiter-brand][data-theme]:not([data-theme="dark"]) .bl-page>.bl-stats .bl-stat[data-status=partial] {background:linear-gradient(110deg,#fff5de,#fff)}
+}
+@media screen and (max-width:600px) {
+ .j-shell[data-jupiter-brand][data-theme] .bl-page .bl-main-filters {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:6px}
+ .j-shell[data-jupiter-brand][data-theme] .bl-main-filters>.erp-search-bar {grid-column:1/-1;display:flex;gap:5px;min-width:0;width:100%}
+ .j-shell[data-jupiter-brand][data-theme] .bl-main-filters .erp-search-input {flex:1 1 0%;width:100%;min-width:0;padding-inline:9px}
+ .j-shell[data-jupiter-brand][data-theme] .bl-page>.bl-stats .bl-stat {border-radius:12px;padding:8px;min-height:56px}
+ .j-shell[data-jupiter-brand][data-theme] .j-staff-dock svg {flex:none}
+}
+
+@media screen {
+ .cw-host-readings {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+ .cw-host-readings span {background:var(--bg-app);border-radius:6px;padding:3px 6px}
+ .cw-host-readings svg {color:var(--color-primary)}
+}
+@media screen and (max-width:600px) {
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-collector-node]) {display:block;width:100%;min-width:0}
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-collector-node]) thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .j-shell[data-jupiter-brand] .cw-table-scroll table:has([data-collector-node]) tbody {display:grid;gap:8px}
+ .j-shell[data-jupiter-brand] .cw-table-scroll tr[data-collector-node] {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:9px;gap:5px;border:1px solid var(--surface-border);border-radius:12px;background:var(--bg-surface)}
+ .j-shell[data-jupiter-brand] .cw-table-scroll tr[data-collector-node]>td {padding:0;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand] tr[data-collector-node] td[data-label]::before {content:attr(data-label);display:block;font-size:10px}
+ .j-shell[data-jupiter-brand] tr[data-collector-node] .cw-node-metrics {grid-column:1/-1}
+}
+
+@media screen {
+ .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head {display:flex;align-items:center;justify-content:flex-start;gap:12px;padding:14px 16px;margin-bottom:7px}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head small {font-size:11px;line-height:1.3;letter-spacing:.03em;color:inherit}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview>.jbd-panel-head h2 {margin:0;font-size:clamp(18px,2.1vw,25px);line-height:1.25}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business {grid-column:1/-1}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl {display:grid;gap:8px;grid-template-columns:repeat(6,minmax(0,1fr))}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl>div {display:grid;align-content:center;gap:4px;min-width:0;padding:10px;border:1px solid var(--surface-border);border-radius:12px;background:var(--bg-surface);overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl>div:first-child,
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl>div:nth-child(2) {background:var(--brand-gradient);color:white}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dd {font-size:clamp(16px,2vw,24px);line-height:1.2;color:inherit}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-groups {margin-top:12px}
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-groups>div:not(.overview-business) {border:1px solid var(--surface-border);border-radius:12px;padding:12px;background:var(--bg-surface)}
+}
+@media screen and (max-width:850px) {
+ .j-shell[data-jupiter-brand][data-theme] .central-overview .overview-business dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+@media screen {
+ .j-shell[data-jupiter-brand="tenant"] .j-staff-dock {background:var(--jos-chrome-surface,var(--bg-sidebar));color:var(--jos-ink,var(--color-sidebar-text))}
+ .j-shell[data-jupiter-brand="tenant"] .j-staff-dock a[aria-current="page"] {background:var(--jos-action,var(--color-primary));color:white;border-radius:12px}
+}
+
+
+/* The responsive drawer and its backdrop must form one ordered layer even
+   when a phone reports a desktop-sized CSS viewport. */
+@media screen and (max-width:1100px), screen and (max-device-width:760px){
+ .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar-backdrop{position:fixed!important;inset:0!important;z-index:1400!important}
+ .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar:not(.j-sidebar-open){visibility:hidden!important;pointer-events:none!important;transform:translateX(-105%)!important}
+ .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar.j-sidebar-open{position:fixed!important;inset:0 auto 0 0!important;width:min(82vw,320px)!important;min-width:0!important;height:100dvh!important;max-height:100dvh!important;display:flex!important;visibility:visible!important;pointer-events:auto!important;transform:translateX(0)!important;z-index:1401!important}
+ .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar.j-sidebar-open>.j-nav{min-height:0;flex:1 1 auto;overflow-y:auto;overflow-x:hidden}
+}
+
+/* Compact touch drawer: use the existing theme tokens, route tree and active
+   state. The logo and logout stay outside the independently scrolling list. */
+@media screen and (max-width:850px){
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open>.j-brand{height:54px!important;min-height:54px!important;flex:0 0 54px!important;padding:5px 10px!important;gap:8px!important;overflow:hidden}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open .j-brand-mark{width:36px!important;height:36px!important;flex:0 0 36px!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open .j-brand-name{font-size:15px!important;line-height:1.25!important;overflow-wrap:normal}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open>.j-nav{height:auto!important;min-height:0!important;max-height:none!important;flex:1 1 0!important;padding:5px 8px 10px!important;overscroll-behavior-y:contain}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav-group{margin:0 0 4px!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav :is(a,summary){min-height:38px!important;margin:1px 0!important;padding:6px 9px!important;gap:7px!important;border-radius:7px!important;font-size:13px!important;line-height:1.3!important;white-space:normal!important;overflow-wrap:break-word}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav .j-subnav{margin:1px 0 4px 11px!important;padding:0 0 0 7px!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav .j-subnav :is(a,summary){min-height:36px!important;padding:5px 8px!important;font-size:12px!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav .j-nav-icon,
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav .j-subnav>a:not(:has(>.j-nav-icon))::before{width:18px!important;height:18px!important;flex:0 0 18px!important;font-size:15px!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar>.j-mobile-logout{flex:0 0 auto!important;padding:6px 8px calc(6px + env(safe-area-inset-bottom))!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-mobile-logout button{min-height:40px!important;padding:6px 10px!important;border-radius:7px!important;font-size:13px!important}
 }

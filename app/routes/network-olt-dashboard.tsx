@@ -1,3 +1,4 @@
+import "../components/network-management-nav.css";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
@@ -221,7 +222,7 @@ export default function OltDashboard(){
         <Link to="/network/olt-router-discovery" style={{color:"#285f87",fontWeight:700}}><UiText value={"Review Router discovery evidence"} /></Link>
       </div>
     </section>}
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
+    <div className="nm-olt-summary" data-erp-style="network.olt.summary" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
       {[
         {label:"TOTAL ONU",value:number(totals.total),foot:olts.length+" OLT · "+totalPons+" PON",bg:"#edf6ff",accent:"#2572ac"},
         {label:"ONLINE NOW (verified)",value:number(totals.liveOnline),foot:totals.liveTotal===null?"Live ONU connector unavailable":number(totals.liveTotal)+" ONU recently reported",bg:"#e8fbf3",accent:"#04845b"},
@@ -249,7 +250,7 @@ export default function OltDashboard(){
       <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:8,flexWrap:"wrap",marginBottom:10}}>
         <h2 style={heading}><UiText value={"Registered OLTs"} /></h2><span style={subText}>{olts.length} <UiText value={"devices in your permitted scope"} leadingSpace /></span>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
+      <div className="nm-olt-cards" data-erp-style="network.olt.cards" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
         {olts.map(olt=>{
           const percentage=olt.total?Math.round(1000*olt.recorded_online/olt.total)/10:0;
           return <article id={"olt-"+olt.id} key={olt.id} style={card}>

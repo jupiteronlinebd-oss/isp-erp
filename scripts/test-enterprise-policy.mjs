@@ -12,8 +12,12 @@ const {routerMaintenance}=require("../app/lib/router-maintenance.server.ts");
 const config=defaultUi();
 config.navigation.items=defaultMenu();
 const menu=config.navigation.items;
-for(const name of ["Clients","Billing","Settings","Branch & POPs","Payment Gateways","MikroTik","OLT & Fiber","SMS & Messaging"])
+for(const name of ["Clients","Billing","Settings","Branch & POPs","Network"])
  assert.ok(menu.some(item=>item.label.en===name),name);
+const {menuNodes}=require("../app/lib/sidebar-menu.ts");
+const links=menuNodes(menu);
+for(const key of ["settings-payments","modules-mikrotik","modules-olts","modules-sms"])
+ assert.equal(links.filter(item=>item.routeKey===key).length,1,key+" remains reachable once");
 const settings=menu.find(item=>item.label.en==="Settings").children;
 assert.ok(settings.some(item=>item.label.en==="Payment Gateways"&&item.routeKey==="settings-payments"));
 assert.ok(menu.find(item=>item.label.en==="Support & Ticketing").children.every(item=>item.routeKey!=="finance-reseller-wallets"));

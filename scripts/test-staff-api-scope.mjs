@@ -29,6 +29,7 @@ const mocks = {
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
   'sms.ts': {SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
+  'customer-retention.server.ts': {retentionAccess:async()=>{throw Error('Unexpected retention action in legacy SMS fixture')},retentionPreview:async()=>{throw Error('Unexpected retention preview in legacy SMS fixture')}},
   'sms-vault.server.ts': {revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
@@ -69,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,12,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -86,7 +87,7 @@ async function load(filename) {
 }
 async function route(name) {const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 const sqlite = new DatabaseSync(':memory:');
-const textColumns = 'name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
+const textColumns = 'customer_photo_key name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY, package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,is_vip INTEGER DEFAULT 0, ${textColumns.split(' ').map(c=>c+' TEXT').join(',')});
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL DEFAULT 1000,speed_mbps INTEGER DEFAULT 20,duration_days INTEGER DEFAULT 30,mikrotik_router_id INTEGER,is_active INTEGER DEFAULT 1);
@@ -94,7 +95,7 @@ sqlite.exec(`
   CREATE TABLE staff_branch_scopes(id INTEGER PRIMARY KEY,staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
   CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT);
-  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT,description TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER,connection_status TEXT,last_checked_at TEXT,last_online_at TEXT,offline_since TEXT,online_since TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,role TEXT,is_active INTEGER DEFAULT 1);
   CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,paid_date TEXT,payment_method TEXT,billing_period TEXT,archived_at TEXT,notes TEXT,created_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
@@ -108,6 +109,15 @@ sqlite.exec(`
   INSERT INTO packages(id,name,mikrotik_router_id) VALUES(1,'North A',1),(2,'North B',2),(3,'South',3),(4,'Inactive',4),(5,'Unmapped',NULL);
   INSERT INTO staff(id,name,role) VALUES(100,'North A','manager'),(101,'North branch','manager'),(200,'South','manager'),(900,'No scope','staff'),(1,'Admin','admin');
   INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(100,10,1),(101,10,NULL),(200,20,3);
+  ALTER TABLE erp_mikrotik_routers ADD COLUMN name TEXT;
+  UPDATE erp_mikrotik_routers SET name='Fixture router '||id;
+  CREATE TABLE branches(id INTEGER PRIMARY KEY,name TEXT);
+  CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,name TEXT);
+  INSERT INTO branches VALUES(10,'North branch'),(20,'South branch');
+  INSERT INTO pops VALUES(1,10,'North A POP'),(2,10,'North B POP'),(3,20,'South POP');
+  CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+  INSERT INTO reseller_wallet_installation VALUES(1,'fixture_tenant');
+  CREATE TABLE mikrotik_managed_routers(tenant_id TEXT,router_id INTEGER);
 `);
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka'}).format(new Date());
 const customerInsert=sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,status,client_code,created_at,updated_at,archived_at) VALUES(?,?,?, ?,?,'active',?,?,?,?)");
@@ -128,6 +138,7 @@ sqlite.exec(`
     server_name='router-'||id,protocol_type='protocol-'||id,mikrotik_profile='profile-'||id,
     client_type='type-'||id,connection_type='connection-'||id;
 `);
+for(const {id} of sqlite.prepare("SELECT id FROM customers").all())for(const [category,prefix] of [['protocol-type','protocol'],['connection-type','connection'],['client-type','type']])sqlite.prepare("INSERT INTO config_options(name,category,status) VALUES(?,?,'active')").run(prefix+'-'+id,category);
 let writes=0;
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
@@ -160,6 +171,8 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
   assert.equal(directory.total,expected.length,'HTML directory total scope');
   for(const counter of ['active','due','newThisMonth'])assert.equal(directory.stats[counter],expected.length,'HTML directory '+counter+' KPI scope');
   assert.equal(directory.stats.presence.total,expected.length,'HTML directory presence scope');
+  assert.equal(directory.stats.disabled,0,'Disabled account KPI uses scoped account states');
+  assert.equal(directory.stats.expiredDue,expected.length,'Expired/Due counts the same visible unpaid clients');
   for(const [key,prefix] of [['servers','router-'],['protocols','protocol-'],['profiles','profile-'],['clientTypes','type-'],['connectionTypes','connection-']]) {
     assert.deepEqual(Array.from(directory.filterOptions[key],item=>item.value).sort(),expected.map(id=>prefix+id).sort(),'HTML directory '+key+' options scope');
   }
@@ -169,6 +182,9 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
   assert.deepEqual(ids(directory.filterOptions.zones),[...new Set(expectedBoxes.map(id=>id===201?20:10))],'Zone filter scope');
   assert.deepEqual(ids(directory.filterOptions.subZones),expectedBoxes.map(id=>id===201?21:id===102?12:11),'Subzone filter scope');
   assert.deepEqual(ids(directory.filterOptions.packages),[...new Set(expected.map(id=>id===2?2:id===3?3:id===9?5:1))].sort((a,b)=>a-b),'Package filter scope');
+  assert.deepEqual(ids(directory.filterOptions.routers),[...new Set(expected.map(id=>id===2?2:id===3?3:1))].sort((a,b)=>a-b),'Router selector uses only unambiguous visible customer mappings');
+  assert.deepEqual(ids(directory.filterOptions.branches),expected.length?[staff===200?20:10]:[],'Branch selector cannot enumerate another branch');
+  assert.deepEqual(ids(directory.filterOptions.pops),[...new Set(expected.map(id=>id===2?2:id===3?3:1))].sort((a,b)=>a-b),'POP selector shares customer scope');
   assert.deepEqual(ids(directory.staff),staff===100?[100]:staff===101?[100,101]:staff===200?[200]:[],'Staff filter scope');
   const customers=await (await customerApi.loader(args('/api/customers?limit=50'))).json();
   assert.deepEqual(ids(customers.data),expected,'Customer scope');assert.equal(customers.pagination.total,expected.length);
@@ -187,6 +203,25 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
 }
 principal=actor();
 assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
+assert.deepEqual(ids((await customerPage.loader(args('/customers?router=1&branch=10&pop=1&zone=10&sub_zone=11&package=1'))).data),[1,7],'Primary filters compose before pagination');
+for(const query of ['router=3','branch=20','pop=3'])assert.equal((await customerPage.loader(args('/customers?'+query))).total,0,'Exact network filter cannot bypass staff scope');
+for(const query of ['router=-1','router=1%20OR%201=1','branch=0','pop=9007199254740992','attention=anything'])
+  await assert.rejects(customerPage.loader(args('/customers?'+query)),error=>error.status===400,'Reject invalid URL filter '+query);
+sqlite.exec("UPDATE customers SET status='blocked' WHERE id=1; UPDATE customers SET status='deactivated' WHERE id=3");
+const disabledDirectory=await customerPage.loader(args('/customers?attention=disabled'));
+assert.deepEqual(ids(disabledDirectory.data),[1]);assert.equal(disabledDirectory.stats.disabled,1,'Disabled card and filter exclude foreign staff scope');
+assert.deepEqual(ids((await customerPage.loader(args('/customers?attention=expired_due'))).data),[1,7,9]);
+sqlite.exec("UPDATE customers SET status='active' WHERE id IN (1,3)");
+const directoryModule=await load('app/lib/db.ts');if(directoryModule.status!=='evaluated')await directoryModule.evaluate();
+const verifiedMatches=await directoryModule.namespace.getCustomersPaginated(db,'198.51.100.70',1,50,'',{verifiedSessionIds:[1,3,1]},'default','desc',principal);
+assert.deepEqual(ids(verifiedMatches.data),[1],'Server-resolved IP/MAC matches still pass the outer Branch/POP fence');
+const constrainedMatches=await directoryModule.namespace.getCustomersPaginated(db,'198.51.100.70',1,50,'',{verifiedSessionIds:[1,3],routerId:'3'},'default','desc',principal);
+assert.equal(constrainedMatches.pagination.total,0,'Verified session match never bypasses exact network filters');
+assert.equal((await customerPage.loader(args('/customers?q=198.51.100.70&verifiedSessionIds=1'))).total,0,'Raw URLs cannot inject server-resolved session match IDs');
+sqlite.exec("INSERT INTO mikrotik_managed_routers VALUES('foreign_tenant',1)");
+assert.equal((await customerPage.loader(args('/customers?router=1'))).total,0,'Foreign managed ownership cannot be selected through a local router ID');
+assert.equal((await customerPage.loader(args('/customers'))).filterOptions.routers.length,0,'Foreign management ownership is absent from network options');
+sqlite.exec("DELETE FROM mikrotik_managed_routers");
 // A hidden financial/network source field must not leak through counters,
 // option inventories, or blind filters on the same directory.
 const clientLayoutModule=await load('app/lib/list-layout.ts');
@@ -196,15 +231,20 @@ for(const id of ['c13','c15']){
   setDeniedClientColumn(id);
   const denied=await customerPage.loader(args('/customers'));
   assert.equal(denied.filterPayments,false);assert.equal(denied.stats.due,undefined);
+  assert.equal(denied.canFilterAttention,false);assert.equal(denied.stats.expiredDue,undefined);
   assert.ok(denied.data.every(row=>!('list_payment_status' in row)));
   await assert.rejects(customerPage.loader(args('/customers?payment_status=paid')),error=>error.status===403);
+  await assert.rejects(customerPage.loader(args('/customers?attention=expired_due')),error=>error.status===403);
   if(id==='c15')await assert.rejects(customerPage.loader(args('/customers?sort=due')),error=>error.status===403);
 }
 setDeniedClientColumn('c18');
 const deniedServer=await customerPage.loader(args('/customers'));
 assert.equal(deniedServer.canFilterServer,false);assert.equal(deniedServer.filterOptions.servers.length,0);
 assert.ok(deniedServer.data.every(row=>!('server_name' in row)));
+assert.equal(deniedServer.filterOptions.routers.length,0);assert.equal(deniedServer.filterOptions.branches.length,0);assert.equal(deniedServer.filterOptions.pops.length,0);
+assert.ok(deniedServer.data.every(row=>!('directory_router_name' in row)&&!('branch_name' in row)&&!('pop_name' in row)),'Denied router field carries no derived metadata');
 await assert.rejects(customerPage.loader(args('/customers?server=router-1')),error=>error.status===403);
+for(const query of ['router=1','branch=10','pop=1'])await assert.rejects(customerPage.loader(args('/customers?'+query)),error=>error.status===403);
 for(const id of ['c19','c20']){
   setDeniedClientColumn(id);
   const denied=await customerPage.loader(args('/customers'));
@@ -214,7 +254,14 @@ for(const id of ['c19','c20']){
     await assert.rejects(customerPage.loader(args('/customers?connection_status='+state)),error=>error.status===403);
   }
   assert.ok(denied.data.every(row=>!('connection_status' in row)));
-  if(id==='c19')assert.ok(denied.data.every(row=>!('last_online_at' in row)));
+  if(id==='c19'){
+    assert.ok(denied.data.every(row=>!('last_online_at' in row)&&!('connection_history' in row)), 'Last Seen redaction includes derived historical evidence');
+    const layoutServer=await load('app/lib/list-layout.server.ts');
+    if(layoutServer.status!=='evaluated')await layoutServer.evaluate();
+    const populated=[{id:1,last_online_at:'2026-12-01 00:00:00',connection_history:{state:'connected',lastConnectedAt:'2026-12-01 00:00:00',lastDisconnectedAt:null}}];
+    await layoutServer.namespace.listForStaff(db,principal,'clients',populated);
+    assert.ok(!('last_online_at' in populated[0])&&!('connection_history' in populated[0]),'Actual shared redactor removes already-populated history, not just the UI');
+  }
 }
 sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
 assert.equal((await customerPage.loader(args('/customers'))).filterPayments,true,'Restoring source permission restores the authorized status action');

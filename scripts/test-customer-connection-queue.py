@@ -70,7 +70,7 @@ def extended_router_pull_tests():
     )
     assert updated, "ACK compare-and-swap query not found in actual TypeScript source"
     ack_sql = updated.group(1)
-    assert ack_sql.count("?") == 10, "ACK SQL parameter count changed"
+    assert ack_sql.count("?") == 11, "ACK SQL parameter count changed"
 
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
@@ -149,18 +149,18 @@ def extended_router_pull_tests():
          WHERE customer_id=1 AND version=2""").rowcount == 1
     assert [x["version"] for x in commands(20)] == [3]
     # Simulate stale ACK's exact TypeScript version predicate: it MUST NOT change current data.
-    stale = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,1,"off"))
+    stale = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,1,"off",20))
     assert stale.rowcount == 0
     assert db.execute("SELECT sync_state FROM customer_connection_control WHERE customer_id=1").fetchone()[0] == "pending"
 
     # ACK failure, then delayed retry; router reconnect and success.
-    failed = db.execute(ack_sql, ("failed",20,"router_action_failed",0,0,0,0,1,3,"off"))
+    failed = db.execute(ack_sql, ("failed",20,"router_action_failed",0,0,0,0,1,3,"off",20))
     assert failed.rowcount == 1
     db.execute("UPDATE customer_connection_control SET next_retry_at=datetime('now','+60 seconds') WHERE customer_id=1")
     assert commands(20) == [], "Failed commands retried too early"
     db.execute("UPDATE customer_connection_control SET next_retry_at=datetime('now','-1 second') WHERE customer_id=1")
     assert len(commands(20)) == 1
-    synced = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,3,"off"))
+    synced = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,3,"off",20))
     assert synced.rowcount == 1
     assert commands(20) == []
     actual = db.execute("SELECT desired_state,last_synced_state,sync_state,retry_count FROM customer_connection_control WHERE customer_id=1").fetchone()
@@ -221,7 +221,7 @@ def verify_single_onoff_control():
     assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"
     assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
-        "customers._index.tsx": "observedStatus={customer.connection_status}",
+        "customers._index.tsx": "observedStatus={canShowPresence?customer.connection_status:undefined}",
         "billing-list.tsx": "observedStatus={observedPresence(r)}",
         "customers.$customerId.tsx": "observedStatus={c.connection_status}",
         "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
@@ -231,6 +231,12 @@ def verify_single_onoff_control():
         source = file.read_text(encoding="utf-8")
         assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
         assert expected in source, f"Missing live status binding in {filename}"
+        # A relocated list summary must still obey its original field visibility.
+        if filename in ("customers._index.tsx", "billing-list.tsx"):
+            assert 'statusVisible={canShowPresence}' in source, f"List summary bypasses status field visibility in {filename}"
+        if filename == "customers._index.tsx":
+            assert 'connectionHistory={canShowPresence?customer.connection_history:undefined}' in source, "Hidden Client status must not receive connection history"
+            assert 'statusSourceColumns={["c19","c20"]}' in source, "Relocated Client summary must preserve both source column guards"
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
     print("PASS: single V4 segmented ON/OFF switch, accessible requested state, separate observed state, queue indication, four pages")
 

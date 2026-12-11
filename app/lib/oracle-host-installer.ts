@@ -38,6 +38,19 @@ function cidr(value: string): [number, number] {
   return [start, start + size - 1];
 }
 
+export function validateCollectorNetworks(networks:unknown):void {
+  if (!Array.isArray(networks) || networks.length < 1 || networks.length > 32) {
+    throw new Error("The global Oracle network policy is invalid.");
+  }
+  const approved = approvedNetworks.map(cidr);
+  for (const network of networks) {
+    const [start, end] = cidr(network);
+    if (!approved.some(([low, high]) => start >= low && end <= high)) {
+      throw new Error("The Oracle private network policy must stay within approved private address ranges.");
+    }
+  }
+}
+
 function encode(value: unknown): string {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   if (bytes.length > 2 * 1024 * 1024) throw new Error("Oracle setup is larger than its allowed limit.");
@@ -61,16 +74,8 @@ export async function buildOracleHostInstaller(options: OracleHostInstallerOptio
   }
   const networks = options.private_networks ?? approvedNetworks;
   const publicTls = options.allow_public_api_ssl ?? true;
-  if (!Array.isArray(networks) || networks.length < 1 || networks.length > 32 || typeof publicTls !== "boolean") {
-    throw new Error("The global Oracle network policy is invalid.");
-  }
-  const approved = approvedNetworks.map(cidr);
-  for (const network of networks) {
-    const [start, end] = cidr(network);
-    if (!approved.some(([low, high]) => start >= low && end <= high)) {
-      throw new Error("The Oracle private network policy must stay within approved private address ranges.");
-    }
-  }
+  validateCollectorNetworks(networks);
+  if(typeof publicTls!=="boolean")throw new Error("Invalid TLS policy.");
   const bundle = await getOracleHostBundle();
   const encoded = encode({
     origin, oracle_key: payload.oracle_key,
