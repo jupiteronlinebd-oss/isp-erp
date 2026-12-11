@@ -3078,6 +3078,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(await admit(patch),"conflict");
   assert.equal(writes,0);
   assert.equal(await admit({},env,async()=>false),"unavailable");
+  // Both authorization decisions must be explicitly true, not merely truthy.
+  for(const value of [1,"true",{},[]]){
+    assert.equal(await admit({},env,async()=>value),"unavailable");
+    let calls=0;
+    assert.equal(await admit({},env,async()=>++calls===1?true:value),"unavailable");
+    assert.equal(calls,2);
+  }
+  assert.equal(writes,0);
+  assert.equal(n(),0);
   let checks=0;
   assert.equal(await admit({},env,async()=>++checks===1),"unavailable");
   // Tenant, root and DB changes inside either awaited authorization must

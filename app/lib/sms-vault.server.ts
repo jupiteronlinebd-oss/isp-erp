@@ -357,12 +357,12 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
     // The trusted list authorization must be evaluated against the same policy
     // that is still published when the held row is written.
     const listPolicy=await readListPolicyGuard(db);
-    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized()||!heldSmsBindingCurrent(env,db,root))return "unavailable";
+    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized())!==true||!heldSmsBindingCurrent(env,db,root))return "unavailable";
     // Domain-separate from gateway credentials. Authenticate immutable row
     // metadata with the existing AES-256-GCM/HKDF codec; no plaintext in logs.
     const scope=["sms:scheduled_payload",0,null,"held",JSON.stringify([tenant,requestId,customerId,staffId,dueAtMs,now])];
     const envelope=await encryptMerchant({phone,message,provider:provider??""},root,scope);
-    if(!heldSmsBindingCurrent(env,db,root)||!await stillAuthorized()||!heldSmsBindingCurrent(env,db,root)||dueAtMs-Date.now()<60000)return "unavailable";
+    if(!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized())!==true||!heldSmsBindingCurrent(env,db,root)||dueAtMs-Date.now()<60000)return "unavailable";
     const receipt=await db.prepare(`INSERT INTO scheduled_custom_sms
       (tenant_id,request_id,customer_id,staff_id,due_at_ms,authorized_at_ms,encrypted_credentials,encryption_iv,status)
       SELECT ?,?,c.id,?,?,?, ?,?,'held' FROM customers c
