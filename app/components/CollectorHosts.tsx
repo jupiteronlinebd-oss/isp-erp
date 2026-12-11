@@ -95,7 +95,7 @@ export async function confirmCollectorAction(action:{op:string;node:string;targe
   const send=<T,>(body:object)=>json<T>(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...action,...body})});
   const options=await send<{challenge:string;rpId:string;credentialId:string}>({phase:"challenge"});
   const assertion=await authenticateBrowserPasskey(options);
-  return send<{id:string;enrollment?:string;enrollment_expires_at?:number;installer_sha256?:string;download?:string}>({phase:"confirm",challenge:options.challenge,assertion});
+  return send<{id:string;enrollment?:string;enrollment_expires_at?:number;installer_sha256?:string;windows_installer_sha256?:string;download?:string}>({phase:"confirm",challenge:options.challenge,assertion});
 }
 type Props={setup?:ReactNode;backups?:ReactNode;backupUnavailable?:string;contextualLinks?:{ip:boolean;upstream:boolean};hiddenMenuPaths?:string[];deviceControls?:ReactNode;inspector?:ReactNode;canViewCatalog?:boolean;error?:string};
 export default function CollectorHosts({setup,backups,backupUnavailable,contextualLinks,hiddenMenuPaths=[],deviceControls,inspector,canViewCatalog=false,error}:Props){
@@ -160,10 +160,13 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       ) {
         const origin = window.location.origin;
         if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw Error("HTTPS installation origin required");
+        const windows = installerOs === "windows";
+        if (windows && !/^[a-f0-9]{64}$/.test(result.windows_installer_sha256 ?? "")) throw Error("Windows installer checksum unavailable");
+        const windowsCommand = `$ErrorActionPreference = 'Stop'; $f = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri '${origin}/downloads/collector-node.py?os=windows' -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '${result.windows_installer_sha256}') { throw 'Installer checksum mismatch' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -ErpOrigin '${origin}' -NodeId '${result.id}' } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }`;
         setInstall({
           token: result.enrollment,
           expiresAt: result.enrollment_expires_at??Date.now()+10*60_000,
-          command: `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsS '${origin}/downloads/collector-node.py' -o "$f"; printf '%s  %s\\n' '${result.installer_sha256}' "$f" | sha256sum -c -; sudo python3 -I "$f" --install '${origin}' '${result.id}')`,
+          command: windows ? windowsCommand : `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsS '${origin}/downloads/collector-node.py' -o "$f"; printf '%s  %s\\n' '${result.installer_sha256}' "$f" | sha256sum -c -; sudo python3 -I "$f" --install '${origin}' '${result.id}')`,
         });
       } else
         setMessage(
@@ -260,8 +263,9 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
             {!pairing&&<label className="cw-field">{t("Host operating system")}<select value={installerOs} onChange={e=>{setInstallerOs(e.target.value);setInstall(null)}}>
               <option value="ubuntu">{t("Ubuntu · systemd")}</option>
               <option value="linux-experimental">{t("Other Linux · Experimental / Unverified")}</option>
-              <option value="windows" disabled>{t("Windows Server / 10 / 11 · Installer unavailable")}</option>
+              <option value="windows">{t("Windows Server / 10 / 11 · Preview")}</option>
             </select></label>}
+            {installerOs==="windows"&&!pairing&&<p role="status">{t("Run the installer in Windows PowerShell as Administrator. Windows verifies enrollment and heartbeat. Live reboot verification is pending.")}</p>}
             {installerOs==="linux-experimental"&&!pairing&&<p role="status">{t("This installer requires systemd, Python 3 and polkit. Compatibility on non-Ubuntu hosts is unverified.")}</p>}
             <label className="cw-field">{t("Node name")}<input name="node_name" required maxLength={64} value={name} onChange={e=>setName(e.target.value)}/></label>
             <label className="cw-field">{t("POP")}<select name="pop" required value={pop} onChange={e=>setPop(e.target.value)}><option value="">{t("Select POP")}</option>{board.data.pops.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>

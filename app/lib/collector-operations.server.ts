@@ -16,6 +16,7 @@ import {
   collectorControlKey, collectorDevicePrefix, collectorPolicyRevisionKey, collectionKinds, collectorScope,
   readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
 } from "./collector-policy.server";
+import windowsInstallerSource from "../../scripts/mikrotik/collector-node-windows.ps1?raw";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
 import healthSource from "../../scripts/mikrotik/oracle-host-health.py?raw";
 import inspectorSource from "../../scripts/mikrotik/oracle-inspector-snmp.py?raw";
@@ -292,6 +293,7 @@ async function adminAction(
       enrollment: secret,
       enrollment_expires_at: enrollmentExpiresAt,
       installer_sha256: await digestHex(agentSource),
+      windows_installer_sha256: await digestHex(windowsInstallerSource),
     });
   if (a.op === "vault-download") return reply({ download: secret });
   return reply({
@@ -598,8 +600,8 @@ export async function collectionEvidence(request: Request, env: Env) {
     ],
   });
 }
-export function hostInstaller() {
-  return new Response(agentSource, {
+export function hostInstaller(os: string | null = null) {
+  return new Response(os === "windows" ? windowsInstallerSource : agentSource, {
     headers: {
       "Content-Type": "text/plain; charset=UTF-8",
       "Cache-Control": "no-store",
