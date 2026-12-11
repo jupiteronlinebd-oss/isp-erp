@@ -10,7 +10,7 @@ import {verifyProviderPayment,type InquiryAdapter,type MerchantIdentity,type Pay
  */
 export async function saveVerifiedUnmatchedPaybill(
  env:PaymentPolicyEnv,
- input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter}
+ input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter;senderNumber?:string}
 ):Promise<
  | {kind:"unmatched";receiptNumber:string}
  | {kind:"matched";customerId:number}
@@ -19,6 +19,8 @@ export async function saveVerifiedUnmatchedPaybill(
 >{
  const db=env.DB;
  const {claim,merchant}=input;
+ if(input.senderNumber!==undefined&&(typeof input.senderNumber!=="string"||input.senderNumber.length>64||/[\u0000-\u001f\u007f]/.test(input.senderNumber)))
+  return {kind:"rejected",status:400,reason:"Invalid payer metadata"};
  const policy=await readPaymentPolicy(env);
  const allowed=permitsGateway(policy,claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL")&&permitsFeature(policy,"live_mode")&&permitsFeature(policy,"auto_settlement_renewal");
  if(!allowed)return {kind:"rejected",status:403,reason:"Central policy denied"};
@@ -46,8 +48,8 @@ export async function saveVerifiedUnmatchedPaybill(
   // entire D1 batch, not create a second unmatched receipt.
   await db.batch([
    db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'unmatched_payment',?)").bind(reference,receipt),
-   db.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,amount,payment_method,transaction_reference,notes,status,created_by) VALUES(?,?,?,?,?,?,'unmatched',NULL)")
-    .bind(receipt,claim.client_code,amount,claim.provider,tx,notes),
+   db.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,amount,payment_method,transaction_reference,notes"+(input.senderNumber!==undefined?",payer_phone":"")+",status,created_by) VALUES(?,?,?,?,?,?"+(input.senderNumber!==undefined?",?":"")+",'unmatched',NULL)")
+    .bind(receipt,claim.client_code,amount,claim.provider,tx,notes,...(input.senderNumber!==undefined?[input.senderNumber]:[])),
    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.unmatched.provider_verified','payments','unmatched_payment',?,?)")
     .bind(receipt,JSON.stringify({gateway:claim.provider,amount,verification_source:verification.verificationSource,merchant_account_id:merchant.merchantId,match_reason:match.reason}))
   ]);
@@ -63,11 +65,11 @@ export async function saveVerifiedUnmatchedPaybill(
 
 /** Delegate only independently verified, pre-bound live orders to the existing
  * settlement engine. No invoice selection from callback-controlled IDs.
- * The engine currently rejects posting until its atomic order boundary is ready.
+ * The existing engine owns the atomic order/reference and financial boundary.
  */
 export async function settleMatchedProviderPayment(
  env:PaymentPolicyEnv,
- input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter;internalOrderId:string}
+ input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter;internalOrderId:string;senderNumber?:string}
 ){
  const db=env.DB;
  const {claim,merchant}=input;
@@ -89,6 +91,7 @@ export async function settleMatchedProviderPayment(
  return PaymentSettlementEngine.processIncomingPayment(env,{
  gateway:claim.provider,invoiceId:order.invoice_id,customerId:match.customerId,
  amount:Number(claim.amount),transactionId:claim.transaction_id,
+ senderNumber:input.senderNumber,enteredCustomerCode:claim.client_code,
  verificationSource:verification.verificationSource,verifiedByServer:true,
  currency:"BDT",internalOrderId:input.internalOrderId
  });

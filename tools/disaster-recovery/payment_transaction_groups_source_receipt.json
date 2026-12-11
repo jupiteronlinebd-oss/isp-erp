@@ -1,0 +1,590 @@
+{
+  "format": "jupiter-payment-source-review-v1",
+  "production_ready": false,
+  "relocation_authorized": false,
+  "approved_payment_commit": "9a71756eb0dd366c727ab3a929445ca6c18fa59c",
+  "migration_base_commit": "e16c6d3ea73c8f591bb4450bbe2b910e317a91dd",
+  "source_pins": {
+    "app/lib/payment-settlement.server.ts": "e5ac5053516a032d89bc07ef4f500e036eaf7787",
+    "app/lib/payment-invoice-accounting.server.ts": "508b58971ab892f5231609e2ecdcd2046ab8e3ed",
+    "app/lib/payment-tenant-policy.server.ts": "c1bacd3f5acd8508dde9eb6b557398c17a1e93a1",
+    "app/lib/customer-connection.server.ts": "97e095682c5bafd29e794f36bf031062178936a9",
+    "app/lib/auth.server.ts": "a02d41d36afce5cdc164b937e2ab7537623b1ac4",
+    "app/routes/api.payment-approvals.tsx": "0551607d90b2860bc8c8b98aef04dd066d8778b8",
+    "app/routes/api.payment-reassignment-approvals.tsx": "f062d6b8abde4e1df9a0ccb7042c32e3bfbcbcac",
+    "app/routes/api.paybill-payment.ts": "42d82f3e77402d67760183e8d41d149e5a256835",
+    "app/lib/payment-provider-verification.server.ts": "f0795a954d91b38a9fa7f9c700c9ad1f1b82ea18",
+    "app/lib/payment-merchant-vault.server.ts": "038877e8031aef8691290a20783394206670e82e",
+    "app/lib/payment-unmatched-provider.server.ts": "d232165acf97aa6ad3e2aa7ba4ce00fd7e047425",
+    "app/lib/saas-paybill.server.ts": "0a96d0767c260a4b2bcb8e6cc9f5e9b602896b50",
+    "scripts/test-payment-partial-accounting.mjs": "205951a29b7edbe37adec8fcd70735022fdfd713",
+    "scripts/test-payment-approval-accounting.mjs": "590f81b145f7de65e29d093c001b1ca463f694da",
+    "scripts/test-paybill-payment-accounting.mjs": "7f4e1921b726284c040ed024887194d69ade616b",
+    "migrations/0012_rbac_payment_approvals.sql": "2ba0eca659790a89d90e1c8ba7651a0ad6044cc7",
+    "migrations/0029_customer_payment_matching.sql": "64856230a979fb3b25616bec3fbfc4af36160c80",
+    "migrations/0140_payment_checkout_attempts.sql": "caddc3ede764aeacd6f60e564e5a553daaa695cf",
+    "tools/disaster-recovery/extract_payment_transaction_groups.mjs": "a34b9944476d4598f8b588329be53d6ac3739d69"
+  },
+  "input_file": "tools/disaster-recovery/payment_settlement_transaction_groups.json",
+  "input_sha256": "19d238e8c7a11046fe5018d9e5d095a44841859a0a8dec0b2928824b1d4520b0",
+  "groups": 131,
+  "ordered_application_batches": 63,
+  "literal_ast_batches": 1,
+  "statement_instances": 1406,
+  "distinct_sql_texts": 113,
+  "maximum_statement_bytes": 10995,
+  "maximum_bindings": 100,
+  "fixture_application_dml_executed": true,
+  "source_application_rows_loaded": false,
+  "external_calls": 0,
+  "schema_preparation_observed_only": [
+    {
+      "sql": "ALTER TABLE invoices ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0",
+      "bind_count": 0
+    },
+    {
+      "sql": "ALTER TABLE invoices ADD COLUMN due_amount REAL NOT NULL DEFAULT 0",
+      "bind_count": 0
+    }
+  ],
+  "schema_presence_reads_observed_only": [
+    {
+      "sql": "PRAGMA table_info(invoices)",
+      "bind_count": 0
+    },
+    {
+      "sql": "PRAGMA table_info(payments)",
+      "bind_count": 0
+    },
+    {
+      "sql": "SELECT 1 FROM sqlite_master WHERE type='view' AND name='wallet_client_service_limits'",
+      "bind_count": 0
+    }
+  ],
+  "denied_scope_fixture": {
+    "financial_batches": 0,
+    "schema_writes": 0
+  },
+  "variants": [
+    {
+      "name": "settlement.provider.applied0.advance0.sender0.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance0.sender0.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance0.sender1.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance0.sender1.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance1.sender0.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance1.sender0.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance1.sender1.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied0.advance1.sender1.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance0.sender0.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance0.sender0.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance0.sender1.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance0.sender1.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance1.sender0.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance1.sender0.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance1.sender1.code0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.provider.applied1.advance1.sender1.code1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 12,
+      "standalone_writes": 0,
+      "description": "Verified provider settlement; optional invoice-cash mirror, advance capability, payer/sender and entered-code columns vary independently. Provider values remain bound, not persisted in this input."
+    },
+    {
+      "name": "settlement.approve.applied0.receipt0.wallet0",
+      "kind": "ordered_application_batch",
+      "statements": 6,
+      "independent_reads": 8,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.approve.applied0.receipt1.wallet0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 9,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.approve.applied0.receipt1.wallet1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 9,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.approve.applied1.receipt0.wallet0",
+      "kind": "ordered_application_batch",
+      "statements": 6,
+      "independent_reads": 8,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.approve.applied1.receipt1.wallet0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 9,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.approve.applied1.receipt1.wallet1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 9,
+      "standalone_writes": 0,
+      "description": "Manual approval using the canonical maker/checker and accounting guards. Assigned receipt adds expiry before invoice projection and resolves the unmatched receipt. Wallet-present SQL is qualified against the original actual view, not this synthetic fixture view."
+    },
+    {
+      "name": "settlement.reject",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Canonical rejection; no cash ledger or invoice projection."
+    },
+    {
+      "name": "settlement.approve.scoped_actor",
+      "kind": "ordered_application_batch",
+      "statements": 6,
+      "independent_reads": 9,
+      "standalone_writes": 0,
+      "description": "Actual canonical non-admin branch/POP preflight; same guarded financial SQL as the admin path."
+    },
+    {
+      "name": "settlement.verified_renewal",
+      "kind": "literal_ast_batch",
+      "statements": 3,
+      "description": "Private canonical renewal batch; exact literal SQL and binding arity only, no Router Agent execution or live renewal claim."
+    },
+    {
+      "name": "approval.approve.single.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.single.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk1.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk1.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk100.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 103,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk100.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "reassignment.approve.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "reassignment.reject.applied0.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 1,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "approval.approve.single.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.single.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk1.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk1.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk100.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 103,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk100.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "reassignment.approve.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "reassignment.reject.applied0.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 1,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "approval.approve.single.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.single.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk1.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk1.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk100.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 103,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk100.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "reassignment.approve.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "reassignment.reject.applied1.advance0",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 1,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "approval.approve.single.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.single.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk1.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk1.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.approve.bulk100.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 103,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "approval.reject.bulk100.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 3,
+      "standalone_writes": 0,
+      "description": "Actual approval route with synthetic authenticated staff and canonical financial SQL; one invoice, exact row count, optional capabilities. Permission and scope seams are the existing fixture stubs, not proof of live RBAC."
+    },
+    {
+      "name": "reassignment.approve.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "reassignment.reject.applied1.advance1",
+      "kind": "ordered_application_batch",
+      "statements": 2,
+      "independent_reads": 1,
+      "standalone_writes": 0,
+      "description": "Actual reassignment route; source and target authorization seams, snapshot CAS, reversal/replacement, audit assertion, cash ledger and both invoice projections remain in observed order."
+    },
+    {
+      "name": "approval.approve.bulk100.distinct_invoices",
+      "kind": "ordered_application_batch",
+      "statements": 202,
+      "independent_reads": 5,
+      "standalone_writes": 0,
+      "description": "Maximum existing selection: 100 payments and 100 invoice projections, with both optional columns present. Intermediate cardinalities repeat these exact SQL templates."
+    },
+    {
+      "name": "paybill.bkash.direct_payment",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 20,
+      "standalone_writes": 1,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    },
+    {
+      "name": "paybill.bkash.accounting_review",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 19,
+      "standalone_writes": 1,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    },
+    {
+      "name": "paybill.bkash.unmatched_receipt",
+      "kind": "ordered_application_batch",
+      "statements": 3,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    },
+    {
+      "name": "paybill.nagad.direct_payment",
+      "kind": "ordered_application_batch",
+      "statements": 8,
+      "independent_reads": 20,
+      "standalone_writes": 1,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    },
+    {
+      "name": "paybill.nagad.accounting_review",
+      "kind": "ordered_application_batch",
+      "statements": 4,
+      "independent_reads": 19,
+      "standalone_writes": 1,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    },
+    {
+      "name": "paybill.nagad.unmatched_receipt",
+      "kind": "ordered_application_batch",
+      "statements": 3,
+      "independent_reads": 6,
+      "standalone_writes": 0,
+      "description": "Actual authenticated Mode A callback route with the existing synthetic merchant vault, exact Authorization/API key/shortcode contract and provider verifier. Financial/review batches and standalone internal-order preparation are separate. No provider networking or live activation is exercised."
+    }
+  ],
+  "limitations": [
+    "This source extraction uses synthetic in-memory application DML; original-schema qualification is a separate EXPLAIN-only step.",
+    "Independent reads are explicitly separate groups, not represented as atomic with later writes. Every standalone write is its own group; internal-order preparation is not atomic with the subsequent payment/review batch.",
+    "Exact schema-presence PRAGMA/sqlite_master probes are retained separately, not falsely assigned to an application-table role.",
+    "The installed wallet view and all original triggers/FKs must be expanded by module_plan.py against the verified source schema.",
+    "Optional schema branches are exercised on isolated fixture bindings. No production DDL, backfill, live provider verification, customer import or cutover is performed.",
+    "Canonical manual settlement still requires its existing advance_amount column; optional absence is qualified only for the provider and legacy approval/reassignment paths that actually support it.",
+    "The private renewal batch is AST-qualified only. Existing authenticated Router Agent ACK and live host acceptance remain independent gates.",
+    "Earlier auth/control review provenance and all cross-role FK/delete blockers remain; this input does not qualify every application writer or dynamic variant."
+  ]
+}

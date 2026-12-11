@@ -87,10 +87,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
     db.prepare(
       "SELECT s.device_id,s.item_key,s.status,s.source_timestamp FROM olt_connector_samples s "+
       "WHERE s.sample_type='onu' AND s.device_id IN ("+placeholders+") "+
-      "AND s.id IN (SELECT MAX(t.id) FROM olt_connector_samples t WHERE t.sample_type='onu' "+
-      "AND t.device_id IN ("+placeholders+") GROUP BY t.device_id,t.item_key) "+
+      "AND s.id=(SELECT t.id FROM olt_connector_samples t WHERE t.device_id=s.device_id "+
+      "AND t.sample_type=s.sample_type AND t.item_key=s.item_key ORDER BY t.source_timestamp DESC,t.id DESC LIMIT 1) "+
       "AND julianday(s.source_timestamp)>=julianday('now','-5 minutes') LIMIT 20000"
-    ).bind(...ids,...ids).all<LiveRow>().catch(()=>({results:[] as LiveRow[]})),
+    ).bind(...ids).all<LiveRow>().catch(()=>({results:[] as LiveRow[]})),
     db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='customer_connection_state'").first<{ok:number}>().then(v=>!!v).catch(()=>false)
   ]);
   const connectors=new Map((connectorResult.results||[]).map(d=>[Number(d.device_id),d]));

@@ -1,0 +1,1041 @@
+{
+  "format": "jupiter-ping-target-allocation-review-v1",
+  "status": "review-only-original-schema-explain",
+  "production_ready": false,
+  "relocation_authorized": false,
+  "provider_writes": false,
+  "sqlite_version": "3.53.1",
+  "source_schema_sha256": "967b39e3dcf824aa1159d7647d4d97512dbcdd52bd81a7f6e45243bffdba4e10",
+  "source_index_schema_sha256": "69b12e0b9754a9687654b4dbb8de861243a2b371db37ffff8f76946dbf0389e1",
+  "source_inventory": {
+    "index": 343,
+    "table": 411,
+    "trigger": 166,
+    "view": 6
+  },
+  "foreign_key_columns": 550,
+  "proposed_counts": {
+    "01": 244,
+    "02": 24,
+    "03": 15,
+    "04": 67,
+    "05": 13,
+    "06": 7,
+    "07": 11,
+    "08": 4,
+    "09": 11,
+    "10": 15
+  },
+  "proposed_moves": 108,
+  "review_assignment_sha256": "ba7bdc6460f9acf814cece63f3e3cfec31cb5a417f7068975047835f5512ccda",
+  "raw_history_roles": {
+    "network_router_ping_samples": "05",
+    "network_custom_ping_samples": "05",
+    "network_traffic_samples": "06"
+  },
+  "current_business_capacity_measured": false,
+  "cross_role_fk_columns": 133,
+  "cross_role_action_columns": 35,
+  "business_outgoing_cross_role_fk_columns": 0,
+  "business_outgoing_cross_role_fks": [],
+  "representative_probes": 1240,
+  "unresolved_probes": 0,
+  "representative_delete_probes": 411,
+  "representative_multi_role_write_probes": 8,
+  "representative_multi_role_delete_parents": [
+    "branches",
+    "customers",
+    "network_devices",
+    "network_ingest_routers",
+    "nms_agent_registrations",
+    "nms_olt_onus",
+    "pops",
+    "staff"
+  ],
+  "required_retained_parent_closure": [
+    {
+      "parent": "branches",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "hrm_field_shifts",
+          "parent": "branches",
+          "from": "branch_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "nms_device_settings",
+          "parent": "branches",
+          "from": "branch_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        }
+      ],
+      "delete_read_tables": [
+        "branch_pop_ledger_entries",
+        "branch_pop_wallet_accounts",
+        "branches",
+        "customers",
+        "erp_mikrotik_routers",
+        "finance_accounts",
+        "finance_ledger_entries",
+        "hrm_attendance_locations",
+        "hrm_calendar_events",
+        "hrm_field_shifts",
+        "network_devices",
+        "nms_alert_events",
+        "nms_alert_rules",
+        "nms_device_settings",
+        "nms_splitters",
+        "payment_gateway_scopes",
+        "payment_merchant_accounts",
+        "payment_settlements",
+        "payment_transfer_requests",
+        "pops",
+        "staff",
+        "staff_branch_scopes"
+      ],
+      "delete_write_tables": [
+        "branches",
+        "erp_mikrotik_routers",
+        "hrm_attendance_locations",
+        "hrm_field_shifts",
+        "network_devices",
+        "nms_alert_events",
+        "nms_alert_rules",
+        "nms_device_settings",
+        "nms_splitters"
+      ],
+      "delete_write_roles": [
+        "01",
+        "02",
+        "04"
+      ]
+    },
+    {
+      "parent": "customers",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "mikrotik_dispatch_locks",
+          "parent": "customers",
+          "from": "customer_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_onu_pppoe_mappings",
+          "parent": "customers",
+          "from": "customer_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        }
+      ],
+      "delete_read_tables": [
+        "activation_invoice_coverage",
+        "activation_invoice_request",
+        "activation_invoice_review_stop",
+        "bandwidth_snapshots",
+        "bills",
+        "branch_pop_ledger_entries",
+        "branches",
+        "client_import_metadata",
+        "config_options",
+        "connection_logs",
+        "customer_advance_ledger",
+        "customer_connection_control",
+        "customer_connection_control_audit",
+        "customer_connection_state",
+        "customer_contact_cards",
+        "customer_document_history",
+        "customer_entry_values",
+        "customer_identity_documents",
+        "customer_kyc_documents",
+        "customer_kyc_extended_documents",
+        "customer_left_history",
+        "customer_mikrotik_agent_state",
+        "customer_mikrotik_service_desired",
+        "customer_mikrotik_service_state",
+        "customer_network_devices",
+        "customer_network_profiles",
+        "customer_nid_access_logs",
+        "customer_nid_staff_access_logs",
+        "customer_notification_consent",
+        "customer_onboarding_consents",
+        "customer_onboarding_phone_verifications",
+        "customer_portal_auth",
+        "customer_retention_actions",
+        "customer_secret_audit_logs",
+        "customer_turbo_boosts",
+        "customer_usage_graph_access",
+        "customers",
+        "daily_usage",
+        "erp_mikrotik_routers",
+        "erp_ui_field_values",
+        "erp_ui_record_links",
+        "expired_portal_requests",
+        "expired_portal_reseller_customers",
+        "field_dispatch_tasks",
+        "hourly_usage",
+        "invoices",
+        "ip_address_allocations",
+        "jos_inventory_serial_units",
+        "legacy_client_codes",
+        "mfs_personal_sms_logs",
+        "mikrotik_active_sessions",
+        "mikrotik_agent_command_metadata",
+        "mikrotik_agent_commands",
+        "mikrotik_agent_session_observations",
+        "mikrotik_dispatch_locks",
+        "monthly_usage",
+        "network_dns_activity_records",
+        "network_flow_records",
+        "network_logs",
+        "network_nat_mappings",
+        "network_pppoe_sessions",
+        "network_pppoe_usage_samples",
+        "nms_onu_pppoe_mappings",
+        "olt_onu_list",
+        "payment_checkout_attempts",
+        "payment_reassignment_requests",
+        "payment_settlements",
+        "payments",
+        "pops",
+        "staff",
+        "staff_grace_grants",
+        "support_assistant_conversations",
+        "support_assistant_messages",
+        "support_assistant_requests",
+        "unmatched_payments",
+        "wallet_unused_returns"
+      ],
+      "delete_write_tables": [
+        "activation_invoice_request",
+        "customer_connection_state",
+        "customer_identity_documents",
+        "customer_left_history",
+        "customer_mikrotik_agent_state",
+        "customer_mikrotik_service_desired",
+        "customer_mikrotik_service_state",
+        "customer_network_devices",
+        "customer_network_profiles",
+        "customer_nid_access_logs",
+        "customer_nid_staff_access_logs",
+        "customer_notification_consent",
+        "customer_portal_auth",
+        "customer_usage_graph_access",
+        "customers",
+        "ip_address_allocations",
+        "mikrotik_agent_commands",
+        "mikrotik_dispatch_locks",
+        "nms_onu_pppoe_mappings"
+      ],
+      "delete_write_roles": [
+        "01",
+        "04"
+      ]
+    },
+    {
+      "parent": "network_devices",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "network_ingest_device_map",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_agent_device_map",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_agent_registrations",
+          "parent": "network_devices",
+          "from": "router_device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_device_settings",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_discovered_interfaces",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_metric_daily",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_metric_hourly",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_metric_samples",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "olt_connector_configs",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "olt_connector_samples",
+          "parent": "network_devices",
+          "from": "device_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "delete_read_tables": [
+        "branches",
+        "customers",
+        "erp_mikrotik_routers",
+        "field_dispatch_onu_confirmations",
+        "mikrotik_active_sessions",
+        "network_config_backup_requests",
+        "network_device_router_links",
+        "network_device_snmp_credentials",
+        "network_devices",
+        "network_discovery_candidates",
+        "network_ingest_device_map",
+        "network_logs",
+        "network_stats",
+        "network_workspace_devices",
+        "network_workspace_jobs",
+        "nms_agent_device_map",
+        "nms_agent_registrations",
+        "nms_alert_events",
+        "nms_device_settings",
+        "nms_discovered_interfaces",
+        "nms_ingest_events",
+        "nms_metric_daily",
+        "nms_metric_hourly",
+        "nms_metric_samples",
+        "nms_olt_onu_previous_snapshots",
+        "nms_olt_onus",
+        "nms_onu_paths",
+        "nms_onu_pppoe_mappings",
+        "nms_splitters",
+        "olt_connector_configs",
+        "olt_connector_samples",
+        "olt_info",
+        "olt_onu_list",
+        "olt_router_observations",
+        "olt_vendor_profiles",
+        "pops",
+        "staff",
+        "support_onu_transitions",
+        "switch_snmp_ports_latest",
+        "switch_snmp_traffic_samples",
+        "upstream_failover_rules"
+      ],
+      "delete_write_tables": [
+        "network_devices",
+        "network_discovery_candidates",
+        "network_ingest_device_map",
+        "nms_agent_device_map",
+        "nms_agent_registrations",
+        "nms_alert_events",
+        "nms_device_settings",
+        "nms_discovered_interfaces",
+        "nms_ingest_events",
+        "nms_metric_daily",
+        "nms_metric_hourly",
+        "nms_metric_samples",
+        "nms_olt_onu_previous_snapshots",
+        "nms_olt_onus",
+        "nms_onu_paths",
+        "nms_onu_pppoe_mappings",
+        "nms_splitters",
+        "olt_connector_configs",
+        "olt_connector_samples",
+        "olt_router_observations"
+      ],
+      "delete_write_roles": [
+        "01",
+        "04",
+        "05"
+      ]
+    },
+    {
+      "parent": "network_ingest_routers",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "btrc_accounting_router_settings",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_custom_ping_samples",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_router_link_events",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_router_link_state",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_router_ping_samples",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_router_telemetry",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_traffic_samples",
+          "parent": "network_ingest_routers",
+          "from": "router_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "delete_read_tables": [
+        "btrc_accounting_router_settings",
+        "erp_mikrotik_routers",
+        "ipam_audit",
+        "ipam_managed_addresses",
+        "ipam_observations",
+        "mikrotik_pppoe_agents",
+        "mikrotik_router_enrollment",
+        "network_accounting_events",
+        "network_accounting_ingest_rate_limits",
+        "network_custom_ping_samples",
+        "network_dns_activity_records",
+        "network_flow_records",
+        "network_ingest_routers",
+        "network_nat_mappings",
+        "network_ping_targets",
+        "network_pppoe_sessions",
+        "network_pppoe_usage_samples",
+        "network_router_link_events",
+        "network_router_link_state",
+        "network_router_ping_samples",
+        "network_router_telemetry",
+        "network_traffic_samples"
+      ],
+      "delete_write_tables": [
+        "btrc_accounting_router_settings",
+        "network_custom_ping_samples",
+        "network_ingest_routers",
+        "network_router_link_events",
+        "network_router_link_state",
+        "network_router_ping_samples",
+        "network_router_telemetry",
+        "network_traffic_samples"
+      ],
+      "delete_write_roles": [
+        "01",
+        "05",
+        "06",
+        "07"
+      ]
+    },
+    {
+      "parent": "nms_agent_registrations",
+      "role": "04",
+      "cross_role_actions": [
+        {
+          "child": "nms_metric_samples",
+          "parent": "nms_agent_registrations",
+          "from": "agent_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        }
+      ],
+      "delete_read_tables": [
+        "network_config_backup_requests",
+        "network_devices",
+        "nms_agent_device_map",
+        "nms_agent_registrations",
+        "nms_ingest_events",
+        "nms_metric_samples",
+        "staff"
+      ],
+      "delete_write_tables": [
+        "nms_agent_device_map",
+        "nms_agent_registrations",
+        "nms_ingest_events",
+        "nms_metric_samples"
+      ],
+      "delete_write_roles": [
+        "04",
+        "05"
+      ]
+    },
+    {
+      "parent": "nms_olt_onus",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "nms_olt_onu_previous_snapshots",
+          "parent": "nms_olt_onus",
+          "from": "onu_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_onu_pppoe_mappings",
+          "parent": "nms_olt_onus",
+          "from": "onu_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "delete_read_tables": [
+        "customers",
+        "field_dispatch_onu_confirmations",
+        "network_devices",
+        "nms_alert_events",
+        "nms_olt_onu_previous_snapshots",
+        "nms_olt_onus",
+        "nms_onu_paths",
+        "nms_onu_pppoe_mappings",
+        "nms_splitters",
+        "support_onu_transitions"
+      ],
+      "delete_write_tables": [
+        "nms_alert_events",
+        "nms_olt_onu_previous_snapshots",
+        "nms_olt_onus",
+        "nms_onu_paths",
+        "nms_onu_pppoe_mappings"
+      ],
+      "delete_write_roles": [
+        "01",
+        "04"
+      ]
+    },
+    {
+      "parent": "pops",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "nms_device_settings",
+          "parent": "pops",
+          "from": "pop_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        }
+      ],
+      "delete_read_tables": [
+        "branch_pop_ledger_entries",
+        "branch_pop_wallet_accounts",
+        "branches",
+        "collector_hosts",
+        "customers",
+        "erp_mikrotik_routers",
+        "finance_accounts",
+        "finance_ledger_entries",
+        "network_devices",
+        "nms_alert_events",
+        "nms_alert_rules",
+        "nms_device_settings",
+        "nms_splitters",
+        "payment_gateway_extended_scopes",
+        "payment_gateway_scopes",
+        "payment_merchant_accounts",
+        "payment_settlements",
+        "payment_transfer_requests",
+        "pops",
+        "staff",
+        "staff_branch_scopes",
+        "staff_direct_pop_scopes",
+        "tariff_direct_pop_merchants"
+      ],
+      "delete_write_tables": [
+        "erp_mikrotik_routers",
+        "network_devices",
+        "nms_alert_events",
+        "nms_alert_rules",
+        "nms_device_settings",
+        "nms_splitters",
+        "pops"
+      ],
+      "delete_write_roles": [
+        "01",
+        "04"
+      ]
+    },
+    {
+      "parent": "staff",
+      "role": "01",
+      "cross_role_actions": [
+        {
+          "child": "hrm_attendance_devices",
+          "parent": "staff",
+          "from": "created_by",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "hrm_attendance_events",
+          "parent": "staff",
+          "from": "staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "hrm_staff_allowance_claims",
+          "parent": "staff",
+          "from": "reviewed_by",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "mikrotik_webhook_api_keys",
+          "parent": "staff",
+          "from": "created_by_staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "network_graph_favorites",
+          "parent": "staff",
+          "from": "staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "network_graph_folders",
+          "parent": "staff",
+          "from": "staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        },
+        {
+          "child": "nms_agent_registrations",
+          "parent": "staff",
+          "from": "created_by_staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "nms_device_settings",
+          "parent": "staff",
+          "from": "updated_by_staff_id",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "payroll",
+          "parent": "staff",
+          "from": "approved_by",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        },
+        {
+          "child": "payroll",
+          "parent": "staff",
+          "from": "generated_by",
+          "to": "id",
+          "on_update": "NO ACTION",
+          "on_delete": "SET NULL"
+        }
+      ],
+      "delete_read_tables": [
+        "accounting_journal_corrections",
+        "accounting_journal_reversals",
+        "accounting_vouchers",
+        "branch_pop_ledger_entries",
+        "branch_pop_wallet_accounts",
+        "branch_pop_wallet_ledger",
+        "branches",
+        "collector_cash_handovers",
+        "collector_host_actions",
+        "collector_host_alert_settings",
+        "collector_hosts",
+        "collector_maintenance_challenges",
+        "collector_vault_downloads",
+        "customer_advance_ledger",
+        "customer_contact_cards",
+        "customer_document_history",
+        "customer_kyc_documents",
+        "customer_kyc_extended_documents",
+        "customer_left_history",
+        "customer_mikrotik_service_desired",
+        "customer_nid_staff_access_logs",
+        "customer_onboarding_consents",
+        "customer_onboarding_otp_challenges",
+        "customer_requests",
+        "customer_retention_actions",
+        "customer_service_terms",
+        "customer_turbo_boosts",
+        "customer_usage_graph_access",
+        "daily_collection_reversals",
+        "erp_audit_logs",
+        "erp_backup_audit",
+        "erp_backup_runs",
+        "erp_backup_settings",
+        "erp_mikrotik_router_visibility",
+        "erp_ui_assets",
+        "erp_ui_drafts",
+        "erp_ui_field_values",
+        "erp_ui_revisions",
+        "erp_ui_transfer_jobs",
+        "expired_portal_requests",
+        "expired_portal_templates",
+        "field_dispatch_locations",
+        "field_dispatch_onu_confirmations",
+        "field_dispatch_tasks",
+        "finance_accounts",
+        "finance_ledger_entries",
+        "hrm_attendance_devices",
+        "hrm_attendance_events",
+        "hrm_attendance_locations",
+        "hrm_calendar_events",
+        "hrm_comp_off_credits",
+        "hrm_device_employee_mappings",
+        "hrm_employment_periods",
+        "hrm_field_location_points",
+        "hrm_field_shifts",
+        "hrm_field_task_verifications",
+        "hrm_final_settlements",
+        "hrm_leave_policies",
+        "hrm_legacy_employee_imports",
+        "hrm_payroll_disbursements",
+        "hrm_staff_account_controls",
+        "hrm_staff_allowance_claims",
+        "hrm_staff_documents",
+        "hrm_staff_lifecycle_events",
+        "hrm_staff_permission_overrides",
+        "hrm_staff_profiles",
+        "hrm_weekly_off_roster",
+        "inventory_pos_documents",
+        "jos_inventory_audit",
+        "jos_inventory_staff_branches",
+        "jos_inventory_transfers",
+        "mfs_authorized_listener_devices",
+        "mikrotik_agent_command_metadata",
+        "mikrotik_pppoe_agents",
+        "mikrotik_v7_export_requests",
+        "mikrotik_webhook_api_keys",
+        "network_config_backup_limits",
+        "network_config_backup_profiles",
+        "network_config_backup_requests",
+        "network_config_backup_schedules",
+        "network_devices",
+        "network_graph_btrc_shares",
+        "network_graph_definitions",
+        "network_graph_favorites",
+        "network_graph_folders",
+        "nms_agent_registrations",
+        "nms_alert_rules",
+        "nms_audit_logs",
+        "nms_device_settings",
+        "nms_splitters",
+        "payment_change_history",
+        "payment_gateway_extended_scopes",
+        "payment_gateway_scopes",
+        "payment_gateway_settlement_modes",
+        "payment_merchant_accounts",
+        "payment_reassignment_requests",
+        "payment_settlements",
+        "payment_transfer_requests",
+        "payments",
+        "payroll",
+        "permissions",
+        "pops",
+        "record_deletion_requests",
+        "recovery_agent_jobs",
+        "reseller_wallet_clawback_reversals",
+        "reseller_wallet_clawbacks",
+        "reseller_wallet_entries",
+        "roles",
+        "staff",
+        "staff_auth",
+        "staff_auth_session_records",
+        "staff_branch_scopes",
+        "staff_contact_changes",
+        "staff_direct_pop_scopes",
+        "staff_geo_active_sessions",
+        "staff_geo_login_events",
+        "staff_geo_login_policies",
+        "staff_geo_session_checkpoints",
+        "staff_grace_grants",
+        "staff_login_activity",
+        "staff_network_guard",
+        "staff_passkey_challenges",
+        "staff_passkey_credentials",
+        "staff_password_resets",
+        "staff_role_assignments",
+        "staff_self_profiles",
+        "support_assistant_conversations",
+        "support_assistant_messages",
+        "support_assistant_settings",
+        "tenant_localization_settings",
+        "tenant_support_grants",
+        "unmatched_payments",
+        "upstream_failover_rules",
+        "vpn_node_defaults",
+        "vpn_node_enrollment_grants",
+        "vpn_nodes",
+        "wallet_refund_policies",
+        "wallet_return_approvals",
+        "wallet_service_permissions",
+        "wallet_unused_returns"
+      ],
+      "delete_write_tables": [
+        "branch_pop_wallet_accounts",
+        "branch_pop_wallet_ledger",
+        "customer_left_history",
+        "customer_mikrotik_service_desired",
+        "hrm_attendance_devices",
+        "hrm_attendance_events",
+        "hrm_attendance_locations",
+        "hrm_legacy_employee_imports",
+        "hrm_staff_account_controls",
+        "hrm_staff_allowance_claims",
+        "hrm_staff_permission_overrides",
+        "hrm_staff_profiles",
+        "mikrotik_webhook_api_keys",
+        "network_graph_favorites",
+        "network_graph_folders",
+        "nms_agent_registrations",
+        "nms_alert_rules",
+        "nms_audit_logs",
+        "nms_device_settings",
+        "nms_splitters",
+        "payment_change_history",
+        "payments",
+        "payroll",
+        "staff",
+        "staff_auth",
+        "staff_branch_scopes",
+        "staff_contact_changes",
+        "staff_geo_active_sessions",
+        "staff_geo_login_events",
+        "staff_geo_login_policies",
+        "staff_geo_session_checkpoints",
+        "staff_login_activity",
+        "staff_password_resets",
+        "staff_role_assignments",
+        "staff_self_profiles"
+      ],
+      "delete_write_roles": [
+        "01",
+        "02",
+        "04",
+        "06"
+      ]
+    }
+  ],
+  "target_move_closure": {
+    "table": "network_ping_targets",
+    "outgoing_fk_parents": [],
+    "attached_triggers": [],
+    "incoming_cross_role_fks": [
+      {
+        "child": "network_custom_ping_samples",
+        "parent": "network_ping_targets",
+        "from": "target_key",
+        "to": "target_key",
+        "on_update": "NO ACTION",
+        "on_delete": "NO ACTION"
+      }
+    ],
+    "additional_business_moves_required": false
+  },
+  "groups": [
+    {
+      "group": "ping_target.patch.atomic",
+      "read_tables": [
+        "erp_audit_logs",
+        "network_ping_targets",
+        "staff"
+      ],
+      "write_tables": [
+        "erp_audit_logs",
+        "network_ping_targets"
+      ],
+      "expanded_objects": [],
+      "table_functions": [],
+      "materialized_cte_reads": [],
+      "roles": [
+        "01"
+      ],
+      "read_roles": [
+        "01"
+      ],
+      "write_roles": [
+        "01"
+      ],
+      "cross_role_writes": false,
+      "unresolved_statement_indices": [],
+      "cross_role": false,
+      "contains_writes": true,
+      "review_complete": false,
+      "statement_details": [
+        {
+          "sql_sha256": "22b083e2ff7f509d1491f87d66c39923222b4f34db09a95b199bb01c4e3df590",
+          "bind_count": 9,
+          "opcode_count": 124
+        },
+        {
+          "sql_sha256": "eab3d0b5eeab8748402c4f402b5c1af6824707b6d3df6fbb9491d7e7e52d97f2",
+          "bind_count": 8,
+          "opcode_count": 103
+        },
+        {
+          "sql_sha256": "7efb4d8472ce5322329cc3e99c5390b13bc6331e02d29e968c5e3e326d039746",
+          "bind_count": 0,
+          "opcode_count": 14
+        }
+      ],
+      "opcode_count": 241
+    },
+    {
+      "group": "ping_target.post.atomic",
+      "read_tables": [
+        "network_ping_targets",
+        "staff"
+      ],
+      "write_tables": [
+        "erp_audit_logs",
+        "network_ping_targets"
+      ],
+      "expanded_objects": [],
+      "table_functions": [],
+      "materialized_cte_reads": [],
+      "roles": [
+        "01"
+      ],
+      "read_roles": [
+        "01"
+      ],
+      "write_roles": [
+        "01"
+      ],
+      "cross_role_writes": false,
+      "unresolved_statement_indices": [],
+      "cross_role": false,
+      "contains_writes": true,
+      "review_complete": false,
+      "statement_details": [
+        {
+          "sql_sha256": "dc252e9dbae24a84c86c8f2d172ba1f0351a005f5c13d2b66706e0e24430df62",
+          "bind_count": 4,
+          "opcode_count": 90
+        },
+        {
+          "sql_sha256": "154398d1ab211404bbfad08766cb023424223fdc155f3ae3fc78af7b890de75a",
+          "bind_count": 7,
+          "opcode_count": 107
+        },
+        {
+          "sql_sha256": "7efb4d8472ce5322329cc3e99c5390b13bc6331e02d29e968c5e3e326d039746",
+          "bind_count": 0,
+          "opcode_count": 14
+        }
+      ],
+      "opcode_count": 211
+    }
+  ],
+  "group_count": 2,
+  "statement_instances": 6,
+  "input_file": "tools/disaster-recovery/ping_target_transaction_groups.json",
+  "input_sha256": "dd46cb0ad37cb29193b7cd9f4d30de647a54183d17425ee483716b89f723d72d",
+  "capture_receipt_file": "tools/disaster-recovery/ping_target_transaction_groups_source_receipt.json",
+  "capture_receipt_sha256": "7ad64b3ee91071680951574e9c7361bafba8c10f9cff077659bfd7f3cf2e02b7",
+  "reproducer_file": "tools/disaster-recovery/review_ping_target_allocation.py",
+  "reproducer_sha256": "0b95b6fdecfb13ae3a0a69b4dab0927c7f776f418747eaa243d4eb904458a1d8",
+  "source_application_rows_loaded": 0,
+  "source_application_dml_executed": false,
+  "source_trigger_actions_executed": false,
+  "total_changes": 0,
+  "pragmas": {
+    "foreign_keys": 1,
+    "recursive_triggers": 1,
+    "trusted_schema": 0,
+    "query_only": 1
+  },
+  "original_schema_definitions_preserved": true,
+  "scope": "Two new current fixture-derived target batches only, plus the existing representative schema compiler for updated FK/DELETE dependency counts. Earlier 241/243 and 232-group qualifications are historical; they were not rerun or relabeled here. NULL EXPLAIN bindings contain no application data.",
+  "limits": [
+    "This file is not an active migration manifest or authorization to allocate or relocate tables.",
+    "Target configuration and its audit require canonical Business atomicity. Raw ping and traffic remain in their original review roles.",
+    "The added target_key parent relationship requires retained-key/retirement qualification before physical separation; no parent or FK guard was installed by this review.",
+    "All 12 original wallet/invoice trigger automatic/execution blocks remain unchanged; no blocked action was retried.",
+    "Current Business capacity, full runtime routing and lease qualification, complete parity/recovery and cutover remain unaccepted."
+  ]
+}

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { DatabaseSync } from "node:sqlite";
+import { buildSync } from "esbuild";
 
 // Execute the real route and policy SQL with isolated credentials and SQLite.
 const policy = new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts", "utf8"))
   .replace(/^export /gm, "") + "\nreturn {collectionPermitted,collectionDeviceSql,collectorControlDefaults};")();
 const db = new DatabaseSync(":memory:");
+db.exec("PRAGMA foreign_keys=ON");
 db.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
   CREATE TABLE nms_agent_registrations(id INTEGER PRIMARY KEY,token_hash TEXT,is_active INTEGER);
@@ -27,6 +29,12 @@ db.exec(`
     (7,161,'v2c','fixture-seven','outbound_agent',1),(8,161,'v2c','bad-ciphertext','outbound_agent',1);
   INSERT INTO nms_agent_device_map VALUES(1,1),(1,2),(1,4),(1,5),(1,6),(1,7),(1,8),(2,3);
 `);
+const portalMigration=readFileSync("migrations/2026-11-30_public_billing_portal.sql","utf8");
+db.exec(portalMigration.match(/CREATE TABLE IF NOT EXISTS billing_portal_preferences \([\s\S]*?\n\);/)[0]);
+db.exec("INSERT INTO billing_portal_preferences VALUES('owner_standalone',0,0)");
+const portalBuild=buildSync({stdin:{contents:'export {billPreferences} from "./app/lib/billing-portal.server";',resolveDir:process.cwd()},bundle:true,write:false,platform:"node",packages:"external",format:"cjs"});
+const portalModule={exports:{}};
+new Function("module","exports","require",portalBuild.outputFiles[0].text)(portalModule,portalModule.exports,createRequire(import.meta.url));
 const hash = value => createHash("sha256").update(value).digest("hex");
 const tokenOne = "a".repeat(64), tokenTwo = "b".repeat(64), inactiveToken = "c".repeat(64);
 for (const [id, token, active] of [[1, tokenOne, 1], [2, tokenTwo, 1], [3, inactiveToken, 0]])
@@ -54,12 +62,12 @@ const { loader } = new Function("digestHex", "decryptNmsSnmpCredential", "oracle
   },
   async request => { delegations.push(["oracle", request.url]); return Response.json({ delegated: "oracle" }); },
   async request => { delegations.push(["oracle-router", request.url]); return Response.json({ delegated: "oracle-router" }); },
-  policy.collectionPermitted, policy.collectionDeviceSql, async () => ({ redirect: false, tenant: "fixture" }),
+  policy.collectionPermitted, policy.collectionDeviceSql, portalModule.exports.billPreferences,
 );
 const request = (token = tokenOne, query = "", method = "GET") => loader({
   request: new Request("https://fixture.invalid/api/nms/agent-config" + query, {
     method, headers: token === null ? {} : { Authorization: "Bearer " + token },
-  }), context: { cloudflare: { env: { DB } } },
+  }), context: { cloudflare: { env: { DB, PAYMENT_POLICY_MODE:"owner_standalone" } } },
 });
 const set = (key, value) => db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value);
 const remove = key => db.prepare("DELETE FROM settings WHERE key=?").run(key);
@@ -109,5 +117,45 @@ for (const collector of ["oracle", "oracle-router"])
   assert.deepEqual(await (await request(null, "?collector=" + collector)).json(), { delegated: collector });
 assert.equal(queries.length, 0);
 assert.equal(delegations.length, 2);
+
+// Exercise the real expired-profile policy join, including its stored portal
+// preference and installation identity. Receiving this policy is not evidence
+// that a router has applied a profile, NAT rule, or captive portal redirect.
+db.exec(`
+ ALTER TABLE nms_agent_registrations ADD COLUMN router_device_id INTEGER;
+ ALTER TABLE network_devices ADD COLUMN mikrotik_router_id INTEGER;
+ ALTER TABLE network_devices ADD COLUMN branch_id INTEGER;
+ ALTER TABLE network_devices ADD COLUMN pop_id INTEGER;
+ CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+ CREATE TABLE mikrotik_ppp_profiles(router_id INTEGER,profile_name TEXT,remote_address TEXT,PRIMARY KEY(router_id,profile_name));
+ INSERT INTO erp_mikrotik_routers VALUES(10,1,3,1),(20,2,4,1);
+ INSERT INTO mikrotik_ppp_profiles VALUES(10,'Fixture-Expired','Fixture-Expired-Pool'),(20,'Other-Expired','Other-Expired-Pool');
+ UPDATE network_devices SET mikrotik_router_id=10,branch_id=1,pop_id=3 WHERE id=1;
+ UPDATE network_devices SET mikrotik_router_id=20,branch_id=2,pop_id=4 WHERE id=3;
+ UPDATE nms_agent_registrations SET router_device_id=CASE id WHEN 1 THEN 1 WHEN 2 THEN 3 END;
+ UPDATE billing_portal_preferences SET redirect_enabled=1 WHERE tenant_id='owner_standalone';
+`);
+db.exec(portalMigration.match(/CREATE TABLE IF NOT EXISTS billing_expired_access \([\s\S]*?\n\);/)[0]);
+db.exec("INSERT INTO billing_expired_access VALUES('owner_standalone',10,'Fixture-Expired','Fixture-Expired-Pool',0,0),('other-tenant',20,'Other-Expired','Other-Expired-Pool',0,0)");
+const expiredPolicy=async token=>(await (await request(token,"?view=expired-pppoe-policy")).json()).policy;
+set(controlKey,JSON.stringify({...policy.collectorControlDefaults(),enabled:false}));
+decryptions.length=0;
+assert.deepEqual(await expiredPolicy(tokenOne),{profile_name:"Fixture-Expired",pool_name:"Fixture-Expired-Pool",radius_enabled:0,hotspot_enabled:0,landing_path:"/internet-expired"});
+assert.equal(decryptions.length,0,"billing policy does not disclose collector credentials");
+assert.equal(await expiredPolicy(tokenTwo),null,"another installation's expired policy is not disclosed");
+for(const [change,restore,label] of [
+ ["UPDATE billing_portal_preferences SET redirect_enabled=0","UPDATE billing_portal_preferences SET redirect_enabled=1","redirect disabled"],
+ ["UPDATE billing_expired_access SET tenant_id='not-this-installation' WHERE router_id=10","UPDATE billing_expired_access SET tenant_id='owner_standalone' WHERE router_id=10","tenant mismatch"],
+ ["UPDATE erp_mikrotik_routers SET is_active=0 WHERE id=10","UPDATE erp_mikrotik_routers SET is_active=1 WHERE id=10","inactive router"],
+ ["UPDATE mikrotik_ppp_profiles SET remote_address='Wrong-Pool' WHERE router_id=10","UPDATE mikrotik_ppp_profiles SET remote_address='Fixture-Expired-Pool' WHERE router_id=10","profile/pool mismatch"],
+ ["UPDATE network_devices SET branch_id=2 WHERE id=1","UPDATE network_devices SET branch_id=1 WHERE id=1","branch mismatch"],
+ ["UPDATE network_devices SET pop_id=NULL WHERE id=1","UPDATE network_devices SET pop_id=3 WHERE id=1","POP mismatch"],
+ ["UPDATE nms_agent_registrations SET router_device_id=3 WHERE id=1","UPDATE nms_agent_registrations SET router_device_id=1 WHERE id=1","unassigned router device"],
+]){
+ db.exec(change);assert.equal(await expiredPolicy(tokenOne),null,label);db.exec(restore);
+}
+assert.equal((await request(inactiveToken,"?view=expired-pppoe-policy")).status,401);
+assert.equal((await request(null,"?view=expired-pppoe-policy")).status,401);
 db.close();
 console.log("PASS NMS agent config: real SQLite pause filtering, auth-before-inventory, assignment isolation, credential preservation, Oracle and billing control compatibility");
+console.log("PASS expired-access policy: stored preference, installation/router/profile/pool/Branch/POP binding, collection-OFF independence and denied inactive/unassigned callers; no router execution claimed");

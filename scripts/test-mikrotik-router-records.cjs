@@ -14,6 +14,7 @@ const {emptyRouter,blankEndpoint}=require("../app/lib/mikrotik-router-form.ts");
 const {getPlatformProxy}=require("wrangler");
 const origin="https://erp.example.test",admin={role:"admin",staffId:1,permissions:["*"]};
 const base=async(db,sql)=>{for(const q of sql.split(";").filter(s=>s.trim()))await db.prepare(q).run()};
+const originalTable=(file,name)=>{const ddl=fs.readFileSync(file,"utf8").match(new RegExp("CREATE TABLE IF NOT EXISTS "+name+"\\s*\\([^;]+;","i"))?.[0];assert.ok(ddl,name+" original DDL");return ddl;};
 async function migration(db,name){
  const script=fs.readFileSync("migrations/"+name,"utf8").replace(/^\s*--[^\n]*/gm,"");
  for(const q of script.split(/\n(?=CREATE (?:TABLE|VIEW|TRIGGER|INDEX|UNIQUE INDEX))/i).filter(s=>s.trim()))await db.prepare(q.trim()).run();
@@ -27,7 +28,7 @@ async function migration(db,name){
  CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT UNIQUE);
  CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id,access_level);CREATE TABLE staff_direct_pop_scopes(staff_id,pop_id);
  CREATE VIEW enterprise_staff_scopes AS SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes UNION ALL SELECT staff_id,NULL,pop_id FROM staff_direct_pop_scopes;
- CREATE TABLE scope_hardware_permissions(scope TEXT,grants_json TEXT);CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
+ CREATE TABLE scope_hardware_permissions(scope TEXT,grants_json TEXT);${originalTable("migrations/0012_rbac_payment_approvals.sql","erp_audit_logs")}
  CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY REFERENCES erp_mikrotik_routers(id),token_hash TEXT UNIQUE,is_active INTEGER,created_at TEXT,last_seen_at TEXT);
  CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id,customer_id,operation,requested_at,claimed_at,completed_at,attempt_count,last_error,status);
  CREATE TABLE customers(id INTEGER PRIMARY KEY,username,archived_at,branch_id,pop_id,mikrotik_router_id,package_id,protocol_type);
@@ -42,9 +43,21 @@ async function migration(db,name){
  INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext) VALUES('Existing fixture','old.invalid',0,'','');
  INSERT INTO mikrotik_router_agent_tokens VALUES(1,'fixture-existing-hash',1,'previous',NULL)`);
  await migration(db,"0157_mikrotik_connection_mode_health.sql");await migration(db,"2026-12-05-mikrotik-sync-workspace.sql");
+ await migration(db,"2026-11-29-tenant-installation-state.sql");await migration(db,"2026-11-30-signed-package-limits.sql");
  const clockSql=fs.readFileSync("migrations/2026-12-10-router-verification-clock.sql","utf8").replace(/^\s*--[^\n]*/gm,"");
  await base(db,clockSql);
  await db.prepare("CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT,revision INTEGER,PRIMARY KEY(tenant_id,role))").run();
+ const fixtureState={ack:null},recordedBatches=[];
+ function observed(sql,raw=db.prepare(sql),bindCount=0){return {raw,sql,bindCount,
+  bind(...args){return observed(sql,raw.bind(...args),args.length);},first(...args){return raw.first(...args);},all(...args){return raw.all(...args);},run(...args){return raw.run(...args);}};}
+ env.DB={prepare:sql=>observed(sql),async batch(statements){
+  recordedBatches.push(statements.map(s=>({sql:s.sql,bind_count:s.bindCount})));
+  const results=await db.batch(statements.map(s=>s.raw));
+  if(fixtureState.ack==="lost")throw Error("Fixture lost committed acknowledgement");
+  if(fixtureState.ack==="truncated")return results.slice(0,-1);
+  if(fixtureState.ack==="bad_receipt")results.at(-1).results=[{id:-1,revision:1}];
+  return results;
+ }};
  const call=(method,id,data,actor=admin,installer=false)=>routerRecord(new Request(origin+"/api/mikrotik/routers"+(id?"/"+id:"")+(installer?"/installer":""),{method,headers:{Origin:origin,"Content-Type":"application/json"},body:method==="GET"?undefined:JSON.stringify(data??{})}),env,actor,id,installer);
  const payload={...emptyRouter(),requestId:crypto.randomUUID(),name:"Branch fixture",role:"POP",branch_id:1,pop_id:5,timeout:20};
  payload.collection={discovery:false,ping:true,graph:false,monitoring:true};
@@ -59,6 +72,48 @@ async function migration(db,name){
  await parsed(call("PATCH",id,{...first,collectionVersion:"stale",requestId:crypto.randomUUID()}),409);
  const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");
  await parsed(call("POST",null,payload),409);await parsed(call("GET",id,null,{...admin,role:"staff",staffId:2}),403);
+ const capturedGroups=[];
+ for(const collection of [false,true])for(const enrollment of [false,true]){
+  const draft=structuredClone(payload);draft.name=`Creation variant ${Number(collection)} ${Number(enrollment)}`;draft.requestId=crypto.randomUUID();
+  if(!collection)delete draft.collection;
+  draft.policy.routes.forEach(r=>r.enabled=r.key===(enrollment?"outbound_agent":"api_ssl"));
+  const saved=await parsed(call("POST",null,draft),201);
+  capturedGroups.push({name:`router.record.new1.collection${Number(collection)}.enroll${Number(enrollment)}`,statements:recordedBatches.at(-1)});
+  assert.equal(saved.enrolled,enrollment);assert.equal(saved.revision,1);
+  const auditCount=await db.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='router.record.create' AND entity_id=?").bind(String(saved.id)).first("n");assert.equal(auditCount,1);
+  await parsed(call("POST",null,{...draft,name:draft.name+" replay"}),409);
+  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name=?").bind(draft.name+" replay").first("n"),0);
+ }
+ for(const group of capturedGroups)for(const statement of group.statements){assert.ok(statement.bind_count<=100);assert.ok(Buffer.byteLength(statement.sql)<=100000);}
+ if(process.env.ISSUE524_SQL_CAPTURE)fs.writeFileSync(process.env.ISSUE524_SQL_CAPTURE,JSON.stringify(capturedGroups,null,2)+"\n",{mode:0o600});
+ const tables=["erp_mikrotik_routers","mikrotik_managed_routers","mikrotik_sync_policy","mikrotik_router_connection_modes","settings","network_ingest_routers","network_ingest_credentials","mikrotik_router_agent_tokens","mikrotik_router_enrollment","erp_audit_logs","sqlite_sequence"];
+ const snapshot=async()=>Promise.all(tables.map(async t=>[t,(await db.prepare('SELECT * FROM "'+t+'" ORDER BY rowid').all()).results]));
+ await db.prepare("INSERT INTO tenant_installation_state(tenant_id,claim_id,signed_license,completed_at_ms) VALUES(?,?,?,?)").bind("owner_standalone",crypto.randomUUID(),"fixture-only-signed-license",Date.now()).run();
+ await db.prepare("INSERT INTO tenant_signed_package_limits(tenant_id,issued_ms,routers) VALUES('owner_standalone',1,(SELECT count(*) FROM erp_mikrotik_routers))").run();
+ const beforeQuota=await snapshot();
+ await parsed(call("POST",null,{...payload,name:"Quota rejected",requestId:crypto.randomUUID()}),503);
+ assert.deepEqual(await snapshot(),beforeQuota,"Original signed quota trigger still rejects the complete creation without side effects");
+ await db.batch([db.prepare("DELETE FROM tenant_signed_package_limits WHERE tenant_id='owner_standalone'"),db.prepare("DELETE FROM tenant_installation_state WHERE tenant_id='owner_standalone'")]);
+ for(const table of tables.filter(t=>t!=="sqlite_sequence"))for(const failure of ["ABORT","IGNORE"]){
+  const before=await snapshot();
+  const condition=table==="erp_audit_logs"?"WHEN NEW.action='router.record.create'":table==="settings"?"WHEN NEW.key LIKE 'network.mikrotik.collection.inventory.%'":"";
+  await db.prepare(`CREATE TRIGGER fixture_failure BEFORE INSERT ON ${table} ${condition} BEGIN SELECT RAISE(${failure}${failure==="ABORT"?",'fixture rejected write'":""}); END;`).run();
+  await parsed(call("POST",null,{...payload,name:"Atomic failure fixture",requestId:crypto.randomUUID()}),failure==="ABORT"?503:409);
+  assert.deepEqual(await snapshot(),before,table+" "+failure+" rolls back all rows and sequence state");
+  await db.prepare("DROP TRIGGER fixture_failure").run();
+ }
+ const concurrent={...payload,name:"Concurrent name",requestId:crypto.randomUUID()};
+ const raced=await Promise.all([call("POST",null,concurrent),call("POST",null,{...concurrent,requestId:crypto.randomUUID()})]);
+ assert.deepEqual(raced.map(r=>r.status).sort(),[201,409]);
+ assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name=?").bind(concurrent.name).first("n"),1);
+ for(const ack of ["lost","truncated","bad_receipt"]){
+  const draft={...payload,name:"Acknowledgement "+ack,requestId:crypto.randomUUID()};fixtureState.ack=ack;
+  await parsed(call("POST",null,draft),ack==="lost"?503:409);fixtureState.ack=null;
+  assert.equal(await db.prepare("SELECT count(*) n FROM mikrotik_managed_routers WHERE created_operation=?").bind(draft.requestId).first("n"),1);
+  await parsed(call("POST",null,draft),409);
+  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name=?").bind(draft.name).first("n"),1);
+ }
+ console.log("PASS router creation receipts: four variants, original audit DDL, ABORT/IGNORE rollback, concurrent names, stable request replay and lost/invalid committed ACK");
  await parsed(call("PATCH",id,{...first,tenant_id:"other",requestId:crypto.randomUUID()}),400);
  const full={...first,name:"Renamed fixture",requestId:crypto.randomUUID()};
  full.policy.routes.forEach(r=>r.enabled=true);full.policy.routes.reverse();

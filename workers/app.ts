@@ -12,6 +12,9 @@ import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
+import { readPacketLossHistory } from "./lib/packet-loss-history";
+import { oracleHistoryEnabled, oracleRecordedHistoryMode, pinOraclePrimaryReader, readOraclePacketLoss, readOraclePingTargetObservations, type OracleHistoryEnv, type OraclePrimaryReadSession } from "../app/lib/oracle-history.server";
+import {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix} from "../app/lib/collector-policy.server";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
 import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
@@ -313,6 +316,11 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
 
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const historyEnv=env as Env & OracleHistoryEnv;
+  if(historyEnv.ORACLE_HISTORY_MODE&&historyEnv.ORACLE_HISTORY_MODE!=="disabled"){
+    const {handleOracleNetworkIngestStatus}=await import("./lib/oracle-network-status");
+    return handleOracleNetworkIngestStatus(request,historyEnv,session);
+  }
   const url=new URL(request.url),pingOnly=url.searchParams.get("view")==="ping",selected=url.searchParams.get("router_id");
   if(selected!==null&&!/^[1-9][0-9]*$/.test(selected))return Response.json({success:false,error:"Invalid router selection."},{status:400});
   const selectedId=selected===null?null:Number(selected);
@@ -398,20 +406,18 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
   return Response.json({success:true,routers:visibleRouters.map(({collection_settings,...router})=>router),devices:visibleDevices,mappings:filteredMappings,trafficSamples:samplesFor(traffic.results||[],"graph"),telemetry:samplesFor(telemetry.results||[],"monitoring"),pingSamples:samplesFor(pings.results||[],"ping"),pingHistory:samplesFor(pingHistory.results||[],"ping"),linkStates:samplesFor(links.results||[],"monitoring"),linkEvents:samplesFor(linkEvents.results||[],"monitoring"),erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
-// A target is globally synced only when *each active telemetry router* has
-// actually reported the current destination after the target's last edit.
-// Never treat one router's successful custom ping as an ACK from other routers.
-// The raw event fields confirm the address observed by RouterOS; a DB fallback
-// target_address alone is not evidence of configuration acceptance.
-const allRouterPingConfigAcked = `
-  EXISTS(SELECT 1 FROM network_ingest_routers active WHERE active.is_active=1)
+// Unversioned RouterOS samples can show the reported destination, but never
+// acknowledge an ERP configuration revision. Every active router needs its own
+// observation above the audit's recorded source ID fence. A delayed payload may
+// satisfy this observation; it still cannot prove a fresh configuration pull.
+const allRouterPingDestinationObserved = `
+  t.is_enabled=1 AND t.server_revision IS NOT NULL AND t.sample_after_id IS NOT NULL
+  AND EXISTS(SELECT 1 FROM routers)
   AND NOT EXISTS (
-    SELECT 1 FROM network_ingest_routers router
-    WHERE router.is_active=1 AND NOT EXISTS (
+    SELECT 1 FROM routers router WHERE NOT EXISTS (
       SELECT 1 FROM network_custom_ping_samples sample
-      WHERE sample.router_id=router.id
-        AND sample.target_key=t.target_key
-        AND datetime(sample.received_at)>=datetime(t.updated_at)
+      WHERE sample.router_id=router.id AND sample.target_key=t.target_key
+        AND sample.id>t.sample_after_id AND sample.id<=?
         AND lower(trim(coalesce(
           nullif(json_extract(sample.raw_payload,'$.configured_address'),''),
           json_extract(sample.raw_payload,'$.target_address'),''
@@ -420,17 +426,92 @@ const allRouterPingConfigAcked = `
   )`;
 async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
+ const historyEnv=env as Env & OracleHistoryEnv & import("../app/lib/raw-history-source.server").RawHistorySourceEnv;
+ const unavailable=()=>Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
+ const externalRaw=!!historyEnv.RAW_HISTORY_SOURCE_MODE&&historyEnv.RAW_HISTORY_SOURCE_MODE!=="disabled";
+ const rawDatabase=async()=>externalRaw?await (await import("../app/lib/raw-history-source.server")).resolveRawHistorySource(historyEnv):env.DB;
+ const sourceIdentity=()=>{
+  const identity=historyEnv.ORACLE_HISTORY_SOURCE_ID;
+  if(identity==="legacy-d1"&&(externalRaw||oracleHistoryEnabled(historyEnv)))throw Error("History source identity unavailable");
+  if(typeof identity==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(identity))return identity;
+  if(identity||externalRaw||oracleHistoryEnabled(historyEnv))throw Error("History source identity unavailable");
+  return "legacy-d1";
+ };
+ const present=(target:any,observed=false,revision:number|null=null)=>({...target,
+  sync_status:target.sync_status==="failed"?"failed":"pending",configuration_status:"unverified",
+  configuration_acknowledged:false,destination_observed:observed,server_revision:revision});
  if(request.method==="GET"||request.method==="HEAD"){
-  const rows=await env.DB.prepare(`SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,
-   CASE WHEN t.is_enabled=1 AND ${allRouterPingConfigAcked} THEN 'synced'
-     WHEN t.sync_status='failed' THEN 'failed' ELSE 'pending' END AS sync_status,
-   t.created_at,t.updated_at
-   FROM network_ping_targets t ORDER BY t.id DESC`).all<any>();
-  return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
+  let remote:boolean;try{remote=oracleHistoryEnabled(historyEnv);}catch{return unavailable();}
+  const tenant=await tenantForWorkspace(env);
+  const scope=async()=>{
+   const lineage=sourceIdentity();
+   const [routers,rows]=await Promise.all([
+    env.DB.prepare("SELECT r.id,r.mikrotik_router_id,EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.mikrotik_router_id AND m.tenant_id<>?) AS foreign_owner FROM network_ingest_routers r WHERE r.is_active=1 ORDER BY r.id LIMIT 5001").bind(tenant).all<{id:number;mikrotik_router_id:number|null;foreign_owner:number}>(),
+    env.DB.prepare(`SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,t.sync_status,t.created_at,t.updated_at,
+      a.id AS audit_revision,a.after_json AS audit_after_json FROM network_ping_targets t
+      LEFT JOIN erp_audit_logs a ON a.id=(SELECT MAX(e.id) FROM erp_audit_logs e
+        WHERE e.module='network' AND e.entity_type='ping_target' AND
+          ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR
+           (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT))))
+      ORDER BY t.id DESC LIMIT 257`).all<any>()
+   ]);
+   if(!routers.success||!Array.isArray(routers.results)||routers.results.length>5000||routers.results.some(r=>!Number.isSafeInteger(r.id)||r.id<=0||r.foreign_owner!==0)||
+      !rows.success||!Array.isArray(rows.results)||rows.results.length>256||routers.results.length*rows.results.length>50000)throw Error("Invalid history scope");
+   const policyKeys=[...new Set([collectorControlKey,...routers.results.map(row=>collectorDevicePrefix+
+    (row.mikrotik_router_id==null?"telemetry."+row.id:"inventory."+row.mikrotik_router_id))])];
+   const keys=policyKeys.flatMap(key=>[key,collectorPolicyRevisionKey(key)]);
+   const policies=await env.DB.prepare("SELECT wanted.value AS key,(SELECT value FROM settings WHERE key=wanted.value) AS value FROM json_each(?) wanted ORDER BY key")
+    .bind(JSON.stringify(keys)).all<{key:string;value:string|null}>();
+   if(!policies.success||!Array.isArray(policies.results)||policies.results.length!==keys.length)throw Error("Collection revision unavailable");
+   const targets=rows.results.map(({audit_revision,audit_after_json,...target})=>target);
+   const versions=rows.results.map(({audit_revision,audit_after_json,...target})=>{
+    let receipt:any=null;try{receipt=JSON.parse(audit_after_json);}catch{}
+    const fence=receipt?.observation_receipt;
+    const qualified=Number.isSafeInteger(audit_revision)&&audit_revision>0&&receipt&&
+     ["id","name","address","target_key","is_enabled","updated_at"].every(key=>receipt[key]===target[key])&&
+     receipt.sync_status==="pending"&&fence&&typeof fence==="object"&&!Array.isArray(fence)&&
+     Object.keys(fence).sort().join(",")==="sample_after_id,source_db_id,version"&&fence.version===1&&fence.source_db_id===lineage&&
+     Number.isSafeInteger(fence.sample_after_id)&&fence.sample_after_id>=0;
+    return {id:target.id,target_key:target.target_key,address:target.address,is_enabled:target.is_enabled,updated_at:target.updated_at,
+     server_revision:qualified?audit_revision:null,sample_after_id:qualified?fence.sample_after_id:null};
+   });
+   return {routerIds:routers.results.map(r=>r.id),routers:routers.results,targets,versions,
+    audit:rows.results.map(row=>[row.audit_revision,row.audit_after_json]),policies:policies.results,lineage};
+  };
+  let before:Awaited<ReturnType<typeof scope>>,observations:{target_id:number;server_revision:number|null;destination_observed:boolean}[]=[];
+  try{
+   before=await scope();
+   if(before.routerIds.length&&before.targets.length){
+    const raw=await rawDatabase();
+    const latest=await raw.prepare("SELECT COALESCE(MAX(id),0) AS through_id FROM network_custom_ping_samples").first<{through_id:number}>();
+    if(!latest||!Number.isSafeInteger(latest.through_id)||latest.through_id<0)return unavailable();
+    if(remote)observations=await readOraclePingTargetObservations(historyEnv,{tenant,routerIds:before.routerIds,
+     minimumThroughId:latest.through_id,targets:before.versions});
+    else{
+     const result=await raw.prepare(`WITH targets AS (
+       SELECT CAST(key AS INTEGER) ordinal,json_extract(value,'$.id') id,json_extract(value,'$.target_key') target_key,
+         json_extract(value,'$.address') address,json_extract(value,'$.is_enabled') is_enabled,
+         json_extract(value,'$.server_revision') server_revision,json_extract(value,'$.sample_after_id') sample_after_id
+       FROM json_each(?)), routers AS (SELECT CAST(value AS INTEGER) id FROM json_each(?))
+       SELECT t.id AS target_id,t.server_revision,CASE WHEN ${allRouterPingDestinationObserved} THEN 1 ELSE 0 END AS destination_observed
+       FROM targets t ORDER BY t.ordinal`).bind(JSON.stringify(before.versions),JSON.stringify(before.routerIds),latest.through_id)
+       .all<{target_id:number;server_revision:number|null;destination_observed:number}>();
+     if(!result.success||!Array.isArray(result.results)||result.results.length!==before.targets.length)throw Error("Observation unavailable");
+     observations=result.results.map(row=>({...row,destination_observed:row.destination_observed===1}));
+    }
+   }
+  }catch{return unavailable();}
+  const current=await getStaffSession(env,new Request(request));
+  if(!current||current.staffId!==session.staffId||(!networkIsAdmin(current)&&!hasPermission(current,"network.mikrotik.view"))||
+     await tenantForWorkspace(env)!==tenant)return Response.json({success:false,error:"Ping target access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+  try{if(JSON.stringify(await scope())!==JSON.stringify(before))return Response.json({success:false,error:"Ping target configuration changed; reload"},{status:409,headers:{"Cache-Control":"no-store"}});}catch{return unavailable();}
+  const evidence=new Map(observations.map(row=>[row.target_id,row]));
+  return Response.json({success:true,targets:before.targets.map((target,index)=>present(target,
+   target.is_enabled===1&&evidence.get(target.id)?.destination_observed===true,before.versions[index].server_revision))},{headers:{"Cache-Control":"no-store"}});
  }
  if(request.method!=="POST"&&request.method!=="PATCH")return Response.json({success:false,error:"Method not allowed"},{status:405});
- // These targets are pulled by every active router. A Branch/POP-scoped
- // manager must not alter monitoring configuration outside their scope.
+ // Global targets remain administrator-only. The raw source fence is evidence,
+ // never permission, and never changes the frozen RouterOS pull/payload format.
  if(!networkIsAdmin(session))return Response.json({success:false,error:"Administrator permission required to change global ping targets"},{status:403});
  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON required"},{status:415});
@@ -438,35 +519,53 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  const address=normalizePingTargetAddress(body?.address);
  const name=String(body?.name||address).trim();
  if(!address||!name||name.length>80)return Response.json({success:false,error:"Valid domain, IPv4, or IPv6 address and name (max 80) required"},{status:400});
+ const fence=async()=>{
+  const raw=await rawDatabase(),source_db_id=sourceIdentity();
+  const row=await raw.prepare("SELECT MAX(COALESCE((SELECT MAX(id) FROM network_custom_ping_samples),0),COALESCE((SELECT seq FROM sqlite_sequence WHERE name='network_custom_ping_samples'),0)) AS sample_after_id").first<{sample_after_id:number}>();
+  if(!row||!Number.isSafeInteger(row.sample_after_id)||row.sample_after_id<0)throw Error("Observation fence unavailable");
+  return JSON.stringify({version:1,source_db_id,sample_after_id:row.sample_after_id});
+ };
+ // A failed/ignored audit must abort the whole existing D1 batch, so no target
+ // change can acquire a made-up revision. changes() is the direct SQL receipt.
+ const auditReceipt=()=>env.DB.prepare("SELECT CASE WHEN changes()=1 THEN last_insert_rowid() ELSE json_extract('ping target audit unavailable','$') END AS server_revision");
+ const afterJson="json_object('id',t.id,'name',t.name,'address',t.address,'target_key',t.target_key,'is_enabled',t.is_enabled,'sync_status',t.sync_status,'updated_at',t.updated_at,'observation_receipt',json(?))";
  if(request.method==="PATCH"){
   const id=Number(body?.id);
   if(!Number.isSafeInteger(id)||id<=0)return Response.json({success:false,error:"Valid site ID required"},{status:400});
-  const before=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status FROM network_ping_targets WHERE id=?").bind(id).first<any>();
-  if(!before)return Response.json({success:false,error:"Saved site not found"},{status:404});
+  const snapshot=await env.DB.prepare("SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,t.sync_status,t.updated_at,(SELECT MAX(e.id) FROM erp_audit_logs e WHERE e.module='network' AND e.entity_type='ping_target' AND ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT)))) AS audit_revision FROM network_ping_targets t WHERE t.id=?").bind(id).first<any>();
+  if(!snapshot)return Response.json({success:false,error:"Saved site not found"},{status:404});
+  const {audit_revision:auditRevision,...before}=snapshot;
+  if(auditRevision!==null&&(!Number.isSafeInteger(auditRevision)||auditRevision<=0))return unavailable();
   if(before.name!==name||before.address!==address){
    const duplicate=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=? AND id<>?").bind(address,id).first<any>();
    if(duplicate)return Response.json({success:false,error:"Another site already uses that address"},{status:409});
-   // Keep target_key stable so earlier custom ping samples and their event IDs remain untouched.
-   // An edit requires a fresh router pull/ack; never claim the router already synced it.
-   await env.DB.batch([
-    env.DB.prepare("UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(name,address,id),
-    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)")
-     .bind(session.staffId,"network_ping_target_updated","network","ping_target",String(id),JSON.stringify(before),JSON.stringify({name,address,sync_status:"pending"}))
-   ]);
+   let recorded:string;try{recorded=await fence();}catch{return unavailable();}
+   // Stable target_key preserves every earlier sample and event ID. Compare
+   // the audit revision read with this request's before-image as well as row
+   // fields, so a same-second A -> B -> A cannot revive a stale source fence.
+   try{await env.DB.batch([
+    env.DB.prepare("UPDATE network_ping_targets AS t SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE t.id=? AND t.name=? AND t.address=? AND t.target_key=? AND t.is_enabled=? AND t.updated_at=? AND (SELECT MAX(e.id) FROM erp_audit_logs e WHERE e.module='network' AND e.entity_type='ping_target' AND ((e.action='network_ping_target_created' AND e.entity_id=t.target_key) OR (e.action='network_ping_target_updated' AND e.entity_id=CAST(t.id AS TEXT)))) IS ?")
+     .bind(name,address,id,before.name,before.address,before.target_key,before.is_enabled,before.updated_at,auditRevision),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,"+afterJson+" FROM network_ping_targets t WHERE t.id=? AND changes()=1")
+     .bind(session.staffId,"network_ping_target_updated","network","ping_target",String(id),JSON.stringify(before),recorded,id),
+    auditReceipt()
+   ]);}catch{return Response.json({success:false,error:"Saved site changed or its audit could not be recorded; reload"},{status:409,headers:{"Cache-Control":"no-store"}});}
   }
   const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE id=?").bind(id).first<any>();
-  return Response.json({success:true,target},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,target:present(target)},{headers:{"Cache-Control":"no-store"}});
  }
  const existing=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
  if(existing)return Response.json({success:false,error:"Site already exists"},{status:409});
  const targetKey="custom_"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(address)))).slice(0,12).map(v=>v.toString(16).padStart(2,"0")).join("");
- await env.DB.batch([
+ let recorded:string;try{recorded=await fence();}catch{return unavailable();}
+ try{await env.DB.batch([
   env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId),
-  env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-   .bind(session.staffId,"network_ping_target_created","network","ping_target",targetKey,JSON.stringify({name,address,target_key:targetKey,sync_status:"pending"}))
- ]);
+  env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,"+afterJson+" FROM network_ping_targets t WHERE t.target_key=? AND changes()=1")
+   .bind(session.staffId,"network_ping_target_created","network","ping_target",targetKey,recorded,targetKey),
+  auditReceipt()
+ ]);}catch{return Response.json({success:false,error:"Site already exists or its audit could not be recorded; reload"},{status:409,headers:{"Cache-Control":"no-store"}});}
  const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>();
- return Response.json({success:true,target},{status:201,headers:{"Cache-Control":"no-store"}});
+ return Response.json({success:true,target:present(target)},{status:201,headers:{"Cache-Control":"no-store"}});
 }
 
 async function handlePacketLossHistory(request:Request,env:Env,session:StaffSession):Promise<Response>{
@@ -484,38 +583,83 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
   const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
   if(!selected||!hardwareAllowed(access,"mikrotik.view",selected.branch_id,selected.pop_id))return Response.json({success:false,error:"Router outside your permissions"},{status:403});
  }
- const routers=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=m.id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
- const accessible=(routers.results||[]).filter(r=>(r.mikrotik_router_id==null?access.head:hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)));
+ const readRouters=async()=>{
+  const result=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers foreign_owner WHERE foreign_owner.router_id=r.mikrotik_router_id AND foreign_owner.tenant_id<>?)").bind(tenant).all<any>();
+  if(result.success!==true||!Array.isArray(result.results))throw Error("Router scope unavailable");
+  const seen=new Set<number>();
+  const positiveId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
+  for(const r of result.results){
+   if(!r||!positiveId(r.id)||seen.has(r.id)||typeof r.name!=="string"||
+      [r.mikrotik_router_id,r.branch_id,r.pop_id].some(value=>value!==null&&!positiveId(value)))throw Error("Invalid router scope");
+   seen.add(r.id);
+  }
+  return result.results;
+ };
+ let routerRows:any[];
+ try{routerRows=await readRouters();}catch{return Response.json({success:false,error:"Router scope is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+ const accessible=routerRows.filter(r=>(r.mikrotik_router_id==null?access.head:hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)));
  if(routerFilter&&!accessible.some(r=>Number(r.id)===routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});
  const ids:number[]=accessible.filter(r=>!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter).map(r=>Number(r.id));
  const emptyMeta={records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0};
  if(!ids.length)return Response.json({success:true,rows:[],summary:[],total:0,limit,offset,hourly:[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:emptyMeta},{headers:{"Cache-Control":"no-store"}});
- const where=["p.router_id IN ("+ids.map(()=>"?").join(",")+")","p.packet_loss>=1"],params:any[]=[...ids];
- if(routerFilter){if(!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});where.push("p.router_id=?");params.push(routerFilter);}
- if(target){where.push("p.target_key=?");params.push(target);}
+ if(routerFilter&&!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});
+ if(!Number.isSafeInteger(limit)||!Number.isSafeInteger(offset))return Response.json({success:false,error:"Invalid report pagination"},{status:400});
  // Date controls use Bangladesh calendar dates; SQLite julianday normalizes stored ISO offsets.
  const bdtStart=(day:string)=>Date.parse(day+"T00:00:00+06:00");
  const fromMs=from?bdtStart(from):null,toMs=to?bdtStart(to):null;
  if((fromMs!==null&&!Number.isFinite(fromMs))||(toMs!==null&&!Number.isFinite(toMs)))return Response.json({success:false,error:"Invalid date"},{status:400});
  if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
- if(fromMs!==null){where.push("julianday(p.source_timestamp)>=julianday(?)");params.push(new Date(fromMs).toISOString());}
- if(toMs!==null){where.push("julianday(p.source_timestamp)<julianday(?)");params.push(new Date(toMs+86400000).toISOString());}
- const clause=where.join(" AND ");
- // The legacy CHECK constraint permits only seven built-ins; custom ping rows remain isolated.
- const pingRows="(SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples)";
- const hourlyWhere=where.filter(x=>x!=="p.packet_loss>=1");
- hourlyWhere.push("p.packet_loss IS NOT NULL");
- // All dates: limit the default 24-hour-of-day analysis to recent seven days for bounded D1 queries.
- // Explicit From/To filters use the exact chosen Bangladesh calendar days.
- if(!from&&!to)hourlyWhere.push("julianday(p.source_timestamp)>=julianday('now','-7 days')");
- const hourlyClause=hourlyWhere.join(" AND ");
- const [records,stats,coverage,hourly]=await Promise.all([
-  env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM "+pingRows+" p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY julianday(p.source_timestamp) DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
-  env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM "+pingRows+" p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
-  env.DB.prepare("SELECT COUNT(*) AS records,SUM(CASE WHEN NULLIF(TRIM(p.source_ip),'') IS NOT NULL THEN 1 ELSE 0 END) AS source_ips,SUM(CASE WHEN NULLIF(TRIM(p.gateway_ip),'') IS NOT NULL THEN 1 ELSE 0 END) AS gateway_ips,SUM(CASE WHEN NULLIF(TRIM(p.destination_ip),'') IS NOT NULL OR (p.target_address GLOB '[0-9]*.[0-9]*.[0-9]*.[0-9]*' AND p.target_address NOT GLOB '*[^0-9.]*') THEN 1 ELSE 0 END) AS destination_ips,SUM(CASE WHEN NULLIF(TRIM(p.wan_interface),'') IS NOT NULL THEN 1 ELSE 0 END) AS wan_interfaces FROM "+pingRows+" p WHERE "+clause).bind(...params).first<any>(),
-  env.DB.prepare("SELECT CAST(strftime('%H',p.source_timestamp,'+6 hours') AS INTEGER) AS hour,COUNT(*) AS samples,SUM(CASE WHEN p.packet_loss>=1 THEN 1 ELSE 0 END) AS loss_events,ROUND(AVG(p.packet_loss),2) AS average_loss,ROUND(MAX(p.packet_loss),2) AS peak_loss FROM "+pingRows+" p WHERE "+hourlyClause+" GROUP BY hour ORDER BY hour").bind(...params).all<any>()
- ]);
- return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(coverage?.records||0),limit,offset,hourly:hourly.results||[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:{records:Number(coverage?.records||0),source_ips:Number(coverage?.source_ips||0),gateway_ips:Number(coverage?.gateway_ips||0),destination_ips:Number(coverage?.destination_ips||0),wan_interfaces:Number(coverage?.wan_interfaces||0)}},{headers:{"Cache-Control":"no-store"}});
+ // The report consumes only current server-authorized router IDs/names.
+ // Keep the existing binding until the separate Monitoring role is qualified.
+ const authorizedRows=accessible.filter(r=>ids.includes(Number(r.id)));
+ const authorized=authorizedRows.map(r=>({id:Number(r.id),name:r.name}));
+ const mappingKey=(r:{mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null})=>JSON.stringify([r.mikrotik_router_id,r.branch_id,r.pop_id]);
+ const pinnedMappings=new Map(authorizedRows.map(r=>[Number(r.id),mappingKey(r)]));
+ const filters={routerId:routerFilter,target,fromMs,toMs,limit,offset};
+ const unavailable=()=>Response.json({success:false,error:"Recorded history is temporarily unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});
+ let mode:ReturnType<typeof oracleRecordedHistoryMode>;
+ try{mode=oracleRecordedHistoryMode(env as Env & OracleHistoryEnv);}catch{return unavailable();}
+ if(mode!=="disabled"){
+  const recheck=async()=>{
+   // A distinct Request bypasses the request-local session promise after remote IO.
+   const current=await getStaffSession(env as AuthEnv,new Request(request));
+   if(!current||current.staffId!==session.staffId||(!networkIsAdmin(current)&&!hasPermission(current,"network.mikrotik.view")))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   if(await tenantForWorkspace(env)!==tenant)throw Response.json({success:false,error:"Installation identity changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   const currentAccess=await hardwareAccess(env.DB,current);
+   if(inventoryFilter){
+    const selected=await env.DB.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(inventoryFilter,tenant).first<{id:number;branch_id:number|null;pop_id:number|null}>();
+    if(!selected||!hardwareAllowed(currentAccess,"mikrotik.view",selected.branch_id,selected.pop_id))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   }
+   const currentRouters=await readRouters();
+   const currentAuthorized=currentRouters.filter(r=>(r.mikrotik_router_id==null?currentAccess.head:hardwareAllowed(currentAccess,"mikrotik.view",r.branch_id,r.pop_id))&&(!inventoryFilter||Number(r.mikrotik_router_id)===inventoryFilter));
+   const currentNames=new Map<number,string>(currentAuthorized.map(r=>[Number(r.id),String(r.name)]));
+   if(ids.some(id=>!currentNames.has(id)))throw Response.json({success:false,error:"Router access is no longer available"},{status:403,headers:{"Cache-Control":"no-store"}});
+   if(currentAuthorized.some(r=>pinnedMappings.has(Number(r.id))&&pinnedMappings.get(Number(r.id))!==mappingKey(r))||
+      (mode==="primary"&&currentNames.size!==pinnedMappings.size))throw Response.json({success:false,error:"Router access changed"},{status:403,headers:{"Cache-Control":"no-store"}});
+   return currentNames;
+  };
+  try{
+   let primary:OraclePrimaryReadSession|undefined;
+   let minimum:{network_router_ping_samples:number;network_custom_ping_samples:number};
+   if(mode==="primary"){
+    primary=await pinOraclePrimaryReader(env as Env & OracleHistoryEnv,env.DB,tenant,async()=>{await recheck();});
+    minimum={network_router_ping_samples:primary.throughIds.network_router_ping_samples,network_custom_ping_samples:primary.throughIds.network_custom_ping_samples};
+   }else{
+    const rawEnv=env as Env & import("../app/lib/raw-history-source.server").RawHistorySourceEnv;
+    const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+      ?await (await import("../app/lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+    const latest=await rawSource.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM network_router_ping_samples) AS network_router_ping_samples,(SELECT COALESCE(MAX(id),0) FROM network_custom_ping_samples) AS network_custom_ping_samples").first<{network_router_ping_samples:number;network_custom_ping_samples:number}>();
+    if(!latest)return unavailable();
+    minimum=latest;
+   }
+   const report=await readOraclePacketLoss(env as Env & OracleHistoryEnv,tenant,authorized,filters,minimum,primary);
+   const currentNames=await recheck();
+   report.rows=report.rows.map(row=>({...row,router_name:currentNames.get(Number(row.router_id))}));
+   return Response.json(report,{headers:{"Cache-Control":"no-store"}});
+  }catch(error){return error instanceof Response?error:unavailable();}
+ }
+ const report=await readPacketLossHistory(env.DB,authorized,filters);
+ return Response.json(report,{headers:{"Cache-Control":"no-store"}});
 }
 
 
@@ -794,11 +938,75 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   }
   const isoTimestamp=new Date(parsedTimestamp).toISOString();
   let inserted:any;
+  const rawEnv=env as Env & OracleHistoryEnv & import("../app/lib/raw-history-source.server").RawHistorySourceEnv;
+  // Source-only sealed primary integration. A generation can be activated
+  // only after the exclusive handoff, all other writers, and rollback gates
+  // are qualified. Invalid or lingering primary pins cannot select raw D1.
+  const writeRaw=async(targetKeys:readonly string[],prepare:(db:D1Database)=>D1PreparedStatement,
+    family:"traffic"|"router_ping"|"custom_ping",row:Record<string,unknown>,
+    expectedTarget?:{name:string;address:string})=>{
+    if((rawEnv.ORACLE_HISTORY_PRIMARY_MODE&&rawEnv.ORACLE_HISTORY_PRIMARY_MODE!=="disabled")||
+       rawEnv.ORACLE_HISTORY_PRIMARY_GENERATION_ID!==undefined||rawEnv.ORACLE_HISTORY_PRIMARY_SEAL!==undefined){
+      try{
+        const history=await import("../app/lib/oracle-history.server");
+        if(history.oracleRecordedHistoryMode(rawEnv)!=="primary")return null;
+        const {installationTenant}=await import("../app/lib/installation-identity.server");
+        const tenant=await installationTenant(env as AuthEnv);
+        const source=rawEnv.ORACLE_HISTORY_SOURCE_ID,generation=rawEnv.ORACLE_HISTORY_PRIMARY_GENERATION_ID,seal=rawEnv.ORACLE_HISTORY_PRIMARY_SEAL;
+        if(!source||!generation||!seal||row.router_id!==routerId||
+           (family==="custom_ping"?(!expectedTarget||targetKeys.length!==1||targetKeys[0]!==row.target_key):targetKeys.length!==0))return null;
+        const denied=()=>{throw Error("Recorded telemetry scope unavailable");};
+        const authority=async()=>{
+          if(history.oracleRecordedHistoryMode(rawEnv)!=="primary"||rawEnv.ORACLE_HISTORY_SOURCE_ID!==source||
+             rawEnv.ORACLE_HISTORY_PRIMARY_GENERATION_ID!==generation||rawEnv.ORACLE_HISTORY_PRIMARY_SEAL!==seal||
+             await installationTenant(env as AuthEnv)!==tenant)return denied();
+          const sender=await env.DB.prepare("SELECT r.mikrotik_router_id,m.id AS inventory_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1 AND (r.mikrotik_router_id IS NULL OR m.is_active=1) AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE singleton=1 AND tenant_id=?) AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=r.mikrotik_router_id AND owner.tenant_id<>?)")
+            .bind(routerId,tenant,tenant).first<{mikrotik_router_id:number|null;inventory_id:number|null;branch_id:number|null;pop_id:number|null}>();
+          if(!sender||[sender.mikrotik_router_id,sender.inventory_id,sender.branch_id,sender.pop_id].some(v=>v!==null&&(!Number.isSafeInteger(v)||v<=0))||
+             sender.mikrotik_router_id!==sender.inventory_id)return denied();
+          const freshAgent=await authenticateMikrotikAgentRequest(request,env);
+          if(agent){
+            if(!freshAgent||freshAgent.routerId!==agent.routerId||sender.mikrotik_router_id!==freshAgent.routerId)return denied();
+          }else{
+            const token=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+            if(freshAgent||!token)return denied();
+            const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+            if(!credential||!ingestSafeEqual(await ingestTokenHash(token[1]),credential.token_hash))return denied();
+          }
+          const policy=await routerCollection(env.DB,"telemetry",routerId);
+          if(!(family==="traffic"?policy.graph:policy.ping))return denied();
+          let target:null|{id:number;name:string;address:string;updated_at:string}=null;
+          if(family==="custom_ping"){
+            target=await env.DB.prepare("SELECT id,name,address,updated_at FROM network_ping_targets WHERE target_key=? AND is_enabled=1").bind(targetKeys[0]).first<{id:number;name:string;address:string;updated_at:string}>();
+            if(!target||!expectedTarget||!Number.isSafeInteger(target.id)||target.id<=0||typeof target.updated_at!=="string"||
+               target.name!==expectedTarget.name||target.address!==expectedTarget.address)return denied();
+          }
+          return JSON.stringify([sender.mikrotik_router_id,sender.branch_id,sender.pop_id,
+            target?[target.id,target.name,target.address,target.updated_at]:null]);
+        };
+        const before=await authority();
+        const admitted=await history.admitOraclePrimaryHistory(rawEnv,env.DB,{tenant,source,generation,seal},[[family,row]],async()=>{
+          if(await authority()!==before)return denied();
+        });
+        if(admitted.changes.length!==1||![0,1].includes(admitted.changes[0]))return null;
+        return {meta:{changes:admitted.changes[0]}};
+      }catch{return null;}
+    }
+    if(!rawEnv.RAW_HISTORY_SOURCE_MODE||rawEnv.RAW_HISTORY_SOURCE_MODE==="disabled")return prepare(env.DB).run();
+    try{
+      const {runRawHistoryBatch}=await import("../app/lib/raw-history-source.server");
+      const results=await runRawHistoryBatch(rawEnv,{routerId,targetKeys},db=>[prepare(db)]);
+      return results[0];
+    }catch{return null;}
+  };
+  const rawUnavailable=()=>Response.json({success:false,error:"Recorded telemetry storage is temporarily unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
   if(eventType==="traffic_sample"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const rxBps=Number(body?.rx_bps),txBps=Number(body?.tx_bps);
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
+    inserted=await writeRaw([],db=>db.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp),
+      "traffic",{router_id:routerId,event_id:eventId,interface_name:interfaceName,rx_bps:rxBps,tx_bps:txBps,source_timestamp:isoTimestamp});
+    if(!inserted)return rawUnavailable();
   }else if(eventType==="router_snapshot"){
     // RouterOS metadata is display text, not an executable identifier. Preserve
     // printable Unicode and punctuation without truncating or hiding controls.
@@ -827,7 +1035,6 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const target=String(body?.target_key||"").toLowerCase();
     const labels:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
     const address=typeof body?.target_address==="string"?body.target_address.trim().slice(0,100):"";
-    const configuredAddress=typeof body?.configured_address==="string"?body.configured_address.trim().toLowerCase().slice(0,253):"";
     const pingStatus=String(body?.status||"").toLowerCase();
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
@@ -850,15 +1057,13 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
-    // After site edits, stale router scripts can keep reporting the old destination.
-    // The current configuration is synced only after an authenticated sample echoes the saved address.
-    const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));
-    if(matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare(`
-      UPDATE network_ping_targets AS t SET sync_status='synced'
-      WHERE t.target_key=? AND t.is_enabled=1 AND t.sync_status!='synced'
-        AND ${allRouterPingConfigAcked}
-    `).bind(target).run();
+    const targetLabel=labels[target]||customTarget?.name,targetAddress=address||customTarget?.address||null;
+    inserted=await writeRaw(customTarget?[target]:[],db=>db.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,targetLabel,targetAddress,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp),
+      customTarget?"custom_ping":"router_ping",{router_id:routerId,event_id:eventId,target_key:target,target_label:targetLabel,target_address:targetAddress,status:pingStatus,latency_ms:pingLatency,packet_loss:pingLoss,source_timestamp:isoTimestamp,raw_payload:raw,source_ip:sourceIp,destination_ip:destinationIp,wan_interface:wanInterface,gateway_ip:gatewayIp},customTarget||undefined);
+    if(!inserted)return rawUnavailable();
+    // Raw reports are retained as observations. Their unversioned payload
+    // cannot acknowledge an ERP target edit, including a delayed same-address
+    // report, so ingestion never promotes configuration sync_status.
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
@@ -887,7 +1092,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
-    await env.DB.prepare("UPDATE network_devices SET status=?,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
+    await env.DB.prepare("UPDATE network_devices SET status=CASE WHEN lower(coalesce(status,''))='archived' THEN status ELSE ? END,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
     await env.DB.prepare("INSERT INTO network_monitoring (device_id,status,latency_ms,checked_at) VALUES (?,?,?,datetime('now'))").bind(deviceId,status,latency).run();
   }
   return Response.json({success:true,accepted:true},{headers:{"Cache-Control":"no-store"}});
@@ -1403,7 +1608,10 @@ function securityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Keep the billing portal and payment replies' stricter privacy policy.
+  if (headers.get("Referrer-Policy")?.trim().toLowerCase() !== "no-referrer") {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
   // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.
@@ -1654,11 +1862,22 @@ export default {
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
     // and cannot fall through into the legacy ISP settlement path.
-    const commercialEnv=env as Env & {SAAS_PAYBILL_MODE?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_QUERY_ENVIRONMENT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string};
+    const commercialEnv=env as Env & {SAAS_PAYBILL_MODE?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_QUERY_ENVIRONMENT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string;PAYBILL_QUERY_AUTH_CONTRACT?:string;PAYBILL_PAYMENT_AUTH_CONTRACT?:string;PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string};
     const requestOrigin=new URL(request.url).origin;
+    const paybillRoute:"query"|"payment"|null=request.method==="GET"&&["/api/bkash-billquery","/api/nagad-billquery"].includes(path)?"query":
+      request.method==="POST"&&["/api/bkash-billpayment","/api/nagad-billpayment"].includes(path)?"payment":null;
     const commercialPaybillOnly=commercialEnv.SAAS_PAYBILL_MODE==="explicit-merchant-v1"&&new URL(request.url).protocol==="https:"&&Boolean(request.headers.get("Authorization"))&&(
-      request.method==="GET"&&["/api/bkash-billquery","/api/nagad-billquery"].includes(path)&&commercialEnv.PAYBILL_QUERY_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN||
-      request.method==="POST"&&["/api/bkash-billpayment","/api/nagad-billpayment"].includes(path)&&commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN
+      paybillRoute==="query"&&commercialEnv.PAYBILL_QUERY_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN||
+      paybillRoute==="payment"&&commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN
+    );
+    // A configured ISP merchant authenticates at its exact PayBill route.
+    // This bypasses only staff sessions; token/API key, merchant scope and
+    // payment verification remain authoritative inside the existing handlers.
+    // Dedicated SaaS ingress retains its separate no-ISP-fallback context.
+    const ispPaybillIngress=commercialEnv.SAAS_PAYBILL_MODE!=="explicit-merchant-v1"&&url.protocol==="https:"&&
+      /^[a-f0-9]{64}$/i.test(commercialEnv.PAYMENT_CREDENTIAL_ENCRYPTION_KEY||"")&&Boolean(request.headers.get("Authorization"))&&(
+      paybillRoute==="query"&&["sandbox","live"].includes(commercialEnv.PAYBILL_QUERY_ENVIRONMENT||"")&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN&&commercialEnv.PAYBILL_QUERY_AUTH_CONTRACT==="exact-header-and-api-key-v1"||
+      paybillRoute==="payment"&&["sandbox","live"].includes(commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT||"")&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN&&commercialEnv.PAYBILL_PAYMENT_AUTH_CONTRACT==="exact-header-v1"
     );
     const isPublicInvoice = path.startsWith("/invoice/view/");
     if(path==="/api/integrations/mikrotik/webhook" && request.method==="POST") return securityHeaders(await handleMikrotikWebhook(request,env));
@@ -1736,7 +1955,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!commercialPaybillOnly && !publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!commercialPaybillOnly && !ispPaybillIngress && !publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1919,6 +2138,13 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      // Optional source-to-Oracle publication has its own qualified source
+      // policy and opt-in. It never deletes source history or enables reads.
+      if((env as Env & OracleHistoryEnv).ORACLE_HISTORY_PUBLISH_MODE){
+        ctx.waitUntil(import("../app/lib/oracle-history-publish.server")
+          .then(({runOracleHistoryPublisher})=>runOracleHistoryPublisher(env))
+          .catch(()=>console.warn("Oracle history publication unavailable")));
+      }
       ctx.waitUntil(collectorAutomation());
       // Fallback during cron configuration propagation; the existing lease
       // and due timestamp also protect against simultaneous minute wakeups.
@@ -1961,6 +2187,12 @@ export default {
         await reconcileTurboBoosts(env,prepareMikrotikAgentCommand,event.scheduledTime);
       }catch(error){
         console.error("Turbo Boost restoration unavailable",error);
+      }
+      try {
+        const {reconcileExpiredProfiles}=await import("../app/lib/expired-profile-lifecycle.server");
+        await reconcileExpiredProfiles(env,prepareMikrotikAgentCommand,event.scheduledTime);
+      }catch(error){
+        console.error("Expired profile reconciliation unavailable",error);
       }
       try {
         const result=await runScheduledAutoOff(env.DB,new Date(event.scheduledTime),enqueueMikrotikAgentCommand);

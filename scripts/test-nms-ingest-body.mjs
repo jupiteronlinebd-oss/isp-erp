@@ -78,14 +78,17 @@ const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
 const alertCalls = [];
-const {collectionPermitted}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted};")();
+const {collectionPermitted,collectionAllowedSql,collectionDeviceSql}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted,collectionAllowedSql,collectionDeviceSql};")();
 let collectionEnabled=true;
-const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", source)(
+const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", "collectionAllowedSql", "collectionDeviceSql", source)(
   value => createHash("sha256").update(value).digest("hex"),
   (a, b) => a === b,
   readNmsIngestBody,
-  async (_db, _deviceId, metrics, onus) => { alertCalls.push({metrics, onus}); },
-  collectionPermitted,
+  async (_db, _deviceId, metrics, onus) => {
+   alertCalls.push({metrics, onus});
+   if(metrics.some(m=>m.entity_key==="fixture-alert-processing-failure"))throw Error("private-alert-fixture");
+  },
+  collectionPermitted, collectionAllowedSql, collectionDeviceSql,
 );
 let savedEvent;
 let failBatch = true;
@@ -111,10 +114,11 @@ const DB = {
       },
     };
   },
-  async batch([receipt, observation]) {
+  async batch([receipt, observation, liveness]) {
     batchCalls++;
     assert.match(receipt.sql, /^INSERT INTO nms_ingest_events/);
     assert.match(observation.sql, /^INSERT INTO nms_metric_samples/);
+    assert.match(liveness.sql, /^UPDATE nms_agent_registrations/);
     if (failBatch) throw new Error("Simulated rolled back batch");
     savedEvent = { agent_id: receipt.params[1], payload_hash: receipt.params[4] };
     if (loseCommitResponse) throw new Error("Simulated committed batch with lost response");
@@ -201,8 +205,8 @@ const actual = {
  };}};},
  async batch(stmts){sqlite.exec("BEGIN");try{const result=stmts.map(s=>s.execute());sqlite.exec("COMMIT");return result;}catch(e){sqlite.exec("ROLLBACK");throw e;}}
 };
-const snapshot = (id,timestamp,counter,oper,status,mac,token=tokenA) => action({
- context:{cloudflare:{env:{DB:actual}}},
+const snapshot = (id,timestamp,counter,oper,status,mac,token=tokenA,db=actual) => action({
+ context:{cloudflare:{env:{DB:db}}},
  request:new Request("https://example.test/api/nms/ingest",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({event_id:id,event_type:"onu_snapshot",device_id:1,timestamp,
   interfaces:[{if_index:1,if_name:"wan1",rx_octets:counter,tx_octets:counter,oper_status:oper}],
   onus:[{pon_port_key:"pon1",onu_key:"onu1",status,learned_mac:mac,rx_power_dbm:status==="online"?-20:-35}],
@@ -308,6 +312,178 @@ assert.equal(pauseResult.results[1].result.duplicate,true);assert.equal(countEve
 sqlite.prepare("UPDATE settings SET value='1' WHERE key=?").run("network.collector.device.device.1");
 assert.equal((await sendBatch([event("batch-paused")])).status,200);assert.equal(countEvents(),++count);
 assert.equal((await sendBatch([event("batch-1")],tokenB)).status,207,"another collector cannot claim this collector's existing receipt");
+// A revocation between preflight and the actual write transaction must abort
+// both the receipt and observations. Restore policy in this isolated fixture,
+// then retry the identical event to verify no poisoned receipt remains.
+const setPolicy=(k,v)=>sqlite.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k,v);
+const clearPolicy=k=>sqlite.prepare("DELETE FROM settings WHERE key=?").run(k);
+const masterKey="network.collector.control.v1",collectorKey="network.collector.device.collector.1",deviceKey="network.collector.device.device.1";
+const disabledMaster=JSON.stringify({enabled:false,primary_node_id:null,backup_node_id:null,failover_enabled:false,offline_after_seconds:180});
+const races=[
+ ["master-pause",()=>setPolicy(masterKey,disabledMaster),()=>clearPolicy(masterKey)],
+ ["malformed-master",()=>setPolicy(masterKey,"{invalid"),()=>clearPolicy(masterKey)],
+ ["collector-pause",()=>setPolicy(collectorKey,"0"),()=>clearPolicy(collectorKey)],
+ ["device-pause",()=>setPolicy(deviceKey,"0"),()=>setPolicy(deviceKey,"1")],
+ ["agent-disabled",()=>sqlite.exec("UPDATE nms_agent_registrations SET is_active=0 WHERE id=1"),()=>sqlite.exec("UPDATE nms_agent_registrations SET is_active=1 WHERE id=1")],
+ ["token-rotated",()=>sqlite.prepare("UPDATE nms_agent_registrations SET token_hash=? WHERE id=1").run(hash("d".repeat(64))),()=>sqlite.prepare("UPDATE nms_agent_registrations SET token_hash=? WHERE id=1").run(hash(tokenA))],
+ ["assignment-revoked",()=>sqlite.exec("DELETE FROM nms_agent_device_map WHERE agent_id=1 AND device_id=1"),()=>sqlite.exec("INSERT INTO nms_agent_device_map(agent_id,device_id) VALUES(1,1)")],
+];
+const resetLiveness=()=>sqlite.exec("UPDATE nms_agent_registrations SET last_seen_at='2000-01-01 00:00:00',last_error='fixture' WHERE id=1");
+const liveness=()=>({...sqlite.prepare("SELECT last_seen_at,last_error FROM nms_agent_registrations WHERE id=1").get()});
+for(const [name,revoke,restore] of races){
+ resetLiveness();
+ const beforeLiveness=liveness();
+ const item=event("admission-race-"+name);
+ item.metrics[0].entity_key="race-"+name;
+ const before=countEvents(),alertsBefore=alertCalls.length;
+ const countMetric=()=>sqlite.prepare("SELECT count(*) AS n FROM nms_metric_samples WHERE entity_key=?").get("race-"+name).n;
+ const raceDb={...actual,batch:async statements=>{revoke();try{return await actual.batch(statements);}finally{restore();}}};
+ const result=await sendBatch([item],tokenA,raceDb);
+ assert.equal(result.status,207,name);
+ const row=(await result.json()).results[0];
+ assert.equal(row.status,503,name);assert.equal(row.result.receipt,undefined,name);
+ assert.equal(countEvents(),before,name);assert.equal(countMetric(),0,name);
+ assert.equal(alertCalls.length,alertsBefore,name);
+ assert.deepEqual(liveness(),beforeLiveness,name+" denied admission must not update liveness");
+ assert.equal((await sendBatch([item])).status,200,name);
+ assert.notEqual(liveness().last_seen_at,beforeLiveness.last_seen_at,name);
+ assert.equal(liveness().last_error,null,name);
+ assert.equal(countEvents(),before+1,name);assert.equal(countMetric(),1,name);
+}
+console.log("PASS: seven atomic NMS admission revocation races roll back receipts, observations and liveness, with exact retry");
+resetLiveness();
+const livenessBeforeLostCommit=liveness(),eventCountBeforeLostCommit=countEvents();
+const lostEvent=event("liveness-lost-commit");
+const lostCommitDb={...actual,batch:async statements=>{await actual.batch(statements);throw Error("Fixture committed but response lost");}};
+const lostAck=await sendBatch([lostEvent],tokenA,lostCommitDb);
+assert.equal(lostAck.status,200);
+assert.equal((await lostAck.json()).results[0].result.duplicate,true);
+assert.equal(countEvents(),eventCountBeforeLostCommit+1);
+assert.notEqual(liveness().last_seen_at,livenessBeforeLostCommit.last_seen_at);
+assert.equal(liveness().last_error,null);
+resetLiveness();
+const beforeDuplicate=liveness();
+assert.equal((await sendBatch([lostEvent])).status,200);
+assert.deepEqual(liveness(),beforeDuplicate,"replayed receipt must not extend liveness");
+assert.equal(countEvents(),eventCountBeforeLostCommit+1);
+console.log("PASS: committed receipt and liveness survive lost storage response; exact replay does not renew liveness");
+// An overlapping primary/backup sample at the same stored key must not change
+// the first collector's value while leaving its attribution behind, or drive
+// an alert from a row that did not commit. New timestamps still permit failover.
+const ownershipEvent=(id,value,timestamp=t4)=>({...event(id),timestamp,
+ metrics:[{entity_kind:"device",entity_key:"source-ownership",metric_key:"load",value}]});
+const ownedSample=()=>({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key='source-ownership' AND source_timestamp=?").get(t4)});
+assert.equal((await sendBatch([ownershipEvent("owned-primary",12)],tokenA)).status,200);
+assert.deepEqual(ownedSample(),{metric_value:12,agent_id:1});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,12);
+const overlap=await sendBatch([ownershipEvent("owned-backup",99)],tokenB);
+assert.equal(overlap.status,200,"event-commit receipt is distinct from per-row admission");
+assert.ok((await overlap.json()).results[0].result.receipt);
+assert.deepEqual(ownedSample(),{metric_value:12,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics,[],"non-admitted overlapping sample cannot drive alerts");
+assert.equal((await sendBatch([ownershipEvent("owned-correction",13)],tokenA)).status,200);
+assert.deepEqual(ownedSample(),{metric_value:13,agent_id:1});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,13);
+const laterStamp=new Date(Date.parse(t4)+60000).toISOString();
+assert.equal((await sendBatch([ownershipEvent("owned-failover",21,laterStamp)],tokenB)).status,200);
+assert.deepEqual({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key='source-ownership' AND source_timestamp=?").get(laterStamp)},{metric_value:21,agent_id:2});
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,21);
+const invalidMetric={...event("invalid-alert-metric"),metrics:[{entity_kind:"invalid",entity_key:"source-ownership",metric_key:"load",value:123}]};
+assert.equal((await sendBatch([invalidMetric])).status,200);
+assert.deepEqual(alertCalls.at(-1).metrics,[],"rejected metric cannot drive alerts");
+console.log("PASS: overlapping NMS sources preserve attribution, non-admitted samples cannot drive alerts, later failover samples commit");
+const repeatedMetricEvent=(id,entity,values)=>({...event(id),timestamp:t4,metrics:values.map(value=>({entity_kind:"device",entity_key:entity,metric_key:"temperature_c",value}))});
+const repeatedMetricRow=entity=>({...sqlite.prepare("SELECT metric_value,agent_id FROM nms_metric_samples WHERE entity_key=? AND source_timestamp=?").get(entity,t4)});
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-final","same-event-final",[99,20])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-final"),{metric_value:20,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics.map(m=>m.metric_value),[20],"only the final committed value can drive an alert");
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-null","same-event-null",[99,null])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-null"),{metric_value:null,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics,[],"an explicit final null cannot emit an overwritten numeric alert");
+assert.equal((await sendBatch([repeatedMetricEvent("same-event-zero","same-event-zero",[99,0])],tokenA)).status,200);
+assert.deepEqual(repeatedMetricRow("same-event-zero"),{metric_value:0,agent_id:1});
+assert.deepEqual(alertCalls.at(-1).metrics.map(m=>m.metric_value),[0],"measured zero remains eligible for alert evaluation");
+console.log("PASS: duplicate generic samples in one event drive alerts only from the final committed numeric value");
+
+ // A committed snapshot is not permission to link using a stale session or
+ // revoked router/device association. Inject revocation at the actual mapping
+ // write boundary, after the observation batch has committed.
+ sqlite.exec("UPDATE nms_onu_pppoe_mappings SET confidence='auto_mac',router_bridge_interface='old-bridge',router_vlan_id=10");
+ const mappingState=()=>({...sqlite.prepare("SELECT customer_id,confidence,router_bridge_interface,router_vlan_id FROM nms_onu_pppoe_mappings").get()});
+ const mappingBefore=mappingState();
+ assert.equal(mappingBefore.customer_id,2);
+ const mappingWriteDb=(before,after)=>({...actual,prepare(sql){
+  const p=actual.prepare(sql);
+  if(!sql.startsWith("INSERT INTO nms_onu_pppoe_mappings"))return p;
+  return {bind(...params){const stmt=p.bind(...params);return {...stmt,run:async()=>{before();try{return await stmt.run();}finally{after();}}};}};
+ }});
+ const mappingRaces=[
+  ["link",()=>sqlite.exec("UPDATE network_device_router_links SET removed_at='revoked'"),()=>sqlite.exec("UPDATE network_device_router_links SET removed_at=NULL")],
+  ["router",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET is_active=0"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET is_active=1")],
+  ["ingest-router",()=>sqlite.exec("UPDATE network_ingest_routers SET is_active=0"),()=>sqlite.exec("UPDATE network_ingest_routers SET is_active=1")],
+  ["branch",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET branch_id=2"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET branch_id=1")],
+  ["pop",()=>sqlite.exec("UPDATE erp_mikrotik_routers SET pop_id=2"),()=>sqlite.exec("UPDATE erp_mikrotik_routers SET pop_id=1")],
+  ["session",()=>sqlite.exec("UPDATE network_pppoe_sessions SET status='inactive' WHERE customer_id=1"),()=>sqlite.exec("UPDATE network_pppoe_sessions SET status='active' WHERE customer_id=1")],
+  ["ambiguity",()=>sqlite.exec("INSERT INTO network_pppoe_sessions VALUES(21,'active',2,'collision','00:11:22:33:44:55','2026-11-22T00:00:00Z')"),()=>sqlite.exec("DELETE FROM network_pppoe_sessions WHERE pppoe_username='collision'")]
+ ];
+ const afterT4=n=>new Date(Date.parse(t4)+n*60000).toISOString();
+ for(const [i,[name,before,after]] of mappingRaces.entries()){
+  const response=await snapshot("mapping-race-"+name,afterT4(i+2),500+i*100,1,"online",macA,tokenA,mappingWriteDb(before,after));
+  assert.equal(response.status,200,name);
+  assert.ok((await response.json()).receipt,name);
+  assert.deepEqual(mappingState(),mappingBefore,name+" cannot overwrite the mapping using stale authorization");
+ }
+ const mappingFaultId="mapping-post-commit-failure",mappingFaultStamp=afterT4(10);
+ const mappingFault=await snapshot(mappingFaultId,mappingFaultStamp,1500,1,"online",macA,tokenA,mappingWriteDb(()=>{throw Error("private-mapping-fixture");},()=>{}));
+ assert.equal(mappingFault.status,200);
+ const mappingFaultBody=await mappingFault.json();
+ assert.deepEqual(mappingFaultBody.post_commit_warnings,["onu_mapping_unavailable"]);
+ assert.ok(mappingFaultBody.receipt);
+ assert.ok(!JSON.stringify(mappingFaultBody).includes("private-mapping-fixture"));
+ assert.deepEqual(mappingState(),mappingBefore);
+ assert.equal(alertCalls.at(-1).onus[0].status,"online","a mapping failure does not suppress other derived processing");
+ const mappingFaultReplay=await (await snapshot(mappingFaultId,mappingFaultStamp,1500,1,"online",macA)).json();
+ assert.equal(mappingFaultReplay.duplicate,true);
+ assert.deepEqual(mappingFaultReplay.receipt,mappingFaultBody.receipt);
+ assert.deepEqual(mappingState(),mappingBefore,"receipt replay does not rerun mapping");
+ assert.equal((await snapshot("mapping-authorized",afterT4(11),1600,1,"online",macA)).status,200);
+ assert.deepEqual(mappingState(),{customer_id:1,confidence:"auto_mac",router_bridge_interface:null,router_vlan_id:null});
+ const alertFailureEvent={...event("alert-post-commit-failure"),timestamp:afterT4(12),metrics:[{entity_kind:"device",entity_key:"fixture-alert-processing-failure",metric_key:"load",value:12}]};
+ const alertFailureBatch=await sendBatch([alertFailureEvent,event("after-alert-failure")]);
+ assert.equal(alertFailureBatch.status,200);
+ const alertFailureRows=(await alertFailureBatch.json()).results;
+ assert.deepEqual(alertFailureRows[0].result.post_commit_warnings,["alert_evaluation_unavailable"]);
+ assert.ok(alertFailureRows[0].result.receipt);
+ assert.ok(alertFailureRows[1].result.receipt);
+ assert.equal(alertFailureRows[1].result.post_commit_warnings,undefined);
+ assert.ok(!JSON.stringify(alertFailureRows).includes("private-alert-fixture"));
+ const alertFailureReplay=(await (await sendBatch([alertFailureEvent])).json()).results[0].result;
+ assert.equal(alertFailureReplay.duplicate,true);
+ assert.deepEqual(alertFailureReplay.receipt,alertFailureRows[0].result.receipt);
+ console.log("PASS: atomic ONU session/association rechecks; committed receipts survive derived processing faults without replay or credential leakage");
+
+// Reused ifIndex and baseline corrections by another collector must not
+// produce bandwidth from counters belonging to a different observation.
+const portSample=(id,n,name,type,counter)=>({...event(id),timestamp:afterT4(n),metrics:[],interfaces:[{if_index:9,if_name:name,if_type:type,rx_octets:counter,tx_octets:counter,oper_status:1}]});
+const rateRows=n=>sqlite.prepare("SELECT entity_key,metric_key,metric_value FROM nms_metric_samples WHERE source_timestamp=? AND metric_key IN ('rx_bps','tx_bps') ORDER BY metric_key").all(afterT4(n));
+assert.equal((await sendBatch([portSample("port-original",20,"old-port",6,100)])).status,200);
+assert.equal((await sendBatch([portSample("port-reused",21,"new-port",6,10000)],tokenB)).status,200);
+assert.equal(rateRows(21).length,0,"a reused interface index cannot inherit the old port counter");
+assert.equal((await sendBatch([portSample("port-steady",22,"new-port",6,10120)],tokenB)).status,200);
+assert.deepEqual(rateRows(22).map(r=>[r.entity_key,r.metric_key,r.metric_value]),[["new-port","rx_bps",16],["new-port","tx_bps",16]]);
+assert.equal((await sendBatch([portSample("port-retyped",23,"new-port",24,20000)],tokenB)).status,200);
+assert.equal(rateRows(23).length,0,"a changed interface type establishes its own baseline");
+const racedPortDb={...actual,batch:async stmts=>{
+ // Simulate a same-timestamp counter correction after the prior read.
+ sqlite.exec("UPDATE nms_discovered_interfaces SET last_in_octets=20100 WHERE device_id=1 AND if_index=9");
+ return actual.batch(stmts);
+}};
+assert.equal((await sendBatch([portSample("port-raced",24,"new-port",24,20200)],tokenA,racedPortDb)).status,200);
+assert.equal(rateRows(24).length,0,"rates from a superseded baseline cannot commit");
+assert.equal((await sendBatch([portSample("port-recovery",25,"new-port",24,20320)],tokenA)).status,200);
+assert.deepEqual(rateRows(25).map(r=>r.metric_value),[16,16]);
+console.log("PASS: bandwidth derivation rejects reused interface identity and raced baseline; subsequent stable counter intervals recover");
+
 sqlite.close();
 console.log("PASS: bounded telemetry batches, per-event receipts, scope checks, retry after partial storage failure and collection pause");
 
@@ -328,12 +504,41 @@ snapshotDb.exec(`
  CREATE TABLE network_traffic_samples(router_id INTEGER,event_id TEXT,interface_name TEXT,rx_bps REAL,tx_bps REAL,source_timestamp TEXT,UNIQUE(router_id,event_id));
  INSERT INTO network_ingest_routers VALUES(7,17,1,NULL),(8,18,1,NULL);
 `);
+// Use repository table definitions for retained inventory/history and the
+// incoming mapping/metric FKs exercised by device retirement.
+const snapshotTable=(file,table)=>{
+ const ddl=readFileSync(file,"utf8").match(new RegExp("CREATE TABLE IF NOT EXISTS "+table+" \\([\\s\\S]*?\\);"));
+ assert.ok(ddl,"Original table definition exists: "+table);return ddl[0];
+};
+snapshotDb.exec("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON");
+snapshotDb.exec(snapshotTable("schema.sql","network_devices"));
+snapshotDb.exec(snapshotTable("schema.sql","network_monitoring"));
+snapshotDb.exec(snapshotTable("migrations/0027_cloudflare_network_ingest.sql","network_ingest_device_map"));
+snapshotDb.exec("CREATE TABLE nms_agent_registrations(id INTEGER PRIMARY KEY)");
+snapshotDb.exec(snapshotTable("migrations/0144_nms_runtime_schema.sql","nms_metric_samples"));
+snapshotDb.exec(`
+ INSERT INTO network_devices(id,name,type,status,last_seen,updated_at) VALUES
+  (91,'Retired switch','switch','archived','2000-01-01','2000-01-01'),
+  (92,'Active switch','switch','unknown','2000-01-01','2000-01-01'),
+  (93,'Other router switch','switch','online','2000-01-01','2000-01-01'),
+  (94,'Unmapped switch','switch','online','2000-01-01','2000-01-01');
+ INSERT INTO network_ingest_device_map(router_id,device_id) VALUES(7,91),(7,92),(8,93);
+ INSERT INTO network_monitoring(id,device_id,status,latency_ms,checked_at) VALUES(1,91,'offline',2,'2000-01-01');
+ INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,source_timestamp)
+  VALUES(91,'device','device','cpu',4,'2000-01-01');
+`);
 const telemetryToken="c".repeat(64),agentToken="josmt_"+"d".repeat(64);
 snapshotDb.prepare("INSERT INTO network_ingest_credentials(router_id,token_hash) VALUES(7,?)").run(hash(telemetryToken));
-let snapshotsEnabled=true;
+let snapshotsEnabled=true,afterDeviceMappingRead=null;
 const snapshotWarnings=[],snapshotWrites=[];
 const snapshotStorage={prepare(sql){return {bind(...params){return {
- async first(){return snapshotDb.prepare(sql).get(...params)??null;},
+ async first(){
+  const row=snapshotDb.prepare(sql).get(...params)??null;
+  if(sql==="SELECT device_id FROM network_ingest_device_map WHERE router_id=? AND device_id=?"&&afterDeviceMappingRead){
+   const hook=afterDeviceMappingRead;afterDeviceMappingRead=null;hook();
+  }
+  return row;
+ },
  async run(){snapshotWrites.push(sql);return {meta:{changes:Number(snapshotDb.prepare(sql).run(...params).changes)}};}
 };}};}};
 const handleSnapshot=new Function("authenticateMikrotikAgentRequest","routerCollection","frozenIngressEnabled","console",
@@ -351,6 +556,11 @@ const snapshotState=()=>({
  traffic:snapshotDb.prepare("SELECT * FROM network_traffic_samples ORDER BY router_id,event_id").all(),
  credentials:snapshotDb.prepare("SELECT last_seen_at,updated_at FROM network_ingest_credentials").all(),
  routers:snapshotDb.prepare("SELECT id,last_seen_at FROM network_ingest_routers ORDER BY id").all(),
+ devices:snapshotDb.prepare("SELECT * FROM network_devices ORDER BY id").all(),
+ mappings:snapshotDb.prepare("SELECT * FROM network_ingest_device_map ORDER BY router_id,device_id").all(),
+ metrics:snapshotDb.prepare("SELECT * FROM nms_metric_samples ORDER BY id").all(),
+ monitoring:snapshotDb.prepare("SELECT * FROM network_monitoring ORDER BY id").all(),
+ events:snapshotDb.prepare("SELECT * FROM network_ingest_events ORDER BY router_id,event_id").all(),
 });
 async function sendSnapshot(changes={},options={}){
  const {method="POST",token=telemetryToken,id=7,headers={},raw}=options;
@@ -465,6 +675,59 @@ try{
  await rejectSnapshot({},429,undefined,{raw:"{"+privateBodyValue});
  const diagnostics=JSON.stringify(snapshotWarnings);
  for(const value of [sensitive,privateEnvelopeValue,privateBodyValue,privateReadError,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values, read errors or credentials");}
+ // Retirement is an administrative state, independent of a retained device's
+ // observed liveness. Exercise the actual handler with FK-backed child rows.
+ snapshotDb.exec("UPDATE network_ingest_rate_limits SET request_count=0 WHERE router_id=7");
+ const retained=()=>({
+  identities:snapshotDb.prepare("SELECT id,name,type FROM network_devices ORDER BY id").all(),
+  mappings:snapshotDb.prepare("SELECT * FROM network_ingest_device_map ORDER BY router_id,device_id").all(),
+  metrics:snapshotDb.prepare("SELECT * FROM nms_metric_samples ORDER BY id").all(),
+  oldMonitoring:snapshotDb.prepare("SELECT * FROM network_monitoring WHERE id=1").get(),
+ });
+ const retainedBefore=retained();
+ const deviceStatus=(id,event_id,status)=>({device_id:id,event_id,event_type:"device_status",status,latency_ms:3,packet_loss:0});
+ const acceptDevice=async(id,eventId,status,retirementStatus)=>{
+  const beforeEvents=snapshotDb.prepare("SELECT count(*) n FROM network_ingest_events WHERE device_id=?").get(id).n;
+  const beforeHistory=snapshotDb.prepare("SELECT count(*) n FROM network_monitoring WHERE device_id=?").get(id).n;
+  const response=await sendSnapshot(deviceStatus(id,eventId,status));
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{success:true,accepted:true});
+  const device=snapshotDb.prepare("SELECT id,status,last_seen,updated_at FROM network_devices WHERE id=?").get(id);
+  assert.equal(device.id,id);assert.equal(device.status,retirementStatus??status,"Telemetry cannot replace an archived parent state");
+  assert.notEqual(device.last_seen,"2000-01-01");assert.notEqual(device.updated_at,"2000-01-01","Accepted telemetry still updates liveness timestamps");
+  const receipt=snapshotDb.prepare("SELECT device_id,status,latency_ms,packet_loss FROM network_ingest_events WHERE router_id=7 AND event_id=?").get(eventId);
+  assert.deepEqual({...receipt},{device_id:id,status,latency_ms:3,packet_loss:0});
+  assert.equal(snapshotDb.prepare("SELECT count(*) n FROM network_ingest_events WHERE device_id=?").get(id).n,beforeEvents+1);
+  assert.equal(snapshotDb.prepare("SELECT count(*) n FROM network_monitoring WHERE device_id=?").get(id).n,beforeHistory+1);
+  assert.equal(snapshotDb.prepare("SELECT status FROM network_monitoring WHERE device_id=? ORDER BY id DESC LIMIT 1").get(id).status,status);
+  assert.deepEqual(retained(),retainedBefore,"Retirement and telemetry retain parent keys, child mappings and previous history");
+  assert.deepEqual(snapshotDb.prepare("PRAGMA foreign_key_check").all(),[]);
+ };
+ for(const status of ["online","offline"])await acceptDevice(91,"retired-device-"+status,status,"archived");
+ for(const status of ["online","offline"])await acceptDevice(92,"active-device-"+status,status);
+ const duplicateBefore=snapshotState();
+ assert.deepEqual(await (await sendSnapshot(deviceStatus(91,"retired-device-offline","offline"))).json(),{success:true,duplicate:true});
+ assert.deepEqual(snapshotState(),duplicateBefore,"A repeated device event does not append history or touch liveness");
+ // A real archive commits after mapping authorization but before the final
+ // status mutation. A read-time archived check alone would lose this race.
+ let archiveRaceFired=false;
+ afterDeviceMappingRead=()=>{
+  archiveRaceFired=true;
+  snapshotDb.prepare("UPDATE network_devices SET status='archived' WHERE id=92").run();
+ };
+ await acceptDevice(92,"device-archive-race","online","archived");
+ assert.equal(archiveRaceFired,true);assert.equal(afterDeviceMappingRead,null);
+ for(const [device,options,status] of [
+  [91,{token:null},401],[91,{token:"e".repeat(64)},401],
+  [91,{token:agentToken,id:8},401],[93,{},403],[94,{},403],
+ ])await rejectSnapshot(deviceStatus(device,"device-rejected-"+device,"online"),status,undefined,options);
+ const pausedBefore=snapshotState(),pausedWrites=snapshotWrites.length;
+ snapshotsEnabled=false;
+ assert.deepEqual(await (await sendSnapshot(deviceStatus(91,"retired-device-paused","online"))).json(),{success:true,accepted:false,paused:true});
+ assert.deepEqual(snapshotState(),pausedBefore);assert.equal(snapshotWrites.length,pausedWrites);
+ snapshotsEnabled=true;
+ assert.deepEqual(retained(),retainedBefore);
 }finally{snapshotDb.close();}
 console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata; fixed body/UTF-8/JSON/envelope diagnostics omit values and credentials; auth/linkage/method/size/rate gates, numeric checks, successful heartbeat and collection pause remain enforced");
 console.log("PASS: real traffic ingest rejects the former empty numeric JSON literal with400, accepts authenticated typed rates and measured zeros with200, preserves numeric storage and deduplicates retries");
+console.log("PASS: actual device telemetry preserves archived inventory at mutation time, including a mapping-read/archive race; active transitions, accepted history/liveness, stable IDs/FKs, duplicate, authorization/mapping and pause semantics remain intact");

@@ -43,6 +43,7 @@ function localModule(name){
  const exports={};
  runInNewContext(js,{exports,require(specifier){
    if(specifier==="./collector-policy.server")return localModule("collector-policy.server");
+   if(specifier==="./mikrotik-traffic-read.server")return localModule("mikrotik-traffic-read.server");
    assert.equal(specifier,"./mikrotik-collection");
    return localModule("mikrotik-collection");
  }});

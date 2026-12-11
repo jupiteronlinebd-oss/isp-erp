@@ -69,10 +69,10 @@ export async function manageRouterCollection(db:D1Database,session:StaffSession,
 
 // routerAccess authorizes the inventory id before this query.
 export async function readRouterLiveReadings(db:D1Database,id:number,policy:CollectionPolicy,tenant:string){
-  const sender=`SELECT n.id FROM network_ingest_routers n JOIN erp_mikrotik_routers r ON r.id=n.mikrotik_router_id
-    JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
-    WHERE r.id=? AND r.is_active=1 AND n.is_active=1
-    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`;
+  // Agent policy callers do not need the live-reading module or its dependencies.
+  const {prepareLegacyRouterTraffic,routerReadSenderSql}=await import("./mikrotik-traffic-read.server");
+  const sender=routerReadSenderSql;
+  const trafficQueries=policy.graph?prepareLegacyRouterTraffic(db,tenant,id):null;
   const fresh="julianday(source_timestamp) BETWEEN julianday('now','-3 minutes') AND julianday('now') AND julianday(received_at) BETWEEN julianday('now','-3 minutes') AND julianday('now')";
   const [pings,traffic,history]=await Promise.all([
     policy.ping?db.prepare(`WITH owned AS (${sender}), samples AS (
@@ -90,12 +90,8 @@ export async function readRouterLiveReadings(db:D1Database,id:number,policy:Coll
     )
     SELECT t.target_key,t.target_label,s.latency_ms,s.packet_loss,coalesce(s.status,'unknown') AS status,s.source_timestamp AS observed_at
     FROM targets t LEFT JOIN ranked s ON s.target_key=t.target_key AND s.pos=1 ORDER BY t.target_label LIMIT 100`).bind(tenant,id).all():null,
-    policy.graph?db.prepare(`SELECT rx_bps,tx_bps,source_timestamp AS observed_at FROM network_traffic_samples WHERE router_id IN (${sender}) AND interface_name='aggregate' AND ${fresh}
-      ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 1`).bind(tenant,id).first():null,
-    policy.graph?db.prepare(`SELECT rx_bps,tx_bps,source_timestamp AS observed_at FROM network_traffic_samples
-      WHERE router_id IN (${sender}) AND interface_name='aggregate'
-      AND julianday(source_timestamp) BETWEEN julianday('now','-1 hour') AND julianday('now')
-      AND rx_bps>=0 AND tx_bps>=0 ORDER BY source_timestamp DESC,id DESC LIMIT 60`).bind(tenant,id).all():null
+    trafficQueries?trafficQueries[0].first():null,
+    trafficQueries?trafficQueries[1].all():null
   ]);
   return {...(policy.ping&&{pings:pings?.results??[]}),...(policy.graph&&{traffic,history:(history?.results??[]).reverse()})};
 }

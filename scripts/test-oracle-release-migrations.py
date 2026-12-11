@@ -15,6 +15,7 @@ spec = importlib.util.spec_from_file_location("release_migrations", path)
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 sha = "a" * 40
+LIFECYCLE = "2026-12-08-expired-profile-lifecycle.sql"
 
 
 class Database:
@@ -64,6 +65,8 @@ class Database:
                 self.cx.execute(item["sql"])
                 if self.failure == "rollback" and index == 4:
                     raise RuntimeError("interrupted batch")
+                if self.failure == "rollback-lifecycle" and item["sql"].startswith("CREATE TABLE IF NOT EXISTS customer_expired_profile_leases"):
+                    raise RuntimeError("interrupted lifecycle batch")
         if self.failure == "lost":
             raise TimeoutError()
         return [{"success": True} for _ in body["batch"]]
@@ -236,6 +239,102 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.batches,0)
         self.backup.assert_not_called()
 
+    def install_before_lifecycle(self):
+        self.assertEqual(release.planner.RELEASE[-1],LIFECYCLE)
+        for filename in release.planner.RELEASE[:-1]:
+            for statement in release.planner.statements(filename):
+                self.db.cx.execute(statement)
+            self.db.cx.execute("INSERT INTO d1_migrations(name) VALUES(?)",(filename,))
+        self.db.cx.commit()
+
+    def test_lifecycle_upgrade_adds_only_exact_objects_and_defaults_off(self):
+        self.install_before_lifecycle()
+        self.db.cx.execute("INSERT INTO invoices(id) VALUES(3)")
+        self.db.cx.execute("INSERT INTO payments(id) VALUES(7)")
+        self.db.cx.commit()
+        original={r[0]:self.db.execute('SELECT * FROM "'+r[0]+'"').fetchall()
+                  for r in self.db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name<>'d1_migrations'").fetchall()}
+        before_objects={r[0] for r in self.db.execute("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")}
+        self.run_release()
+        expected={"billing_expired_profile_controls","customer_expired_profile_leases","customer_expired_profile_open",
+                  "customer_expired_profile_reconcile","customer_expired_profile_identity_immutable",
+                  "customer_expired_profile_history_retained","customer_expired_profile_state_guard"}
+        after_objects={r[0] for r in self.db.execute("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")}
+        self.assertEqual(after_objects-before_objects,expected)
+        for table,rows in original.items():
+            self.assertEqual(self.db.execute('SELECT * FROM "'+table+'"').fetchall(),rows,table)
+        for table in ("billing_expired_profile_controls","customer_expired_profile_leases"):
+            self.assertEqual(self.db.execute("SELECT count(*) FROM "+table).fetchone(),(0,))
+        self.db.cx.execute("INSERT INTO billing_expired_profile_controls(tenant_id,router_id,profile_name,pool_name,updated_by_staff_id,updated_at_ms) VALUES('fixture',5,'expired','restricted',1,100)")
+        self.assertEqual(self.db.execute("SELECT enabled FROM billing_expired_profile_controls").fetchone(),(0,))
+        self.db.cx.execute("INSERT INTO customer_expired_profile_leases(id,tenant_id,customer_id,router_id,username,control_version,normal_profile,policy_revision,restricted_profile,pool_name,created_at_ms,updated_at_ms) VALUES('lease','fixture',37,5,'fixture-user',1,'normal',1,'expired','restricted',100,100)")
+        self.db.cx.commit()
+        snapshot="\n".join(self.db.cx.iterdump())
+        self.run_release()
+        self.assertEqual("\n".join(self.db.cx.iterdump()),snapshot)
+        self.assertEqual(self.db.batches,1)
+        self.assertEqual(self.backup.call_count,1)
+        for sql,message in (
+            ("UPDATE customer_expired_profile_leases SET username='other'","identity is immutable"),
+            ("DELETE FROM customer_expired_profile_leases","Retain expired profile lifecycle history"),
+            ("UPDATE customer_expired_profile_leases SET status='restored'","Invalid expired profile transition"),
+        ):
+            with self.subTest(sql=sql),self.assertRaisesRegex(sqlite3.IntegrityError,message):
+                self.db.cx.execute(sql)
+        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchone())
+
+    def test_lifecycle_interrupted_batch_preserves_old_bundle_and_holds_retry(self):
+        self.install_before_lifecycle()
+        snapshot="\n".join(self.db.cx.iterdump())
+        self.db.failure="rollback-lifecycle"
+        with self.assertRaisesRegex(RuntimeError,"interrupted lifecycle batch"):
+            self.run_release()
+        self.assertEqual("\n".join(self.db.cx.iterdump()),snapshot)
+        self.assertEqual(self.db.batches,1)
+        with self.assertRaisesRegex(RuntimeError,"reconciliation"):
+            self.run_release()
+        self.assertEqual(self.db.batches,1)
+
+    def test_lifecycle_parent_keys_must_exist_and_be_canonical(self):
+        for name in ("staff","customers","erp_mikrotik_routers","mikrotik_agent_commands"):
+            with self.subTest(table=name):
+                self.db.cx.execute("ALTER TABLE "+name+" RENAME TO fixture_saved_parent")
+                with self.assertRaisesRegex(ValueError,"migration prerequisite: "+name):
+                    release.planner.check_prerequisites(self.db,LIFECYCLE)
+                self.db.cx.execute("CREATE TABLE "+name+"(id INTEGER)")
+                with self.assertRaisesRegex(ValueError,"migration prerequisite: "+name):
+                    release.planner.check_prerequisites(self.db,LIFECYCLE)
+                self.db.cx.execute("DROP TABLE "+name)
+                self.db.cx.execute("ALTER TABLE fixture_saved_parent RENAME TO "+name)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
+    def test_lifecycle_conflicting_tables_and_receipt_guards_hold_release(self):
+        self.install_before_lifecycle()
+        for name in ("billing_expired_profile_controls","customer_expired_profile_leases"):
+            with self.subTest(table=name):
+                self.db.cx.execute("CREATE TABLE "+name+"(id TEXT)")
+                with self.assertRaisesRegex(ValueError,"Existing object differs: "+name):
+                    self.run_release()
+                self.db.cx.execute("DROP TABLE "+name)
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+        self.run_release()
+        for kind,name,sql in (
+            ("INDEX","customer_expired_profile_open","CREATE INDEX customer_expired_profile_open ON customer_expired_profile_leases(customer_id)"),
+            ("TRIGGER","customer_expired_profile_history_retained","CREATE TRIGGER customer_expired_profile_history_retained BEFORE DELETE ON customer_expired_profile_leases BEGIN SELECT 1; END"),
+        ):
+            with self.subTest(object=name):
+                original=self.db.execute("SELECT sql FROM sqlite_schema WHERE name=?",(name,)).fetchone()[0]
+                self.db.cx.execute("DROP "+kind+" "+name)
+                self.db.cx.execute(sql)
+                with self.assertRaisesRegex(ValueError,"Existing object differs: "+name):
+                    self.run_release()
+                self.db.cx.execute("DROP "+kind+" "+name)
+                self.db.cx.execute(original)
+        self.assertEqual(self.db.batches,1)
+        self.assertEqual(self.backup.call_count,1)
+
     def test_new_table_conflicts_reject_without_submission(self):
         names=("network_config_backup_schedules","network_config_backup_schedule_runs","collector_host_alert_settings",
                "collector_host_alert_deliveries","mikrotik_agent_session_observations","mikrotik_agent_command_metadata")
@@ -322,6 +421,7 @@ class MigrationTest(unittest.TestCase):
             "2026-12-03-vpn-node-registry.sql":"1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
             "2026-12-03-vpn-node-authorities.sql":"1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c",
             "2026-12-10-router-verification-clock.sql":"4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025",
+            "2026-12-08-expired-profile-lifecycle.sql":"6b7824f5bff5be6fc634d83da0fa4ddd435bcb968d84f0a4427d1bdf62ada9d5",
         }
         self.assertEqual(release.planner.REVIEWED_SHA256,expected)
         for name,digest in expected.items():

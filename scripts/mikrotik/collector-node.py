@@ -9,11 +9,14 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import shutil
 import socket
 import sqlite3
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,7 +30,8 @@ APP = Path("/usr/local/lib/jupiter-collector-node")
 UNIT = "jupiter-collector-node.service"
 USER = "jupiter-collector-node"
 SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service",
-            "messaging-bridge": "jupiter-collector-bridge.service"}
+            "messaging-bridge": "jupiter-collector-bridge.service",
+            "billing-landing": "jupiter-billing-landing.service"}
 VAULT = {"vault-sync":"jupiter-collector-vault-backup.service","vault-restore-drill":"jupiter-collector-vault-restore.service"}
 PROFILES = ("syslog", "messaging", "radius")
 LIFECYCLE = ("create", "start", "stop", "remove")
@@ -40,6 +44,11 @@ POLKIT = Path("/etc/polkit-1/rules.d/69-jupiter-collector-node.rules")
 UNITS = Path("/etc/systemd/system")
 MARKER = "# Managed by JupiterBD collector node v1"
 RECEIPT = "pending-receipt.json"
+RELAY_UNIT = "jupiter-payment-relay.service"
+LEGACY_RUNNER_UNIT = "jupiterbd-oracle-runner.service"
+RUNNER_LOCK = threading.Lock()
+RUNNER_OBSERVATION = None
+RUNNER_POLICY = None
 # INSERT_SHARED_HOST_SENSORS
 # INSERT_SHARED_SNMP_OBSERVER
 
@@ -69,7 +78,7 @@ def origin(value):
 def rpc(cfg, key, body):
     connection = http.client.HTTPSConnection(origin(cfg["origin"]), timeout=12)
     try:
-        data = json.dumps({"node": cfg["node"], **body}).encode()
+        data = json.dumps({"node": cfg["node"], **body}, ensure_ascii=False).encode()
         connection.request("POST", "/api/collector/node", body=data,
                            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
         response = connection.getresponse()
@@ -113,6 +122,343 @@ def managed(path, text, mode, marker=MARKER):
 def command(argv, *, timeout=35):
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           text=True, errors="replace", timeout=timeout, check=False)
+
+
+def local_policy():
+    path = ETC / "policy.json"
+    if path.is_symlink() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022 or path.stat().st_size > 8192:
+        raise ValueError("Root-owned node policy required")
+    policy = json.loads(path.read_text())
+    if not isinstance(policy, dict):
+        raise ValueError("Invalid node policy")
+    return policy
+
+
+def runner_config(policy):
+    value = policy.get("runner")
+    if not isinstance(value, dict):
+        return None
+    if (not isinstance(value.get("repository"), str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", value["repository"])
+            or not isinstance(value.get("name"), str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,99}", value["name"])
+            or type(value.get("id")) is not int or not 0 < value["id"] < 2**53
+            or not isinstance(value.get("unit"), str)
+            or not (value["unit"] == LEGACY_RUNNER_UNIT or re.fullmatch(r"actions\.runner\.[A-Za-z0-9_.-]{1,180}\.service", value["unit"]))
+            or type(value.get("control_enabled", False)) is not bool):
+        return None
+    return {key: value[key] for key in ("repository", "name", "id", "unit")} | {"control_enabled": value.get("control_enabled", False)}
+
+
+def relay_required(policy):
+    return isinstance(policy.get("payment_relay"), dict) and policy["payment_relay"].get("fixed_ip_required") is True
+
+
+def relay_control_enabled(policy):
+    if not relay_required(policy) or policy["payment_relay"].get("control_enabled") is not True:
+        return False
+    endpoints = policy["payment_relay"].get("approved_endpoints")
+    if not isinstance(endpoints, list) or not 1 <= len(endpoints) <= 16:
+        return False
+    for endpoint in endpoints:
+        if not isinstance(endpoint, str) or len(endpoint) > 1024:
+            return False
+        try:
+            url = urlsplit(endpoint)
+            valid = (url.scheme == "https" and bool(url.hostname) and not url.username and not url.password
+                     and not url.fragment and not url.query and url.port in (None, 443))
+        except ValueError:
+            valid = False
+        if not valid:
+            return False
+    return True
+
+
+def service_units(policy):
+    units = dict(SERVICES)
+    runner = runner_config(policy)
+    if runner and runner["control_enabled"]:
+        units["github-runner"] = runner["unit"]
+    if relay_control_enabled(policy):
+        units["payment-relay"] = RELAY_UNIT
+    return units
+
+
+def unit_state(unit):
+    try:
+        result = command([SYSTEMCTL, "show", "--property=LoadState,ActiveState", unit], timeout=3)
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if values.get("LoadState") == "not-found":
+            return "not-installed"
+        if result.returncode or values.get("LoadState") != "loaded":
+            return "unknown"
+        return values["ActiveState"] if values.get("ActiveState") in ("active", "inactive", "failed") else "unknown"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def runner_unit_state(config):
+    """Verify the configured unit against public runner registration metadata.
+
+    Some existing installations use the reviewed custom unit name. Neither that
+    name nor an actions.runner prefix proves what service actually executes.
+    Never read .credentials, environment files, journal output or runner logs.
+    """
+    try:
+        result = command([SYSTEMCTL, "show", "--property=LoadState,ActiveState,User,WorkingDirectory,ExecStart", config["unit"]], timeout=3)
+        if len(result.stdout) > 8192:
+            return "unknown"
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if values.get("LoadState") == "not-found":
+            return "not-installed"
+        if result.returncode or values.get("LoadState") != "loaded":
+            return "unknown"
+        user = values.get("User", "")
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,63}", user):
+            return "unknown"
+        owner = pwd.getpwnam(user).pw_uid
+        if owner == 0:
+            return "unknown"
+        location = values.get("WorkingDirectory", "")
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,400}", location) or ".." in Path(location).parts:
+            return "unknown"
+        directory = Path(location)
+        execution = values.get("ExecStart", "")
+        paths = re.findall(r"(?:\{\s*)path=([^;]+?)\s*;", execution)
+        arguments = re.findall(r"argv\[\]=([^;]+?)\s*;", execution)
+        if len(paths) != 1 or len(arguments) != 1 or paths[0] != arguments[0]:
+            return "unknown"
+        program = Path(paths[0])
+        if program.parent != directory or program.name not in ("run.sh", "runsvc.sh"):
+            return "unknown"
+        metadata = directory / ".runner"
+        for path, kind in ((directory, stat.S_ISDIR), (program, stat.S_ISREG), (metadata, stat.S_ISREG)):
+            info = path.lstat()
+            if not kind(info.st_mode) or info.st_uid not in (0, owner) or info.st_mode & 0o022:
+                return "unknown"
+        if not program.stat().st_mode & 0o111:
+            return "unknown"
+        descriptor = os.open(metadata, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, owner) or info.st_mode & 0o022 or info.st_size > 16384:
+                return "unknown"
+            raw = source.read(16385)
+        if len(raw) > 16384:
+            return "unknown"
+        identity = json.loads(raw)
+        if (not isinstance(identity, dict) or type(identity.get("agentId")) is not int
+                or identity["agentId"] != config["id"] or identity.get("agentName") != config["name"]
+                or not isinstance(identity.get("gitHubUrl"), str)
+                or identity["gitHubUrl"].rstrip("/").lower() != "https://github.com/" + config["repository"].lower()):
+            return "unknown"
+        return values["ActiveState"] if values.get("ActiveState") in ("active", "inactive", "failed") else "unknown"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def runner_credential_mode(path, info, fd):
+    mode, uid = stat.S_IMODE(info.st_mode), os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 2048:
+        return False
+    if mode in (0o400, 0o600):
+        return info.st_uid in (0, uid)
+    directory = Path("/run/credentials") / UNIT
+    if (mode != 0o440 or info.st_uid != 0 or uid == 0
+            or path != directory / "runner-observer.json"
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(directory)):
+        return False
+    # systemd may retain root ownership and grant only this service UID read
+    # access. The ACL mask appears as group-read, but the owning group has none.
+    # Match the existing Oracle launcher boundary, never a general 0440 file.
+    try:
+        raw = os.getxattr(fd, "system.posix_acl_access")
+    except OSError:
+        return False
+    undefined = 0xffffffff
+    expected = struct.pack("<I" + "HHI" * 5, 2,
+                           1, 4, undefined, 2, 4, uid,
+                           4, 0, undefined, 16, 4, undefined,
+                           32, 0, undefined)
+    return raw == expected
+
+
+def runner_token():
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not directory:
+        raise ValueError("Runner observer credential unavailable")
+    path = Path(directory) / "runner-observer.json"
+    # Validate and read the same bounded, regular file descriptor. A symlink or
+    # special-file replacement cannot redirect this read or make it block.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not runner_credential_mode(path, os.fstat(fd), fd):
+            raise ValueError("Private runner observer credential required")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(2049)
+        if not 0 < len(raw) <= 2048:
+            raise ValueError("Private runner observer credential required")
+    finally:
+        os.close(fd)
+    value = json.loads(raw).get("token")
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_]{20,1024}", value):
+        raise ValueError("Invalid runner observer credential")
+    return value
+
+
+def github_read(config, suffix, token):
+    # This credential is used only for GET requests to GitHub's documented API.
+    # Never follow an API-provided URL or redirect or forward it to a relay.
+    if not re.fullmatch(r"/(?:runners/[0-9]+|runs(?:/[0-9]+/jobs)?)(?:\?[a-z0-9_=&]+)?", suffix):
+        raise ValueError("Unsupported runner observation")
+    connection = http.client.HTTPSConnection("api.github.com", timeout=8)
+    try:
+        connection.request("GET", "/repos/" + config["repository"] + "/actions" + suffix,
+                           headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + token,
+                                    "User-Agent": "JupiterBD-node-observer", "X-GitHub-Api-Version": "2022-11-28"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Runner API unavailable")
+        raw = response.read(262145)
+        if len(raw) > 262144:
+            raise ValueError("Runner API reply too large")
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise ValueError("Invalid runner API reply")
+        return result
+    finally:
+        connection.close()
+
+
+def safe_label(value, limit=80, secrets_to_remove=()):
+    if not isinstance(value, str):
+        return ""
+    for secret in secrets_to_remove:
+        if secret:
+            value = value.replace(secret, "[redacted]")
+    value = re.sub(r"(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+", "[redacted]", value)
+    value = re.sub(r"(?i)(?:bearer\s+\S+|(?:token|password|secret|authorization|api[-_]?key)\s*[:=]\s*[^\r\n]+)", "[redacted]", value)
+    value = re.sub(r"https?://\S+", "[url]", value)
+    return re.sub(r"[\x00-\x1f\x7f]", "", value).encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
+def runner_identity(config, token):
+    row = github_read(config, "/runners/" + str(config["id"]), token)
+    if row.get("id") != config["id"] or row.get("name") != config["name"] or row.get("os") != "linux":
+        raise ValueError("Runner identity mismatch")
+    if row.get("status") not in ("online", "offline") or type(row.get("busy")) is not bool:
+        raise ValueError("Invalid runner state")
+    return row
+
+
+def empty_runner(config=None, error="not_configured"):
+    return {"configured": config is not None, "source": "github", "status": "unknown", "busy": None,
+            "checked_at_ms": None, "jobs": [], "truncated": False, "error": error,
+            **({"repository": config["repository"], "name": config["name"]} if config else {})}
+
+
+def runner_observation(policy):
+    config = runner_config(policy)
+    if not config:
+        return empty_runner()
+    result = empty_runner(config, "credentials_unavailable")
+    try:
+        token = runner_token()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return result
+    try:
+        identity = runner_identity(config, token)
+        result.update(status=identity["status"], busy=identity["busy"], checked_at_ms=int(time.time()*1000))
+        result.pop("error")
+    except (OSError, ValueError, http.client.HTTPException):
+        result["error"] = "api_unavailable"
+        return result
+    try:
+        # The current queue is queried independently of recent runs: an old
+        # long-running job must not disappear behind newer completed runs.
+        active = github_read(config, "/runs?status=in_progress&per_page=3", token)
+        recent = github_read(config, "/runs?per_page=3", token)
+        runs, seen = [], set()
+        for group in (active, recent):
+            if type(group.get("total_count")) is not int or not isinstance(group.get("workflow_runs"), list):
+                raise ValueError("Invalid runner history")
+            result["truncated"] |= group["total_count"] > 3
+            for run in group["workflow_runs"][:3]:
+                identity = run.get("id")
+                if type(identity) is not int or not 0 < identity < 2**53 or identity in seen:
+                    continue
+                seen.add(identity)
+                runs.append(run)
+        for run in runs[:3]:
+            batch = github_read(config, "/runs/"+str(run["id"])+"/jobs?per_page=20", token)
+            if type(batch.get("total_count")) is not int or not isinstance(batch.get("jobs"), list):
+                raise ValueError("Invalid runner job reply")
+            result["truncated"] |= batch["total_count"] > 20
+            for job in batch["jobs"][:20]:
+                if job.get("runner_id") != config["id"] or job.get("runner_name") != config["name"]:
+                    continue
+                if len(result["jobs"]) >= 3:
+                    result["truncated"] = True
+                    break
+                if (type(job.get("id")) is not int or not 0 < job["id"] < 2**53 or job.get("run_id") != run["id"]
+                        or not re.fullmatch(r"[a-f0-9]{40}", str(job.get("head_sha", "")))
+                        or job.get("status") not in ("queued", "in_progress", "completed")):
+                    raise ValueError("Invalid runner job metadata")
+                steps = job.get("steps", [])
+                if not isinstance(steps, list):
+                    raise ValueError("Invalid runner steps")
+                # Prefer actual running/failed steps over setup steps. This is
+                # structured metadata, never a journal or shell-output dump.
+                steps = sorted(steps, key=lambda s: (s.get("status") != "in_progress", s.get("conclusion") != "failure", -int(s.get("number", 0))))
+                result["truncated"] |= len(steps) > 4
+                result["jobs"].append({"id": job["id"], "run_id": job["run_id"],
+                    "workflow": safe_label(job.get("workflow_name", run.get("name")), secrets_to_remove=(token,)),
+                    "name": safe_label(job.get("name"), secrets_to_remove=(token,)), "head_sha": job["head_sha"],
+                    "status": job["status"], "conclusion": safe_label(job.get("conclusion"), 24) or None,
+                    "started_at": safe_label(job.get("started_at"), 35) or None,
+                    "completed_at": safe_label(job.get("completed_at"), 35) or None,
+                    "steps": [{"number": s["number"], "name": safe_label(s.get("name"), secrets_to_remove=(token,)),
+                               "status": safe_label(s.get("status"), 24), "conclusion": safe_label(s.get("conclusion"), 24) or None}
+                              for s in steps[:4] if type(s.get("number")) is int and 0 < s["number"] <= 10000]})
+        result["truncated"] |= len(runs) > 3
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, http.client.HTTPException):
+        result["truncated"] = True
+        result["error"] = "api_unavailable"
+    return result
+
+
+def operations_snapshot(policy):
+    config = runner_config(policy)
+    with RUNNER_LOCK:
+        runner = dict(RUNNER_OBSERVATION) if RUNNER_OBSERVATION and RUNNER_POLICY == config else empty_runner(config)
+    if runner["checked_at_ms"] is not None and not 0 <= int(time.time()*1000) - runner["checked_at_ms"] <= 120000:
+        runner.update(status="unknown", busy=None, error="api_unavailable")
+    runner["unit_state"] = runner_unit_state(config) if config else "unknown"
+    required = relay_required(policy)
+    relay = {"configured": isinstance(policy.get("payment_relay"), dict), "fixed_ip_required": required,
+             "state": unit_state(RELAY_UNIT) if required else "unknown", "ready": False,
+             "reason": "merchant_verification_required" if required else "fixed_ip_not_required" if "payment_relay" in policy else "not_configured"}
+    return {"observed_at_ms": int(time.time()*1000), "services": [{"target": key, "state": unit_state(unit)} for key, unit in SERVICES.items()],
+            "runner": runner, "relay": relay}
+
+
+def observation_worker():
+    global RUNNER_OBSERVATION, RUNNER_POLICY
+    failures = 0
+    while True:
+        delay = 60
+        try:
+            policy = local_policy()
+            config = runner_config(policy)
+            observation = runner_observation(policy)
+            with RUNNER_LOCK:
+                RUNNER_OBSERVATION, RUNNER_POLICY = observation, config
+            failures = failures+1 if observation.get("error") == "api_unavailable" else 0
+            delay = min(300, 60 * 2**min(failures, 3))
+        except (OSError, ValueError, TypeError):
+            with RUNNER_LOCK:
+                RUNNER_OBSERVATION, RUNNER_POLICY = None, None
+        time.sleep(delay)
 
 
 def docker_slot(profile, action):
@@ -160,8 +506,8 @@ def system_unit(profile, op):
     return f"{MARKER}\n[Unit]\nDescription=Collector isolated {profile} {op}\n[Service]\nType=oneshot\nTimeoutStartSec=45\nExecStart=/usr/bin/python3 -I -B {APP}/node.py --slot {profile} {op}\n"
 
 
-def rules():
-    verbs = {unit:["start","stop","restart"] for unit in SERVICES.values()}
+def rules(policy=None):
+    verbs = {unit:["start","stop","restart"] for unit in service_units(policy or {}).values()}
     verbs.update({unit:["start"] for unit in SLOTS})
     verbs.update({unit:["start"] for unit in VAULT.values()})
     return ('// ' + MARKER + '\npolkit.addRule(function(action, subject) {\n'
@@ -221,13 +567,21 @@ def install(cfg, offline=False, token_stdin=False):
         if marker in source:
             source=source.replace(marker,Path(__file__).with_name("oracle-inspector-snmp.py").read_text(),1)
         managed(agent,source,0o644,marker='"""Independent collector management')
-        managed(POLKIT,rules(),0o644)
         for unit,(profile,op) in SLOTS.items():
             managed(UNITS / unit,system_unit(profile,op),0o644)
         if not (ETC/"policy.json").exists():
             atomic(ETC/"policy.json",b'{"diagnostic_networks":[],"slots":[]}\n',0o644)
+        policy = local_policy()
+        managed(POLKIT,rules(policy),0o644)
+        observer = ETC / "runner-observer.json"
+        observer_credential = ""
+        if observer.exists():
+            if observer.is_symlink() or observer.stat().st_uid != 0 or observer.stat().st_mode & 0o077 or observer.stat().st_size > 2048:
+                raise ValueError("Root-owned private runner observer credential required")
+            observer_credential = "LoadCredential=runner-observer.json:" + str(observer) + "\n"
         main = (MARKER+"\n[Unit]\nDescription=ERP node operations\nAfter=network-online.target\nWants=network-online.target\n"
                 "[Service]\nUser="+USER+"\nLoadCredential=node.json:"+str(config)+"\n"
+                +observer_credential+
                 "ExecStart=/usr/bin/python3 -I -B "+str(agent)+" --run\n"
                 "StateDirectory=jupiter-collector-node\nStateDirectoryMode=0700\nRestart=always\nRestartSec=15\n"
                 "PrivateDevices=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\nProtectKernelTunables=yes\n"
@@ -359,7 +713,9 @@ def read_worker(cfg,state):
 
 
 def installed_targets(policy):
-    services=[key for key,unit in SERVICES.items() if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()=="loaded"]
+    services=[key for key,unit in service_units(policy).items()
+              if (runner_unit_state(runner_config(policy)) in ("active","inactive","failed") if key=="github-runner"
+                  else command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()=="loaded")]
     slots=[key for key in PROFILES if key in policy.get("slots",[]) and (ETC/"containers.json").is_file()]
     return services+slots
 
@@ -368,10 +724,26 @@ def execute(job, policy, state):
     op,target=job["operation"],job["target"]
     if op not in available(policy):
         raise ValueError("Operation unavailable on host")
-    if op in ("start","stop","restart") and target in SERVICES:
-        unit=SERVICES[target]
+    units = service_units(policy)
+    if op in ("start","stop","restart") and target in units:
+        unit=units[target]
         if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()!="loaded":
             raise ValueError("Service is not installed")
+        if target == "github-runner":
+            config = runner_config(policy)
+            # The cached board never authorizes a disruptive service action.
+            # Re-read the exact official runner immediately before execution.
+            try:
+                identity = runner_identity(config, runner_token())
+            except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
+                raise ValueError("Runner current state unavailable") from None
+            state_now = runner_unit_state(config)
+            if identity["busy"] or state_now not in ("active", "inactive", "failed"):
+                raise ValueError("Runner busy or current state unavailable")
+            if op in ("stop", "restart") and identity["status"] != "online":
+                raise ValueError("Runner is not confirmed online")
+            if op == "start" and state_now == "active":
+                return True, "Runner service already active"
         result=command([SYSTEMCTL,"--no-ask-password",op,unit])
         active=command([SYSTEMCTL,"is-active",unit]).stdout.strip()
         return result.returncode==0 and active==("inactive" if op=="stop" else "active"),"service state "+active
@@ -421,7 +793,7 @@ def run_claim(job, policy, state, submit):
     def report_health():
         while not stopped.wait(60):
             try:
-                submit({"op": "heartbeat", "metrics": host_health(), "version": agent_version()})
+                submit({"op": "heartbeat", "metrics": host_health(), "version": agent_version(), "operations": operations_snapshot(policy)})
             except (OSError, ValueError, http.client.HTTPException):
                 continue
 
@@ -453,7 +825,7 @@ def agent_version():
 
 
 def cycle(cfg,state):
-    policy=json.loads((ETC/"policy.json").read_text())
+    policy=local_policy()
     def submit(body):
         return rpc(cfg,cfg["key"],body)
     try:
@@ -468,7 +840,7 @@ def cycle(cfg,state):
         else:
             submit(saved)
             receipt.unlink()
-    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health(),"version":agent_version()}).get("job")
+    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health(),"version":agent_version(),"operations":operations_snapshot(policy)}).get("job")
     if not job:
         return
     if job["expires_ms"]<=int(time.time()*1000):
@@ -511,6 +883,7 @@ def main():
         state=Path(os.environ["STATE_DIRECTORY"])
         # Slow device reads never block management commands or health reporting.
         threading.Thread(target=read_worker,args=(cfg,state),daemon=True).start()
+        threading.Thread(target=observation_worker,daemon=True).start()
         failures=0
         while True:
             delay=poll_delay()

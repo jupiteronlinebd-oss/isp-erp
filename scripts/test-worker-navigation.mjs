@@ -61,6 +61,7 @@ for (const page of ["/customers?status=active", "/billing/list", "/my-profile", 
   const response=await request(page);
   assert.equal(response.status,302);
   assert.equal(response.headers.get("Location"),origin+"/login");
+  assert.equal(response.headers.get("Referrer-Policy"),"strict-origin-when-cross-origin");
 }
 for (const [path,login] of [
   ["/_root.data","/login"], ["/customers.data?status=active","/login"], ["/billing/list.data","/login"],
@@ -84,6 +85,12 @@ assert.equal(expiry.status,200);
 const expiryHtml=await expiry.text();
 assert.ok(expiryHtml.includes("Bill Due")&&expiryHtml.includes("/client#billing-payment"));
 assert.equal(expiry.headers.get("Location"),null);
+assert.equal(expiry.headers.get("Referrer-Policy"),"no-referrer");
+assert.match(expiry.headers.get("Cache-Control"),/\bno-store\b/);
+const expiryData=await request("/internet-expired.data");
+assert.equal(expiryData.status,200);
+assert.equal(expiryData.headers.get("Referrer-Policy"),"no-referrer");
+assert.match(expiryData.headers.get("Cache-Control"),/\bno-store\b/);
 assert.equal((await request("/internet-expired/other")).status,302);
 assert.notEqual((await request("/internet-expired",{method:"POST"})).status,200);
 const manifest=await request("/__manifest?paths=%2Fcustomers&version=old");

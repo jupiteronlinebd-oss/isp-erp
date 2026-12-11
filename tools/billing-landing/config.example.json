@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "listen": {
+    "host": "192.0.2.10",
+    "port": 8080
+  },
+  "erp_origin": "https://erp.example.invalid",
+  "allowed_client_networks": ["198.51.100.0/24"],
+  "request_timeout_seconds": 3,
+  "max_connections": 16
+}

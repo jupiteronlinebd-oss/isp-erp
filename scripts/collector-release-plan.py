@@ -9,7 +9,8 @@ from pathlib import Path
 MIGRATIONS=Path(__file__).resolve().parents[1]/"migrations"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
-         "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql")
+         "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
+         "2026-12-08-expired-profile-lifecycle.sql")
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
@@ -19,6 +20,7 @@ REVIEWED_SHA256={
     "2026-12-03-vpn-node-registry.sql":"1509b201cfc7f3c143859916328a73829a0e2a0e1ec14c75f4751dcaaf6dd53a",
     "2026-12-03-vpn-node-authorities.sql":"1e7654fa6130a887a6b93b89402fa19451825e44b921ea2229dc7705252f9c1c",
     "2026-12-10-router-verification-clock.sql":"4d9961ddc31c370938d5794ac635b8a16be60272352bd0896fdb4358b96ab025",
+    "2026-12-08-expired-profile-lifecycle.sql":"6b7824f5bff5be6fc634d83da0fa4ddd435bcb968d84f0a4427d1bdf62ada9d5",
 }
 PREREQUISITES={
     "2026-12-06-unified-configuration.sql":{"config_options":("id","category","name","code","description","status"),"packages":("id",),"customers":("id","district","upazila")},
@@ -32,6 +34,9 @@ PREREQUISITES={
     "2026-12-03-vpn-node-registry.sql":{"staff":("id",)},
     "2026-12-03-vpn-node-authorities.sql":{"staff":("id",)},
     "2026-12-10-router-verification-clock.sql":{"erp_mikrotik_routers":("id","updated_at")},
+    "2026-12-08-expired-profile-lifecycle.sql":{
+        "staff":("id",),"customers":("id",),"erp_mikrotik_routers":("id",),"mikrotik_agent_commands":("id",),
+    },
 }
 TOKENS=re.compile(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[([^\]]+)\]|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[^\s]""")
 CREATE=re.compile(r"CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+([a-z_0-9]+)",re.I)

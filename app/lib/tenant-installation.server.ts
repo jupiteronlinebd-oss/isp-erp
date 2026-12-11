@@ -97,6 +97,7 @@ export async function completeTenantInstallation(env:InstallationEnv,request:Req
   const owns="EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=? AND claim_id=?)";
   const staffId="(SELECT id FROM staff WHERE email=? AND role='super_admin')";
   const cols=localizationKeys.join(","),values=localizationKeys.map(k=>profile[k]);
+  const auditJson=JSON.stringify({license_id:license.claims.license_id,setup_mode:"isolated-d1-v1"});
   // D1 batch is transactional. The first statement rechecks the empty DB
   // within that transaction. Every dependent insert is fenced by the claim.
   // No existing row is updated, no credentials or license are logged.
@@ -109,17 +110,54 @@ export async function completeTenantInstallation(env:InstallationEnv,request:Req
   const statements=[
    env.DB.prepare("INSERT INTO tenant_installation_state(tenant_id,claim_id,signed_license,completed_at_ms) SELECT ?,?,?,? WHERE "+emptyGuard+" ON CONFLICT(tenant_id) DO NOTHING").bind(ctx.tenantId,claim,licenseToken,now),
    env.DB.prepare("INSERT INTO auth_bootstrap(id,completed_at) SELECT 1,datetime('now') WHERE "+owns).bind(ctx.tenantId,claim),
-   env.DB.prepare("INSERT INTO staff(name,email,phone,role,is_active) SELECT ?,?,?,'super_admin',1 WHERE "+owns).bind(name,email,phone||null,ctx.tenantId,claim),
+   // A new automatic staff ID is a single VALUES insert. Keep its claim guard
+   // inside the transaction; a lost claim aborts before creating another user.
+   env.DB.prepare("INSERT INTO staff(name,email,phone,role,is_active) VALUES(CASE WHEN "+owns+" THEN ? ELSE json('') END,?,?,'super_admin',1)").bind(ctx.tenantId,claim,name,email,phone||null),
    env.DB.prepare("INSERT INTO staff_auth(staff_id,password_hash,password_salt,iterations) SELECT "+staffId+",?,?,? WHERE "+owns).bind(email,hashed.passwordHash,hashed.passwordSalt,hashed.iterations,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO tenant_localization_settings(tenant_id,"+cols+",revision,change_id,updated_by,updated_at_ms) SELECT "+Array(values.length+1).fill("?").join(",")+",1,?,"+staffId+",? WHERE "+owns).bind(ctx.tenantId,...values,claim,email,now,ctx.tenantId,claim),
    collectorDefaults,
    env.DB.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) SELECT NULL,?,'publish',"+staffId+",? WHERE "+owns).bind(claim,email,brandJson,ctx.tenantId,claim),
-   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT "+staffId+",'installation.complete','settings','tenant_installation',?,? WHERE "+owns).bind(email,ctx.tenantId,JSON.stringify({license_id:license.claims.license_id,setup_mode:"isolated-d1-v1"}),ctx.tenantId,claim)
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT "+staffId+",'installation.complete','settings','tenant_installation',?,? WHERE "+owns).bind(email,ctx.tenantId,auditJson,ctx.tenantId,claim)
    ,...(quota?[quota]:[])
   ];
-  const result=await env.DB.batch(statements);
-  if(result.length!==statements.length||!result.every((r,index)=>r.success&&(Number(r.meta?.changes)===1||statements[index]===collectorDefaults&&Number(r.meta?.changes)===0)))return reply(false,"Installation is locked or needs recovery review.",409);
+  // Verify required rows and the publication/audit trigger effects before the
+  // batch commits. A silent ignored write must roll the whole installation
+  // back. D1's change counts can include trigger writes, so they are not a
+  // substitute for this completion receipt.
+  statements.push(env.DB.prepare(`WITH completed AS (
+   SELECT s.id FROM tenant_installation_state i
+   JOIN staff s ON s.email=? AND s.name=? AND s.phone IS ? AND s.role='super_admin' AND s.is_active=1
+   JOIN staff_auth a ON a.staff_id=s.id AND a.password_hash=? AND a.password_salt=? AND a.iterations=?
+   JOIN auth_bootstrap b ON b.id=1 AND b.completed_at IS NOT NULL
+   JOIN tenant_localization_settings l ON l.tenant_id=i.tenant_id AND l.change_id=i.claim_id
+     AND l.revision=1 AND l.updated_by=s.id AND l.updated_at_ms=i.completed_at_ms
+   JOIN settings c ON c.key=?
+   JOIN erp_ui_revisions r ON r.request_id=i.claim_id AND r.actor_id=s.id AND r.operation='publish'
+     AND r.parent_id IS NULL AND r.config_json=?
+   JOIN erp_ui_publication p ON p.singleton=1 AND p.revision_id=r.id
+   JOIN erp_audit_logs u ON u.actor_staff_id=s.id AND u.action='publish' AND u.module='white_label'
+     AND u.entity_type='ui_revision' AND u.entity_id=CAST(r.id AS TEXT) AND json_extract(u.after_json,'$.request')=i.claim_id
+   JOIN erp_audit_logs e ON e.actor_staff_id=s.id AND e.action='installation.complete' AND e.module='settings'
+     AND e.entity_type='tenant_installation' AND e.entity_id=i.tenant_id AND e.after_json=?
+   WHERE i.tenant_id=? AND i.claim_id=? AND i.signed_license=? AND i.completed_at_ms=?
+     ${localizationKeys.map(k=>"AND l."+k+" IS ?").join(" ")}
+     ${quota?"AND EXISTS(SELECT 1 FROM tenant_signed_package_limits q WHERE q.tenant_id=i.tenant_id AND q.issued_ms IS ? AND q.clients IS ? AND q.routers IS ? AND q.pops IS ? AND q.expires_ms IS ?)":""}
+  ) SELECT CASE WHEN count(*)=1 THEN 1 ELSE json('') END AS complete FROM completed`)
+   .bind(email,name,phone||null,hashed.passwordHash,hashed.passwordSalt,hashed.iterations,collectorControlKey,brandJson,auditJson,
+    ctx.tenantId,claim,licenseToken,now,...values,
+    ...(quota?[license.claims.issued_at_ms!,license.claims.limits!.clients,license.claims.limits!.routers,license.claims.limits!.pops,
+      license.claims.expires_at==="lifetime"?null:Date.parse(license.claims.expires_at)]:[])));
+  const result=await env.DB.batch<Record<string,unknown>>(statements);
+  const receipt=result.at(-1)?.results;
+  if(result.length!==statements.length||!result.every(r=>r.success)||receipt?.length!==1||receipt[0]?.complete!==1)return reply(false,"Installation is locked or needs recovery review.",409);
   // No automatic login/session bypass; use the existing verified login flow.
   return reply(true,"Administrator and installation profile created. Sign in using the normal login page.",201);
- }catch{return reply(false,"Installation could not be completed. Verify the isolated database and migration history.",503);}
+ }catch{
+  // A concurrent winning claim or a lost committed acknowledgement is never
+  // retried as another administrator creation. An unavailable DB stays 503.
+  try{if(await env.DB.prepare("SELECT 1 FROM tenant_installation_state WHERE tenant_id=?").bind(ctx.tenantId).first())
+   return reply(false,"Installation is locked or needs recovery review.",409);
+  }catch{}
+  return reply(false,"Installation could not be completed. Verify the isolated database and migration history.",503);
+ }
 }

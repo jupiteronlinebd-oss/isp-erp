@@ -1,7 +1,9 @@
 import {address,cidrRange,inRange} from "../lib/ipam-prefix";
 import {featureEnabled} from "../lib/enterprise-controls.server";
+import {installationTenant} from "../lib/installation-identity.server";
+import type {PaymentPolicyEnv} from "../lib/payment-tenant-policy.server";
 import {manageIpamAddress} from "../lib/ipam-address.server";
-import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,unrestricted} from "../lib/ipam.server";
+import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,sourceSql,unrestricted} from "../lib/ipam.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 
@@ -22,6 +24,79 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if(view==="map"||view==="summary"){
     const id=Number(params.get("router_id"));
     if(!Number.isSafeInteger(id)||id<=0)return json({error:"Select a registered router."},400);
+    const historyEnv=env as Env & import("../lib/oracle-history.server").OracleHistoryEnv;
+    const history = view==="map"?await import("../lib/oracle-history.server"):undefined;
+    let historyMode:"disabled"|"legacy"|"primary";
+    try{historyMode=history?history.oracleRecordedHistoryMode(historyEnv):"disabled";}
+    catch{return json({error:"Recorded history is temporarily unavailable."},503);}
+    if(historyMode!=="disabled"&&history){
+      try{
+        const {readOracleIpamProbes}=await import("../lib/oracle-live-history.server");
+        const {routerCollection}=await import("../lib/mikrotik-collection.server");
+        const {collectorPolicyRevisionKey,collectorControlKey,collectorDevicePrefix}=await import("../lib/collector-policy.server");
+        const scope=async()=>{
+          const current=await getStaffSession(env,new Request(request));
+          if(!current||current.staffId!==session.staffId||current.role!==session.role||
+            JSON.stringify([...current.permissions].sort())!==JSON.stringify([...session.permissions].sort())||!hasPermission(current,"network.view"))
+            throw json({error:"IPAM history access changed."},403);
+          const tenant=await installationTenant(env);
+          const [source,mapping,targets,policy]=await Promise.all([
+            env.DB.prepare(sourceSql+" AND t.id=?").bind(...scopeArgs(current),id).first<{id:number;inventory_id:number|null;enabled:number}>(),
+            env.DB.prepare(`SELECT t.id,t.mikrotik_router_id,r.branch_id,r.pop_id FROM network_ingest_routers t
+              LEFT JOIN erp_mikrotik_routers r ON r.id=t.mikrotik_router_id
+              JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+              WHERE t.id=? AND t.is_active=1 AND (t.mikrotik_router_id IS NULL OR r.is_active=1)
+              AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`)
+              .bind(tenant,id).first<{id:number;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>(),
+            env.DB.prepare("SELECT id,target_key,name,address,updated_at FROM network_ping_targets WHERE is_enabled=1 ORDER BY id LIMIT 257")
+              .all<{id:number;target_key:string;name:string;address:string;updated_at:string}>(),
+            routerCollection(env.DB,"telemetry",id)
+          ]);
+          if(!source||!mapping)throw json({error:"Router unavailable in your Branch/POP."},404);
+          if(!Array.isArray(targets.results)||targets.results.length>256)throw json({error:"Recorded history is temporarily unavailable."},503);
+          const revisions=await env.DB.prepare("SELECT (SELECT value FROM settings WHERE key=?) AS master,(SELECT value FROM settings WHERE key=?) AS device")
+            .bind(collectorPolicyRevisionKey(collectorControlKey),collectorPolicyRevisionKey(collectorDevicePrefix+
+              (source.inventory_id===null?"telemetry."+id:"inventory."+source.inventory_id))).first<{master:string|null;device:string|null}>();
+          if(!revisions)throw json({error:"Recorded history is temporarily unavailable."},503);
+          return {tenant,source:{id:source.id,inventory_id:source.inventory_id,enabled:source.enabled},mapping,targets:targets.results,policy,revisions};
+        };
+        const before=await scope(),fingerprint=JSON.stringify(before);
+        const recheck=async()=>{
+          if(JSON.stringify(await scope())!==fingerprint)throw json({error:"IPAM history scope changed; reload."},409);
+        };
+        // Pin lazily: disabled collection/empty pages must not read history.
+        // Reuse the same snapshot if the existing managed-schema retry invokes the reader again.
+        let primary:import("../lib/oracle-history.server").OraclePrimaryReadSession|undefined;
+        const probes:import("../lib/ipam.server").IpamProbeReader=async cutoff=>{
+          if(historyMode==="primary"){
+            primary??=await history.pinOraclePrimaryReader(historyEnv,env.DB,before.tenant,recheck);
+            if(!primary)throw json({error:"Recorded history is temporarily unavailable."},503);
+            return readOracleIpamProbes(historyEnv,{tenant:before.tenant,routerId:id,targets:before.targets,cutoff,
+              minimum:{network_router_ping_samples:primary.throughIds.network_router_ping_samples,
+                network_custom_ping_samples:primary.throughIds.network_custom_ping_samples}},primary);
+          }
+          const tables=["network_router_ping_samples","network_custom_ping_samples"] as const;
+          const rawEnv=env as typeof env & import("../lib/raw-history-source.server").RawHistorySourceEnv;
+          const rawSource=rawEnv.RAW_HISTORY_SOURCE_MODE&&rawEnv.RAW_HISTORY_SOURCE_MODE!=="disabled"
+            ?await (await import("../lib/raw-history-source.server")).resolveRawHistorySource(rawEnv):env.DB;
+          const latest=await Promise.all(tables.map(table=>rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`).first<{through_id:number}>()));
+          if(latest.some(row=>!row||!Number.isSafeInteger(row.through_id)||row.through_id<0))throw json({error:"Recorded history is temporarily unavailable."},503);
+          return readOracleIpamProbes(historyEnv,{tenant:before.tenant,routerId:id,targets:before.targets,cutoff,
+            minimum:{network_router_ping_samples:latest[0]!.through_id,network_custom_ping_samples:latest[1]!.through_id}});
+        };
+        let result:Response;
+        try{result=await readIpam(env.DB,session,id,params,true,probes);}
+        catch(error){
+          if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))result=await readIpam(env.DB,session,id,params,false,probes);
+          else throw error;
+        }
+        await recheck();
+        return result;
+      }catch(error){
+        if(error instanceof Response)return error;
+        return json({error:"Recorded history is temporarily unavailable."},503);
+      }
+    }
     try{return await readIpam(env.DB,session,id,params);}
     catch(error){if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return readIpam(env.DB,session,id,params,false);
       if(/no such (table|column).*ipam/i.test(String(error)))return json({error:"IPAM schema pending."},503);throw error;}
@@ -42,9 +117,55 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid network ID" }, 400);
-    const existing = await env.DB.prepare("SELECT id,ip_version FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(id,...scopeArgs(session)).first();
-    if (!existing || (existing.ip_version===6&&!await featureEnabled(env,"ipam_visual"))) return json({ success: false, error: "IP network not found" }, 404);
-    await env.DB.prepare("DELETE FROM ip_networks WHERE id=? AND "+inventoryScope("ip_networks.router_id")).bind(id,...scopeArgs(session)).run();
+    const existing = await env.DB.prepare("SELECT n.* FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id"))
+      .bind(id,...scopeArgs(session)).first<Record<string,string|number|null>>();
+    if(!existing)return json({success:false,error:"IP network not found"},404);
+    let tenant:string;
+    try{tenant=await installationTenant(env);}catch(error){return error instanceof Response?error:json({success:false,error:"Installation unavailable"},503);}
+    if(await env.DB.prepare("SELECT 1 FROM mikrotik_managed_routers WHERE router_id=? AND tenant_id<>? LIMIT 1").bind(existing.router_id,tenant).first()
+      ||(existing.ip_version===6&&!await featureEnabled(env,"ipam_visual")))return json({success:false,error:"IP network not found"},404);
+    if(await env.DB.prepare("SELECT 1 FROM ip_address_allocations WHERE network_id=? LIMIT 1").bind(id).first())return json({success:false,error:"IP network has address allocation history and cannot be deleted."},409);
+    const current=await getStaffSession(env,new Request(request.url,{method:request.method,headers:request.headers}));
+    if(!current||current.staffId!==session.staffId)return json({success:false,error:"Authentication changed. Reload the IP network list."},401);
+    if(!hasPermission(current,"network.manage"))return json({success:false,error:"Forbidden"},403);
+    try{if(await installationTenant(env)!==tenant)return json({success:false,error:"Installation identity changed"},403);}
+    catch(error){return error instanceof Response?error:json({success:false,error:"Installation unavailable"},503);}
+    const featureKey="enterprise."+tenant+".ipam_visual";
+    const featureValue=existing.ip_version===6?(await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(featureKey).first<{value:string|null}>())?.value??null:null;
+    if(existing.ip_version===6&&!await featureEnabled(env,"ipam_visual"))return json({success:false,error:"IP network not found"},404);
+    // Preserve the original configuration in the audit, and reject a concurrent
+    // edit instead of deleting a row described by a stale preflight snapshot.
+    const fields=["name","network_cidr","ip_version","network_type","gateway_ip","dns_servers","vlan_id","pool_start","pool_end","router_id","zone_name","sub_zone_name","box_name","description","status","source","created_at","updated_at"];
+    const before=JSON.stringify(Object.fromEntries(["id",...fields].map(key=>[key,existing[key]??null])));
+    const operationId=crypto.randomUUID(),after=JSON.stringify({deleted:true,operation_id:operationId});
+    const eligible=`SELECT 1 FROM ip_networks n JOIN staff actor ON actor.id=? AND actor.is_active=1 AND actor.role=?
+      WHERE n.id=? AND ${inventoryScope("n.router_id")} AND ${fields.map(key=>"n."+key+" IS ?").join(" AND ")}
+       AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.network_id=n.id)
+       AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers owner WHERE owner.router_id=n.router_id AND owner.tenant_id<>?)
+       AND (?=0 OR ((SELECT COUNT(*) FROM tenant_installation_state)=1 AND EXISTS(SELECT 1 FROM tenant_installation_state WHERE tenant_id=?)))
+       AND (?=0 OR (SELECT value FROM settings WHERE key=?) IS ?)`;
+    const args=[current.staffId,current.role,id,...scopeArgs(current),...fields.map(key=>existing[key]??null),tenant,
+      Number((env as PaymentPolicyEnv).PAYMENT_POLICY_MODE==="central_managed"),tenant,Number(existing.ip_version===6),featureKey,featureValue];
+    const receipt=`SELECT COUNT(*) FROM erp_audit_logs WHERE actor_staff_id=? AND action='network.ip_network.delete'
+      AND module='network' AND entity_type='ip_networks' AND entity_id=? AND before_json=? AND after_json=?`;
+    const receiptArgs=[current.staffId,String(id),before,after];
+    try{
+      const result=await env.DB.batch<Record<string,unknown>>([
+        // The receipt must be new in this transaction, including when a write
+        // is silently ignored and an old operation identifier collides.
+        env.DB.prepare(`SELECT json(CASE WHEN EXISTS(${eligible}) AND (${receipt})=0 THEN '{}' ELSE '' END) AS eligible`).bind(...args,...receiptArgs),
+        env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'network.ip_network.delete','network','ip_networks',?,?,?)").bind(...receiptArgs),
+        env.DB.prepare(`DELETE FROM ip_networks WHERE id=? AND EXISTS(${eligible}) AND (${receipt})=1`).bind(id,...args,...receiptArgs),
+        // A silently ignored audit or deletion must abort the whole transaction.
+        env.DB.prepare(`SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM ip_networks WHERE id=?) AND (${receipt})=1
+          THEN json_object('network_id',?,'operation_id',?) ELSE '' END) AS receipt`).bind(id,...receiptArgs,id,operationId)
+      ]);
+      const raw=result[3]?.results?.[0]?.receipt,complete=typeof raw==="string"?JSON.parse(raw):null;
+      if(result.length!==4||result.some(row=>row.success!==true)||complete?.network_id!==id||complete?.operation_id!==operationId)throw Error("IP network completion acknowledgement missing");
+    }catch{
+      // Lost acknowledgements do not establish rollback and must not be replayed.
+      return json({success:false,error:"IP network removal could not be confirmed. Reload the IP network list before trying again."},503);
+    }
     return json({ success: true });
   }
   if (request.method !== "POST") return json({ success: false, error: "Method not allowed" }, 405);

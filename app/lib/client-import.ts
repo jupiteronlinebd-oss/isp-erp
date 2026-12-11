@@ -1,6 +1,12 @@
 export const importFields = {
   username: ["PPPoE ID", "ID/IP", "UserName", "PPPoE Username"],
   client_code: ["Customer Code", "C.Code", "Client Code"],
+  legacy_client_code: [
+    "Legacy Client Code",
+    "Old Customer ID",
+    "Old Customer Code",
+    "Old Client Code",
+  ],
   name: ["Client Name", "Name", "Customer Name"],
   phone: ["Mobile", "Phone", "Mobile Number"],
   zone: ["Zone"],
@@ -146,6 +152,14 @@ export function normalizeRow(raw: unknown) {
       issues.push("Invalid " + field);
       continue;
     }
+    if (
+      field === "legacy_client_code" &&
+      typeof value === "number" &&
+      (!Number.isSafeInteger(value) || value < 0)
+    ) {
+      issues.push("Enter Legacy Client Code as text to preserve the exact old code.");
+      continue;
+    }
     const v = clean(value);
     if (
       v.length >
@@ -155,7 +169,9 @@ export function normalizeRow(raw: unknown) {
           ? 100
           : field === "client_code"
             ? 60
-            : 254)
+            : field === "legacy_client_code"
+              ? 64
+              : 254)
     ) {
       issues.push("Value too long: " + field);
       continue;
@@ -164,6 +180,13 @@ export function normalizeRow(raw: unknown) {
   }
   if (!row.username && !row.name)
     issues.push("Enter a PPPoE ID or client name.");
+  if (
+    row.legacy_client_code &&
+    !/^[A-Za-z0-9+][A-Za-z0-9._/+-]{0,63}$/.test(row.legacy_client_code)
+  )
+    issues.push(
+      "Invalid Legacy Client Code. Use the exact old code, not a payment message.",
+    );
   if (row.phone && /^1[3-9]\d{8}$/.test(row.phone)) row.phone = "0" + row.phone;
   for (const k of ["expire_date", "connection_date"] as const)
     if (row[k]) {

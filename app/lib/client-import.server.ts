@@ -133,7 +133,7 @@ export async function saveOptions(a: Access, data: Record<string, unknown>) {
 }
 const routerOf = `COALESCE(NULLIF(c.mikrotik_router_id,0),(SELECT NULLIF(p.mikrotik_router_id,0) FROM packages p WHERE p.id=c.package_id),
  (SELECT MIN(d.router_id) FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired'))`;
-type InputRow = { n: number; v: ImportRow; issue: string };
+type InputRow = { n: number; v: ImportRow; issue: string; legacyKey: string | null; codeKey: string | null; usernameKey: string | null };
 type Plan = {
   n: number;
   code: string;
@@ -152,16 +152,19 @@ function planStatementSql(
 ) {
   const sql = `WITH
  ctx AS (SELECT tenant_id,duplicate_mode,? AS job,? AS router,? AS head,? AS may_update FROM client_import_settings WHERE tenant_id=?),
- incoming AS (SELECT CAST(json_extract(value,'$.n') AS INTEGER) AS n,json_extract(value,'$.v') AS v,json_extract(value,'$.issue') AS issue FROM json_each(?)),
- src AS (SELECT *,lower(trim(coalesce(json_extract(v,'$.client_code'),''))) AS code,lower(trim(coalesce(json_extract(v,'$.username'),''))) AS usr FROM incoming),
- keys AS (SELECT n,code AS k FROM src WHERE code!='' UNION SELECT n,usr FROM src WHERE usr!=''),
+ incoming AS (SELECT CAST(json_extract(value,'$.n') AS INTEGER) AS n,json_extract(value,'$.v') AS v,json_extract(value,'$.issue') AS issue,json_extract(value,'$.legacyKey') AS legacy_key,json_extract(value,'$.codeKey') AS code_key,json_extract(value,'$.usernameKey') AS username_key FROM json_each(?)),
+ src AS (SELECT *,lower(trim(coalesce(json_extract(v,'$.client_code'),''))) AS code,lower(trim(coalesce(json_extract(v,'$.username'),''))) AS usr,lower(trim(coalesce(json_extract(v,'$.legacy_client_code'),''))) AS legacy FROM incoming),
+ keys AS (SELECT n,code AS k FROM src WHERE code!='' UNION SELECT n,usr FROM src WHERE usr!='' UNION SELECT n,legacy FROM src WHERE legacy!=''),
  hits AS (SELECT k.n,c.id FROM keys k JOIN customers c ON lower(trim(c.client_code))=k.k
  UNION SELECT k.n,c.id FROM keys k JOIN customers c ON lower(trim(c.username))=k.k
  UNION SELECT k.n,c.id FROM keys k JOIN customers c ON lower(trim(c.pppoe_username))=k.k
  UNION SELECT k.n,l.customer_id FROM keys k JOIN legacy_client_codes l ON l.client_code=k.k COLLATE NOCASE),
  resolved AS (SELECT s.*,ctx.*, (SELECT COUNT(*) FROM hits h WHERE h.n=s.n) AS matches,(SELECT MIN(id) FROM hits h WHERE h.n=s.n) AS cid,
  EXISTS(SELECT 1 FROM keys k JOIN keys prior ON prior.k=k.k AND prior.n<k.n JOIN src first ON first.n=prior.n AND first.issue='' WHERE k.n=s.n) OR
- EXISTS(SELECT 1 FROM keys k JOIN client_import_results prior ON prior.tenant_id=ctx.tenant_id AND prior.job_id=ctx.job AND prior.row_no<s.n AND prior.decision IN ('create','update','skip') AND (prior.client_code=k.k OR prior.username=k.k) WHERE k.n=s.n) AS repeated,
+ EXISTS(SELECT 1 FROM hits own JOIN hits previous ON previous.id=own.id AND previous.n<own.n JOIN src first ON first.n=previous.n AND first.issue='' WHERE own.n=s.n) OR
+ EXISTS(SELECT 1 FROM keys k JOIN client_import_results prior ON prior.tenant_id=ctx.tenant_id AND prior.job_id=ctx.job AND prior.row_no<s.n AND prior.decision IN ('create','update','skip') AND (prior.client_code=k.k OR prior.username=k.k) WHERE k.n=s.n) OR
+ EXISTS(SELECT 1 FROM hits own JOIN client_import_results prior ON prior.tenant_id=ctx.tenant_id AND prior.job_id=ctx.job AND prior.row_no<s.n AND prior.decision IN ('create','update') AND prior.customer_id=own.id WHERE own.n=s.n) OR
+ (coalesce(s.legacy_key,s.code_key,s.username_key) IS NOT NULL AND EXISTS(SELECT 1 FROM client_import_results prior WHERE prior.tenant_id=ctx.tenant_id AND prior.job_id=ctx.job AND prior.row_no<s.n AND prior.decision IN ('create','update','skip') AND json_extract(prior.payload,'$.legacy_key') IN (s.legacy_key,s.code_key,s.username_key))) AS repeated,
  (SELECT count(*) FROM packages p WHERE p.is_active=1 AND (ctx.router IS NULL OR p.mikrotik_router_id IS NULL OR p.mikrotik_router_id=ctx.router)
  AND (json_extract(s.v,'$.package_id') IS NULL OR p.id=CAST(json_extract(s.v,'$.package_id') AS INTEGER)) AND (json_extract(s.v,'$.package_name') IS NULL OR trim(p.name)=trim(json_extract(s.v,'$.package_name')) COLLATE NOCASE) AND (json_extract(s.v,'$.package_id') IS NOT NULL OR json_extract(s.v,'$.package_name') IS NOT NULL)) AS pkg_count,
  (SELECT p.id FROM packages p WHERE p.is_active=1 AND (ctx.router IS NULL OR p.mikrotik_router_id IS NULL OR p.mikrotik_router_id=ctx.router)
@@ -169,21 +172,21 @@ function planStatementSql(
  AND (json_extract(s.v,'$.package_id') IS NOT NULL OR json_extract(s.v,'$.package_name') IS NOT NULL) LIMIT 1) AS pkg FROM src s CROSS JOIN ctx),
  classified AS (SELECT x.*,CASE WHEN issue!='' THEN issue
  WHEN repeated THEN 'Duplicate identifier in file'
- WHEN code='' AND usr='' AND (
+ WHEN code='' AND usr='' AND legacy='' AND (
    EXISTS(SELECT 1 FROM customers c WHERE lower(trim(c.name))=lower(trim(json_extract(x.v,'$.name')))
      AND ((head=1 AND router IS NULL) OR ${routerOf}=router))
    OR EXISTS(SELECT 1 FROM src previous WHERE previous.n<x.n AND previous.issue='' AND
      lower(trim(json_extract(previous.v,'$.name')))=lower(trim(json_extract(x.v,'$.name'))))
  ) THEN CASE WHEN duplicate_mode='skip' THEN 'Matching client name' ELSE 'Provide a PPPoE ID or customer code to update a matching name' END
  WHEN matches>1 THEN 'Identifiers match different clients'
- WHEN matches=1 AND (c.archived_at IS NOT NULL OR NOT ((head=1 AND router IS NULL) OR (r.id IS NOT NULL AND (router IS NULL OR r.id=router) AND (c.branch_id IS NULL OR c.branch_id IS r.branch_id) AND (c.pop_id IS NULL OR c.pop_id IS r.pop_id) AND (head=1 OR ${permittedRouter("r")}) AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.router_id!=r.id)))) THEN 'Identifier unavailable'
+ WHEN matches=1 AND (c.id IS NULL OR c.archived_at IS NOT NULL OR NOT ((head=1 AND router IS NULL) OR (r.id IS NOT NULL AND (router IS NULL OR r.id=router) AND (c.branch_id IS NULL OR c.branch_id IS r.branch_id) AND (c.pop_id IS NULL OR c.pop_id IS r.pop_id) AND (head=1 OR ${permittedRouter("r")}) AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.router_id!=r.id)))) THEN 'Identifier unavailable'
  WHEN matches=1 AND ((code!='' AND code!=lower(trim(coalesce(c.client_code,'')))) OR (usr!='' AND usr NOT IN (lower(trim(coalesce(c.username,''))),lower(trim(coalesce(c.pppoe_username,'')))))) THEN 'Conflicting client identifiers'
  WHEN (json_extract(v,'$.package_name') IS NOT NULL OR json_extract(v,'$.package_id') IS NOT NULL) AND pkg_count!=1 THEN 'Select a unique available package'
  WHEN matches=1 AND duplicate_mode='skip' THEN 'Existing client'
  WHEN matches=1 AND may_update=0 THEN 'Customer update permission required'
  ELSE '' END AS reason FROM resolved x LEFT JOIN customers c ON c.id=x.cid LEFT JOIN erp_mikrotik_routers r ON r.id=${routerOf} AND r.is_active=1)
  SELECT n,code,usr AS username,CASE WHEN reason IN ('Existing client','Duplicate identifier in file','Matching client name') THEN 'skip' WHEN reason!='' THEN 'review' WHEN matches=1 THEN 'update' ELSE 'create' END AS decision,reason,
- CASE WHEN reason='' THEN cid END AS customer_id,pkg AS package_id,v AS payload FROM classified ORDER BY n`;
+ CASE WHEN reason='' THEN cid END AS customer_id,pkg AS package_id,json_set(v,'$.legacy_key',legacy_key) AS payload FROM classified ORDER BY n`;
   return {
     sql,
     args: [
@@ -214,6 +217,12 @@ const existingFields = {
   billing_day: "billing_day",
   connection_date: "connection_date",
 };
+async function importDigest(value: string) {
+  return Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
 export async function processChunk(a: Access, data: Record<string, unknown>) {
   const commit = data.operation === "commit",
     legacy = !data.operation;
@@ -269,10 +278,18 @@ export async function processChunk(a: Access, data: Record<string, unknown>) {
     )
   )
     deny(400, "Invalid import identifier.");
-  const input = rows.map((raw, i) => {
+  const input = await Promise.all(rows.map(async (raw, i) => {
     const { row, issues } = normalizeRow(raw);
-    return { n: offset + i + 1, v: row, issue: issues.join(" ") };
-  });
+    // Keep a job-scoped fingerprint for duplicate detection after source data
+    // is cleared, including skipped rows that intentionally create no alias.
+    const key = (value?: string) => value
+      ? importDigest(JSON.stringify([a.tenant, job, value.toLowerCase()]))
+      : Promise.resolve(null);
+    const [legacyKey, codeKey, usernameKey] = await Promise.all([
+      key(row.legacy_client_code), key(row.client_code), key(row.username),
+    ]);
+    return { n: offset + i + 1, v: row, issue: issues.join(" "), legacyKey, codeKey, usernameKey };
+  }));
   const response = (plans: Plan[]) => ({
     mode: commit ? "import" : "preview_only",
     total: plans.length,
@@ -305,12 +322,7 @@ export async function processChunk(a: Access, data: Record<string, unknown>) {
       settings.revision,
       input,
     ]);
-  const digest = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)),
-    ),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("");
+  const digest = await importDigest(body);
   const saved = async () => {
     const receipt = await db
       .prepare(
@@ -420,6 +432,24 @@ export async function processChunk(a: Access, data: Record<string, unknown>) {
           " AND decision='create'",
       )
       .bind(...args),
+    // Preserve old identifiers as aliases only. The customer creation/update,
+    // mapping and ownership postcondition share the existing D1 transaction;
+    // neither a retry nor a collision may move a reserved code to another owner.
+    db
+      .prepare(
+        "INSERT INTO legacy_client_codes(client_code,customer_id) SELECT " +
+          value("legacy_client_code") + ",s.customer_id FROM client_import_results s WHERE " + part +
+          " AND s.decision IN ('create','update') AND " + value("legacy_client_code") + " IS NOT NULL ON CONFLICT(client_code) DO NOTHING",
+      )
+      .bind(...args),
+    db
+      .prepare(
+        "INSERT OR REPLACE INTO client_import_guard(tenant_id,allowed) SELECT ?,NOT EXISTS(SELECT 1 FROM client_import_results s LEFT JOIN legacy_client_codes l ON l.client_code=" +
+          value("legacy_client_code") + " COLLATE NOCASE WHERE " + part +
+          " AND s.decision IN ('create','update') AND " + value("legacy_client_code") +
+          " IS NOT NULL AND (s.customer_id IS NULL OR l.customer_id IS NULL OR l.customer_id<>s.customer_id))",
+      )
+      .bind(tenant, ...args),
     db
       .prepare(
         "INSERT INTO client_import_metadata(tenant_id,customer_id,zone,speed,balance_due) SELECT s.tenant_id,s.customer_id," +
@@ -435,7 +465,7 @@ export async function processChunk(a: Access, data: Record<string, unknown>) {
       .bind(...args),
     db
       .prepare(
-        "UPDATE client_import_results AS s SET payload='{}' WHERE " + part,
+        "UPDATE client_import_results AS s SET payload=CASE WHEN json_extract(s.payload,'$.legacy_key') IS NULL THEN '{}' ELSE json_object('legacy_key',json_extract(s.payload,'$.legacy_key')) END WHERE " + part,
       )
       .bind(...args),
     db

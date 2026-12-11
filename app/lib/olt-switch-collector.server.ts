@@ -9,6 +9,10 @@ type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw
 const seconds=()=>Math.floor(Date.now()/1000);
 const hex=(bytes:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(bytes as ArrayBuffer),b=>b.toString(16).padStart(2,"0")).join("");
 const fail=()=>unavailable(400,"Invalid collector observation.");
+const policyRevisionUuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+function validPolicyRevisions(value:unknown):value is (string|null)[]{
+ return Array.isArray(value)&&value.length===3&&value.every(v=>v===null||typeof v==="string"&&v.length===36&&policyRevisionUuid.test(v));
+}
 function num(v:unknown,min:number,max:number){if(v==null)return null;if(typeof v!=="number"||!Number.isFinite(v)||v<min||v>max)return fail();return v}
 function str(v:unknown,max=240){if(v==null)return null;if(typeof v!=="string"||v.length>max||/[\x00-\x1f\x7f]/.test(v))return fail();return v}
 function state(v:unknown,allowed:string[]){if(v==null)return null;if(typeof v!=="string"||!allowed.includes(v))return fail();return v}
@@ -48,6 +52,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if((b.op==="poll"||b.op==="telemetry")&&!await collectionPermitted(db,identities))return unavailable(409,"Collection is paused for this ISP or device.");
  if(b.op==="poll"){
  const revisions=await inspectorPolicyRevisions(db,id);
+ const policy_revisions=[revisions.master,revisions.device,revisions.inventory];
+ if(!validPolicyRevisions(policy_revisions))return unavailable(409,"Collection policy revision unavailable.");
  const leaseValid=pollValid+inspectorRevisionFence;
  const leaseScope=[...pollScope,...revisions.args];
  // Resolve and seal the scoped read credential before acquiring a job lease.
@@ -73,7 +79,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  // Keep the original probe profile contract for installed legacy collectors.
  // Updated collectors use telemetry_profile to avoid treating probe-only defaults as recurring observations.
  const probeProfile=job?.operation==="probe"?{...probeDefaults,...profile}:null;
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:probeProfile??profile,...(probeProfile?{probe_profile:probeProfile,telemetry_profile:profile}:{}),envelope,job:job?{...job,lease}:null};
+ return {interval,revision:d.revision,policy_revisions,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:probeProfile??profile,...(probeProfile?{probe_profile:probeProfile,telemetry_profile:profile}:{}),envelope,job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  // A legacy collector may still request authorization; never grant it.
@@ -105,6 +111,22 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  return {accepted:true};
  }
  if(b.op!=="telemetry"||!d.snmp_ro_enabled)return unavailable(403,"Telemetry disabled.");
+ // Updated standalone collectors carry the policy snapshot from their poll.
+ // Legacy collectors omit this field; retain their existing current-policy
+ // check until a separately authorized upgrade. Do not refresh a stale sample.
+ let policyBinding:(string|null)[]|null=null;
+ let telemetryValid=pollValid;
+ let telemetryScope:(string|number|null)[]=pollScope;
+ if(Object.hasOwn(b,"policy_revisions")){
+  const submitted=b.policy_revisions;
+  if(!validPolicyRevisions(submitted))return fail();
+  const revisions=await inspectorPolicyRevisions(db,id);
+  const current=[revisions.master,revisions.device,revisions.inventory];
+  if(submitted.some((v,i)=>v!==current[i]))return unavailable(409,"Collection policy changed.");
+  policyBinding=submitted;
+  telemetryValid+=inspectorRevisionFence;
+  telemetryScope=[...pollScope,...revisions.args];
+ }
  const stamp=b.sampled_at;if(!Number.isSafeInteger(stamp)||typeof stamp!=="number"||stamp<1||stamp>now+interval)return fail();
  const health=b.health as Input|undefined,ports=b.ports??[],onus=b.onus??[];
  if(!Array.isArray(ports)||!Array.isArray(onus)||ports.length+onus.length>100)return fail();
@@ -122,7 +144,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const fresh="NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND ?=1 AND last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_ports p JOIN json_each(?) k ON p.port_key=k.value WHERE p.tenant_id=? AND p.device_id=? AND p.last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_onus o JOIN json_each(?) k ON o.onu_key=k.value WHERE o.tenant_id=? AND o.device_id=? AND o.last_sample>?)";
  const freshArgs:unknown[]=[t,id,health?1:0,stamp,keys(ports),t,id,stamp,keys(onus),t,id,stamp];
  const normalized:Record<string,Input[]>={network_olt_ports:[],network_olt_onus:[]};
- let guard=pollValid+" AND "+fresh;
+ let guard=telemetryValid+" AND "+fresh;
  const sql:D1PreparedStatement[]=[];
  const build:(()=>D1PreparedStatement)[]=[];
  const expectedChanges:number[]=[];
@@ -136,7 +158,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  guard+=" AND NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND last_sample=? AND (oper_status IS NOT ? OR "+hcols.map(k=>"(? IS NOT NULL AND "+k+" IS NOT ?)").join(" OR ")+"))";
  freshArgs.push(t,id,stamp,st,...h.flatMap(v=>[v,v]));
  expectedChanges.push(1);
- build.push(()=>db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+guard).bind(stamp,st,...h,...scope,stamp,...pollScope,...freshArgs));
+ build.push(()=>db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+guard).bind(stamp,st,...h,...scope,stamp,...telemetryScope,...freshArgs));
  }
  for(const [isOnu,rows] of [[false,ports],[true,onus]] as const)for(const row of rows){
  if(!row||typeof row!=="object"||!objectIndex(row.key))return fail();
@@ -156,7 +178,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const cols=["tenant_id","device_id",index,...names,"last_sample"];
  const values=["?","?","json_extract(r.value,'$.key')",...names.map(k=>"json_extract(r.value,'$."+k+"')"),"?"];
  expectedChanges.push(rows.length);
- build.push(()=>db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+values.join(",")+" FROM json_each(?) r WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,stamp,payload,...pollScope,...freshArgs));
+ build.push(()=>db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+values.join(",")+" FROM json_each(?) r WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,stamp,payload,...telemetryScope,...freshArgs));
  }
  for(const prepare of build)sql.push(prepare());
  // A guarded UPDATE/UPSERT may legitimately affect zero rows after revocation
@@ -164,5 +186,5 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(!sql.length)return fail();
  const results=await db.batch(sql);
  if(results.length!==sql.length||results.some((r,i)=>r.success!==true||r.meta?.changes!==expectedChanges[i]))return unavailable(409,"Observation not fully applied.");
- return {accepted:true};
+ return {accepted:true,...(policyBinding?{policy_revisions:policyBinding,sampled_at:stamp}:{})};
 }

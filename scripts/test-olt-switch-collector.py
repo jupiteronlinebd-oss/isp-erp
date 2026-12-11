@@ -735,7 +735,7 @@ class CollectorTests(unittest.TestCase):
         cfg = {**self.cfg, "telemetry_url":"https://erp.example/collector",
                "device_id":"fixture", "token":"fixture-token"}
         receipt = {"revision":9,"id":"j","lease":"l","status":"verified","result":"fixture"}
-        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}}]
+        batches = [{"revision":9,"sampled_at":123,"policy_revisions":[None,None,None],"health":{"oper_status":"online"}}]
         for filename, recover, valid in (
             ("probe.json", "recover", {"receipt":receipt}),
             ("telemetry.json", "recover_telemetry", {"batches":batches,"next":0}),
@@ -820,8 +820,60 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0].args[0].data, calls[1].args[0].data)
 
+    def test_bound_telemetry_response_requires_matching_echo(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/collector","device_id":"fixture","token":"fixture-token"}
+        binding=["a"*8+"-aaaa-aaaa-aaaa-"+"a"*12,None,None]
+        payload={"revision":9,"sampled_at":123,"policy_revisions":binding,"health":{"oper_status":"online"}}
+        digest=lambda body: worker.hashlib.sha256(worker.json.dumps({"device_id":cfg["device_id"],"op":"telemetry",**body}).encode()).hexdigest()
+        accepted={"accepted":True,"policy_revisions":binding,"sampled_at":123,"request_sha256":digest(payload)}
+        # Every chunk in one cycle has the same timestamp and revisions; an
+        # acknowledgement for another chunk must not advance its checkpoint.
+        other={**payload,"health":{"oper_status":"offline"}}
+        missing_digest={k:v for k,v in accepted.items() if k!="request_sha256"}
+        with patch.object(worker.urllib.request,"build_opener") as opener:
+            response=opener.return_value.open.return_value.__enter__.return_value
+            response.length=0
+            for reply in ({"accepted":True},{**accepted,"policy_revisions":[None,None,None]},
+                          {**accepted,"sampled_at":124},{**accepted,"sampled_at":True},
+                          missing_digest,{**accepted,"request_sha256":digest(other)}):
+                response.read.return_value=worker.json.dumps(reply).encode()
+                with self.assertRaisesRegex(RuntimeError,"binding mismatch"):
+                    worker.post(cfg,"telemetry",**payload)
+            response.read.return_value=worker.json.dumps(accepted).encode()
+            self.assertEqual(worker.post(cfg,"telemetry",**payload),accepted)
+            with self.assertRaisesRegex(RuntimeError,"binding mismatch"):
+                worker.post(cfg,"telemetry",**other)
+            response.read.return_value=worker.json.dumps({**accepted,"request_sha256":digest(other)}).encode()
+            self.assertEqual(worker.post(cfg,"telemetry",**other)["request_sha256"],digest(other))
+
+    def test_durable_unbound_or_mixed_telemetry_is_not_replayed(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/collector","device_id":"fixture","token":"fixture-token"}
+        sample={"revision":9,"sampled_at":123,"health":{"oper_status":"online"}}
+        for batches in ([sample],[{**sample,"policy_revisions":[None,None,None]},
+                                    {"revision":9,"sampled_at":123,"policy_revisions":[None,"a"*8+"-aaaa-aaaa-aaaa-"+"a"*12,None],"onus":[{"key":"1"}]}]):
+            with worker.tempfile.TemporaryDirectory() as state:
+                with worker.ProbeReceiptJournal(state,cfg) as journal:
+                    journal._write({"scope":journal.scope,"batches":batches,"next":0},"telemetry.json",journal.TELEMETRY_LIMIT)
+                    path=pathlib.Path(state)/"telemetry.json"
+                    before=path.read_bytes()
+                    with patch.object(worker,"post_read_result") as send:
+                        with self.assertRaises(ValueError):
+                            journal.recover_telemetry(cfg)
+                        send.assert_not_called()
+                    self.assertEqual(path.read_bytes(),before)
+
+    def test_durable_telemetry_old_receiver_does_not_observe(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/collector","device_id":"fixture","token":"fixture-token"}
+        p={**self.policy,"job":None,"envelope":{},"interval":30}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal, patch.object(worker,"post",return_value=p), patch.object(worker,"unseal",return_value={"ro":self.secrets["rw"]}), patch.object(worker,"observation") as observe:
+                with self.assertRaisesRegex(RuntimeError,"revision-bound receiver"):
+                    worker.cycle(cfg,journal)
+                observe.assert_not_called()
+                self.assertFalse((pathlib.Path(state)/"telemetry.json").exists())
+
     def test_durable_telemetry_restart_before_poll(self):
-        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30, "policy_revisions": [None,None,None]}
         cfg = {**self.cfg, "batch_rows": 2, "telemetry_url": "https://erp.example/collector",
                "device_id": "fixture", "token": "fixture-token"}
         with worker.tempfile.TemporaryDirectory() as state:
@@ -850,8 +902,8 @@ class CollectorTests(unittest.TestCase):
     def test_durable_telemetry_exact_replay_after_checkpoint_loss(self):
         cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
                "device_id": "fixture", "token": "fixture-token"}
-        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}},
-                   {"revision":9,"sampled_at":123,"onus":[{"key":"1"}]}]
+        batches = [{"revision":9,"sampled_at":123,"policy_revisions":[None,None,None],"health":{"oper_status":"online"}},
+                   {"revision":9,"sampled_at":123,"policy_revisions":[None,None,None],"onus":[{"key":"1"}]}]
         with worker.tempfile.TemporaryDirectory() as state:
             with worker.ProbeReceiptJournal(state,cfg) as journal:
                 journal.save_telemetry(batches)
@@ -865,10 +917,46 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual([c.kwargs for c in send.call_args_list],batches)
                 self.assertIsNone(journal._telemetry_record())
 
+    def test_durable_telemetry_capacity_reserves_checkpoint_and_denial(self):
+        import errno
+        cfg = {**self.cfg, "telemetry_url":"https://erp.example/collector",
+               "device_id":"fixture", "token":"fixture-token"}
+        for count in (1, 9, 10, 99, 100):
+            with self.subTest(count=count), worker.tempfile.TemporaryDirectory() as state:
+                batch = {"revision":9,"sampled_at":123,"policy_revisions":[None,None,None]}
+                batches = [{**batch,"health":{"oper_status":"online"}}] + [
+                    {**batch,"ports":[{"key":str(i)}]} for i in range(count-1)]
+                path = pathlib.Path(state)/"telemetry.json"
+                with worker.ProbeReceiptJournal(state,cfg) as journal:
+                    record = {"scope":journal.scope,"batches":batches,"next":0}
+                    largest = {**record,"next":count,"blocked":True}
+                    limit = len(worker.json.dumps(largest,separators=(",",":"),allow_nan=False).encode())
+                    with patch.object(journal,"TELEMETRY_LIMIT",limit-1), patch.object(worker,"post_read_result") as send:
+                        with self.assertRaisesRegex(ValueError,"Oversized collector receipt"):
+                            worker.deliver_telemetry(cfg,journal,batches)
+                        send.assert_not_called()
+                        self.assertFalse(path.exists())
+                    with patch.object(journal,"TELEMETRY_LIMIT",limit):
+                        journal.save_telemetry(batches)
+                        before = path.read_bytes()
+                        with patch.object(worker,"post_read_result",return_value={"accepted":True}) as send, \
+                                patch.object(worker,"post") as poll, \
+                                patch.object(worker.os,"fsync",side_effect=OSError(errno.ENOSPC,"fixture full")):
+                            with self.assertRaises(OSError) as raised:
+                                worker.cycle(cfg,journal)
+                            self.assertEqual(raised.exception.errno,errno.ENOSPC)
+                            send.assert_called_once_with(cfg,"telemetry",**batches[0])
+                            poll.assert_not_called()
+                        self.assertEqual(path.read_bytes(),before)
+                        self.assertEqual(list(pathlib.Path(state).glob(".probe-*")),[])
+                        # A largest checkpoint fits without rewriting the observation.
+                        journal._write(largest,"telemetry.json",limit)
+                        self.assertEqual(journal._telemetry_record(),largest)
+
     def test_durable_telemetry_rejection_and_scope(self):
         cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
                "device_id": "fixture", "token": "fixture-token"}
-        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}}]
+        batches = [{"revision":9,"sampled_at":123,"policy_revisions":[None,None,None],"health":{"oper_status":"online"}}]
         for code in (400,401,403,409,413,422,429,503):
             with self.subTest(code=code), worker.tempfile.TemporaryDirectory() as state:
                 with worker.ProbeReceiptJournal(state,cfg) as journal:

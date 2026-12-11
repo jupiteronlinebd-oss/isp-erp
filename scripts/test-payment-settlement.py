@@ -58,7 +58,10 @@ assert "isSameOrigin(request)" in settings and "isSameOrigin(request)" in settle
 assert "payment-settlement.server" not in settings and "payment-settlement.constants" in settings
 assert 'hasPermission(session,"billing.collect")' in settlements
 assert "getPaymentSettlementScope" in engine and "getPaymentSettlementScope" in api
-assert "finance_ledger_entries" in engine and "UPDATE invoices SET status" in engine
+# Keep this migration/source check independent of UPDATE column order. Actual
+# status, paid/due totals and rollback are asserted against SQLite by the
+# payment-partial-accounting and payment-approval-accounting runtime suites.
+assert "finance_ledger_entries" in engine and "UPDATE invoices SET " in engine
 assert "verifiedByServer" in engine and "provider-server-verify" in engine
 assert "Verified live order required" in engine
 assert "Merchant scope mismatch" in engine

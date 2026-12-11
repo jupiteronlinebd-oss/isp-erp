@@ -84,23 +84,38 @@ export async function action({context,request}:ActionFunctionArgs){
    if(community&&!secret)return res({success:false,error:"Could not reserve the device ID. Retry."},409);
    const writes=[
      db.prepare(`INSERT INTO network_devices(id,type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by)
-       SELECT ?,?,?,?,?,?,?,?,?,?,?,'unknown',?,?
-       WHERE NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?
+       VALUES(CASE WHEN NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?
          AND (d.ip_address=? OR d.management_host=?) AND COALESCE(d.management_port,161)=? AND lower(coalesce(d.status,''))!='archived')
        AND NOT EXISTS(SELECT 1 FROM network_devices WHERE id=?)
        AND EXISTS(SELECT 1 FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?
-         AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)`)
-       .bind(reserved?.id??null,type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
-         advertisedVendor(candidate.identity,candidate.platform),"Approved discovery candidate #"+candidate.id+" ("+candidate.source+")",session.staffId,
-         candidate.branch_id,candidate.pop_id,type,address,address,port,reserved?.id??null,candidateId,candidate.branch_id,candidate.pop_id),
+         AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)
+         THEN ? ELSE json('') END,?,?,?,?,?,?,?,?,?,?,'unknown',?,?)`)
+       .bind(candidate.branch_id,candidate.pop_id,type,address,address,port,reserved?.id??null,candidateId,candidate.branch_id,candidate.pop_id,
+         reserved?.id??null,type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
+         advertisedVendor(candidate.identity,candidate.platform),"Approved discovery candidate #"+candidate.id+" ("+candidate.source+")",session.staffId),
+     db.prepare("SELECT changes() AS created_device_rows,last_insert_rowid() AS created_device_id"),
      db.prepare("UPDATE network_discovery_candidates SET device_id=last_insert_rowid() WHERE id=? AND device_id IS NULL AND changes()=1").bind(candidateId),
      db.prepare("INSERT INTO network_device_router_links(device_id,router_id,linked_by) SELECT device_id,router_id,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,candidateId),
      db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) SELECT device_id,router_id,id,?,'approved',? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,type,candidateId)
    ];
    if(secret)writes.push(db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) SELECT device_id,?,?,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(secret.ciphertext,secret.nonce,session.staffId,candidateId));
-   const [created]=await db.batch(writes);
-   if(created.meta.changes!==1)return res({success:false,error:"This management IP/port already exists for this device type in this Branch/POP, or the observation changed. Refresh discovery."},409);
-   return res({success:true,message:"Device registered and linked.",device_id:created.meta.last_row_id});
+   // A failed eligibility check aborts the VALUES statement within the batch.
+   // Keep its original conflict response; other database errors still surface.
+   const committed=await db.batch<{created_device_id:number;created_device_rows:number}>(writes).catch((error:unknown)=>{
+     if(/malformed JSON/i.test(error instanceof Error?error.message:String(error)))return null;
+     throw error;
+   }),created=committed?.[0],receipt=committed?.[1];
+   const deviceId=receipt?.results?.[0]?.created_device_id;
+   // A key-retention trigger adds a metadata change without adding a second
+   // inventory row. The immediate SELECT records direct changes and the ID
+   // without disturbing the remaining changes()/last_insert_rowid() chain.
+   if(!Array.isArray(committed)||committed.length!==writes.length||!committed.every(r=>r.success)||
+      !created||!receipt||
+      !Number.isSafeInteger(created?.meta?.changes)||created.meta.changes<1||receipt.results?.length!==1||
+      receipt.results[0].created_device_rows!==1||
+      typeof deviceId!=="number"||!Number.isSafeInteger(deviceId)||deviceId<=0)
+     return res({success:false,error:"This management IP/port already exists for this device type in this Branch/POP, or the observation changed. Refresh discovery."},409);
+   return res({success:true,message:"Device registered and linked.",device_id:deviceId});
  }
  if(!Number.isSafeInteger(id)||id<1)return res({success:false,error:"Valid device ID required"},400);
  const device=await db.prepare(

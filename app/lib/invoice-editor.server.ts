@@ -4,6 +4,7 @@ import { listActionGranted, listFieldsGranted, readListLayout } from "./list-lay
 import { columnNames } from "./list-layout";
 import { mergeTable, readListPolicyGuard, tableSettings } from "./ui-table.server";
 import { schedulerCustomer, schedulerEligibility, schedulerPackages, schedulerSnapshotKey, schedulerSourceAccess } from "./customer-scheduler.server";
+import { ensureInvoiceAccountingSchema, invoiceAccountingSql } from "./payment-invoice-accounting.server";
 
 type Value = string | number | null;
 const admin = (actor: StaffSession) => actor.role === "admin" || actor.role === "super_admin";
@@ -254,6 +255,12 @@ export async function editIssuedInvoice(db: D1Database, actor: StaffSession, inp
     return { success: true, customer_id: customerId, invoice_id: invoiceId, invoice: await publicInvoice(old), current_package_updated: false, router_sync: "unchanged", message: "No changes to save." };
 
   const guards = [`i.customer_id=?`, "i.archived_at IS NULL", ...invoiceColumns.map(column => `i.${column} IS ?`), `${ledgerSql}=?`, access.condition];
+  // Validate the current invoice before changing its amount. The projection
+  // uses the new amount while the ledger/scope snapshot stays in this UPDATE.
+  const accounting = financialChange
+    ? invoiceAccountingSql("i", await ensureInvoiceAccountingSchema(db), cents(amount))
+    : null;
+  if (accounting) guards.push(accounting.guard, `${accounting.reservedMinor}<=${cents(amount)}`);
   const values: Value[] = [customerId, ...invoiceColumns.map(column => old[column] ?? null), old.ledger_json, ...access.values];
   const permissions = [...access.permissions, "billing.update_invoice", ...(network?.access?.permissions || [])];
   const actorCheck = actorGuard(actor, authorizationStartedAt, permissions);
@@ -280,7 +287,7 @@ export async function editIssuedInvoice(db: D1Database, actor: StaffSession, inp
     current_monthly_bill: serviceChange ? target!.price : customer.monthly_bill,
     payments_changed: false, existing_receipt_ids_changed: false, router_sync: serviceChange ? "queued" : "unchanged" });
   const statements = [
-    db.prepare(`UPDATE invoices AS i SET package_id=?,amount=?,notes=?,status=?,paid_date=${financialChange ? "CASE WHEN ?='paid' THEN COALESCE(paid_date,datetime('now')) ELSE NULL END" : "paid_date"}
+    db.prepare(`UPDATE invoices AS i SET package_id=?,amount=?,notes=?,status=?,paid_date=${financialChange ? "CASE WHEN ?='paid' THEN COALESCE(paid_date,datetime('now')) ELSE NULL END" : "paid_date"}${accounting ? "," + accounting.assignments : ""}
       WHERE ${guards.join(" AND ")}`).bind(packageId, amount, notes || null, nextStatus, ...(financialChange ? [nextStatus] : []), ...values),
     db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'invoice.issued.update','billing','invoice',?,? WHERE changes()=1")
       .bind(actor.staffId, String(invoiceId), detail)

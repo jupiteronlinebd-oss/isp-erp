@@ -9,7 +9,7 @@ import {
   type AssertionWire,
 } from "./staff-webauthn.server";
 import { readNmsIngestBody } from "./nms-ingest-body.server.mjs";
-import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, validAction } from "./collector-operations";
+import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, validAction, readHostOperations, hostServiceActionError } from "./collector-operations";
 import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import {
@@ -90,10 +90,10 @@ async function allowed(env: Env, tenant: string, a: Intent) {
     return;
   }
   const node = await env.DB.prepare(
-    "SELECT pop_id,capabilities,targets,last_seen_at>=datetime('now','-3 minutes') AS fresh FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1",
+    "SELECT pop_id,capabilities,targets,metrics,last_seen_at>=datetime('now','-3 minutes') AS fresh FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1",
   )
     .bind(tenant, a.node)
-    .first<{ pop_id: number; capabilities: string; targets: string; fresh: number }>();
+    .first<{ pop_id: number; capabilities: string; targets: string; metrics: string | null; fresh: number }>();
   if (!node) return fail(404, "Node unavailable");
   if (a.op === "revoke") return;
   if (!node.fresh || !JSON.parse(node.capabilities).includes(a.op))
@@ -103,6 +103,10 @@ async function allowed(env: Env, tenant: string, a: Intent) {
     !JSON.parse(node.targets).includes(a.target)
   )
     return fail(409, "Service or container template unavailable on this host");
+  let operations: unknown;
+  try { operations = JSON.parse(node.metrics ?? "null")?.operations; } catch { /* deny unavailable managed service evidence */ }
+  const serviceError = hostServiceActionError(a.target, a.op, operations);
+  if (serviceError) return fail(409, serviceError);
   if (a.op === "deploy-now" && tenant !== "owner_standalone") return fail(403, "Installation owner required");
   if (["ping", "traceroute", "port-check"].includes(a.op)) {
     const device = await env.DB.prepare(
@@ -467,7 +471,13 @@ export async function hostAdmin(request: Request, env: Env) {
     health: { enrollment_required: enrolled === 0, enrolled, online: nodes.results.filter(node => node.enabled === 1 && node.enrolled === 1 && node.online === 1).length },
     reports: { btrc_href: "/reports/btrc-ip-log", dis_href: "/reports/btrc-dis" },
     settings_links: { alerts: "/network/nms?tab=alerts", retention: "/btrc/log-control", backup: "/backup-settings", notifications: "/settings/sms-management" },
-    nodes: nodes.results,
+    nodes: nodes.results.map(node => {
+      if (typeof node.metrics !== "string") return node;
+      try {
+        const saved = JSON.parse(node.metrics);
+        return {...node, metrics:JSON.stringify(nodeMetrics(saved, saved?.agent_version, saved?.operations))};
+      } catch { return {...node, metrics:null}; }
+    }),
     actions: jobs.results,
     releases: releases.results,
     pops: pops.results,
@@ -476,9 +486,70 @@ export async function hostAdmin(request: Request, env: Env) {
       tenant === "owner_standalone" && !!env.BACKUPS && uuid.test(env.COLLECTOR_VAULT_DATABASE_ID ?? ""),
   });
 }
+// Keep optional history dependencies out of the disabled legacy reader. This
+// scope is deliberately installation-wide, just like the collector operator
+// view: retired and policy-disabled routers still retain recorded evidence.
+async function recordedCollectorEvidence(request: Request, env: Env, staff: StaffSession, tenant: string) {
+  try {
+    const historyEnv = env as Env & import("./oracle-history.server").OracleHistoryEnv;
+    const { oracleHistoryEnabled } = await import("./oracle-history.server");
+    oracleHistoryEnabled(historyEnv);
+    const { readOracleCollectionEvidence, mergeCollectionEvidenceTimestamp } = await import("./oracle-collection-evidence.server");
+    const scopeSnapshot = async () => {
+      const [senders, inventory, owners, policies] = await env.DB.batch<Record<string, unknown>>([
+        env.DB.prepare("SELECT id,name,is_active,mikrotik_router_id FROM network_ingest_routers ORDER BY id LIMIT 5001"),
+        env.DB.prepare("SELECT id,name,is_active,branch_id,pop_id FROM erp_mikrotik_routers ORDER BY id"),
+        env.DB.prepare("SELECT router_id,tenant_id,revision FROM mikrotik_managed_routers ORDER BY router_id,tenant_id"),
+        env.DB.prepare("SELECT key,value FROM settings WHERE key=? OR key LIKE ? OR key LIKE ? OR key LIKE ? ORDER BY key")
+          .bind(collectorControlKey, collectionKeyPrefix + "%", collectorDevicePrefix + "%", collectorPolicyRevisionKey("") + "%"),
+      ]);
+      if (!Array.isArray(senders.results) || senders.results.length > 5000 ||
+        senders.results.some(row => !Number.isSafeInteger(row.id) || Number(row.id) <= 0) ||
+        !Array.isArray(inventory.results) || !Array.isArray(owners.results) || !Array.isArray(policies.results))
+        fail(503, "Recorded collection evidence is temporarily unavailable.");
+      if (owners.results.some(row => row.tenant_id !== tenant)) fail(403, "Collection evidence scope changed.");
+      return { senders: senders.results, inventory: inventory.results, owners: owners.results, policies: policies.results };
+    };
+    const before = await scopeSnapshot(), fingerprint = JSON.stringify(before);
+    const routerIds = before.senders.map(row => Number(row.id));
+    let rows: import("./oracle-collection-evidence.server").CollectionEvidenceRow[] = [];
+    if (routerIds.length) {
+      const rawEnv = env as Env & import("./raw-history-source.server").RawHistorySourceEnv;
+      const rawSource = rawEnv.RAW_HISTORY_SOURCE_MODE && rawEnv.RAW_HISTORY_SOURCE_MODE !== "disabled"
+        ? await (await import("./raw-history-source.server")).resolveRawHistorySource(rawEnv) : env.DB;
+      const tables = ["network_router_ping_samples", "network_traffic_samples"] as const;
+      const minimum = await Promise.all(tables.map(table => rawSource.prepare(`SELECT COALESCE(MAX(id),0) AS through_id FROM ${table}`)
+        .first<{ through_id: number }>()));
+      if (minimum.some(row => !row || !Number.isSafeInteger(row.through_id) || row.through_id < 0))
+        fail(503, "Recorded collection evidence is temporarily unavailable.");
+      rows = await readOracleCollectionEvidence(historyEnv, { tenant, routerIds,
+        minimum: { network_router_ping_samples: minimum[0]!.through_id, network_traffic_samples: minimum[1]!.through_id } });
+    }
+    return { rows: new Map(rows.map(row => [row.router_id, row.received_at])), merge: mergeCollectionEvidenceTimestamp,
+      async recheck() {
+        try {
+          // A fresh Request avoids the authenticator's per-request session cache.
+          const current = await requireCollectorOperator(env, new Request(request));
+          if (current.staffId !== staff.staffId) fail(403, "Collection evidence access changed.");
+          if (await installationTenant(env) !== tenant || JSON.stringify(await scopeSnapshot()) !== fingerprint)
+            fail(409, "Collection evidence scope changed; reload.");
+        } catch (error) {
+          if (error instanceof Response) throw error;
+          fail(503, "Recorded collection evidence is temporarily unavailable.");
+        }
+      },
+    };
+  } catch (error) {
+    if (error instanceof Response) throw error;
+    fail(503, "Recorded collection evidence is temporarily unavailable.");
+  }
+}
+
 export async function collectionEvidence(request: Request, env: Env) {
-  await requireCollectorOperator(env, request);
+  const staff = await requireCollectorOperator(env, request);
   const tenant = await installationTenant(env), scope = collectorScope(tenant, new URL(request.url).searchParams.get("isp"));
+  const historyMode = (env as Env & import("./oracle-history.server").OracleHistoryEnv).ORACLE_HISTORY_MODE;
+  const recorded = historyMode && historyMode !== "disabled" ? await recordedCollectorEvidence(request, env, staff, tenant) : null;
   const control = await readCollectorControl(env.DB);
   const samples = [
     "network_ingest_events",
@@ -486,7 +557,7 @@ export async function collectionEvidence(request: Request, env: Env) {
     "network_traffic_samples",
     "network_router_link_events",
     "network_accounting_events",
-  ];
+  ].filter(table => !recorded || (table !== "network_router_ping_samples" && table !== "network_traffic_samples"));
   const latest = samples
     .map(
       (table) =>
@@ -563,6 +634,14 @@ export async function collectionEvidence(request: Request, env: Env) {
       WHERE d.tenant_id=? AND d.archived_at IS NULL AND d.id NOT LIKE 'inventory:%' ORDER BY d.name,d.id`).bind(tenant));
   }
   const extraProfiles = inventoryQueries.length ? (await env.DB.batch<ExtraProfile>(inventoryQueries)).flatMap(result => result.results) : [];
+  if (recorded) {
+    await recorded.recheck();
+    for (const row of routers.results) if (row.kind === "router") {
+      // Complete canonical router coverage is required; there is no raw fallback.
+      if (!recorded.rows.has(row.id)) fail(409, "Collection evidence scope changed; reload.");
+      row.last_ingest_at = recorded.merge(row.last_ingest_at, recorded.rows.get(row.id)!);
+    }
+  }
   return reply({
     scope, master_enabled: control.enabled,
     profiles: [
@@ -605,9 +684,10 @@ export function hostInstaller() {
     },
   });
 }
-function nodeMetrics(metrics:unknown,version:unknown){
+function nodeMetrics(metrics:unknown,version:unknown,operations?:unknown){
   const sensors=readMetrics(metrics);
-  return typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{...sensors,agent_version:version}:sensors;
+  const observed=readHostOperations(operations);
+  return {...sensors,...(typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{agent_version:version}:{}),...(observed?{operations:observed}:{})};
 }
 export async function hostMachine(request: Request, env: Env) {
   const tenant = await installationTenant(env),
@@ -674,7 +754,7 @@ export async function hostMachine(request: Request, env: Env) {
       WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1
       AND (last_seen_at IS NULL OR last_seen_at<=datetime('now','-1 minute'))`,
       )
-      .bind(JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest)
+      .bind(JSON.stringify(nodeMetrics(b.metrics,b.version,b.operations)), tenant, b.node, digest)
       .run();
     return reply({ accepted: true });
   }
@@ -732,7 +812,7 @@ export async function hostMachine(request: Request, env: Env) {
       .prepare(
         "UPDATE collector_hosts SET capabilities=?,targets=?,metrics=?,last_seen_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id=? AND enabled=1 AND token_hash=? AND (last_seen_at IS NULL OR last_seen_at<datetime('now','-1 minute') OR capabilities<>? OR targets<>?)",
       )
-      .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest, caps, targets),
+      .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version,b.operations)), tenant, b.node, digest, caps, targets),
     db
       .prepare(
         "UPDATE collector_host_actions SET status='expired' WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms<=?",

@@ -12,6 +12,18 @@ const manifestPath="docs/mikrotik-pppoe-installer-freeze.json";
 // Pins coverage, not an owner's identity. Update only within an approved scope;
 // final source hashes remain in the manifest and include this guard itself.
 const expectedDescriptorDigest="3da2fbc25ebb9b3fadc73499f3b3a693e8ea71a659693eb6f76a876581a598d4";
+// The original accepted descriptors and every preceding approval stay intact.
+// Only the specifically approved test-loader candidate may differ from them.
+const originalProtectedDigest="3ce8ae38b03fe128c5dbdc7b93785901224b3547ea8105f178547806f91d893a";
+const originalApprovalDigest="133945592045e0b6bf9d3ecd81a84b4808151f9626cec7c1829785320216fd2d";
+const loaderCandidateId="protected-test-loaders-2026-12-08";
+const loaderApproval="হ্যাঁ, শুধু এই সীমিত test ও integrity-record সংশোধনের অনুমতি দিলাম";
+const loaderRecordTemplateDigest="e6754e83dae305da43b0d826bf83015f1fa753a57fa96e821dde91cbff370721";
+const loaderCandidates=[
+  {id:"typed-operation-regressions",path:"scripts/test-mikrotik-agent-operations.mjs",previous_sha256:"5b78e6b1c54cf7084eaeda079487688a7423e57249bea6ac552c01b63182aa7b",sha256:"90840305b82c760d7b7c173eb66216bcb732da074590ef14a2c49f5ba1235728",state:"approved_candidate_awaiting_live_acceptance"},
+  {id:"agent-schema-compat-regressions",path:"scripts/test-router-agent-schema-compat.mjs",previous_sha256:"d6608f6c9db2918413183652d49e38e0d22e4c342afb35043a54495d3af557c2",sha256:"1672fe20e957b4e50e3d9b64662107659f6d4cbf7371c2c9852f157c0abce4ad",state:"approved_candidate_awaiting_live_acceptance"},
+];
+const guardCandidate={id:"freeze-guard",path:"scripts/test-mikrotik-pppoe-freeze.mjs",previous_sha256:"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b",state:"approved_candidate_awaiting_live_acceptance"};
 const normalize=value=>value.replace(/\r\n/g,"\n");
 const hash=value=>createHash("sha256").update(value,"utf8").digest("hex");
 const sha256=/^[a-f0-9]{64}$/;
@@ -99,12 +111,64 @@ function validateManifest(manifest){
   }
   if(manifest.state==="frozen")assert.ok(uniqueStrings(manifest.baseline_evidence),"Frozen source requires review and acceptance evidence");
 }
+function approvedLoaderCandidates(manifest){
+  assert.equal(hash(JSON.stringify(manifest.protected)),originalProtectedDigest,"Original protected descriptors or hashes changed.");
+  assert.equal(hash(JSON.stringify(manifest.owner_confirmed_baseline)),"49540ca35cd9bbe887df28c83b992395621326df577ad6f9dc575126b49b4209","Original owner-confirmed baseline changed.");
+  assert.equal(manifest.owner_unfreeze_records.length,14,"Exactly the preserved approvals plus the approved loader record are required.");
+  assert.equal(hash(JSON.stringify(manifest.owner_unfreeze_records.slice(0,-1))),originalApprovalDigest,"A preceding owner approval changed.");
+  const record=manifest.owner_unfreeze_records.at(-1);
+  assert.equal(record.record_id,loaderCandidateId);
+  assert.equal(record.owner_approval_date,"2026-12-08");
+  assert.equal(record.owner_approval_quote,loaderApproval);
+  assert.ok(Array.isArray(record.protected_candidates));
+  // The self hash cannot be embedded in its own source. The exact record
+  // template is pinned here; Phase 1 independently pins this guard's complete
+  // source hash and the complete record including that hash.
+  const template={...record,protected_candidates:record.protected_candidates.map(entry=>entry.id==="freeze-guard"?{...entry,sha256:"<guard-self-hash>"}:entry)};
+  assert.equal(hash(JSON.stringify(template)),loaderRecordTemplateDigest,"Unapproved loader candidate record.");
+  const expected=[...loaderCandidates,{...guardCandidate,sha256:hash(sourceFile(guardCandidate.path))}];
+  assert.deepEqual(record.protected_candidates,expected,"Unapproved loader paths, old/new hashes or scope.");
+  for(const entry of expected){
+    const baseline=manifest.protected.find(item=>item.id===entry.id);
+    assert.equal(baseline?.path,entry.path);
+    assert.equal(baseline?.kind,"file");
+    assert.equal(baseline?.sha256,entry.previous_sha256);
+  }
+  return new Map(expected.map(entry=>[entry.id,entry.sha256]));
+}
 function verify(manifest,read,coverage=expectedDescriptorDigest){
   validateManifest(manifest);
   assert.equal(manifest.state,"frozen","Freeze baseline is unfinished. Finish the authorized scope and record reviewed hashes before release QA; --validate-pending is development inspection only.");
   verifyCoverage(manifest,coverage);
+  const candidates=coverage===expectedDescriptorDigest?approvedLoaderCandidates(manifest):new Map();
   for(const entry of manifest.protected)
-    assert.equal(hash(boundary(entry,read)),entry.sha256,`Protected source drift: ${entry.id} (${entry.path}). Explicit scoped owner unfreeze and reviewed acceptance are required; do not regenerate hashes to clear this failure.`);
+    assert.equal(hash(boundary(entry,read)),candidates.get(entry.id)??entry.sha256,`Protected source drift: ${entry.id} (${entry.path}). Explicit scoped owner unfreeze and reviewed acceptance are required; do not regenerate hashes to clear this failure.`);
+}
+function loaderCandidateSelfTest(manifest){
+  for(const change of [
+    value=>{value.owner_unfreeze_records.pop();},
+    value=>{value.owner_unfreeze_records.push(structuredClone(value.owner_unfreeze_records.at(-1)));},
+    value=>{value.owner_unfreeze_records.push({...value.owner_unfreeze_records.at(-1),record_id:"unknown-candidate"});},
+    value=>{value.owner_unfreeze_records.at(-1).record_id="unknown-candidate";},
+    value=>{value.owner_unfreeze_records.at(-1).owner_approval_quote="unapproved";},
+    value=>{value.owner_unfreeze_records[0].reason+=" changed";},
+    value=>{value.owner_confirmed_baseline.confirmed_live_commit="f".repeat(40);},
+    value=>{value.protected[0].sha256="f".repeat(64);},
+    ...[0,1,2].flatMap(index=>[
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates.splice(index,1);},
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates.push(structuredClone(value.owner_unfreeze_records.at(-1).protected_candidates[index]));},
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates[index].sha256="f".repeat(64);},
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates[index].previous_sha256="f".repeat(64);},
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates[index].path="app/unapproved.ts";},
+      value=>{value.owner_unfreeze_records.at(-1).protected_candidates[index].state="accepted";},
+    ]),
+  ]){
+    const changed=structuredClone(manifest);change(changed);
+    assert.throws(()=>approvedLoaderCandidates(changed),assert.AssertionError);
+  }
+  for(const entry of [...loaderCandidates,guardCandidate])
+    assert.throws(()=>verify(manifest,path=>sourceFile(path)+(path===entry.path?"\n// unapproved drift":"")),assert.AssertionError);
+  console.log("PASS exact loader candidate fixtures: missing/duplicate/unknown/extra approvals, altered scope/hashes and protected source drift fail; original baseline and preceding records remain pinned.");
 }
 function selfTest(){
   const fence=String.fromCharCode(96).repeat(3);
@@ -166,7 +230,8 @@ try{
       else console.log(`PENDING: ${entries.length} source boundaries resolve. No baseline is active; no release acceptance is claimed.`);
     }else{
       verify(manifest,sourceFile);
-      console.log(`PASS PPPoE/installer and connection UI freeze: ${manifest.protected.length} accepted source boundaries match; reviewed base ${manifest.reviewed_base_commit}.`);
+      loaderCandidateSelfTest(manifest);
+      console.log(`PASS PPPoE/installer and connection UI freeze: ${manifest.protected.length} original boundaries retained; only the two approved loader tests and exact guard candidate differ. Live acceptance remains pending; reviewed base ${manifest.reviewed_base_commit}.`);
     }
   }
 }catch(error){

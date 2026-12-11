@@ -4,6 +4,7 @@ import {canSchedule,schedulerCustomer,schedulerEligibility,schedulerPackages,sch
 import {featureEnabled} from './enterprise-controls.server';
 import {installationTenant} from './installation-identity.server';
 import type {PaymentPolicyEnv} from './payment-tenant-policy.server';
+import {expiredProfileDelivery,acknowledgeExpiredProfile} from './expired-profile-lifecycle.server';
 
 type Queue=(db:D1Database,routerId:number,customerId:number,forcePassword?:boolean,onlyAfterWrite?:boolean)=>D1PreparedStatement;
 export type BoostLease={id:string;tenant_id:string;customer_id:number;router_id:number;actor_staff_id:number;authorized_at_ms:number;
@@ -128,6 +129,8 @@ export async function createTurboBoost(env:PaymentPolicyEnv,actor:StaffSession,i
  if(existing){if(existing.tenant_id===tenant&&existing.customer_id===input.customerId&&existing.actor_staff_id===actor.staffId&&existing.request_fingerprint===fingerprint)return;fail('Request reference already exists',409);}
  const customer=await schedulerCustomer(env.DB,actor,input.customerId);
  if(!customer)fail('Customer unavailable',404);
+ if((await expiredProfileDelivery(env,customer,Number(customer.router_id),null,profileOf(customer),now)).handled)
+  fail('Finish the billing profile restriction or restoration before requesting a temporary boost.',409);
  const eligibility=schedulerEligibility(customer,'package');if(eligibility)fail(eligibility,409);
  if(customer.desired_state!=='on'||String(customer.status).toLowerCase()!=='active'||String(customer.billing_status).toLowerCase()!=='active')fail('An active client with verified Internet ON is required',409);
  if(await schedulerSnapshotKey(customer)!==input.snapshot)fail('Customer details changed. Reload before requesting the boost',409);
@@ -168,9 +171,19 @@ export async function cancelTurboBoost(env:PaymentPolicyEnv,actor:StaffSession,i
   env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,actor_staff_id,action,changes_json) VALUES(?,?,'turbo-boost-cancelled',?)").bind(lease.customer_id,actor.staffId,JSON.stringify({boost_id:id,billing_changed:false}))]);
 }
 
-/** Called only for an already-authorized canonical agent command, never a second router engine. */
+/** Existing compatibility entry point for effective-profile arbitration. Billing
+ * restriction/restoration has priority; the unchanged boost guards still decide
+ * every faster-rate lease. No second RouterOS engine or frozen caller is added. */
 export async function turboDeliveryProfile(env:PaymentPolicyEnv,customer:any,routerId:number,commandId:number|null,canonicalProfile:string,now=Date.now()):Promise<string|null>{
- const lease=await openLease(env,Number(customer.id));if(!lease)return canonicalProfile;
+ const billing=await expiredProfileDelivery(env,customer,routerId,commandId,canonicalProfile,now);
+ const lease=await openLease(env,Number(customer.id));
+ if(billing.handled){
+  if(lease&&lease.status!=='restoring')await restoreLease(env.DB,lease,'Billing profile restriction takes priority over the temporary boost');
+  // A shared normal-profile delivery may truthfully restore both independent
+  // leases using this same actual command/ACK. Restricted deliveries cannot.
+  if(billing.profile!==canonicalProfile)return billing.profile;
+ }
+ if(!lease)return canonicalProfile;
  let reviewedRates:Map<string,string>|null=null;
  let reason=turboInvalidReason(lease,customer,await featureEnabled(env,'night_boost'),now);
  if(!reason&&!await leaseActorAllowed(env,lease))reason='The requesting staff member no longer has access';
@@ -213,6 +226,7 @@ export async function turboDeliveryProfile(env:PaymentPolicyEnv,customer:any,rou
 }
 
 export async function acknowledgeTurboBoost(env:PaymentPolicyEnv,routerId:number,result:{commandId:number;customerId:number;username:string;profile:string|null;profileSynced:boolean;enabled:boolean}){
+ await acknowledgeExpiredProfile(env,routerId,result);
  const lease=await openLease(env,result.customerId);if(!lease||routerId!==lease.router_id)return;
  const customer=await currentCustomer(env.DB,lease.customer_id);if(!customer)return;
  const expected=await turboDeliveryProfile(env,customer,routerId,null,profileOf(customer));
@@ -243,6 +257,9 @@ export async function reconcileTurboBoosts(env:PaymentPolicyEnv,queue:Queue,now=
   }
   if(reason&&lease.status!=='restoring')await restoreLease(env.DB,lease,reason);
   await env.DB.prepare('UPDATE customer_turbo_boosts SET checked_at_ms=? WHERE id=?').bind(now,lease.id).run();
+  // The billing controller owns its own queue/receipt while it has an open
+  // restriction. Do not generate repetitive boost restorations over that intent.
+  if(customer&&(await expiredProfileDelivery(env,customer,lease.router_id,null,profileOf(customer),now)).handled)continue;
   if(lease.status==='restoring'&&customer&&!customer.archived_at
     &&Number(customer.router_id)===lease.router_id&&String(customer.username||'').trim()===lease.username){
    const command=lease.restore_command_id?await env.DB.prepare('SELECT status FROM mikrotik_agent_commands WHERE id=?').bind(lease.restore_command_id).first<{status:string}>():null;

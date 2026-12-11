@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "installation_id": "REPLACE_WITH_INSTALLATION_ID",
+  "listen": {
+    "host": "REPLACE_WITH_LOOPBACK_ADDRESS",
+    "port": 0
+  },
+  "merchants": [
+    {
+      "tenant_id": "REPLACE_WITH_TENANT_ID",
+      "merchant_id": "REPLACE_WITH_MERCHANT_ID",
+      "key_id": "REPLACE_WITH_UNIQUE_KEY_ID",
+      "hmac_key": "REPLACE_WITH_32_RANDOM_BYTES_AS_64_LOWERCASE_HEX",
+      "fixed_ip_required": true,
+      "operations": {
+        "reviewed_inquiry": {
+          "url": "https://REPLACE_WITH_APPROVED_PROVIDER_HOST/REPLACE_WITH_EXACT_PATH",
+          "method": "POST",
+          "headers": {
+            "Authorization": "REPLACE_WITH_PROVIDER_APPROVED_AUTHORIZATION"
+          }
+        }
+      }
+    }
+  ]
+}

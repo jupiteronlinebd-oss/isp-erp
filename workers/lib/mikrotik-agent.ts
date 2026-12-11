@@ -975,7 +975,7 @@ async function recordAgentSessionIncarnations(env:{DB:D1Database},routerId:numbe
 }
 
 
-export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
+export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string } & Partial<import("../../app/lib/raw-history-source.server").RawHistorySourceEnv>): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json"))
@@ -1002,7 +1002,7 @@ export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Data
     youtube: { label: "YouTube", address: "youtube.com" }, whatsapp: { label: "WhatsApp", address: "whatsapp.com" },
     imo: { label: "IMO", address: "imo.im" }, cloudflare: { label: "Cloudflare", address: "cloudflare.com" }
   };
-  const seen = new Set<string>(), statements: any[] = [];
+  const seen = new Set<string>(), rawValues:unknown[][]=[];
   for (const sample of samples) {
     const targetKey = String(sample?.target_key || "").trim().toLowerCase(), target = allowed[targetKey];
     const status = String(sample?.status || "").trim().toLowerCase(), loss = Number(sample?.packet_loss);
@@ -1014,11 +1014,14 @@ export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Data
         status !== (received > 0 ? "online" : "offline") || !/^[A-Za-z0-9._:-]{8,100}$/.test(eventId) || seen.has(targetKey))
       return Response.json({ success: false, error: "Invalid or duplicate ping result." }, { status: 400, headers });
     seen.add(targetKey);
-    statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_router_ping_samples
-      (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp)
-      VALUES(?,?,?,?,?,?,NULL,?,?)`).bind(telemetryRouterId,eventId,targetKey,target.label,target.address,status,loss,timestamp));
+    rawValues.push([telemetryRouterId,eventId,targetKey,target.label,target.address,status,loss,timestamp]);
   }
-  const results = await env.DB.batch(statements);
+  const prepareRaw=(db:D1Database)=>rawValues.map(values=>db.prepare(`INSERT OR IGNORE INTO network_router_ping_samples
+      (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp)
+      VALUES(?,?,?,?,?,?,NULL,?,?)`).bind(...values));
+  const results = env.RAW_HISTORY_SOURCE_MODE&&env.RAW_HISTORY_SOURCE_MODE!=="disabled"
+    ?await (await import("../../app/lib/raw-history-source.server")).runRawHistoryBatch(env,{routerId:telemetryRouterId,targetKeys:[]},prepareRaw)
+    :await env.DB.batch(prepareRaw(env.DB));
   const accepted = results.reduce((count: number, row: any) => count + (Number(row?.meta?.changes) || 0), 0);
   if (accepted > 0) await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(telemetryRouterId).run();
   return Response.json({ success: true, accepted, duplicate: accepted === 0 }, { headers });

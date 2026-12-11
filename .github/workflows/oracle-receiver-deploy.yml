@@ -27,7 +27,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Python syntax
-        run: python3 -m py_compile tools/oracle-receiver/app/receiver.py tools/oracle-receiver/app/backup.py
+        run: |
+          python3 -m py_compile tools/oracle-receiver/app/receiver.py tools/oracle-receiver/app/backup.py tools/oracle-receiver/app/history.py tools/oracle-receiver/app/history_series.py tools/oracle-receiver/app/history_live.py tools/disaster-recovery/module_stage.py tools/disaster-recovery/module_reconcile.py tools/disaster-recovery/module_plan.py tools/disaster-recovery/snapshot.py
+          bash -n tools/oracle-receiver/deploy-code-only.sh
+      - name: Verify complete code deployment and rollback with isolated fixtures
+        run: |
+          python3 tools/oracle-receiver/test_receiver.py
+          python3 tools/oracle-receiver/test_history.py
+          python3 tools/oracle-receiver/test_history_series.py
+          python3 tools/oracle-receiver/test_history_live.py
+          python3 tools/oracle-receiver/test_deploy_code_only.py
       - name: Configure pinned SSH host key
         env:
           ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
@@ -53,11 +62,12 @@ jobs:
           SSH=(ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           SCP=(scp -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           STAGE="/tmp/jupiterbd-receiver-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          "${SSH[@]}" "ubuntu@$ORACLE_DEPLOY_HOST" "mkdir -m 700 '$STAGE'"
-          "${SCP[@]}" tools/oracle-receiver/app/receiver.py tools/oracle-receiver/app/backup.py "ubuntu@$ORACLE_DEPLOY_HOST:$STAGE/"
+          "${SSH[@]}" "ubuntu@$ORACLE_DEPLOY_HOST" "mkdir -m 700 '$STAGE' '$STAGE/recovery'"
+          "${SCP[@]}" tools/oracle-receiver/app/receiver.py tools/oracle-receiver/app/backup.py tools/oracle-receiver/app/history.py tools/oracle-receiver/app/history_series.py tools/oracle-receiver/app/history_live.py "ubuntu@$ORACLE_DEPLOY_HOST:$STAGE/"
+          "${SCP[@]}" tools/disaster-recovery/module_stage.py tools/disaster-recovery/module_reconcile.py tools/disaster-recovery/module_plan.py tools/disaster-recovery/snapshot.py "ubuntu@$ORACLE_DEPLOY_HOST:$STAGE/recovery/"
           "${SCP[@]}" tools/oracle-receiver/deploy-code-only.sh "ubuntu@$ORACLE_DEPLOY_HOST:$STAGE/"
           "${SSH[@]}" "ubuntu@$ORACLE_DEPLOY_HOST" "bash '$STAGE/deploy-code-only.sh' '$STAGE'"
-          "${SSH[@]}" "ubuntu@$ORACLE_DEPLOY_HOST" "rm -f '$STAGE/receiver.py' '$STAGE/backup.py' '$STAGE/deploy-code-only.sh'; rmdir '$STAGE'"
+          "${SSH[@]}" "ubuntu@$ORACLE_DEPLOY_HOST" "rm -f '$STAGE/receiver.py' '$STAGE/backup.py' '$STAGE/history.py' '$STAGE/history_series.py' '$STAGE/history_live.py' '$STAGE/deploy-code-only.sh' '$STAGE/recovery/module_stage.py' '$STAGE/recovery/module_reconcile.py' '$STAGE/recovery/module_plan.py' '$STAGE/recovery/snapshot.py'; rmdir '$STAGE/recovery' '$STAGE'"
       - name: Remove per-run SSH credentials
         if: always()
         shell: bash

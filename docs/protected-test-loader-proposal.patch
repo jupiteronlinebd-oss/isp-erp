@@ -1,0 +1,21 @@
+--- a/scripts/test-mikrotik-agent-operations.mjs
++++ b/scripts/test-mikrotik-agent-operations.mjs
+@@ -18,7 +18,7 @@
+ }
+ const model=load("app/lib/mikrotik-workspace.ts"),collectionModel=load("app/lib/mikrotik-collection.ts");
+ const collector=load("app/lib/collector-policy.server.ts");
+-const collection=load("app/lib/mikrotik-collection.server.ts",{"./collector-policy.server":collector,"./mikrotik-collection":collectionModel});
++const collection=load("app/lib/mikrotik-collection.server.ts",{"./collector-policy.server":collector,"./mikrotik-collection":collectionModel,"./mikrotik-traffic-read.server":load("app/lib/mikrotik-traffic-read.server.ts")});
+ const grace=load("app/lib/customer-grace.ts");
+ const operationSchema=load("app/lib/mikrotik-agent-operations-schema.server.ts");
+ let featureOn=true;
+--- a/scripts/test-router-agent-schema-compat.mjs
++++ b/scripts/test-router-agent-schema-compat.mjs
+@@ -43,6 +43,7 @@
+  const exports={};
+  runInNewContext(js,{exports,require(specifier){
+    if(specifier==="./collector-policy.server")return localModule("collector-policy.server");
++   if(specifier==="./mikrotik-traffic-read.server")return localModule("mikrotik-traffic-read.server");
+    assert.equal(specifier,"./mikrotik-collection");
+    return localModule("mikrotik-collection");
+  }});

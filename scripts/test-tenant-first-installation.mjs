@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync,writeFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 import {webcrypto} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import ts from "typescript";
 import validConfig from "../app/lib/ui-schema.generated.js";
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
+const originalTable=(path,name)=>{const sql=read(path).match(new RegExp("CREATE TABLE IF NOT EXISTS "+name+"\\s*\\([^;]+;","i"))?.[0];assert.ok(sql,name+" original DDL");return sql;};
 function load(path,imports={}){
  const exports={};const js=ts.transpileModule(read(path),{fileName:path,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
  runInNewContext(js,{exports,module:{exports},crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Date,Intl,URL,atob,btoa,Response,Request,structuredClone,require:n=>{if(!Object.hasOwn(imports,n))throw Error("Unexpected import "+n);return imports[n];}},{filename:path,timeout:5000});
@@ -32,11 +33,23 @@ const body={setupToken:secret,license:await sign(claims),organization_name:"Fixt
 function fixture(id="tenant-a"){
  const sql=new DatabaseSync(":memory:");
  sql.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)");
- sql.exec("PRAGMA foreign_keys=ON;CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,phone TEXT,role TEXT,is_active INTEGER);CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);"+["customers","invoices","payments","payment_merchant_accounts","network_ingest_routers","erp_mikrotik_routers","packages","pop_funding","customer_network_devices","roles","permissions","role_permissions"].filter(t=>t!=="permissions"&&t!=="pop_funding").map(t=>"CREATE TABLE "+t+"(id INTEGER PRIMARY KEY);").join("")+"CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE pop_funding(id INTEGER PRIMARY KEY,entry_type TEXT);");
- for(const path of ["migrations/0001_staff_auth.sql","migrations/0153_erp_ui_customizer.sql","migrations/2026-11-29-tenant-localization-settings.sql","migrations/2026-11-29-tenant-installation-state.sql"])sql.exec(read(path));
- const stmt=(query,args=[])=>({bind(...v){return stmt(query,v);},async first(){return sql.prepare(query).get(...args)??null;},runSync(){const r=sql.prepare(query).run(...args);return {success:true,meta:{changes:Number(r.changes)}};}});
- const db={prepare:stmt,async batch(statements){sql.exec("BEGIN");try{const out=statements.map(s=>s.runSync());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
- return {sql,env:{DB:db,PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:id,PAYMENT_POLICY_DB:{},ERP_INSTALL_MODE:"isolated-d1-v1",ERP_INSTALL_ORIGIN:origin,ERP_LICENSE_PUBLIC_KEY:publicKey,ADMIN_SETUP_TOKEN:secret}};
+ sql.exec("PRAGMA foreign_keys=ON;PRAGMA recursive_triggers=ON;"+originalTable("schema.sql","staff")+originalTable("schema.sql","employee_attendance")+originalTable("migrations/0012_rbac_payment_approvals.sql","erp_audit_logs")+["customers","invoices","payments","payment_merchant_accounts","network_ingest_routers","erp_mikrotik_routers","packages","pops","pop_funding","customer_network_devices","roles","permissions","role_permissions"].filter(t=>t!=="permissions"&&t!=="pop_funding").map(t=>"CREATE TABLE "+t+"(id INTEGER PRIMARY KEY);").join("")+"CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE pop_funding(id INTEGER PRIMARY KEY,entry_type TEXT);");
+ for(const path of ["migrations/0001_staff_auth.sql","migrations/0153_erp_ui_customizer.sql","migrations/2026-11-29-tenant-localization-settings.sql","migrations/2026-11-29-tenant-installation-state.sql","migrations/2026-11-30-signed-package-limits.sql"])sql.exec(read(path));
+ const state={ack:null},batches=[];
+ const stmt=(query,args=[])=>({query,args,bind(...v){return stmt(query,v);},async first(){return sql.prepare(query).get(...args)??null;},runSync(){
+  const before=sql.prepare("SELECT total_changes() n").get().n,statement=sql.prepare(query);
+  const results=/^\s*(SELECT|WITH)\b/i.test(query)?statement.all(...args):(statement.run(...args),[]);
+  return {success:true,results,meta:{changes:sql.prepare("SELECT total_changes() n").get().n-before}};
+ }});
+ const db={prepare:stmt,async batch(statements){
+  batches.push(statements.map(s=>({sql:s.query,bind_count:s.args.length})));
+  let out;sql.exec("BEGIN");try{out=statements.map(s=>s.runSync());sql.exec("COMMIT");}catch(e){sql.exec("ROLLBACK");throw e;}
+  if(state.ack==="lost")throw Error("Fixture lost committed acknowledgement");
+  if(state.ack==="truncated")return out.slice(0,-1);
+  if(state.ack==="bad_receipt")out.at(-1).results=[{complete:0}];
+  return out;
+ }};
+ return {sql,state,batches,env:{DB:db,PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:id,PAYMENT_POLICY_DB:{},ERP_INSTALL_MODE:"isolated-d1-v1",ERP_INSTALL_ORIGIN:origin,ERP_LICENSE_PUBLIC_KEY:publicKey,ADMIN_SETUP_TOKEN:secret}};
 }
 const request=(payload=body,header=origin,url=origin+"/api/bootstrap-admin")=>new Request(url,{method:"POST",headers:{Origin:header,"Content-Type":"application/json"},body:JSON.stringify(payload)});
 const perform=(fixture,payload=body,header=origin)=>route.action({request:request(payload,header),context:{cloudflare:{env:fixture.env}}});
@@ -55,12 +68,28 @@ const occupied=fixture();occupied.sql.exec("INSERT INTO customers VALUES(1)");
 assert.equal((await perform(occupied)).status,409);assert.equal(count(occupied,"customers"),1);assert.equal(count(occupied,"staff"),0);
 const rollback=fixture();rollback.sql.exec("CREATE TRIGGER fixture_abort BEFORE INSERT ON erp_ui_revisions BEGIN SELECT RAISE(ABORT,'synthetic failure'); END");
 assert.equal((await perform(rollback)).status,503);for(const table of ["staff","staff_auth","auth_bootstrap","tenant_installation_state","tenant_localization_settings","erp_ui_revisions","settings"])assert.equal(count(rollback,table),0,table);
+const snapshot=f=>JSON.stringify(f.sql.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(({name})=>[name,f.sql.prepare('SELECT * FROM "'+name+'" ORDER BY rowid').all()]));
+for(const table of ["tenant_installation_state","auth_bootstrap","staff","staff_auth","tenant_localization_settings","settings","erp_ui_revisions","erp_audit_logs"]){
+ for(const failure of ["ABORT","IGNORE"]){
+  const f=fixture(),before=snapshot(f);
+  f.sql.exec(`CREATE TRIGGER fixture_failure BEFORE INSERT ON ${table} BEGIN SELECT RAISE(${failure}${failure==="ABORT"?",'fixture rejected write'":""}); END;`);
+  assert.equal((await perform(f)).status,503,table+" "+failure);
+  assert.equal(snapshot(f),before,table+" "+failure+" rolls back all rows and sequence state");f.sql.close();
+ }
+}
+const ignoredUiAudit=fixture(),beforeUi=snapshot(ignoredUiAudit);
+ignoredUiAudit.sql.exec("CREATE TRIGGER ignore_ui_audit BEFORE INSERT ON erp_audit_logs WHEN NEW.module='white_label' BEGIN SELECT RAISE(IGNORE); END;");
+assert.equal((await perform(ignoredUiAudit)).status,503);assert.equal(snapshot(ignoredUiAudit),beforeUi);ignoredUiAudit.sql.close();
+console.log("PASS installation receipt: every required write, silent ignored writes and UI trigger audit roll back atomically");
 const results=await Promise.all([perform(a),perform(a)]);
 assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
 assert.equal(results.find(r=>r.status===201).headers.has("Set-Cookie"),false);
 for(const table of ["staff","staff_auth","auth_bootstrap","tenant_installation_state","tenant_localization_settings","erp_ui_revisions"])assert.equal(count(a,table),1,table);
 assert.equal(a.sql.prepare("SELECT role FROM staff").get().role,"super_admin");
 assert.equal(a.sql.prepare("SELECT password_hash FROM staff_auth").get().password_hash,"fixture-hash");
+assert.equal(a.sql.prepare("PRAGMA foreign_keys").get().foreign_keys,1);
+assert.throws(()=>a.sql.exec("INSERT INTO staff_auth(staff_id,password_hash,password_salt) VALUES(999,'fixture-invalid','fixture-invalid')"),/FOREIGN KEY/);
+assert.equal(a.sql.prepare("PRAGMA foreign_key_check").all().length,0);
 assert.equal(a.sql.prepare("SELECT tenant_id FROM tenant_localization_settings").get().tenant_id,"tenant-a");
 assert.equal(a.sql.prepare("SELECT json_extract(config_json,'$.branding.companyName') brand FROM erp_ui_revisions").get().brand,"Fixture ISP");
 assert.equal(a.sql.prepare("SELECT json_extract(config_json,'$.branding.logoMode') mode FROM erp_ui_revisions").get().mode,"hidden");
@@ -80,6 +109,12 @@ assert.equal((await perform(preseeded)).status,201,"Explicit preseeded policy re
 assert.equal(preseeded.sql.prepare("SELECT value FROM settings WHERE key=?").get(collectorPolicy.collectorControlKey).value,explicitOff,"Fresh installation must preserve explicit OFF byte-for-byte");
 assert.equal(preseeded.sql.prepare("SELECT value FROM settings WHERE key='fixture.unrelated'").get().value,"preserved");
 assert.equal(count(b,"staff"),0);
+for(const ack of ["lost","truncated","bad_receipt"]){
+ const f=fixture();f.state.ack=ack;assert.equal((await perform(f)).status,409,ack);
+ for(const table of ["staff","staff_auth","auth_bootstrap","tenant_installation_state","tenant_localization_settings","erp_ui_revisions"])assert.equal(count(f,table),1,ack+" "+table);
+ f.state.ack=null;assert.equal((await perform(f)).status,409);assert.equal(count(f,"staff"),1);f.sql.close();
+}
+console.log("PASS installation acknowledgement: a committed result is preserved, never replayed as another administrator");
 const audit=JSON.stringify(a.sql.prepare("SELECT * FROM erp_audit_logs").all());
 assert.equal(audit.includes(secret)||audit.includes(body.password)||audit.includes(body.license),false);
 // Support tokens are explicitly consented, narrowly scoped, hashed, revocable
@@ -131,6 +166,19 @@ const verifiedCap=await verifier.verifyLicense(tokenCap,publicKey,{tenantId:clai
 assert.equal(verifiedCap.status,"active");
 assert.equal((await verifier.verifyLicense(tokenCap,publicKey,{tenantId:"other",origin})).status,"invalid");
 assert.equal((await verifier.verifyLicense(await signPackage({...capClaims,limits:{clients:-1,routers:0,pops:1}},encodedPrivate),publicKey,{tenantId:claims.tenant_id,origin})).status,"invalid");
+const limited=fixture();assert.equal((await perform(limited,{...body,license:tokenCap})).status,201);
+assert.equal(limited.sql.prepare("SELECT routers FROM tenant_signed_package_limits").get().routers,0);
+for(const failure of ["ABORT","IGNORE"]){
+ const f=fixture(),before=snapshot(f);f.sql.exec(`CREATE TRIGGER reject_quota BEFORE INSERT ON tenant_signed_package_limits BEGIN SELECT RAISE(${failure}${failure==="ABORT"?",'fixture rejected quota'":""}); END;`);
+ assert.equal((await perform(f,{...body,license:tokenCap})).status,503);assert.equal(snapshot(f),before);f.sql.close();
+}
+const capturedGroups=[
+ {name:"auth.installation.quota0",statements:a.batches[0]},
+ {name:"auth.installation.quota1",statements:limited.batches[0]}
+];
+for(const group of capturedGroups)for(const statement of group.statements){assert.ok(statement.bind_count<=100);assert.ok(Buffer.byteLength(statement.sql)<=100000);}
+if(process.env.ISSUE524_SQL_CAPTURE)writeFileSync(process.env.ISSUE524_SQL_CAPTURE,JSON.stringify(capturedGroups,null,2)+"\n",{mode:0o600});
+limited.sql.close();preseeded.sql.close();
 const quotas=new DatabaseSync(":memory:");
 quotas.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY);CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);CREATE TABLE pops(id INTEGER PRIMARY KEY);CREATE TABLE tenant_installation_state(tenant_id TEXT PRIMARY KEY,signed_license TEXT);");
 quotas.exec(read("migrations/2026-11-30-signed-package-limits.sql"));
