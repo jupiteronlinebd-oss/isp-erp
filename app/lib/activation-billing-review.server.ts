@@ -1,5 +1,5 @@
 import { dhakaCalendarParts } from "./invoice-generation-calendar";
-import { firstBill, billQuoteKey, billableCustomer } from "./activation-invoice-plan";
+import { firstBill, billQuoteKey, billableCustomer, activationBillingDay } from "./activation-invoice-plan";
 import { activationInvoiceSchemaReady, combinedActivationSchemaReady, combinedActivationCoverageKnown, latestActivationCoverage } from "./activation-invoice-writer.server";
 
 export async function activationReviewSettings(db:D1Database,now=new Date()){
@@ -27,8 +27,7 @@ export function openingBillFor(settings:Settings,form:ValueReader,profile:Profil
     throw Error("The connection date is in the future. Save with non-active billing until service begins.");
   const choice=form.get("first_bill_choice");
   if(choice!=="partial"&&choice!=="full"&&choice!=="custom"&&choice!=="partial_full")throw Error("Review and choose the first bill before saving.");
-  const d=profile.billing_day||String(profile.expire_date??"").slice(8,10);
-  const billingDay=settings.useClientDay&&d?Number(d):settings.fixedDay;
+  const billingDay=activationBillingDay(settings.useClientDay,settings.fixedDay,profile.billing_day,profile.expire_date);
   if(!billingDay||!settings.dueDay)throw Error("Set the billing and due days before activating.");
   const end=form.get("first_bill_end");
   const plan=firstBill(settings.today,billingDay,Math.round(amount*100),choice,typeof end==="string"?end:undefined);

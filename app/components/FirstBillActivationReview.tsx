@@ -1,9 +1,9 @@
 import { useEffect,useRef,useState } from "react";
-import { firstBill,billQuoteKey,billableCustomer,type ActivationBillChoice } from "../lib/activation-invoice-plan";
+import { firstBill,billQuoteKey,billableCustomer,activationBillingDay,type ActivationBillChoice } from "../lib/activation-invoice-plan";
 import {useUiLanguage} from "../lib/use-ui-language";
 
 type Settings={today:string;useClientDay:boolean;fixedDay:number|null;dueDay:number|null;allowCombined?:boolean;ready:boolean;enabled:boolean};
-type Source={status:string;billingStatus:string;billingDay:string;bill:string;clientType:string};
+type Source={status:string;billingStatus:string;billingDay:string;expireDate?:string;bill:string;clientType:string};
 export function FirstBillActivationReview({settings,initial,wasBillable,isNew=false,coveredThrough,unverifiedCoverage=false}:{settings:Settings;initial:Source;wasBillable:boolean;isNew?:boolean;coveredThrough?:string|null;unverifiedCoverage?:boolean}){
   const node=useRef<HTMLDivElement>(null);
   const [form,setForm]=useState(initial);
@@ -19,17 +19,17 @@ export function FirstBillActivationReview({settings,initial,wasBillable,isNew=fa
         return field && "value" in field?String(field.value):fallback;
       };
       setForm({status:get("status",initial.status),billingStatus:get("billing_status",initial.billingStatus),
-        clientType:get("client_type",initial.clientType),billingDay:get("billing_day",initial.billingDay)||(isNew?get("expire_date","").slice(8,10):""),bill:get(isNew?"monthly_bill_override":"monthly_bill",initial.bill)});
+        clientType:get("client_type",initial.clientType),billingDay:get("billing_day",initial.billingDay),expireDate:get("expire_date",initial.expireDate??""),bill:get(isNew?"monthly_bill_override":"monthly_bill",initial.bill)});
     };
     let timer=0;
     const afterInput=()=>{window.clearTimeout(timer);timer=window.setTimeout(read,0);};
     read();container.addEventListener("input",afterInput);container.addEventListener("change",afterInput);
     return()=>{window.clearTimeout(timer);container.removeEventListener("input",afterInput);container.removeEventListener("change",afterInput);};
-  },[initial.status,initial.billingStatus,initial.billingDay,initial.bill,initial.clientType,isNew]);
+  },[initial.status,initial.billingStatus,initial.billingDay,initial.expireDate,initial.bill,initial.clientType,isNew]);
   const visible=!wasBillable&&billableCustomer(form.status,form.billingStatus,form.bill,form.clientType);
   const calc=(mode:ActivationBillChoice)=>{
     if(mode==="partial_full"&&!settings.allowCombined)return null;
-    const day=settings.useClientDay&&form.billingDay?Number(form.billingDay):settings.fixedDay;
+    const day=activationBillingDay(settings.useClientDay,settings.fixedDay,form.billingDay,form.expireDate);
     if(!day)return null;
     try{return firstBill(settings.today,day,Math.round(Number(form.bill)*100),mode,end);}catch{return null;}
   };

@@ -10,7 +10,7 @@ const before = require.extensions[".ts"];
 require.extensions[".ts"] = (m,f) => m._compile(ts.transpileModule(readFileSync(f, "utf8"), {
   compilerOptions: {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText,f);
-const {firstBill,billQuoteKey,billableCustomer} = require("../app/lib/activation-invoice-plan.ts");
+const {firstBill,billQuoteKey,billableCustomer,activationBillingDay,billingDayFromExpiry} = require("../app/lib/activation-invoice-plan.ts");
 const {openingBillFor,activationReviewSettings,reactivateBill} = require("../app/lib/activation-billing-review.server.ts");
 const {activationInvoiceStatements,assertActivationWrite,firstInvoiceWithActivation} = require("../app/lib/activation-invoice-writer.server.ts");
 const {planPendingInactivePppoe} = require("../app/lib/client-restriction-policy.ts");
@@ -79,6 +79,33 @@ const form=(settings,plan)=>new Map([["first_bill_choice",plan.firstChoice],["fi
   assert.equal(plan.poisha,68000);assert.equal(plan.breakdown.partial.end,"2026-11-29");assert.equal(plan.end,"2026-12-30");
   const profile={status:"active",billing_status:"active",client_type:"regular",billing_day:31};
   assert.equal(openingBillFor(settings,form(settings,plan),profile,600).plan.poisha,68000);
+  // Use the exact Edit submission normalizer and authoritative opening quote, not a duplicate policy.
+  const edit=readFileSync(join(root,"app/routes/customers.$customerId.edit.tsx"),"utf8");
+  const normalize=edit.match(/^  if\(!visible\("expire_date"\)[^]*?(?=^  if \(input.connected_by.length)/m)?.[0];
+  assert.ok(normalize,"Locate the real Edit billing-day and expiry selection");
+  const normalizeEdit=runInNewContext("(form,current,input,visible)=>{"+normalize+";return input;}",{billingDayFromExpiry});
+  function quoteEdit(editSettings,stored,fields,hidden=[]){
+    const values=new Map(Object.entries(fields));
+    const visible=key=>!hidden.includes(key);
+    const previewValue=key=>visible(key)&&values.has(key)?values.get(key):stored[key];
+    const day=activationBillingDay(editSettings.useClientDay,editSettings.fixedDay,previewValue("billing_day"),previewValue("expire_date"));
+    const preview=firstBill(editSettings.today,day,60000,"partial_full");
+    const input=normalizeEdit(values,stored,{billing_day:String(fields.billing_day??""),expire_date:String(fields.expire_date??"")},visible);
+    const saved=openingBillFor(editSettings,form(editSettings,preview),{...profile,...input},600);
+    assert.equal(saved.plan.poisha,preview.poisha);
+    return {day,input,saved};
+  }
+  const dateToDate={...settings,fixedDay:1};
+  assert.equal(quoteEdit(dateToDate,{billing_day:null,expire_date:"2026-12-31"},{billing_day:"",expire_date:"2026-12-31"}).saved.plan.poisha,68000);
+  assert.equal(quoteEdit(dateToDate,{billing_day:15,expire_date:"2026-12-15"},{billing_day:"",expire_date:"2026-12-30"}).input.billing_day,"30");
+  assert.equal(quoteEdit(dateToDate,{billing_day:15,expire_date:"2026-12-15"},{billing_day:"15",expire_date:"2026-12-30"}).day,15);
+  assert.equal(quoteEdit(dateToDate,{billing_day:15,expire_date:"2026-12-15"},{billing_day:"",expire_date:"2026-12-30"},["billing_day","expire_date"]).input.expire_date,"2026-12-15");
+  assert.equal(quoteEdit(dateToDate,{billing_day:15,expire_date:"2026-12-15"},{}).input.billing_day,"15");
+  assert.equal(quoteEdit(dateToDate,{billing_day:null,expire_date:"2026-12-31"},{billing_day:"",expire_date:""}).day,1);
+  assert.equal(quoteEdit({...dateToDate,useClientDay:false},{billing_day:15,expire_date:"2026-12-15"},{billing_day:"",expire_date:"2026-12-30"}).day,1);
+  const stale=firstBill(dateToDate.today,1,60000,"partial_full");
+  assert.equal(stale.poisha,70000);
+  assert.throws(()=>openingBillFor(dateToDate,form(dateToDate,stale),{...profile,billing_day:null,expire_date:"2026-12-31"},600),/changed/);
   assert.throws(()=>openingBillFor(settings,form(settings,plan),profile,620),/changed/);
   assert.throws(()=>openingBillFor({...settings,enabled:false},form(settings,plan),profile,600),/paused/);
   assert.equal(billableCustomer("active","active",100,"Personal"),false);

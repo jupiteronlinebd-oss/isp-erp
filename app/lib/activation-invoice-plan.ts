@@ -37,6 +37,18 @@ function charge(start:number,until:number,day:number,monthlyPoisha:number) {
   if(!Number.isSafeInteger(rounded))throw new RangeError("Bill exceeds supported amount");
   return rounded;
 }
+/** A blank Billing Day uses the calendar day of the entered Expire Date. */
+export function billingDayFromExpiry(expiry:unknown):number|null {
+  const day=/^\d{4}-\d{2}-(\d{2})$/.exec(String(expiry??""))?.[1];
+  const value=Number(day);
+  return value>=1&&value<=31?value:null;
+}
+export function activationBillingDay(useClientDay:boolean,fixedDay:number|null,day:unknown,expiry:unknown):number|null {
+  if(!useClientDay)return fixedDay;
+  const explicit=String(day??"").trim();
+  return explicit?Number(explicit):billingDayFromExpiry(expiry)??fixedDay;
+}
+
 export function firstBill(startDate:string,regularDay:number,monthlyPoisha:number,choice:Choice,endDate?:string):CoverageQuote {
   validateAmount(monthlyPoisha);
   const start=parse(startDate);

@@ -40,11 +40,12 @@ function statement(sql,bindings=[]){
  return {bind:(...args)=>statement(sql,args),first:async()=>query.get(...bindings),all:async()=>({results:query.all(...bindings)})};
 }
 
-const staff={role:"admin",staffId:1,name:"Cashier", permissions:["payments.view"]};
+const staff={role:"admin",staffId:1,name:"Cashier", permissions:["payments.view","billing.view","billing.create_invoice"]};
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
 const routeSlice=s.match(/^const PAGE_SIZES = [^]*?(?=^const money=)/m)?.[0];
 assert.ok(routeSlice,"Extract the actual Daily Collection loader without its TSX view");
-const code=stripTypeScriptTypes(scopeSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
+const eligibilitySource=readFileSync("app/lib/billing-eligibility.ts","utf8").replace(/^export /gm,"");
+const code=stripTypeScriptTypes(eligibilitySource+"\n"+scopeSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
 const loader=vm.runInNewContext(code+"\nloader;",{Request,Response,URL,Intl,Date,console,
   getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes(permission)});
 const ledger=query=>loader({request:new Request('https://erp.test/billing/collections?'+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
@@ -74,6 +75,7 @@ for(const role of ['admin','staff']){
  assert.deepEqual(invoiceIds(await ledger('customer_id=2&billing_period=2025-10')),[503],role+' historical month with issue-date fallback');
  const selected=await ledger('customer_id=2&billing_period=2026-01&collection_request=3');
  assert.deepEqual(invoiceIds(selected),[504],role+' explicit invoice month');
+ assert.equal(selected.canCreateInvoice,false,"Collection must not offer manual invoices even with invoice permission");
  assert.equal(selected.entry_period,'2026-01');
  assert.equal(selected.entry_request,'3');
  assert.equal((await ledger('customer_id=2&billing_period=2026-01&collection_request=invalid')).entry_request,null);

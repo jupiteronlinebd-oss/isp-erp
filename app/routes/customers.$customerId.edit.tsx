@@ -1,7 +1,7 @@
 import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
 import { activationReviewSettings, reactivateBill } from "../lib/activation-billing-review.server";
 import { activationInvoiceStatements, assertActivationWrite, combinedActivationCoverageKnown, latestActivationCoverage } from "../lib/activation-invoice-writer.server";
-import { billableCustomer } from "../lib/activation-invoice-plan";
+import { billableCustomer, billingDayFromExpiry } from "../lib/activation-invoice-plan";
 import {configuredProtocols,choicesSql,optionValue,invalidConfiguration} from "../lib/configuration-options";
 import {customerPackageQuote} from "../lib/customer-package-price.server";
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
@@ -263,7 +263,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const unchangedEmployees=(key:"connected_by"|"assigned_to",names:string[])=>parity&&JSON.stringify([...selectedStaffNames(current[key])].sort())===JSON.stringify([...names].sort());
   input.connected_by = unchangedEmployees("connected_by",connectedNames)?String(current.connected_by??""):connectedNames.join("; ");
   input.assigned_to = unchangedEmployees("assigned_to",assignedNames)?String(current.assigned_to??""):assignedNames.join("; ");
-  if (!input.billing_day && !parity) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
+  // A missing or hidden field is not an instruction to clear its stored value.
+  if(!visible("expire_date")||!form.has("expire_date")) input.expire_date=String(current.expire_date??"").trim();
+  if(!visible("billing_day")||!form.has("billing_day")) input.billing_day=String(current.billing_day??"").trim();
+  else if(!input.billing_day) input.billing_day=String(billingDayFromExpiry(input.expire_date)??"");
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
   if (form.get("same_as_present") === "1" && visible("permanent_address")) input.permanent_address = input.present_address;
   const rawLatitude = visible("location")?String(form.get("latitude") ?? "").trim():"";
@@ -1010,7 +1013,7 @@ export default function EditCustomerPage() {
         </label>}
       </Section></details>
       <FirstBillActivationReview settings={firstBillSettings} coveredThrough={coveredThrough} unverifiedCoverage={unverifiedCoverage} wasBillable={wasBillable}
-        initial={{status:String(c.status??""),billingStatus:String(c.billing_status??""),billingDay:String(c.billing_day??""),bill:monthlyBill,clientType:String(c.client_type??"")}}/>
+        initial={{status:String(c.status??""),billingStatus:String(c.billing_status??""),billingDay:String(c.billing_day??""),expireDate:String(c.expire_date??""),bill:monthlyBill,clientType:String(c.client_type??"")}}/>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
