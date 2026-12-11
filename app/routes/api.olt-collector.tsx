@@ -1,3 +1,4 @@
+import {canWriteD1Telemetry} from "../lib/storage-governance.server";
 import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual } from "../lib/auth.server";
@@ -102,6 +103,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       return respond({success:true,device_id:deviceId,accepted:verified.length,timestamp});
     } catch { return respond({success:false,error:"Collector OLT storage unavailable"},503); }
   }
+  if(!await canWriteD1Telemetry(env.DB))return respond({success:false,error:"D1 telemetry storage guard active"},503);
   for (const r of verified) {
     const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon, distance_m: r.distance });
     statements.push(env.DB.prepare(

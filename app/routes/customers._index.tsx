@@ -133,7 +133,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true, canSearchMac,
   ) : null;
   const connectionHistory = mayReadColumn("M.Status / Last Seen") ? await loadClientConnectionHistory(
-    db, customerRows.map((row:any)=>Number(row.id)), {staffId:session.staffId,allBranches:adminScope},
+    db, customerRows.map((row:any)=>Number(row.id)), {staffId:session.staffId,allBranches:adminScope}, Date.now(), env,
   ) : null;
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));

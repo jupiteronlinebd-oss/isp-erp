@@ -48,6 +48,33 @@ function validate(input:unknown):{draft:Draft|null;error:string|null}{
     receiver_port:port,r2_bucket:bucket!,r2_endpoint:endpoint!,alert_email:email!
   },error:null};
 }
+export function renderBtrcSyslogSender(config: Draft) {
+  const address = (value: string) => {
+    if (!ipv4(value)) throw Error("Private IPv4 receiver address required.");
+    return value.split(".").map(Number).join(".");
+  };
+  const port = config.receiver_port;
+  if (!Number.isSafeInteger(port) || port < 1025 || port > 65535) throw Error("Invalid syslog port.");
+  const primary = address(config.local_wireguard_ip), standby = address(config.oracle_wireguard_ip);
+  if (primary === standby) throw Error("Choose two distinct CEF receiver addresses.");
+  const primaryTarget = `remote=${primary} remote-port=${port}`;
+  const standbyTarget = `remote=${standby} remote-port=${port}`;
+  const lines = ["# RouterOS v7.24.5+ CEF/TCP over WireGuard.", "# Both receivers receive account logs while reachable."];
+  for (const [name, destination] of [["jupiter-btrc-primary", primaryTarget], ["jupiter-btrc-standby", standbyTarget]]) {
+    lines.push(
+      `:if ([:len [/system logging action find where name="${name}"]] = 0) do={`,
+      `  /system logging action add name="${name}" target=remote ${destination} remote-protocol=tcp remote-log-format=cef`,
+      "} else={",
+      `  /system logging action set [find where name="${name}"] target=remote ${destination} remote-protocol=tcp remote-log-format=cef`,
+      "}",
+      `:if ([:len [/system logging find where action="${name}" and topics=account]] = 0) do={`,
+      `  /system logging add action="${name}" topics=account`,
+      "}",
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv;
   const staff=await getStaffSession(env,request);
@@ -60,6 +87,17 @@ export async function loader({context,request}:LoaderFunctionArgs){
       const v=validate(JSON.parse(saved.value));
       if(v.draft)config=v.draft;
     }catch{/* Corrupt optional metadata never breaks the live BTRC accounting menu. */}
+  }
+  if (new URL(request.url).searchParams.get("download") === "routeros") {
+    try {
+      return new Response(renderBtrcSyslogSender(config), {headers: {
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+        "Content-Type":"text/plain; charset=utf-8",
+        "Content-Disposition":'attachment; filename="jupiter-btrc-syslog.rsc"',
+      }});
+    } catch {
+      return response({success:false,error:"Save two distinct private WireGuard receiver addresses before downloading."},400);
+    }
   }
   return response({success:true,config,updated_at:saved?.updated_at||null,
     mode:"draft_only",receiver_verified:false,oracle_verified:false,r2_verified:false,

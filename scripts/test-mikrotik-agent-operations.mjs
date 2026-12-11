@@ -34,11 +34,15 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
 const receiverCards=[];
 const receiverKickLookups=[];
 let receiverKickUptime=null;
+let customerSessionFixture=null;
+let receiverReservation=null;
 const receiverPages=[];
 const receiverMembership=[];
 let failReceiverPage=false;
 let failReceiverCard=false;
+const storageGuard=load("app/lib/storage-governance.server.ts");
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
+ "../../app/lib/storage-governance.server":storageGuard,
  "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,
  "../../app/lib/mikrotik-collection.server":collection,"../../app/lib/mikrotik-workspace":model,
  "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema,
@@ -48,13 +52,29 @@ const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  },countCollectorOnlineAccounts:async(_env,router,generation,names)=>{
    receiverMembership.push(native({router,generation,names}));
    return 1;
+ },readCollectorSessionProjection:async(_env,router,generation)=>{
+   if(failReceiverPage)throw Error("receiver unavailable");
+   return receiverPages.filter(entry=>entry.router===router&&entry.generation===generation&&entry.page)
+    .flatMap(entry=>entry.page.rows);
  },mirrorCollectorSessionPage:async(_env,router,generation,expected,expires,page,validateOnly)=>{
    if(failReceiverPage)throw Error("receiver unavailable");
    receiverPages.push(native({router,generation,expected,expires,page,validateOnly}));
  }},
 });
 const agent=load("workers/lib/mikrotik-agent.ts",{
- "../../app/lib/collector-telemetry.server":{readCollectorSessionUptime:async(_env,router,generation,username,session)=>{
+ "../../app/lib/storage-governance.server":storageGuard,
+ "../../app/lib/collector-telemetry.server":{
+  collectorSessionGeneration:async(_env,_tenant,router)=>sql.prepare("SELECT published_generation,published_at_ms FROM mikrotik_agent_sync_batches WHERE router_id=? AND stream='sessions'").get(router),
+  readCollectorCustomerSessions:async(_env,_router,generation,customers,claim)=>{
+   if(!customerSessionFixture||generation!==customerSessionFixture.generation||!customers.includes(customerSessionFixture.customer))return [];
+   if(claim){
+    if(receiverReservation)return [];
+    assert.equal(claim.incarnation,customerSessionFixture.incarnation);
+    receiverReservation=claim.request;
+   }
+   return [customerSessionFixture];
+  },
+  readCollectorSessionUptime:async(_env,router,generation,username,session)=>{
   receiverKickLookups.push({router,generation,username,session});
   return receiverKickUptime;
  }},
@@ -777,6 +797,29 @@ assert.equal(receiverPages[2].validateOnly,false);
 assert.deepEqual(receiverMembership,[{router:5,generation:mirrored,names:["receiver-only-account"]}]);
 assert.equal(receiverCards.at(-1).payload.online,1);
 assert.equal(receiverCards.at(-1).payload.offline,0);
+env.COLLECTOR_SESSION_PAGE_STORAGE="receiver";
+const pagesBeforeReceiverOnly=stagedCount();
+const localGeneration=await begin("sessions",{sessions:1});
+assert.equal((await page("sessions",localGeneration,0,[mirrorRow])).status,200);
+assert.equal(stagedCount(),pagesBeforeReceiverOnly,"receiver-only stage does not insert or prune D1 page rows");
+assert.equal((await commit("sessions",localGeneration)).status,200);
+assert.equal(stagedCount(),pagesBeforeReceiverOnly,"receiver-only commit does not use D1 page storage");
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pages WHERE generation=?").get(localGeneration).n,0);
+insertCustomer.run(7999,"receiver-session-user");
+customerSessionFixture={
+ customer:7999,username:"receiver-session-user",session_id:"mirrored-1",incarnation:"a".repeat(32),
+ uptime_seconds:60,generation:localGeneration,
+ observed_at_ms:sql.prepare("SELECT published_at_ms FROM mikrotik_agent_sync_batches WHERE generation=?").get(localGeneration).published_at_ms,
+};
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_session_observations WHERE customer_id=7999").get().n,0);
+const receiverKick=await enqueue({op:"pppoe-kick",customer_id:7999,expected_version:0,
+ session_id:customerSessionFixture.session_id,session_incarnation:customerSessionFixture.incarnation});
+assert.equal(receiverKick.status,202,JSON.stringify(receiverKick));
+const verifiedReceiverClaim=await agent.operationsTestOnly.claimAgentOperation(env,5,hash,true);
+assert.equal(verifiedReceiverClaim?.command_id,receiverKick.body.command_id);
+assert.equal(verifiedReceiverClaim?.session_uptime_seconds,60);
+assert.ok(receiverReservation,"receiver must reserve the request before D1 records dispatch");
+delete env.COLLECTOR_SESSION_PAGE_STORAGE;
 delete env.COLLECTOR_SESSION_PAGE_MIRROR;
 delete env.COLLECTOR_TELEMETRY_MODE;
 

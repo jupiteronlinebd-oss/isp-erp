@@ -291,11 +291,11 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
 const load = path => stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
-const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')();
+const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function('storageGuard',load('app/lib/switch-snmp.server.ts').replace('await import("./storage-governance.server")','storageGuard')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')({canWriteD1Telemetry:async()=>!storageFull});
 const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError);
 const token='z'.repeat(32),endpoint='https://erp.example.test/api/switch/collector';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),ports:[{if_index:1,status:'up'}]};
-let failAt=null,batchCalls=0,registered=true;
+let failAt=null,batchCalls=0,registered=true,storageFull=false;
 const db={prepare(sql){
  if(failAt==='prepare')throw Error('private database detail');
  return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
@@ -311,6 +311,10 @@ for(const invalid of [{...batch,ports:[]},{...batch,ports:[{if_index:1,status:'b
 registered=false;assert.equal((await send(batch)).status,422);registered=true;
 assert.equal((await send(batch,'wrong')).status,401);
 assert.equal(batchCalls,before);
+storageFull=true;
+assert.equal((await send(batch)).status,503);
+assert.equal(batchCalls,before);
+storageFull=false;
 const bodies=[],delays=[];
 const ack=await deliverSnmpBatch(endpoint,token,batch,{fetcher:async (_u,o)=>{
  bodies.push(o.body);failAt=bodies.length===1?'batch':null;

@@ -1,6 +1,7 @@
 """Exercise the real receiver over localhost against an isolated SQLite database."""
 import concurrent.futures
 import http.client
+import io
 import importlib.util
 import json
 import os
@@ -11,6 +12,9 @@ import threading
 import unittest
 from unittest.mock import patch
 from contextlib import closing
+from email.message import Message
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 os.environ["COLLECTOR_TOKEN"] = "receiver-test-token-not-a-production-secret"
 spec = importlib.util.spec_from_file_location("receiver", Path(__file__).parent / "app/receiver.py")
@@ -141,6 +145,30 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual([json.loads(row[3])["line"] for row in rows],
                          ["partial record", "CEF:0|RouterOS|firewall|1|allow|first|1|"])
         self.assertTrue(spool.exists())
+
+    def test_standby_cef_checkpoint_and_replay(self):
+        root = Path(self.temp.name) / "standby-cef"
+        now = receiver.datetime.now(receiver.timezone.utc)
+        spool = root / now.strftime("%Y/%m/%d") / "jupiter-r5.cef.log"
+        spool.parent.mkdir(parents=True)
+        spool.write_bytes(b"CEF:0|RouterOS|firewall|1|allow|first|1|\npartial")
+        queue = str(Path(self.temp.name) / "cef-queue.db")
+        with patch.object(receiver, "INGEST_QUEUE", queue):
+            with patch.object(receiver, "HISTORY_SNAPSHOT", "unused-snapshot"):
+                with patch.object(receiver, "queue_telemetry", side_effect=sqlite3.OperationalError):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        receiver.import_cef(root, now)
+                self.assertEqual(receiver.import_cef(root, now), 1)
+                self.assertEqual(receiver.import_cef(root, now), 0)
+            self.assertFalse(receiver.replay_pending(lambda *_: False))
+            with closing(receiver.connect_ingest_queue()) as db:
+                body, = db.execute("SELECT body FROM pending").fetchone()
+            self.assertTrue(self.post(body, path="/telemetry")[1]["ack"])
+            self.assertTrue(receiver.replay_pending(
+                lambda _id, payload: self.post(payload, path="/telemetry")[1].get("ack")))
+            rows = receiver.query_telemetry("btrc", 10, "wireguard-cef")
+            self.assertEqual([json.loads(row[3])["line"] for row in rows],
+                             ["CEF:0|RouterOS|firewall|1|allow|first|1|"])
 
     def test_dis_participation_survives_raw_rotation_and_deduplicates(self):
         from urllib.parse import urlencode
@@ -422,10 +450,13 @@ class ReceiverTests(unittest.TestCase):
             self.assertTrue(send({"op":"page","offset":0,"rows":[one]})[1]["duplicate"])
             self.assertEqual(send({"op":"page","offset":0,"rows":[two]})[0],409)
             self.assertEqual(send({"op":"publish"})[0],409)
+            self.assertEqual(send({"op":"project"})[0],409)
             self.assertEqual(read(0)[0],404)
             membership={"router":4,"generation":manifest["generation"],"names":["one","one","TWO","missing"]}
             self.assertEqual(self.post(membership,token="reader",path="/session-membership")[0],404)
             self.assertEqual(send({"op":"page","offset":1,"rows":[two]})[0],200)
+            self.assertEqual(send({"op":"project"}),(200,{"ack":True,"rows":[one,two]}))
+            self.assertEqual(read(0)[0],404,"projection does not publish the generation")
             self.assertEqual(send({"op":"publish"})[0],200)
             self.assertEqual(send({"op":"publish"})[0],200)
             self.assertEqual(read(1),(200,{"rows":[two],"next_offset":2,"total":2}))
@@ -443,6 +474,53 @@ class ReceiverTests(unittest.TestCase):
                 conn.close()
 
 
+    def test_receiver_customer_projection_tracks_incarnation_and_rejects_stale_publish(self):
+        expires = int(receiver.datetime.now(receiver.timezone.utc).timestamp() * 1000) + 100000
+        customers = [{"id":1,"username":" alice "},{"id":2,"username":"bob"},
+                     {"id":3,"username":"duplicate"},{"id":4,"username":"DUPLICATE"}]
+
+        def publish(generation_number, uptime, status=200):
+            manifest = {"router":4,"generation":f"11111111-1111-1111-1111-{generation_number:012d}",
+                        "expected":2,"expires_at":expires+generation_number}
+            rows = [{"name":"ALICE","session_id":"a1","uptime_seconds":uptime},
+                    {"name":"duplicate","session_id":"d1","uptime_seconds":30}]
+            self.assertEqual(self.post({**manifest,"op":"page","offset":0,"rows":rows},path="/session-pages")[0],200)
+            self.assertEqual(self.post({**manifest,"op":"publish","customers":customers},path="/session-pages")[0],status)
+
+        def projection():
+            with closing(receiver.connect_telemetry()) as db:
+                return db.execute("""SELECT customer,state,session_id,uptime_seconds,incarnation
+                    FROM receiver_customer_sessions WHERE router=4 ORDER BY customer""").fetchall()
+
+        publish(1,60)
+        initial = projection()
+        evidence = {"router":4,"generation":"11111111-1111-1111-1111-000000000001","customers":[1,2]}
+        with patch.dict(os.environ, {"COLLECTOR_QUERY_TOKEN":"reader"}):
+            self.assertEqual(self.post(evidence,path="/customer-sessions")[0],401)
+            status, result = self.post(evidence,token="reader",path="/customer-sessions")
+            self.assertEqual(status,200)
+            self.assertEqual([row["customer"] for row in result["rows"]],[1])
+            status,presence=self.post([[4,evidence["generation"]]],token="reader",path="/customer-presence")
+            self.assertEqual(status,200)
+            self.assertEqual([row[:4] for row in presence["rows"]],[[1,4,"alice","online"],[2,4,"bob","offline"]])
+            self.assertEqual(self.post([[4,evidence["generation"]]],path="/customer-presence")[0],401)
+            claim = {**evidence,"customers":[1],"request":"22222222-2222-2222-2222-222222222222",
+                     "session_id":"a1","incarnation":initial[0][4]}
+            self.assertEqual(self.post(claim,token="reader",path="/customer-session-claim")[0],401)
+            self.assertEqual(self.post(claim,path="/customer-session-claim")[1],result)
+            self.assertEqual(self.post(claim,path="/customer-session-claim"),(200,{"rows":[]}))
+        self.assertEqual([row[:4] for row in initial], [
+            (1,"online","a1",60),(2,"offline",None,None),
+            (3,"unknown",None,None),(4,"unknown",None,None),
+        ])
+        self.assertTrue(initial[0][4])
+        publish(3,75)
+        self.assertEqual(projection()[0][4],initial[0][4])
+        publish(2,90,status=409)
+        self.assertEqual(projection()[0][3],75)
+        publish(4,3)
+        self.assertNotEqual(projection()[0][4],initial[0][4])
+
     def test_backup_preserves_sqlite_telemetry_with_open_wal(self):
         spec = importlib.util.spec_from_file_location("receiver_backup", Path(__file__).parent / "app/backup.py")
         backup = importlib.util.module_from_spec(spec)
@@ -456,6 +534,94 @@ class ReceiverTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT event_id FROM telemetry").fetchall(),[("backup-fixture",)])
             if os.name!="nt":
                 self.assertEqual(destination.stat().st_mode & 0o777,0o600)
+
+    def test_history_snapshot_refresh_serves_backups_and_rejects_writes(self):
+        spec = importlib.util.spec_from_file_location("receiver_backup", Path(__file__).parent / "app/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
+        primary = Path(receiver.DB + ".telemetry")
+        replica = Path(self.temp.name) / "history-replica.db"
+
+        def store(event_id):
+            receiver.store_telemetry({"family": "ping", "source": "router:1", "event_id": event_id,
+                                      "payload": {"packet_loss": 4}})
+
+        def list_events():
+            with patch.object(receiver, "HISTORY_SNAPSHOT", str(replica)):
+                conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+                try:
+                    conn.request("GET", "/telemetry?family=ping", headers={"Authorization": "Bearer reader"})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    return {row["event_id"] for row in json.loads(response.read())["rows"]}
+                finally:
+                    conn.close()
+
+        with patch.dict(os.environ, {"COLLECTOR_QUERY_TOKEN": "reader"}):
+            store("seed")
+            backup.backup_file(primary, replica)
+            store("new")
+            self.assertEqual(list_events(), {"seed"})
+            with patch.object(receiver, "HISTORY_SNAPSHOT", str(replica)):
+                self.assertEqual(self.post({}, path="/telemetry"), (503, {"error": "read_only_receiver"}))
+            backup.backup_file(primary, replica)
+            self.assertEqual(list_events(), {"seed", "new"})
+            self.assertFalse(replica.with_name(replica.name + "-wal").exists())
+
+    def test_snapshot_transfer_authenticates_and_keeps_last_good_backup(self):
+        spec = importlib.util.spec_from_file_location("receiver_backup", Path(__file__).parent / "app/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
+        primary = Path(receiver.DB + ".telemetry")
+        export = Path(self.temp.name) / "history-export.db"
+        replica = Path(self.temp.name) / "history-replica.db"
+        token = "s" * 40
+        url = "https://primary.example.test/history-snapshot"
+
+        def loopback(request, timeout):
+            return urlopen(Request(f"http://127.0.0.1:{self.server.server_port}/history-snapshot",
+                                   headers=request.headers), timeout=timeout)
+
+        with patch.dict(os.environ, {"COLLECTOR_HISTORY_EXPORT_FILE": str(export),
+                                    "COLLECTOR_HISTORY_SNAPSHOT_TOKEN": token}):
+            receiver.store_telemetry({"family": "ping", "source": "router:1", "event_id": "transferred",
+                                      "payload": {"packet_loss": 4}})
+            backup.backup_file(primary, export)
+            with self.assertRaises(HTTPError) as rejected:
+                backup.refresh_snapshot(url, "x" * 40, replica, loopback)
+            self.assertEqual(rejected.exception.code, 401)
+            rejected.exception.close()
+            self.assertFalse(replica.exists())
+            backup.refresh_snapshot(url, token, replica, loopback)
+            self.assertEqual(replica.read_bytes(), export.read_bytes())
+
+            def broken(_request, timeout):
+                data = io.BytesIO(b"truncated")
+                data.headers = Message()
+                data.headers["Content-Length"] = "200"
+                return data
+
+            with self.assertRaises(ValueError):
+                backup.refresh_snapshot(url, token, replica, broken)
+            self.assertEqual(replica.read_bytes(), export.read_bytes())
+
+    def test_standby_acknowledges_queue_then_replays_without_duplicate_primary_writes(self):
+        queue = str(Path(self.temp.name) / "standby-queue.db")
+        event = {"family": "ping", "source": "router:1", "event_id": "queued",
+                 "payload": {"packet_loss": 4}}
+        with patch.object(receiver, "INGEST_QUEUE", queue):
+            with patch.object(receiver, "HISTORY_SNAPSHOT", "unused-snapshot"):
+                self.assertEqual(self.post(event, path="/telemetry"), (200, {"ack": True, "event_id": "queued", "duplicate": False}))
+                self.assertTrue(self.post(event, path="/telemetry")[1]["duplicate"])
+                self.assertEqual(self.post({**event, "payload": {}}, path="/telemetry")[0], 409)
+            self.assertFalse(receiver.replay_pending(lambda *_: False))
+            store = lambda _id, body: self.post(body, path="/telemetry")[1].get("ack")
+            self.assertTrue(store("queued", json.dumps(event).encode()))
+            self.assertTrue(receiver.replay_pending(store))
+            with closing(receiver.connect_ingest_queue()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM pending").fetchone(), (0,))
+            with closing(receiver.connect_telemetry()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM telemetry WHERE event_id='queued'").fetchone(), (1,))
 
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:

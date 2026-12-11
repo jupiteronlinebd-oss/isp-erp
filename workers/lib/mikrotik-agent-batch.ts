@@ -1,3 +1,4 @@
+import {canWriteD1Telemetry} from "../../app/lib/storage-governance.server";
 import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 import {installationTenant} from "../../app/lib/installation-identity.server";
 import {featureEnabled} from "../../app/lib/enterprise-controls.server";
@@ -87,6 +88,7 @@ export async function recordMikrotikAgentSummary(env:Env,router:number,token:str
   await storeCollectorSample(env,"pppoe_summary","router:"+router,await digest(JSON.stringify(payload)),payload);
   return true;
  }
+ if(!await canWriteD1Telemetry(env.DB))return false;
  const [row]=await env.DB.batch([env.DB.prepare(`INSERT INTO mikrotik_agent_pppoe_summaries(tenant_id,router_id,token_hash,total_pppoe,active_pppoe,disabled_pppoe,observed_at)
  SELECT b.tenant_id,b.router_id,b.token_hash,?,?,?,datetime('now') FROM (SELECT ? tenant_id,? router_id,? token_hash,? collection_json,? policy_json) b WHERE ${authority("b")}
  ON CONFLICT(tenant_id,router_id) DO UPDATE SET token_hash=excluded.token_hash,total_pppoe=excluded.total_pppoe,active_pppoe=excluded.active_pppoe,disabled_pppoe=excluded.disabled_pppoe,observed_at=excluded.observed_at
@@ -127,7 +129,13 @@ async function mirrorSessions(env:Env,batch:Batch,router:number,page?:{offset:nu
  if(batch.stream!=="sessions"||env.COLLECTOR_TELEMETRY_MODE!=="receiver-v1"||env.COLLECTOR_SESSION_PAGE_MIRROR!=="1")return true;
  try{
   const {mirrorCollectorSessionPage}=await import("../../app/lib/collector-telemetry.server");
-  await mirrorCollectorSessionPage(env,router,batch.generation,batch.row_total,batch.expires_at_ms,page,validateOnly);
+  const customers=!page&&!validateOnly&&env.COLLECTOR_SESSION_PAGE_STORAGE==="receiver"
+   ? (await env.DB.prepare(`SELECT c.id,trim(c.username) username FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+       WHERE c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe' AND trim(coalesce(c.username,''))<>''
+        AND COALESCE(NULLIF(c.mikrotik_router_id,0),p.mikrotik_router_id)=? ORDER BY c.id LIMIT 50001`)
+      .bind(router).all<{id:number;username:string}>()).results : undefined;
+  if(customers&&customers.length>50000)return false;
+  await mirrorCollectorSessionPage(env,router,batch.generation,batch.row_total,batch.expires_at_ms,page,validateOnly,customers);
   return true;
  }catch{return false;}
 }
@@ -141,6 +149,9 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
  try{scope=await currentScope(env,router,token);}catch(error){throw error;}
  if(!scope||!streamAllowed(scope,stream))return reject(403,"Router sync scope or collection is unavailable.");
  const db=env.DB,now=Date.now();
+ const receiverPages=stream==="sessions"&&env.COLLECTOR_SESSION_PAGE_STORAGE==="receiver";
+ if(receiverPages&&(env.COLLECTOR_TELEMETRY_MODE!=="receiver-v1"||env.COLLECTOR_SESSION_PAGE_MIRROR!=="1"))
+  return reject(503,"Receiver session storage is not configured.");
  if(phase==="begin"){
   const expected=expectedCounts(value.expected,stream);if(!expected)return reject(400,"A complete typed sync manifest is required.");
   const previous=await readBatch(db,scope,stream);
@@ -163,10 +174,10 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
     expected_json=excluded.expected_json,received_json=excluded.received_json,row_total=excluded.row_total,next_offset=0,page_count=0,byte_total=0,started_at_ms=excluded.started_at_ms,expires_at_ms=excluded.expires_at_ms,
     completed_at_ms=NULL,commit_nonce=NULL,base_generation=excluded.base_generation`)
    .bind(stream,generation,JSON.stringify(expected),JSON.stringify(Object.fromEntries(Object.keys(expected).map(key=>[key,0]))),total,now,now+(stream==="sessions"?120000:600000),scope.tenant,router,token,scope.collection,scope.policy),
-   db.prepare(`DELETE FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND EXISTS(SELECT 1 FROM mikrotik_agent_sync_batches b
+   ...(receiverPages?[]:[db.prepare(`DELETE FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND EXISTS(SELECT 1 FROM mikrotik_agent_sync_batches b
     WHERE b.tenant_id=mikrotik_agent_sync_pages.tenant_id AND b.router_id=mikrotik_agent_sync_pages.router_id AND b.stream=mikrotik_agent_sync_pages.stream AND b.generation=?
     AND mikrotik_agent_sync_pages.generation<>b.generation AND mikrotik_agent_sync_pages.generation IS NOT b.published_generation)`)
-   .bind(scope.tenant,router,stream,generation)
+   .bind(scope.tenant,router,stream,generation)])
   ]);
   if(Number(created.meta.changes)!==1)return reject(409,"Router authorization changed before sync began.");
   const batch=await readBatch(db,scope,stream);if(!batch||batch.generation!==generation)return reject(409,"A newer sync superseded this upload.");
@@ -179,8 +190,25 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
  if(phase==="page"){
   if(!integer(value.offset,maximumRows))return reject(400,"Invalid sync offset.");
   const rows=normalizeRows(value.rows,stream,parseUptime);if(!rows)return reject(400,"Invalid typed sync rows.");
-  const payload=JSON.stringify(rows),bytes=new TextEncoder().encode(payload).byteLength,hash=await digest(payload);
+  const payload=JSON.stringify(rows),bytes=new TextEncoder().encode(payload).byteLength;
   if(bytes>=48000)return reject(413,"Normalized sync page must be smaller than 48000 UTF-8 bytes.");
+  if(receiverPages){
+   const offset=value.offset;
+   const duplicate=offset<batch.next_offset;
+   if(!duplicate&&(batch.completed_at_ms!==null||offset!==batch.next_offset||offset+rows.length>batch.row_total||
+     batch.page_count>=maximumPages||batch.byte_total+bytes>maximumBytes))return reject(409,"Sync page exceeds its bounded manifest.");
+   if(!await mirrorSessions(env,batch,router,{offset,rows}))return reject(503,"Receiver session page unavailable.");
+   if(duplicate)return {receipt:receipt(batch,"page")};
+   const next=offset+rows.length;
+   const update=await db.prepare(`UPDATE mikrotik_agent_sync_batches AS b SET next_offset=?,page_count=page_count+1,
+    byte_total=byte_total+?,received_json=? WHERE tenant_id=? AND router_id=? AND stream='sessions'
+    AND generation=? AND next_offset=? AND completed_at_ms IS NULL AND expires_at_ms>${databaseNow} AND ${authority("b")}`)
+    .bind(next,bytes,JSON.stringify({sessions:next}),scope.tenant,router,batch.generation,offset).run();
+   if(Number(update.meta.changes)!==1)return reject(409,"Sync page lost its current authorization or sequence.");
+   return {receipt:{...receipt(batch,"page"),next_offset:next}};
+  }
+  if(stream==="sessions"&&!await canWriteD1Telemetry(db))return reject(503,"D1 telemetry storage guard active.");
+  const hash=await digest(payload);
   const previous=await db.prepare("SELECT payload_hash,row_count FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND generation=? AND page_offset=?")
    .bind(scope.tenant,router,stream,batch.generation,value.offset).first<{payload_hash:string;row_count:number}>();
   if(previous){
@@ -212,11 +240,42 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   return {receipt:receipt(batch,"commit"),sessionCommitted:false};
  } // Lost receipt retries never claim another command.
  if(batch.next_offset!==batch.row_total||batch.received_json!==batch.expected_json)return reject(409,"Sync snapshot is incomplete.");
- if(!await mirrorSessions(env,batch,router,undefined,true))return reject(503,"Receiver session manifest could not be verified.");
- return await commitBatch(env,scope,batch,now);
+ let projection:string[]|undefined;
+ if(receiverPages){
+  try{
+   const {readCollectorSessionProjection}=await import("../../app/lib/collector-telemetry.server");
+   const rows=await readCollectorSessionProjection(env,router,batch.generation,batch.row_total,batch.expires_at_ms);
+   projection=projectionBindings(rows,batch.row_total);
+  }catch{return reject(503,"Receiver session projection unavailable.");}
+ }else if(!await mirrorSessions(env,batch,router,undefined,true))return reject(503,"Receiver session manifest could not be verified.");
+ return await commitBatch(env,scope,batch,now,projection);
 }
 
-async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<AgentBatchResult>{
+// Chunk the transient projection to fit within D1's per-value and bind limits.
+function projectionBindings(rows:unknown[], expected:number) {
+ const encoder=new TextEncoder(), ids=new Set<string>(), chunks:string[]=[];
+ let items:string[]=[], size=2, total=0;
+ if(rows.length!==expected)throw Error("Incomplete session projection");
+ for(const row of rows){
+  if(!object(row)||!printable(row.name,255)||typeof row.session_id!=="string"||
+   !/^[A-Za-z0-9:._-]{1,128}$/.test(row.session_id)||!integer(row.uptime_seconds,Number.MAX_SAFE_INTEGER)||
+   ids.has(row.session_id))throw Error("Invalid receiver session row");
+  ids.add(row.session_id);
+  const item=JSON.stringify({name:row.name,session_id:row.session_id,uptime_seconds:row.uptime_seconds});
+  const bytes=encoder.encode(item).length+1;
+  total+=bytes;
+  if(total>maximumBytes+maximumRows)throw Error("Session projection too large");
+  if(size+bytes>256*1024){
+   chunks.push("["+items.join(",")+"]");
+   items=[];size=2;
+  }
+  items.push(item);size+=bytes;
+ }
+ chunks.push("["+items.join(",")+"]");
+ return chunks;
+}
+
+async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number,projection?:string[]):Promise<AgentBatchResult>{
  const db=env.DB,nonce=crypto.randomUUID(),stream=batch.stream;
  const rowSource=`FROM mikrotik_agent_sync_pages p,json_each(p.payload_json) j WHERE p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation`;
  const unique=stream==="sessions"?"j.value->>'session_id'":"(j.value->>'kind')||char(0)||(j.value->>'name')";
@@ -224,14 +283,16 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
  const gate=db.prepare(`UPDATE mikrotik_agent_sync_batches AS b SET completed_at_ms=?,commit_nonce=?,published_generation=generation,published_at_ms=started_at_ms,published_token_hash=token_hash
  WHERE tenant_id=? AND router_id=? AND stream=? AND generation=? AND completed_at_ms IS NULL AND expires_at_ms>? AND expires_at_ms>${databaseNow} AND started_at_ms<=? AND started_at_ms<=${databaseNow}+1
  AND next_offset=row_total AND received_json=expected_json AND ${authority("b")}
- AND (SELECT coalesce(sum(row_count),0) FROM mikrotik_agent_sync_pages p WHERE p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation)=row_total
+ ${projection?"":`AND (SELECT coalesce(sum(row_count),0) FROM mikrotik_agent_sync_pages p WHERE p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation)=row_total
  AND (SELECT count(*) FROM mikrotik_agent_sync_pages p WHERE p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation)=page_count
- AND (SELECT count(DISTINCT ${unique}) ${rowSource})=row_total ${family}
+ AND (SELECT count(DISTINCT ${unique}) ${rowSource})=row_total ${family}`}
  ${stream==="inventory"?"AND (SELECT generation FROM mikrotik_sync_snapshots s WHERE s.tenant_id=b.tenant_id AND s.router_id=b.router_id) IS b.base_generation":""}`)
  .bind(now,nonce,scope.tenant,scope.router,stream,batch.generation,now,now);
  const fence="SELECT * FROM mikrotik_agent_sync_batches WHERE tenant_id=? AND router_id=? AND stream=? AND generation=? AND commit_nonce=?";
  const args=[scope.tenant,scope.router,stream,batch.generation,nonce];
- const entries=`WITH snapshot AS MATERIALIZED (${fence}), entries AS MATERIALIZED (SELECT j.value row FROM snapshot b JOIN mikrotik_agent_sync_pages p ON p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation,json_each(p.payload_json) j)`;
+ const projectedRows=projection?.map(()=>"SELECT j.value row FROM snapshot,json_each(?) j").join(" UNION ALL ");
+ const entries=`WITH snapshot AS MATERIALIZED (${fence}), entries AS MATERIALIZED (${projectedRows??`SELECT j.value row FROM snapshot b
+  JOIN mikrotik_agent_sync_pages p ON p.tenant_id=b.tenant_id AND p.router_id=b.router_id AND p.stream=b.stream AND p.generation=b.generation,json_each(p.payload_json) j`})`;
  const statements:D1PreparedStatement[]=[gate];
  if(stream==="inventory"){
   statements.push(db.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
@@ -244,10 +305,10 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
   statements.push(db.prepare(`DELETE FROM mikrotik_sync_objects WHERE tenant_id=? AND router_id=? AND generation<>? AND EXISTS(${fence})`)
    .bind(scope.tenant,scope.router,batch.generation,...args));
  }else{
-  statements.push(...connectionStatements(db,entries,args,batch.started_at_ms));
-  if(await mikrotikOperationSchema(db))statements.push(...sessionIdentityStatements(db,entries,args,batch.started_at_ms));
+  statements.push(...connectionStatements(db,entries,[...args,...projection??[]],batch.started_at_ms));
+  if(await mikrotikOperationSchema(db))statements.push(...sessionIdentityStatements(db,entries,[...args,...projection??[]],batch.started_at_ms));
  }
- if(!env.COLLECTOR_TELEMETRY_MODE){
+ if(!env.COLLECTOR_TELEMETRY_MODE&&await canWriteD1Telemetry(db)){
  // Derive complete card data from committed local inventory and the last fully
  // published session pages. A separately supplied summary is never used here.
  statements.push(db.prepare(`WITH permitted AS MATERIALIZED (${fence}), sessions AS MATERIALIZED (${activeRows}), active_names AS MATERIALIZED (SELECT DISTINCT name FROM sessions), counts AS (
@@ -266,7 +327,7 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
  WHERE generation<>excluded.generation OR total<>excluded.total OR online IS NOT excluded.online OR offline IS NOT excluded.offline OR disabled IS NOT excluded.disabled`)
  .bind(...args,scope.tenant,scope.router,now-120000,now-120000));
  }
- statements.push(db.prepare(`DELETE FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND generation<>?
+ if(!projection)statements.push(db.prepare(`DELETE FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND generation<>?
  AND EXISTS(${fence})`).bind(scope.tenant,scope.router,stream,batch.generation,...args));
  const [committed]=await db.batch(statements);
  if(Number(committed.meta.changes)!==1)return reject(409,"Incomplete, duplicate, superseded or unauthorized sync snapshot.");

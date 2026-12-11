@@ -91,6 +91,8 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
       {device_id:deviceId,source_timestamp:timestamp,ports:localPorts});
     return {device_id:deviceId,accepted:seen.size,source_timestamp:timestamp,retention_mode:"collector"};
   }
+  const {canWriteD1Telemetry}=await import("./storage-governance.server");
+  if(!await canWriteD1Telemetry(db))throw Error("D1 telemetry storage guard active");
   // The SQLite AFTER INSERT trigger keeps the newest 160k traffic samples.
   // No age-based deletion. Device, customer, billing, and latest port data untouched.
   await db.batch(writes);

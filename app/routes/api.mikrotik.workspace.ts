@@ -79,7 +79,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }:null;
   const snmp=access.head&&mayWrite&&policy.routes.some(m=>m.enabled&&m.key==="snmp")?await snmpProfile(db,tenant,id):null;
   const page=Number(url.searchParams.get("page")??0);
-  const {rows:pageRecords,...inventoryPage}=await workspacePage(db,tenant,id,tab,access.head,page,rights.clients,url.searchParams.has("generation")?url.searchParams.get("generation")||null:undefined);
+  const {rows:pageRecords,...inventoryPage}=await workspacePage(db,tenant,id,tab,access.head,page,rights.clients,url.searchParams.has("generation")?url.searchParams.get("generation")||null:undefined,
+    receiverEnv.COLLECTOR_SESSION_PAGE_STORAGE==="receiver"?receiverEnv:undefined);
   let records=pageRecords,directOperations:DirectOperations|undefined;
   if(tab==="clients"&&rights.edit&&rights.update){
     const direct=await directClientSessions(env,tenant,id,policy,staff.staffId,records as {id:number;name:string;control_version?:number}[]);

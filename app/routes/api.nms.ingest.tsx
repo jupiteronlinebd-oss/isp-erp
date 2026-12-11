@@ -1,3 +1,4 @@
+import {canWriteD1Telemetry} from "../lib/storage-governance.server";
 import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual, type AuthEnv } from "../lib/auth.server";
@@ -82,6 +83,7 @@ export async function action({request,context}:ActionFunctionArgs){
      return json({success:false,error:"Collector storage unavailable; retain this event for retry"},503);
    }
  }
+ if(!await canWriteD1Telemetry(env.DB))return json({success:false,error:"D1 telemetry storage guard active"},503);
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
  const statements: D1PreparedStatement[] = [env.DB.prepare(
    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"

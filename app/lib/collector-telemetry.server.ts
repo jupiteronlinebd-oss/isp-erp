@@ -2,10 +2,15 @@ import { installationTenant } from "./installation-identity.server";
 
 export type CollectorTelemetryEnv = Parameters<typeof installationTenant>[0] & {
   COLLECTOR_TELEMETRY_MODE?: string;
+  COLLECTOR_TELEMETRY_RECEIVER_PAIRS?: string;
   COLLECTOR_SESSION_PAGE_MIRROR?: string;
+  COLLECTOR_SESSION_PAGE_STORAGE?: string;
   COLLECTOR_TELEMETRY_TENANT?: string;
   COLLECTOR_TELEMETRY_ORIGIN?: string;
   COLLECTOR_TELEMETRY_WRITE_TOKEN?: string;
+  COLLECTOR_TELEMETRY_STANDBY_ORIGIN?: string;
+  COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN?: string;
+  COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN?: string;
   COLLECTOR_TELEMETRY_READ_TOKEN?: string;
 };
 
@@ -13,9 +18,79 @@ const families = new Set(["ping", "bandwidth", "nms", "switch", "btrc", "pppoe"]
 const noStore = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const unavailable = () => Response.json({ error: "Collector telemetry is unavailable." }, { status: 503, headers: noStore });
 
+type ReceiverPair = { id: string; primary: string; standby: string; readToken: string; writeToken: string; standbyReadToken: string; standbyWriteToken?: string };
+
+function receiverPairs(env: CollectorTelemetryEnv): ReceiverPair[] {
+  const raw: unknown = JSON.parse(env.COLLECTOR_TELEMETRY_RECEIVER_PAIRS ?? "[]");
+  if (!Array.isArray(raw) || raw.length > 20) throw Error("Invalid receiver pair configuration");
+  const ids = new Set<string>();
+  const credentialOrigins = new Map<string, string>();
+  for (const pair of raw) {
+    if (!pair || typeof pair.id !== "string" || !/^[a-z0-9_-]{1,48}$/.test(pair.id) || ids.has(pair.id)) {
+      throw Error("Invalid receiver pair ID");
+    }
+    ids.add(pair.id);
+    for (const key of ["primary", "standby"] as const) {
+      const origin = new URL(pair[key]);
+      if (origin.protocol !== "https:" || origin.href !== origin.origin + "/") throw Error("Invalid receiver pair origin");
+      pair[key] = origin.origin;
+    }
+    const tokens = [pair.readToken, pair.writeToken, pair.standbyReadToken];
+    if (pair.standbyWriteToken !== undefined) tokens.push(pair.standbyWriteToken);
+    if (pair.primary === pair.standby || new Set(tokens).size !== tokens.length) throw Error("Receiver pair must have distinct origins and credentials");
+    const bindings = [[pair.readToken, pair.primary], [pair.writeToken, pair.primary], [pair.standbyReadToken, pair.standby]];
+    if (pair.standbyWriteToken !== undefined) bindings.push([pair.standbyWriteToken, pair.standby]);
+    for (const [token, origin] of bindings) {
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32,256}$/.test(token) ||
+          (credentialOrigins.has(token) && credentialOrigins.get(token) !== origin)) throw Error("Invalid receiver pair credential");
+      credentialOrigins.set(token, origin);
+    }
+  }
+  return raw as ReceiverPair[];
+}
+
+function receiverPairKey(tenant: string) {
+  return "collector.telemetry.receiver-pair." + tenant;
+}
+
+async function selectedReceiverPair(env: CollectorTelemetryEnv, tenant: string) {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(receiverPairKey(tenant)).first<{value: string}>();
+  return row?.value ?? "";
+}
+
+export async function collectorReceiverPairs(env: CollectorTelemetryEnv, request: Request) {
+  try {
+    const tenant = await installationTenant(env);
+    if (tenant !== env.COLLECTOR_TELEMETRY_TENANT) return Response.json({ pairs: [], selected: "" }, { headers: noStore });
+    const pairs = receiverPairs(env).map(({id, primary, standby}) => ({id, primary, standby}));
+    if (request.method === "POST") {
+      const form = await request.formData();
+      const id = form.get("pair");
+      if (typeof id !== "string" || (id !== "" && !pairs.some(pair => pair.id === id))) {
+        return Response.json({error: "Unknown receiver pair."}, {status: 400, headers: noStore});
+      }
+      await env.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        .bind(receiverPairKey(tenant), id).run();
+    }
+    return Response.json({ pairs, selected: pairs.length ? await selectedReceiverPair(env, tenant) : "" }, { headers: noStore });
+  } catch {
+    return unavailable();
+  }
+}
+
 async function destination(env: CollectorTelemetryEnv, method: "GET" | "POST") {
   if (env.COLLECTOR_TELEMETRY_MODE !== "receiver-v1" || !env.COLLECTOR_TELEMETRY_TENANT ||
       await installationTenant(env) !== env.COLLECTOR_TELEMETRY_TENANT) throw Error("Unconfigured collector");
+  if (env.COLLECTOR_TELEMETRY_RECEIVER_PAIRS) {
+    const id = await selectedReceiverPair(env, env.COLLECTOR_TELEMETRY_TENANT);
+    if (id) {
+      const pair = receiverPairs(env).find(candidate => candidate.id === id);
+      if (!pair) throw Error("Selected collector pair unavailable");
+      env = {...env, COLLECTOR_TELEMETRY_ORIGIN: pair.primary,
+        COLLECTOR_TELEMETRY_READ_TOKEN: pair.readToken, COLLECTOR_TELEMETRY_WRITE_TOKEN: pair.writeToken,
+        COLLECTOR_TELEMETRY_STANDBY_ORIGIN: pair.standby, COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN: pair.standbyReadToken, COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN: pair.standbyWriteToken};
+    }
+  }
   const origin = new URL(env.COLLECTOR_TELEMETRY_ORIGIN ?? "");
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.href !== origin.origin + "/") {
     throw Error("Collector origin must be HTTPS");
@@ -23,7 +98,37 @@ async function destination(env: CollectorTelemetryEnv, method: "GET" | "POST") {
   const token = method === "GET" ? env.COLLECTOR_TELEMETRY_READ_TOKEN : env.COLLECTOR_TELEMETRY_WRITE_TOKEN;
   if (!token || !/^[A-Za-z0-9_-]{32,256}$/.test(token) ||
       env.COLLECTOR_TELEMETRY_READ_TOKEN === env.COLLECTOR_TELEMETRY_WRITE_TOKEN) throw Error("Unconfigured collector credential");
-  return { url: new URL("/telemetry", origin), authorization: "Bearer " + token };
+  return { url: new URL("/telemetry", origin), authorization: "Bearer " + token, routingEnv: env };
+}
+
+function standbyDestination(env: CollectorTelemetryEnv, primary: URL, init: RequestInit, write: boolean) {
+  const origin = new URL(env.COLLECTOR_TELEMETRY_STANDBY_ORIGIN ?? "");
+  const token = write ? env.COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN : env.COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN;
+  if (origin.protocol !== "https:" || origin.href !== origin.origin + "/" ||
+      origin.origin === primary.origin || !token || !/^[A-Za-z0-9_-]{32,256}$/.test(token) ||
+      (write && token === env.COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN) ||
+      token === env.COLLECTOR_TELEMETRY_WRITE_TOKEN || token === env.COLLECTOR_TELEMETRY_READ_TOKEN) {
+    throw Error("Invalid collector standby configuration");
+  }
+  const url = new URL(primary.href);
+  url.host = origin.host;
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", "Bearer " + token);
+  return {url, headers};
+}
+
+async function fetchWithStandby(env: CollectorTelemetryEnv, url: URL, init: RequestInit, write = false) {
+  if (!env.COLLECTOR_TELEMETRY_STANDBY_ORIGIN || (write && !env.COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN)) return fetch(url, init);
+  const standby = standbyDestination(env, url, init, write);
+  let primary: Response;
+  try {
+    primary = await fetch(url, init);
+  } catch {
+    return fetch(standby.url, {...init, headers: standby.headers, signal: AbortSignal.timeout(8000)});
+  }
+  if (![502, 503, 504].includes(primary.status)) return primary;
+  await primary.body?.cancel();
+  return fetch(standby.url, {...init, headers: standby.headers, signal: AbortSignal.timeout(8000)});
 }
 
 export class CollectorTelemetryConflict extends Error {}
@@ -35,14 +140,14 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
 
 export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe" | "olt" | "router_snapshot" | "pppoe_card" | "pppoe_summary",
   source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[], opticalGroups?: unknown[]) {
-  const { url, authorization } = await destination(env, "POST");
-  const response = await fetch(url, {
+  const { url, authorization, routingEnv } = await destination(env, "POST");
+  const response = await fetchWithStandby(routingEnv, url, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     headers: { Authorization: authorization, "Content-Type": "application/json" },
     body: JSON.stringify({ family, event_id: eventId, source, payload, ...(alertRules ? { alert_rules: alertRules } : {}), ...(opticalGroups ? { optical_groups: opticalGroups } : {}) }),
-  });
+  }, true);
   if (response.status === 409) throw new CollectorTelemetryConflict("Telemetry ID conflict");
   if (!response.ok) throw Error("Collector rejected telemetry");
   const receipt = await response.json<{ ack?: boolean; event_id?: string; duplicate?: boolean }>();
@@ -128,13 +233,66 @@ export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:nu
 }
 
 export async function mirrorCollectorSessionPage(env:CollectorTelemetryEnv,router:number,generation:string,
-  expected:number,expiresAt:number,page?:{offset:number;rows:Record<string,unknown>[]},validateOnly=false){
+  expected:number,expiresAt:number,page?:{offset:number;rows:Record<string,unknown>[]},validateOnly=false,customers?:{id:number;username:string}[]){
   const {url,authorization}=await destination(env,"POST");
   url.pathname="/session-pages";
   const result=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
     headers:{Authorization:authorization,"Content-Type":"application/json"},
-    body:JSON.stringify({op:page?"page":validateOnly?"validate":"publish",router,generation,expected,expires_at:expiresAt,...page})});
+    body:JSON.stringify({op:page?"page":validateOnly?"validate":"publish",router,generation,expected,expires_at:expiresAt,...page,...(customers?{customers}:{})})});
   if(!result.ok||(await result.json<{ack?:boolean}>()).ack!==true)throw Error("Receiver session snapshot unavailable");
+}
+
+export async function readCollectorSessionProjection(env: CollectorTelemetryEnv, router: number, generation: string,
+  expected: number, expiresAt: number) {
+  const {url, authorization} = await destination(env, "POST");
+  url.pathname = "/session-pages";
+  const result = await fetch(url, {method:"POST", redirect:"error", signal:AbortSignal.timeout(8000),
+    headers:{Authorization:authorization,"Content-Type":"application/json"},
+    body:JSON.stringify({op:"project",router,generation,expected,expires_at:expiresAt})});
+  if (!result.ok) throw Error("Receiver session projection unavailable");
+  const {ack,rows} = await result.json<{ack?:boolean;rows?:unknown[]}>();
+  if (ack !== true || !Array.isArray(rows) || rows.length !== expected) throw Error("Invalid receiver projection");
+  return rows;
+}
+
+export type CollectorCustomerSession = {
+  customer: number; username: string; session_id: string; incarnation: string; uptime_seconds: number; observed_at_ms: number;
+};
+
+export async function readCollectorCustomerSessions(env: CollectorTelemetryEnv, router: number, generation: string,
+  customers: number[], claim?: {request: string; session_id: string; incarnation: string}) {
+  if (!customers.length) return [];
+  const {url, authorization} = await destination(env, claim?"POST":"GET");
+  url.pathname = claim?"/customer-session-claim":"/customer-sessions";
+  const response = await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+    headers:{Authorization:authorization,"Content-Type":"application/json"},
+    body:JSON.stringify({router,generation,customers,...claim})});
+  if (!response.ok) throw Error("Collector customer session unavailable");
+  const {rows} = await response.json<{rows:CollectorCustomerSession[]}>();
+  if(!Array.isArray(rows)||rows.length>customers.length)throw Error("Invalid customer session response");
+  return rows;
+}
+
+export async function readCollectorPresence(env:CollectorTelemetryEnv,routers:[number,string][]) {
+  if(!routers.length)return [];
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/customer-presence";
+  const response=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+    headers:{Authorization:authorization,"Content-Type":"application/json"},body:JSON.stringify(routers)});
+  if(!response.ok)throw Error("Collector presence unavailable");
+  const {rows}=await response.json<{rows:[number,number,string,"online"|"offline",number][]}>();
+  if(!Array.isArray(rows)||rows.length>25000)throw Error("Invalid collector presence response");
+  return rows;
+}
+
+export async function collectorSessionGeneration(env: CollectorTelemetryEnv, tenant: string, router: number, tokenHash?: string) {
+  const tokenClause=tokenHash?"AND b.published_token_hash=?":"";
+  return env.DB.prepare(`SELECT b.published_generation,b.published_at_ms FROM mikrotik_agent_sync_batches b
+    JOIN mikrotik_router_agent_tokens t ON t.router_id=b.router_id AND t.is_active=1
+     AND (t.token_hash=b.published_token_hash OR t.pending_token_hash=b.published_token_hash)
+    WHERE b.tenant_id=? AND b.router_id=? AND b.stream='sessions' AND b.published_at_ms>=? ${tokenClause}`)
+    .bind(tenant,router,Date.now()-120000,...(tokenHash?[tokenHash]:[]))
+    .first<{published_generation:string|null;published_at_ms:number}>();
 }
 
 export async function countCollectorOnlineAccounts(env: CollectorTelemetryEnv, router: number, generation: string, names: string[]) {
@@ -174,10 +332,10 @@ export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"o
 export async function readNmsHistory(env: CollectorTelemetryEnv, device:number, selection:{
   metric:string;entity:string;start:string;end:string;bucket:string;
 }) {
-  const {url,authorization}=await destination(env,"GET");
+  const {url, authorization, routingEnv}=await destination(env,"GET");
   url.pathname="/nms-history";
   url.search=new URLSearchParams({device:String(device),...selection}).toString();
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  const response=await fetchWithStandby(routingEnv, url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!response.ok)throw Error("Collector NMS history unavailable");
   const data=await response.json<{rows:{source_timestamp:string;metric_value:number|null;metric_text:string|null}[]}>();
   if(!Array.isArray(data.rows))throw Error("Invalid collector NMS response");
@@ -187,11 +345,11 @@ export async function readNmsHistory(env: CollectorTelemetryEnv, device:number, 
 export async function readCollectorPing(env: CollectorTelemetryEnv, routers:number[], selection:{
   target:string;start:string;end:string;limit:number;offset:number;
 }) {
-  const {url,authorization}=await destination(env,"GET");
+  const {url, authorization, routingEnv}=await destination(env,"GET");
   url.pathname="/ping-history";
   url.search=new URLSearchParams({routers:routers.join(","),target:selection.target,
     start:selection.start,end:selection.end,limit:String(selection.limit),offset:String(selection.offset)}).toString();
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  const response=await fetchWithStandby(routingEnv, url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!response.ok)throw Error("Collector ping history unavailable");
   const result=await response.json<{rows:{router_id:number;[key:string]:unknown}[];summary:unknown[];hourly:unknown[];total:number;metadata:unknown;hourlyPeriod:string;limit:number;offset:number}>();
   if(!Array.isArray(result.rows)||!Array.isArray(result.summary)||!Array.isArray(result.hourly))throw Error("Invalid collector ping response");
@@ -201,10 +359,10 @@ export async function readCollectorPing(env: CollectorTelemetryEnv, routers:numb
 export async function readCollectorGraph(env: CollectorTelemetryEnv, router: number, selection: {
   interface: string; start: string; end: string; group: string;
 }) {
-  const {url,authorization}=await destination(env,"GET");
+  const {url, authorization, routingEnv}=await destination(env,"GET");
   url.pathname="/bandwidth-graph";
   url.search=new URLSearchParams({router:String(router),...selection}).toString();
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  const response=await fetchWithStandby(routingEnv, url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!response.ok)throw Error("Collector graph unavailable");
   const result=await response.json<{interfaces:string[];measured:{name:string;last_source_timestamp:string;sample_count:number}[];samples:Record<string,unknown>[]}>();
   if(!Array.isArray(result.interfaces)||!Array.isArray(result.measured)||!Array.isArray(result.samples))throw Error("Invalid collector graph response");
@@ -214,10 +372,10 @@ export async function readCollectorGraph(env: CollectorTelemetryEnv, router: num
 export type CollectorUsageRow = { date: string; upload_bytes: number; download_bytes: number; total_bytes: number };
 
 export async function readCollectorCustomerHistory(env: CollectorTelemetryEnv, customer:number, start:string, end:string) {
-  const {url,authorization}=await destination(env,"GET");
+  const {url, authorization, routingEnv}=await destination(env,"GET");
   url.pathname="/pppoe-history";
   url.search=new URLSearchParams({customer:String(customer),start,end}).toString();
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  const response=await fetchWithStandby(routingEnv, url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!response.ok)throw Error("Collector customer history unavailable");
   const result=await response.json<{traffic:Record<string,unknown>[];sessions:Record<string,unknown>[]}>();
   if(!Array.isArray(result.traffic)||!Array.isArray(result.sessions))throw Error("Invalid collector customer history");
@@ -225,10 +383,10 @@ export async function readCollectorCustomerHistory(env: CollectorTelemetryEnv, c
 }
 
 export async function readCollectorUsage(env: CollectorTelemetryEnv, customer: number, days: number) {
-  const {url,authorization}=await destination(env,"GET");
+  const {url, authorization, routingEnv}=await destination(env,"GET");
   url.pathname="/pppoe-usage";
   url.search=new URLSearchParams({customer:String(customer),days:String(days)}).toString();
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  const response=await fetchWithStandby(routingEnv, url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!response.ok)throw Error("Collector usage unavailable");
   const data=await response.json<{rows?:CollectorUsageRow[]}>();
   if(!Array.isArray(data.rows)||data.rows.length>days||data.rows.some(row=>!row||!/^\d{4}-\d{2}-\d{2}$/.test(row.date)||
@@ -321,11 +479,11 @@ export async function readCollectorTelemetry(env: CollectorTelemetryEnv, params:
     return Response.json({ error: "Invalid telemetry query." }, { status: 400, headers: noStore });
   }
   try {
-    const { url, authorization } = await destination(env, "GET");
+    const { url, authorization, routingEnv } = await destination(env, "GET");
     const query = new URLSearchParams({ family, format, limit });
     if (source) query.set("source", source);
     url.search = query.toString();
-    const response = await fetch(url, {
+    const response = await fetchWithStandby(routingEnv, url, {
       redirect: "error",
       signal: AbortSignal.timeout(8000),
       headers: { Authorization: authorization },

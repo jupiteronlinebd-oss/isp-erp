@@ -242,7 +242,7 @@ export function requireTab(policy:SyncPolicy,tab:WorkspaceTab) {
 }
 export const currentObjects="mikrotik_sync_objects o JOIN mikrotik_sync_snapshots s USING(tenant_id,router_id,generation)";
 export const clientRouter="COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)";
-export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:WorkspaceTab,head:boolean,page=0,showSecrets=false) {
+export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:WorkspaceTab,head:boolean,page=0,showSecrets=false,receiver?:CollectorTelemetryEnv) {
   if(!Number.isSafeInteger(page)||page<0||page>1000000)return unavailable(400,"Invalid page.");
   const owners="JOIN erp_mikrotik_routers r ON r.id=? JOIN reseller_wallet_installation i ON i.tenant_id=?";
   const scoped="(?=1 OR (c.branch_id IS r.branch_id AND (r.pop_id IS NULL OR c.pop_id IS r.pop_id)))";
@@ -256,15 +256,32 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
       AND session.tenant_id=i.tenant_id AND session.router_id=r.id AND session.username=lower(trim(c.username)) AND session.session_id=observed.last_session_id
       AND session.active=1 AND session.uptime_seconds>=3 AND session.observed_at_ms>=unixepoch()*1000-120000`;
     const extra=operations?`,coalesce((SELECT version FROM customer_connection_control WHERE customer_id=c.id),0) control_version,
-      (SELECT session.session_id ${session}) session_id,
-      (SELECT session.incarnation ${session}) session_incarnation,
-      (SELECT observed.last_checked_at ${session}) session_seen_at,
+      ${receiver?`NULL session_id,NULL session_incarnation,NULL session_seen_at`:`(SELECT session.session_id ${session}) session_id,
+      (SELECT session.incarnation ${session}) session_incarnation,(SELECT observed.last_checked_at ${session}) session_seen_at`},
       (SELECT m.caller_id FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id
         WHERE m.tenant_id=i.tenant_id AND m.router_id=r.id AND m.customer_id=c.id AND m.username=trim(c.username) AND m.kind='caller_id' AND m.outcome='verified' AND q.status='completed' ORDER BY m.command_id DESC LIMIT 1) caller_id,
       (SELECT json_object('kind',m.kind,'status',q.status,'outcome',m.outcome,'requested_at',q.requested_at,'last_error',q.last_error)
         FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id WHERE m.tenant_id=i.tenant_id AND m.router_id=r.id AND m.customer_id=c.id ORDER BY m.command_id DESC LIMIT 1) agent_operation_json`:"";
     const rows=(await db.prepare(`SELECT c.id,c.username AS name,lower(trim(c.protocol_type)) AS kind,c.status${extra}
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id ${owners} WHERE ${clientRouter}=r.id AND c.archived_at IS NULL AND ${scoped} ORDER BY c.username,c.id LIMIT 251 OFFSET ?`).bind(id,tenant,Number(head),page*250).all<Record<string,unknown>>()).results;
+    if(receiver&&operations){
+      try{
+        const {collectorSessionGeneration,readCollectorCustomerSessions}=await import("./collector-telemetry.server");
+        const generation=await collectorSessionGeneration(receiver,tenant,id);
+        if(generation?.published_generation){
+          const sessions=await readCollectorCustomerSessions(receiver,id,generation.published_generation,rows.map(row=>Number(row.id)));
+          const byCustomer=new Map(sessions.map(session=>[session.customer,session]));
+          for(const row of rows){
+            const item=byCustomer.get(Number(row.id));
+            if(row.kind==="pppoe"&&item&&item.username===String(row.name).trim().toLowerCase()&&
+              item.observed_at_ms===generation.published_at_ms){
+              Object.assign(row,{session_id:item.session_id,session_incarnation:item.incarnation,
+                session_seen_at:new Date(item.observed_at_ms).toISOString()});
+            }
+          }
+        }
+      }catch{/* Missing receiver evidence leaves session actions unavailable. */}
+    }
     return rows.map(({agent_operation_json,...row})=>({...row,...(agent_operation_json?{agent_operation:JSON.parse(String(agent_operation_json))}:{})}));
   }
   if(tab==="unmapped")return (await db.prepare(`SELECT o.kind,o.name,o.profile,o.disabled FROM ${currentObjects}
@@ -279,11 +296,11 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
 
 /** A page belongs to one completed inventory generation. A replacement between
  * requests or during a read must restart pagination, never mix generations. */
-export async function workspacePage(db:D1Database,tenant:string,id:number,tab:WorkspaceTab,head:boolean,page=0,showSecrets=false,expectedGeneration?:string|null){
+export async function workspacePage(db:D1Database,tenant:string,id:number,tab:WorkspaceTab,head:boolean,page=0,showSecrets=false,expectedGeneration?:string|null,receiver?:CollectorTelemetryEnv){
   if(!Number.isSafeInteger(page)||page<0||page>1000000)return unavailable(400,"Invalid page.");
   if(expectedGeneration!==undefined&&expectedGeneration!==null&&
     (typeof expectedGeneration!=="string"||!expectedGeneration||expectedGeneration.length>128||/[\u0000-\u001f]/.test(expectedGeneration)))return unavailable(400,"Invalid inventory generation.");
-  if(tab!=="discovery"&&tab!=="unmapped")return {rows:await workspaceRows(db,tenant,id,tab,head,page,showSecrets)};
+  if(tab!=="discovery"&&tab!=="unmapped")return {rows:await workspaceRows(db,tenant,id,tab,head,page,showSecrets,receiver)};
   const generation=()=>db.prepare("SELECT generation FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<string>("generation");
   const before=await generation();
   if(expectedGeneration!==undefined&&before!==expectedGeneration)return {rows:[],inventoryGeneration:before,inventoryChanged:true};

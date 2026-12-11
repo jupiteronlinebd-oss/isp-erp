@@ -1,3 +1,4 @@
+import {canWriteD1Telemetry} from "../../app/lib/storage-governance.server";
 import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 import {turboDeliveryProfile,acknowledgeTurboBoost} from "../../app/lib/turbo-boost.server";
 import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
@@ -167,11 +168,12 @@ async function operationEnvironment(env:{DB:D1Database},tenant:string){
   return await installationTenant(env as PaymentPolicyEnv)===tenant&&await featureEnabled(env as PaymentPolicyEnv,"mikrotik_workspace")&&await featureEnabled(env as PaymentPolicyEnv,"network_device_workspace");
 }
 const operationReply=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"private, no-store"}});
-export async function enqueueMikrotikAgentOperation(env:{DB:D1Database},actor:{staffId:number},tenant:string,routerId:number,input:Record<string,unknown>){
+export async function enqueueMikrotikAgentOperation(env:CollectorTelemetryEnv,actor:{staffId:number},tenant:string,routerId:number,input:Record<string,unknown>){
   const db=env.DB,kind=input.op==="pppoe-kick"?"kick":input.op==="pppoe-caller-id"?"caller_id":null;
   const customerId=input.customer_id,version=input.expected_version,requestId=input.request_id;
   if(!kind||typeof customerId!=="number"||!Number.isSafeInteger(customerId)||customerId<1||typeof version!=="number"||!Number.isSafeInteger(version)||version<0||typeof requestId!=="string"||! /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId))
     return operationReply({success:false,error:"Valid customer, control revision and request ID required."},400);
+  const receiverMode=env.COLLECTOR_SESSION_PAGE_STORAGE==="receiver";
   let callerId:string|null=null,sessionId:string|null=null,sessionIncarnation:string|null=null;
   if(kind==="caller_id"){
     if(typeof input.caller_id!=="string")return operationReply({success:false,error:"Provide an explicit MAC or an empty value to unbind."},400);
@@ -180,7 +182,7 @@ export async function enqueueMikrotikAgentOperation(env:{DB:D1Database},actor:{s
     callerId=value?value.match(/../g)!.join(":"):"";
   }else{
     if(typeof input.session_id!=="string"||! /^[A-Za-z0-9:._-]{1,128}$/.test(input.session_id))return operationReply({success:false,error:"Select the current exact PPPoE session."},400);
-    if(typeof input.session_incarnation!=="string"||! /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.session_incarnation))return operationReply({success:false,error:"Refresh the verified active session before requesting a kick."},409);
+    if(typeof input.session_incarnation!=="string"||!(receiverMode?/^[a-f0-9]{32}$/:/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i).test(input.session_incarnation))return operationReply({success:false,error:"Refresh the verified active session before requesting a kick."},409);
     sessionId=input.session_id;sessionIncarnation=input.session_incarnation;
   }
   const readiness=await mikrotikOperationReadiness(db,routerId);
@@ -197,8 +199,23 @@ export async function enqueueMikrotikAgentOperation(env:{DB:D1Database},actor:{s
   if(!customer?.username||customer.username.length>128)return operationReply({success:false,error:"Customer unavailable."},409);
   if(kind==="kick"&&await db.prepare("SELECT 1 FROM mikrotik_agent_command_metadata WHERE tenant_id=? AND router_id=? AND session_id=? AND session_incarnation=? AND kind='kick'").bind(tenant,routerId,sessionId,sessionIncarnation).first())
     return operationReply({success:false,error:"This session already has a kick receipt or an unresolved outcome. Refresh the observed session; it will not be replayed."},409);
-  const session=kind==="kick"?await db.prepare("SELECT uptime_seconds FROM mikrotik_agent_session_observations WHERE tenant_id=? AND router_id=? AND customer_id=? AND session_id=? AND incarnation=? AND active=1 AND uptime_seconds>=3")
-    .bind(tenant,routerId,customerId,sessionId,sessionIncarnation).first<{uptime_seconds:number}>():null;
+  let session:{uptime_seconds:number}|null=null;
+  if(kind==="kick"){
+    if(receiverMode){
+      try{
+        const {collectorSessionGeneration,readCollectorCustomerSessions}=await import("../../app/lib/collector-telemetry.server");
+        const current=await collectorSessionGeneration(env,tenant,routerId);
+        if(current?.published_generation){
+          const [item]=await readCollectorCustomerSessions(env,routerId,current.published_generation,[customerId]);
+          if(item?.customer===customerId&&item.session_id===sessionId&&item.incarnation===sessionIncarnation&&
+            item.username===customer.username.toLowerCase()&&item.observed_at_ms===current.published_at_ms)session=item;
+        }
+      }catch{/* An unavailable receiver cannot authorize a Kick. */}
+    }else{
+      session=await db.prepare("SELECT uptime_seconds FROM mikrotik_agent_session_observations WHERE tenant_id=? AND router_id=? AND customer_id=? AND session_id=? AND incarnation=? AND active=1 AND uptime_seconds>=3")
+        .bind(tenant,routerId,customerId,sessionId,sessionIncarnation).first<{uptime_seconds:number}>();
+    }
+  }
   if(kind==="kick"&&!session)return operationReply({success:false,error:"Wait for a verified active session with at least three seconds of uptime, then refresh."},409);
   const now=Date.now(),expires=now+5*60*1000;
   const values=[tenant,requestId,kind,routerId,customerId,customer.username,version,customer.updated_at,customer.mikrotik_profile,customer.package_id,callerId,sessionId,sessionIncarnation,session?.uptime_seconds??null,actor.staffId,now,expires];
@@ -206,7 +223,7 @@ export async function enqueueMikrotikAgentOperation(env:{DB:D1Database},actor:{s
   try{
     const [created]=await db.batch([
       db.prepare(`INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
-        SELECT m.router_id,m.customer_id,'sync','pending' FROM (${candidate}) m WHERE ${operationAuthoritySql(true)}
+        SELECT m.router_id,m.customer_id,'sync','pending' FROM (${candidate}) m WHERE ${operationAuthoritySql(!receiverMode)}
         AND EXISTS(SELECT 1 FROM settings WHERE key='mikrotik.agent.operations.'||cast(m.router_id AS INTEGER) AND value='1')
         AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands queued WHERE queued.router_id=m.router_id AND queued.customer_id=m.customer_id AND queued.status IN ('pending','claimed'))`)
         .bind(...values),
@@ -256,8 +273,23 @@ async function claimAgentOperation(env:CollectorTelemetryEnv,routerId:number,req
   if(!await operationEnvironment(env,operation.tenant_id)){
     await endAgentOperation(db,operation,"cancelled","Operation installation or feature authorization changed.");return null;
   }
+  const receiverMode=env.COLLECTOR_SESSION_PAGE_STORAGE==="receiver";
   let receiverProof:{generation:string;capturedAt:number;uptime:number}|null=null;
-  if(operation.kind==="kick"&&env.COLLECTOR_TELEMETRY_MODE==="receiver-v1"&&env.COLLECTOR_SESSION_PAGE_MIRROR==="1"){
+  if(operation.kind==="kick"&&receiverMode){
+    if(!operation.session_id||!operation.session_incarnation)return null;
+    try{
+      const {collectorSessionGeneration,readCollectorCustomerSessions}=await import("../../app/lib/collector-telemetry.server");
+      const current=await collectorSessionGeneration(env,operation.tenant_id,routerId,requestHash);
+      if(!current?.published_generation)return null;
+      const [item]=await readCollectorCustomerSessions(env,routerId,current.published_generation,[operation.customer_id],{
+        request:operation.request_id,session_id:operation.session_id,incarnation:operation.session_incarnation,
+      });
+      if(item?.customer!==operation.customer_id||item.username!==operation.username.toLowerCase()||
+        item.session_id!==operation.session_id||item.incarnation!==operation.session_incarnation||
+        item.observed_at_ms!==current.published_at_ms)return null;
+      receiverProof={generation:current.published_generation,capturedAt:item.observed_at_ms,uptime:item.uptime_seconds};
+    }catch{return null;}
+  }else if(operation.kind==="kick"&&env.COLLECTOR_TELEMETRY_MODE==="receiver-v1"&&env.COLLECTOR_SESSION_PAGE_MIRROR==="1"){
     if(!operation.session_id)return null;
     const current=await db.prepare(`SELECT published_generation,published_at_ms FROM mikrotik_agent_sync_batches
       WHERE tenant_id=? AND router_id=? AND stream='sessions' AND published_token_hash=? AND published_at_ms>=?`)
@@ -271,21 +303,21 @@ async function claimAgentOperation(env:CollectorTelemetryEnv,routerId:number,req
     }catch{return null;} // Leave pending without borrowing stale session evidence.
   }
   const receiverFence=receiverProof?`AND EXISTS(SELECT 1 FROM mikrotik_agent_sync_batches b
-    JOIN mikrotik_agent_session_observations s ON s.tenant_id=b.tenant_id AND s.router_id=b.router_id AND s.customer_id=m.customer_id
+    ${receiverMode?"":`JOIN mikrotik_agent_session_observations s ON s.tenant_id=b.tenant_id AND s.router_id=b.router_id AND s.customer_id=m.customer_id`}
     WHERE b.tenant_id=m.tenant_id AND b.router_id=m.router_id AND b.stream='sessions' AND b.published_generation=?
     AND b.published_token_hash=? AND b.published_at_ms=? AND b.published_at_ms >= CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-120000
-    AND s.active=1 AND s.session_id=m.session_id AND s.incarnation=m.session_incarnation
-    AND s.observed_at_ms=b.published_at_ms AND s.uptime_seconds=?)`:"";
+    ${receiverMode?"":`AND s.active=1 AND s.session_id=m.session_id AND s.incarnation=m.session_incarnation
+    AND s.observed_at_ms=b.published_at_ms AND s.uptime_seconds=?`})`:"";
   const token=crypto.randomUUID();
   const [claim,metadata]=await db.batch([
     db.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),attempt_count=attempt_count+1
       WHERE id=? AND router_id=? AND status='pending' AND EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id
-       AND m.claim_token IS NULL AND m.outcome IS NULL AND ${operationAuthoritySql(true)} ${receiverFence}
+       AND m.claim_token IS NULL AND m.outcome IS NULL AND ${operationAuthoritySql(!receiverMode)} ${receiverFence}
        AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=m.router_id AND t.is_active=1 AND (t.token_hash=? OR t.pending_token_hash=?)))`)
-      .bind(operation.command_id,routerId,...(receiverProof?[receiverProof.generation,requestHash,receiverProof.capturedAt,receiverProof.uptime]:[]),requestHash,requestHash),
+      .bind(operation.command_id,routerId,...(receiverProof?[receiverProof.generation,requestHash,receiverProof.capturedAt,...(receiverMode?[]:[receiverProof.uptime])]:[]),requestHash,requestHash),
     db.prepare(`UPDATE mikrotik_agent_command_metadata AS m SET claim_token=?,claimed_token_hash=?,
-      session_uptime_seconds=CASE WHEN kind='kick' THEN coalesce(?,(SELECT uptime_seconds FROM mikrotik_agent_session_observations s
-        WHERE s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.customer_id=m.customer_id AND s.incarnation=m.session_incarnation AND s.active=1)) END
+      session_uptime_seconds=CASE WHEN kind='kick' THEN ${receiverMode?"?":`coalesce(?,(SELECT uptime_seconds FROM mikrotik_agent_session_observations s
+        WHERE s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.customer_id=m.customer_id AND s.incarnation=m.session_incarnation AND s.active=1))`} END
       WHERE command_id=? AND claim_token IS NULL AND outcome IS NULL AND changes()=1`)
       .bind(token,requestHash,receiverProof?.uptime??null,operation.command_id)
   ]);
@@ -1057,6 +1089,7 @@ export async function handleMikrotikAgentPing(request: Request, env: CollectorTe
       return Response.json({success:false,error:"Collector telemetry unavailable."},{status:503,headers});
     }
   }else{
+    if(!await canWriteD1Telemetry(env.DB))return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers});
     results = await env.DB.batch(statements);
   }
   const accepted = results.reduce((count: number, row: any) => count + (Number(row?.meta?.changes) || 0), 0);
@@ -1209,6 +1242,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: Colle
     console.warn("MikroTik PPPoE accounting duplicate", { routerId: networkRouterId, eventIdLength: eventId.length });
     return Response.json({ success: true, duplicate: true, accepted: 0 }, { headers });
   }
+  if(!await canWriteD1Telemetry(env.DB))return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers});
   // IPv6 metadata is optional on existing accounting installations. Discover
   // these two columns once, without changing schema or hiding real D1 errors.
   const sessionColumnNames = Number(settings.session_enabled) === 1 && normalized.length

@@ -241,6 +241,20 @@ D1 still holds session pages for the command and snapshot fences during
 this validation mode. Receiver mirroring does not implement standby
 replication or promote a different receiver origin.
 
+With the matching receiver deployed, `COLLECTOR_SESSION_PAGE_STORAGE=receiver`
+can be tested alongside both receiver mode and session mirroring. Change
+the setting between upload generations. The ERP retains generation and
+progress metadata in D1 and submits the complete receiver-validated
+projection to the existing customer state and session incarnation
+transaction. New session pages are stored only on the receiver in this
+mode. Existing D1 rows are preserved. Publishing also projects mapped
+customer status and session incarnations into receiver SQLite. In this
+mode the MikroTik Clients workspace and PPPoE Kick use that projection.
+The receiver reserves a Kick once for the exact customer, generation,
+session and incarnation. D1 still enforces installation authorization
+and records command dispatch and receipts. Other ERP monitoring readers
+still use the parallel D1 projection.
+
 In mirror mode, PPPoE card counts match the D1 account inventory against the
 exact published receiver generation. Deploy the receiver with the authenticated
 `/session-membership` endpoint before deploying the Worker. An unavailable
@@ -269,3 +283,52 @@ and now also fences against a generation change after the receiver lookup.
 The receiver backup job includes the telemetry SQLite database if it exists.
 This gives an integrity-checked point-in-time seed for a standby. It is not
 continuous replication and is not used to promote the standby automatically.
+
+A standby can serve history from a completed telemetry SQLite backup by
+setting `COLLECTOR_HISTORY_SNAPSHOT` to its locally installed path. Publish
+refreshes by replacing the file atomically on the same filesystem. The
+standby opens each history query against an immutable copy. Use the standby's dedicated query token for
+`COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN` and its HTTPS origin for
+`COLLECTOR_TELEMETRY_STANDBY_ORIGIN`. History on the standby is current
+through the most recently installed backup. Run `python3 backup.py --publish` on the primary alongside the receiver,
+with the same `COLLECTOR_DB_PATH` and `COLLECTOR_HISTORY_EXPORT_FILE`.
+The receiver serves the resulting backup at `/history-snapshot` when
+`COLLECTOR_HISTORY_SNAPSHOT_TOKEN` is configured. Use a dedicated
+replication token and an HTTPS route to the primary. Keep the token separate
+from both receiver API credentials.
+
+Run `python3 backup.py --follow` on the standby alongside its read-only
+receiver, using the same `COLLECTOR_HISTORY_SNAPSHOT` path,
+`COLLECTOR_HISTORY_SNAPSHOT_URL` set to the primary HTTPS snapshot endpoint,
+and the matching replication token. Both loops default to 60 seconds.
+An incomplete or invalid transfer preserves the previous backup. This
+asynchronous snapshot replication can lag behind the primary and supports
+history queries.
+
+Deployment operators can provide approved pairs in the Worker secret
+`COLLECTOR_TELEMETRY_RECEIVER_PAIRS`. Each entry has `id`, `primary`,
+`standby`, `readToken`, `writeToken` and `standbyReadToken` fields.
+Installation collector operators select a pair under Network → Collector
+→ Settings. The browser receives the labels and HTTPS origins. Credentials
+stay in Worker secrets. Choosing Deployment defaults restores the
+environment-configured pair.
+
+
+For Worker telemetry failover, configure the standby's separate ingest
+credential as `standbyWriteToken` in the selected pair, or as
+`COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN` for the deployment defaults.
+Run the standby receiver with that credential as `COLLECTOR_TOKEN` and
+set `COLLECTOR_STANDBY_INGEST_QUEUE` to a separate writable SQLite path.
+Set `COLLECTOR_STANDBY_PRIMARY_ORIGIN` and
+`COLLECTOR_STANDBY_PRIMARY_WRITE_TOKEN` to the primary receiver's
+HTTPS origin and write credential. After committing an event to its queue,
+the standby acknowledges the Worker. It removes the event only after the
+primary acknowledges the same ID. History on the standby reflects the last
+published backup. Queued records appear in history after primary replay and
+the next backup refresh. This fallback covers Worker `/telemetry` calls.
+For direct BTRC syslog, enable the CEF archive mount on the standby and
+route syslog to that host during a primary outage. The standby reads its
+own CEF spool, commits each complete record to the same SQLite replay
+queue, then advances its local checkpoint. Source routing to the syslog
+listener is managed by the network. Session-page transactions use a separate
+path.

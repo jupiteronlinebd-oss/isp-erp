@@ -5,6 +5,8 @@ import os
 import json
 import hmac
 import hashlib
+import http.client
+import time
 import logging
 import re
 import stat
@@ -29,6 +31,12 @@ MAX_TELEMETRY_PAYLOAD = 8192
 MAX_QUERY_ROWS = 500
 MAX_EXPORT_PAYLOAD = 4 * 1024 * 1024
 MIN_FREE_BYTES = 256 * 1024 * 1024
+HISTORY_SNAPSHOT = os.environ.get("COLLECTOR_HISTORY_SNAPSHOT")
+INGEST_QUEUE = os.environ.get("COLLECTOR_STANDBY_INGEST_QUEUE")
+HISTORY_ENDPOINTS = {
+    "/telemetry", "/nms-history", "/ping-history", "/bandwidth-graph",
+    "/pppoe-usage", "/pppoe-history",
+}
 
 class EventConflict(ValueError):
     """An immutable event ID was reused for different event content."""
@@ -97,6 +105,10 @@ def persist_event(event):
         return duplicate
 
 def connect_telemetry():
+    if HISTORY_SNAPSHOT:
+        # The backup publisher replaces the file atomically. Each query opens
+        # its own immutable snapshot, without WAL or schema initialization.
+        return sqlite3.connect(Path(HISTORY_SNAPSHOT).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     # A separate database keeps retention independent of the existing event archive.
     db = sqlite3.connect(DB + ".telemetry", timeout=10)
     # Set the mode before creating any tables. Existing databases keep their
@@ -188,6 +200,18 @@ def connect_telemetry():
         row_count INTEGER NOT NULL,
         PRIMARY KEY(router,generation,page_offset),
         FOREIGN KEY(router,generation) REFERENCES receiver_session_batches(router,generation) ON DELETE CASCADE
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS receiver_session_projection_heads (
+        router INTEGER PRIMARY KEY, generation TEXT NOT NULL, expires_at INTEGER NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS receiver_customer_sessions (
+        router INTEGER NOT NULL, customer INTEGER NOT NULL, username TEXT NOT NULL,
+        state TEXT NOT NULL, session_id TEXT, uptime_seconds INTEGER, incarnation TEXT,
+        PRIMARY KEY(router,customer),
+        FOREIGN KEY(router) REFERENCES receiver_session_projection_heads(router) ON DELETE CASCADE
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS receiver_session_claims (
+        request TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
     ) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS receiver_session_batch_expiry ON receiver_session_batches(expires_at)")
     db.execute("PRAGMA foreign_keys=ON")
@@ -498,7 +522,7 @@ def evaluate_sample_alerts(db, event, now):
                "(SELECT 1 FROM nms_sample_alerts a WHERE a.id=alert_id AND a.detected_at=nms_alert_deliveries.detected_at)",(cutoff,))
 
 
-def store_telemetry(event):
+def validate_telemetry(event):
     family = event.get("family")
     if not isinstance(family, str) or family not in TELEMETRY_FAMILIES:
         raise ValueError("Unknown telemetry family")
@@ -508,6 +532,11 @@ def store_telemetry(event):
     budget = MAX_TELEMETRY_PAYLOAD if family in {"ping", "bandwidth"} else MAX_BODY
     if len(payload.encode()) > budget:
         raise ValueError("Telemetry payload exceeds limit")
+    return family, payload
+
+
+def store_telemetry(event):
+    family, payload = validate_telemetry(event)
     now = datetime.now(timezone.utc)
     incoming = len(payload.encode())
     with closing(connect_telemetry()) as db:
@@ -555,9 +584,86 @@ def store_telemetry(event):
     return False
 
 
+def connect_ingest_queue():
+    db = sqlite3.connect(INGEST_QUEUE, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("""CREATE TABLE IF NOT EXISTS pending (
+        family TEXT, source TEXT, event_id TEXT, body BLOB NOT NULL,
+        PRIMARY KEY (family, source, event_id)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cef_import_cursor (
+        name TEXT PRIMARY KEY, device INTEGER, inode INTEGER, offset INTEGER
+    )""")
+    return db
+
+
+def queue_telemetry(event):
+    family, _ = validate_telemetry(event)
+    key = (family, event["source"], event["event_id"])
+    body = canonical_event(event).encode()
+    with closing(connect_ingest_queue()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute("SELECT body FROM pending WHERE family=? AND source=? AND event_id=?", key).fetchone()
+        if prior:
+            if prior[0] != body:
+                raise EventConflict("Telemetry ID conflict")
+            return True
+        used = db.execute("SELECT coalesce(sum(length(body)),0) FROM pending").fetchone()[0]
+        if used + len(body) > TELEMETRY_MAX_BYTES or shutil.disk_usage(Path(INGEST_QUEUE).parent).free < MIN_FREE_BYTES:
+            raise sqlite3.OperationalError("Standby queue storage limit reached")
+        db.execute("INSERT INTO pending VALUES(?,?,?,?)", (*key, body))
+    return False
+
+
+def replay_pending(send):
+    with closing(connect_ingest_queue()) as db:
+        rows = db.execute("SELECT family,source,event_id,body FROM pending ORDER BY rowid LIMIT 16").fetchall()
+        for family, source, event_id, body in rows:
+            if not send(event_id, body):
+                return False
+            with db:
+                db.execute("DELETE FROM pending WHERE family=? AND source=? AND event_id=? AND body=?",
+                           (family, source, event_id, body))
+    return True
+
+
+def standby_replay_destination():
+    primary = urlsplit(os.environ["COLLECTOR_STANDBY_PRIMARY_ORIGIN"])
+    token = os.environ["COLLECTOR_STANDBY_PRIMARY_WRITE_TOKEN"]
+    if (primary.scheme != "https" or not primary.hostname or primary.username is not None
+            or primary.password is not None or primary.path not in ("", "/") or primary.query or primary.fragment
+            or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token) or token == TOKEN):
+        raise ValueError("Invalid standby replay configuration")
+    return primary, token
+
+
+def poll_primary_ingest(primary, token):
+    def send(event_id, body):
+        with closing(http.client.HTTPSConnection(primary.hostname, primary.port, timeout=10)) as connection:
+            connection.request("POST", "/telemetry", body, {
+                "Authorization": "Bearer " + token, "Content-Type": "application/json",
+            })
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return False
+                receipt = parse_event(response.read(4097))
+                return (isinstance(receipt, dict) and receipt.get("ack") is True
+                        and receipt.get("event_id") == event_id and type(receipt.get("duplicate")) is bool)
+
+    while True:
+        try:
+            if not replay_pending(send):
+                logging.warning("Primary did not acknowledge the queued telemetry; retrying")
+        except (OSError, ValueError, http.client.HTTPException, sqlite3.Error) as error:
+            logging.warning("Telemetry replay deferred (%s)", type(error).__name__)
+        time.sleep(5)
+
+
 def query_telemetry(family, limit, source=None, event_id=None):
     with closing(connect_telemetry()) as db, db:
-        rotate_telemetry(db, datetime.now(timezone.utc))
+        if not HISTORY_SNAPSHOT:
+            rotate_telemetry(db, datetime.now(timezone.utc))
         condition = "family=?"
         args = [family]
         if source is not None:
@@ -838,6 +944,10 @@ def import_cef(root, now=None, limit=100):
     """Import complete lines from the WireGuard syslog receiver's daily spool."""
     root = Path(root).resolve(strict=True)
     now = now or datetime.now(timezone.utc)
+    if HISTORY_SNAPSHOT and not INGEST_QUEUE:
+        raise ValueError("Standby CEF import requires a local ingest queue")
+    connect_cursor = connect_ingest_queue if HISTORY_SNAPSHOT else connect_telemetry
+    persist = queue_telemetry if HISTORY_SNAPSHOT else store_telemetry
     imported = 0
     active_days = [(now.date() - timedelta(days=age)).strftime("%Y/%m/%d") for age in range(30, -1, -1)]
     for day in active_days:
@@ -850,7 +960,7 @@ def import_cef(root, now=None, limit=100):
             meta = os.fstat(spool.fileno())
             if not stat.S_ISREG(meta.st_mode):
                 continue
-            with closing(connect_telemetry()) as db:
+            with closing(connect_cursor()) as db:
                 saved = db.execute("SELECT device,inode,offset FROM cef_import_cursor WHERE name=?", (name,)).fetchone()
             if saved and saved[:2] == (meta.st_dev, meta.st_ino) and saved[2] <= meta.st_size:
                 spool.seek(saved[2])
@@ -871,18 +981,23 @@ def import_cef(root, now=None, limit=100):
                 if oversized:
                     logging.warning("Oversized CEF record retained only in source archive")
                 else:
-                    digest = hashlib.sha256(f"{name}:{meta.st_dev}:{meta.st_ino}:{offset}:".encode() + line).hexdigest()
-                    store_telemetry({"family":"btrc","source":"wireguard-cef","event_id":digest,
+                    # The standby salt keeps independent spool identities
+                    # distinct even if device and inode numbers overlap.
+                    identity = f"{name}:{meta.st_dev}:{meta.st_ino}:{offset}:"
+                    if HISTORY_SNAPSHOT:
+                        identity = "standby:" + identity
+                    digest = hashlib.sha256(identity.encode() + line).hexdigest()
+                    persist({"family":"btrc","source":"wireguard-cef","event_id":digest,
                                      "payload":{"archive_date":day.replace("/", "-"),
                                                 "line":line.rstrip(b"\r\n").decode("utf-8",errors="replace")}})
-                with closing(connect_telemetry()) as db, db:
+                with closing(connect_cursor()) as db, db:
                     db.execute("INSERT OR REPLACE INTO cef_import_cursor VALUES(?,?,?,?)",
                                (name,meta.st_dev,meta.st_ino,spool.tell()))
                 imported += 1
         if imported >= limit:
             break
     oldest = active_days[0]
-    with closing(connect_telemetry()) as db, db:
+    with closing(connect_cursor()) as db, db:
         db.execute("DELETE FROM cef_import_cursor WHERE name < ?", (oldest,))
     return imported
 
@@ -897,6 +1012,52 @@ def poll_cef(root):
         tick.wait(5)
 
 
+def project_customer_sessions(db, router, generation, expires, customers):
+    if (not isinstance(customers,list) or len(customers)>50000 or any(
+        not isinstance(entry,dict) or set(entry)!={"id","username"}
+        or type(entry["id"]) is not int or not 0<entry["id"]<2**53
+        or not isinstance(entry["username"],str) or not 1<=len(entry["username"])<=255
+        for entry in customers)):
+        raise ValueError("Invalid customer mapping")
+    if len({entry["id"] for entry in customers}) != len(customers):
+        raise ValueError("Duplicate customer mapping")
+    head=db.execute("SELECT generation,expires_at FROM receiver_session_projection_heads WHERE router=?", (router,)).fetchone()
+    if head and head[1]>=expires:
+        if head==(generation,expires):
+            return
+        raise EventConflict("Stale customer session projection")
+    mapping=canonical_event(customers)
+    db.execute("""INSERT INTO receiver_session_projection_heads VALUES(?,?,?)
+       ON CONFLICT(router) DO UPDATE SET generation=excluded.generation,expires_at=excluded.expires_at""",
+       (router,generation,expires))
+    db.execute("""WITH mapped AS MATERIALIZED (
+         SELECT json_extract(value,'$.id') customer,lower(trim(json_extract(value,'$.username'))) username
+         FROM json_each(?)
+       ), names AS MATERIALIZED (SELECT username,count(*) amount FROM mapped GROUP BY username),
+       sessions AS MATERIALIZED (
+         SELECT lower(trim(json_extract(j.value,'$.name'))) username,count(*) amount,
+           min(json_extract(j.value,'$.session_id')) session_id,min(json_extract(j.value,'$.uptime_seconds')) uptime
+         FROM receiver_session_pages p,json_each(p.payload) j WHERE p.router=? AND p.generation=? GROUP BY username
+       )
+       INSERT INTO receiver_customer_sessions
+       SELECT ?,m.customer,m.username,
+         CASE WHEN n.amount<>1 THEN 'unknown' WHEN s.username IS NULL THEN 'offline' ELSE 'online' END,
+         CASE WHEN n.amount=1 AND s.amount=1 THEN s.session_id END,
+         CASE WHEN n.amount=1 AND s.amount=1 THEN s.uptime END,
+         CASE WHEN n.amount=1 AND s.amount=1 THEN lower(hex(randomblob(16))) END
+       FROM mapped m JOIN names n USING(username) LEFT JOIN sessions s USING(username) WHERE 1
+       ON CONFLICT(router,customer) DO UPDATE SET
+         incarnation=CASE WHEN excluded.session_id IS NOT NULL
+           AND receiver_customer_sessions.username=excluded.username
+           AND receiver_customer_sessions.session_id=excluded.session_id
+           AND receiver_customer_sessions.uptime_seconds<=excluded.uptime_seconds
+           THEN receiver_customer_sessions.incarnation ELSE excluded.incarnation END,
+         username=excluded.username,state=excluded.state,session_id=excluded.session_id,uptime_seconds=excluded.uptime_seconds""",
+       (mapping,router,generation,router))
+    db.execute("""DELETE FROM receiver_customer_sessions WHERE router=? AND customer NOT IN (
+         SELECT json_extract(value,'$.id') FROM json_each(?))""", (router,mapping))
+
+
 def session_page_action(data):
     if not isinstance(data,dict):
         raise ValueError()
@@ -905,8 +1066,10 @@ def session_page_action(data):
     keys={"op","router","generation","expected","expires_at"}
     if op=="page":
         keys|={"offset","rows"}
+    if op=="publish" and "customers" in data:
+        keys.add("customers")
     now=int(datetime.now(timezone.utc).timestamp()*1000)
-    if (set(data)!=keys or op not in ("page","validate","publish") or type(router) is not int or not 0<router<2**53
+    if (set(data)!=keys or op not in ("page","validate","project","publish") or type(router) is not int or not 0<router<2**53
         or not isinstance(generation,str) or not re.fullmatch("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",generation)
         or type(expected) is not int or not 0<=expected<=50000 or type(expires) is not int
         or not now<expires<=now+125000):
@@ -914,6 +1077,7 @@ def session_page_action(data):
     with closing(connect_telemetry()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM receiver_session_batches WHERE expires_at<?",(now,))
+        db.execute("DELETE FROM receiver_session_projection_heads WHERE expires_at<?",(now,))
         db.execute("INSERT OR IGNORE INTO receiver_session_batches VALUES(?,?,?,?,0)",(router,generation,expected,expires))
         saved=db.execute("SELECT expected,expires_at,published FROM receiver_session_batches WHERE router=? AND generation=?",
                          (router,generation)).fetchone()
@@ -950,14 +1114,20 @@ def session_page_action(data):
             if telemetry_pressure(db,size):
                 raise sqlite3.OperationalError("Receiver session storage limit reached")
             db.execute("INSERT INTO receiver_session_pages VALUES(?,?,?,?,?)",(router,generation,offset,payload,len(rows)))
-        elif not saved[2]:
+        elif not saved[2] or op=="project":
             count,distinct=db.execute("""SELECT count(*),count(DISTINCT json_extract(j.value,'$.session_id'))
                FROM receiver_session_pages p,json_each(p.payload) j WHERE p.router=? AND p.generation=?""",
                (router,generation)).fetchone()
             if count!=expected or distinct!=expected:
                 raise EventConflict("Incomplete or nonunique session manifest")
             if op=="publish":
+                if "customers" in data:
+                    project_customer_sessions(db,router,generation,expires,data["customers"])
                 db.execute("UPDATE receiver_session_batches SET published=1 WHERE router=? AND generation=?",(router,generation))
+            if op=="project":
+                pages = db.execute("""SELECT payload FROM receiver_session_pages
+                    WHERE router=? AND generation=? ORDER BY page_offset""", (router,generation))
+                return {"rows":[row for (payload,) in pages for row in json.loads(payload)]}
     return {"duplicate":False}
 
 
@@ -1329,6 +1499,89 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def customer_presence(self):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        if not token or token==TOKEN or not hmac.compare_digest(self.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 1<=size<=65536:
+                return self.reply(413,{"error":"invalid_size"})
+            routers=parse_event(self.rfile.read(size))
+            if not isinstance(routers,list) or not 1<=len(routers)<=500 or any(
+                not isinstance(row,list) or len(row)!=2 or type(row[0]) is not int or not 0<row[0]<2**53
+                or not isinstance(row[1],str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",row[1])
+                for row in routers):
+                raise ValueError()
+            now=int(datetime.now(timezone.utc).timestamp()*1000)
+            with closing(connect_telemetry()) as db:
+                rows=db.execute("""SELECT s.customer,s.router,s.username,s.state,h.expires_at-120000
+                    FROM receiver_customer_sessions s JOIN receiver_session_projection_heads h USING(router)
+                    JOIN json_each(?) r ON json_extract(r.value,'$[0]')=h.router AND json_extract(r.value,'$[1]')=h.generation
+                    WHERE h.expires_at>? AND h.expires_at<=? AND s.state IN ('online','offline')
+                    LIMIT 25001""",(json.dumps(routers),now,now+120000)).fetchall()
+            if len(rows)>25000:
+                return self.reply(503,{"error":"presence_limit_exceeded"})
+            return self.reply(200,{"rows":rows})
+        except (ValueError,TypeError,RecursionError):
+            return self.reply(400,{"error":"invalid_customer_presence"})
+        except (OSError,sqlite3.Error):
+            return self.reply(503,{"error":"storage_unavailable"})
+
+    def customer_sessions(self, claim=False):
+        token=TOKEN if claim else os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        if not token or (not claim and token==TOKEN) or not hmac.compare_digest(
+            self.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 1<=size<=8192:
+                return self.reply(413,{"error":"invalid_size"})
+            data=parse_event(self.rfile.read(size))
+            keys={"router","customers","generation"}|({"request","session_id","incarnation"} if claim else set())
+            if not isinstance(data,dict) or set(data)!=keys:
+                raise ValueError()
+            router,customers,generation=(data[key] for key in ("router","customers","generation"))
+            uuid=r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+            if (type(router) is not int or not 0<router<2**53 or not isinstance(generation,str) or not re.fullmatch(uuid,generation)
+                or not isinstance(customers,list) or not 1<=len(customers)<=251
+                or any(type(customer) is not int or not 0<customer<2**53 for customer in customers)):
+                raise ValueError()
+            if claim and (len(customers)!=1 or not isinstance(data["request"],str) or not re.fullmatch(uuid,data["request"])
+                or not isinstance(data["incarnation"],str) or not re.fullmatch("[a-f0-9]{32}",data["incarnation"])
+                or not isinstance(data["session_id"],str) or not re.fullmatch("[A-Za-z0-9:._-]{1,128}",data["session_id"])):
+                raise ValueError()
+            now=int(datetime.now(timezone.utc).timestamp()*1000)
+            with closing(connect_telemetry()) as db, db:
+                if claim:
+                    db.execute("BEGIN IMMEDIATE")
+                db.row_factory=sqlite3.Row
+                rows=[dict(row) for row in db.execute("""SELECT s.customer,s.username,s.session_id,s.uptime_seconds,s.incarnation,
+                    h.expires_at-120000 AS observed_at_ms FROM receiver_customer_sessions s
+                    JOIN receiver_session_projection_heads h USING(router)
+                    WHERE s.router=? AND h.generation=? AND h.expires_at>? AND h.expires_at<=?
+                      AND s.state='online' AND s.uptime_seconds>=3
+                      AND s.customer IN (SELECT value FROM json_each(?))""",
+                    (router,generation,now,now+125000,json.dumps(customers)))]
+                if claim:
+                    if len(rows)!=1 or rows[0]["session_id"]!=data["session_id"] or rows[0]["incarnation"]!=data["incarnation"]:
+                        rows=[]
+                    else:
+                        db.execute("DELETE FROM receiver_session_claims WHERE expires_at<?",(now,))
+                        reserved=db.execute("INSERT OR IGNORE INTO receiver_session_claims VALUES(?,?)",
+                                            (data["request"],now+600000)).rowcount
+                        if not reserved:
+                            rows=[]
+            return self.reply(200,{"rows":rows})
+        except (ValueError,TypeError,RecursionError):
+            return self.reply(400,{"error":"invalid_customer_sessions"})
+        except (OSError,sqlite3.Error):
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def published_session_identity(self, query):
         token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
         auth=self.headers.get("Authorization","").encode()
@@ -1390,8 +1643,38 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def history_snapshot(self):
+        path = os.environ.get("COLLECTOR_HISTORY_EXPORT_FILE")
+        token = os.environ.get("COLLECTOR_HISTORY_SNAPSHOT_TOKEN", "")
+        query_token = os.environ.get("COLLECTOR_QUERY_TOKEN")
+        if not path or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token) or token in {TOKEN, query_token}:
+            return self.reply(404, {"error": "not_found"})
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            snapshot = open(path, "rb")
+        except OSError:
+            return self.reply(503, {"error": "snapshot_unavailable"})
+        with snapshot:
+            metadata = os.fstat(snapshot.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= 128 * 1024 * 1024:
+                return self.reply(503, {"error": "snapshot_unavailable"})
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(metadata.st_size))
+            self.end_headers()
+            try:
+                shutil.copyfileobj(snapshot, self.wfile, 1024 * 1024)
+            except OSError:
+                self.close_connection = True
+
     def do_GET(self):
         route = self.path.partition("?")
+        if HISTORY_SNAPSHOT and route[0] not in HISTORY_ENDPOINTS:
+            return self.reply(404, {"error": "not_found"})
+        if self.path == "/history-snapshot":
+            return self.history_snapshot()
         if route[0] == "/session-identity":
             return self.published_session_identity(route[2])
         if route[0] == "/session-pages":
@@ -1429,12 +1712,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
                 raise ValueError()
             size=int(self.headers.get("Content-Length","0"))
-            if not 1<=size<=50000:
+            if not 1<=size<=16*1024*1024:
                 raise ValueError()
             raw=self.rfile.read(size)
             if len(raw)!=size:
                 raise ValueError()
-            result=session_page_action(parse_event(raw))
+            data=parse_event(raw)
+            if size>50000 and (not isinstance(data,dict) or data.get("op")!="publish" or "customers" not in data):
+                raise ValueError()
+            result=session_page_action(data)
             return self.reply(200,{"ack":True,**result})
         except EventConflict:
             return self.reply(409,{"error":"session_manifest_conflict"})
@@ -1488,6 +1774,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "session_storage_unavailable"})
 
     def do_POST(self):
+        if HISTORY_SNAPSHOT and (not INGEST_QUEUE or self.path != "/telemetry"):
+            self.close_connection = True
+            return self.reply(503, {"error": "read_only_receiver"})
+        if self.path == "/customer-presence":
+            return self.customer_presence()
+        if self.path == "/customer-sessions":
+            return self.customer_sessions()
+        if self.path == "/customer-session-claim":
+            return self.customer_sessions(claim=True)
         if self.path == "/session-membership":
             return self.session_membership()
         if self.path == "/session-pages":
@@ -1528,7 +1823,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(source, str) or not (1 <= len(source) <= 200):
                 return self.reply(400, {"error": "invalid_source"})
 
-            duplicate = store_telemetry(event) if self.path == "/telemetry" else persist_event(event)
+            if HISTORY_SNAPSHOT:
+                duplicate = queue_telemetry(event)
+            else:
+                duplicate = store_telemetry(event) if self.path == "/telemetry" else persist_event(event)
 
             self.reply(200, {
                 "ack": True,
@@ -1548,11 +1846,16 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    with closing(connect()):
-        pass
+    if not HISTORY_SNAPSHOT:
+        with closing(connect()):
+            pass
     cef_root = os.environ.get("COLLECTOR_CEF_DIR") if os.name != "nt" else None
-    if cef_root:
-        threading.Thread(target=poll_cef,args=(cef_root,),daemon=True).start()
+    if HISTORY_SNAPSHOT and INGEST_QUEUE:
+        if Path(INGEST_QUEUE).resolve() in {Path(HISTORY_SNAPSHOT).resolve(), Path(DB).resolve(), Path(DB + ".telemetry").resolve()}:
+            raise SystemExit("Standby queue must have a separate database")
+        threading.Thread(target=poll_primary_ingest, args=standby_replay_destination(), daemon=True).start()
+    if cef_root and (not HISTORY_SNAPSHOT or INGEST_QUEUE):
+        threading.Thread(target=poll_cef, args=(cef_root,), daemon=True).start()
     bind = "127.0.0.1" if os.name == "nt" else os.environ.get("COLLECTOR_BIND", "0.0.0.0")
     ThreadingHTTPServer((bind, 8080), Handler).serve_forever()
 

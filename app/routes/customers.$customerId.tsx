@@ -94,7 +94,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    customer.offline_since=state.offline_since;
   }
  } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
- customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:staff.staffId,allBranches:staff.role==="admin"||staff.role==="super_admin"})).get(id);
+ customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:staff.staffId,allBranches:staff.role==="admin"||staff.role==="super_admin"},Date.now(),env)).get(id);
  let canViewNid=hasPermission(staff,"customers.nid.view");
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
   try {

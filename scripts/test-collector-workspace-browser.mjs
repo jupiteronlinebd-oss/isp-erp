@@ -79,6 +79,7 @@ import CollectorHosts,{collectorEvidenceRows,collectorView} from "./app/componen
 import NetworkConfigBackups from "./app/components/NetworkConfigBackups";
 const query=new URLSearchParams(location.search),empty=query.has("empty");
 window.requests=[];
+let receiverPair="";
 const control={enabled:true,version:"v1",primary_node_id:"node-a",backup_node_id:"node-b",failover_enabled:true,offline_after_seconds:180,selected_node_id:"node-a",selection_only:true,automatic_handover_available:false,valid:true};
 const nodes=empty?[]:[{id:"node-a",name:"Primary fixture",pop_id:1,enabled:1,enrolled:1,online:1,last_seen_at:"2026-12-02 02:03:00",version:"abc123",capabilities:JSON.stringify(["inspector-snmp-read","start","stop","restart","ping","vault-sync","vault-restore-drill","rotate-logs","clean-cache","instance-create"]),targets:JSON.stringify(["collector","messaging-bridge","radius"]),metrics:JSON.stringify({cpu_percent:12.5,ram_percent:33,disk_percent:21,uptime_seconds:300})},{id:"node-b",name:"Backup fixture",pop_id:1,enabled:1,enrolled:1,online:0,last_seen_at:null,version:null,capabilities:JSON.stringify(["inspector-snmp-read"]),targets:"[]",metrics:"{"}];
 let profiles=empty?[]:[{id:7,kind:"router",name:"Fixture router",identity_key:"mikrotik:4",control_kind:"inventory",control_id:4,configured_enabled:true,control_version:null,can_toggle:true,enabled:1,collection_active:true,last_ingest_at:"2026-12-02 02:02:00",edit_href:"/modules/mikrotik?router_id=4",policy:{discovery:false,ping:true,graph:false,monitoring:true}}];
@@ -88,11 +89,15 @@ const alertEvents=[];
 const backupBoard={routerHistory:[],available:true,enabled:true,storageReady:true,canProfiles:false,budget:null,vendors:[{key:"fixture_olt",label:"Fixture vendor",family:"olt"}],profiles:[{vendor_key:"fixture_olt",enabled:1,source_kind:"collector",file_format:"text",max_bytes:1048576,adapter_key:"fixture_export",revision:1}],devices:[{id:9,name:"Fixture OLT",vendor:"Fixture vendor",vendor_key:"fixture_olt",canCapture:true}],history:[]};
 const automation={alerts:{available:true,enabled:false,threshold_seconds:180,rule_ids:[],revision:0,rules:[{id:11,channel:"telegram",pop_id:1,pop_name:"Fixture POP",branch_id:null,branch_name:null,configured:1}],events:[],checked_every_minutes:5,canManage:true},backups:{available:true,canManage:true,devices:[{family:"device",device_id:9,name:"Fixture OLT",kind:"olt"}],schedules:[],checked_every_minutes:5,requires_verified_capture:true,respect_collection_pause:true}};
 window.fetch=async(input,options={})=>{
- const url=new URL(String(input),location.protocol==="file:"?"https://fixture.invalid":location.origin),body=options.body?JSON.parse(options.body):null;
+ const url=new URL(String(input),location.protocol==="file:"?"https://fixture.invalid":location.origin),body=options.body instanceof FormData?Object.fromEntries(options.body):options.body?JSON.parse(options.body):null;
  window.requests.push({path:url.pathname,search:url.search,method:options.method||"GET",body});
  const response=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
  if(url.searchParams.has("isp")&&!["all","fixture-a"].includes(url.searchParams.get("isp")))return response({error:"This ISP is outside the authorized collector scope."},403);
  if(url.pathname==="/api/collector/hosts"){
+  if(url.searchParams.get("origins")==="receiver"){
+   if(body)receiverPair=body.pair;
+   return response({selected:receiverPair,pairs:[{id:"fixture-pair",primary:"https://primary.example.test",standby:"https://standby.example.test"}]});
+  }
   if(url.searchParams.get("retention")==="receiver")return response(body||{retention_days:30,max_mib:120,reserve_mib:256});
   if(url.searchParams.get("telemetry")==="ping")return response({family:"ping",rows:[{received_at:"2026-12-11",source:"router:7",event_id:"sample-1",payload:{latency_ms:4}}]});
   if(!body)return response(board());
@@ -195,6 +200,10 @@ try{
    check(device.body.id===4&&device.body.kind==="inventory"&&device.body.enabled===false&&device.body.expected===null&&!('policy'in device.body),"Device toggle rewrote feature policy or lost identity");
    globalThis.__collectorFixturePhase="nodes";
    one('[data-menu-key="collector-view-nodes"]').click();await wait(()=>one('[data-section-key="collector-failover"]'),"Nodes tab failed");
+   await wait(()=>one('[data-section-key="collector-receiver-origins"] select'),"Receiver origins missing");
+   one('[data-section-key="collector-receiver-origins"] select').value="fixture-pair";
+   one('[data-section-key="collector-receiver-origins"] button').click();
+   await wait(()=>window.requests.some(r=>r.search==="?origins=receiver"&&r.method==="POST"&&r.body?.pair==="fixture-pair"),"Receiver pair save missing");
    check(all('.cw-table-scroll tbody tr').length===2,"Node list missing");
    one('[data-field-key="collector-selected-node"] select').value="node-a";one('[data-field-key="collector-selected-node"] select').dispatchEvent(new Event("change",{bubbles:true}));
    await wait(()=>one(".cw-health dd"),"Host metrics missing");check(one(".cw-health dd").textContent==="12.5%","Host metric was fabricated or lost");

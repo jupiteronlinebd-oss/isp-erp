@@ -239,6 +239,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         </section>
       </>}
       {view==="nodes"&&<>
+        <CollectorReceiverOrigins/>
         {contextualLinks?.upstream&&!hiddenMenuPaths.includes("/settings/upstream-failover")&&<div className="cw-actions"><Link to="/settings/upstream-failover" data-menu-key="collector-upstream-failover">{t("Upstream failover settings")}</Link></div>}
         <section className="cw-panel" data-section-key="collector-host-management"><div className="cw-panel-heading"><h3>{t("VPS nodes")}</h3><Link to={href("onboarding")}>{t("Enroll node")} ＋</Link></div>
           {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version","Host health"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id} data-collector-node={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td data-label={t("Last heartbeat")}>{stamp(n.last_seen_at)}</td><td data-label={t("Collector version")}><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td><td className="cw-node-metrics"><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
@@ -345,6 +346,42 @@ function CollectorAlerts({pops}:{pops:Named[]}){
     {state.data?.alerts.length?<div className="cw-table-scroll"><table><thead><tr>{["Device / alert","Detected","Delivery","State"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{state.data.alerts.map(alert=><tr key={alert.id}><td><strong>{alert.device_name??t("Network")}</strong><small>{alert.message}</small></td><td>{stamp(alert.detected_at)}</td><td>{t(alert.delivery_status??"Not reported")}</td><td>{t(alert.resolved_at?"Resolved":alert.severity)}</td></tr>)}</tbody></table></div>:state.data&&<p className="cw-empty">{t("No alert events recorded yet.")}</p>}
   </section>;
 }
+function CollectorReceiverOrigins() {
+  const {t} = useUiLanguage();
+  const originsEndpoint = endpoint + "?origins=receiver";
+  const state = usePolling<{pairs: {id:string; primary:string; standby:string}[]; selected:string}>(originsEndpoint);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  if (!state.data?.pairs?.length) return null;
+  return <section className="cw-panel" data-section-key="collector-receiver-origins">
+    <h3>{t("Receiver origins")}</h3>
+    <form className="cw-form" key={state.data.selected} onSubmit={async event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      setSaving(true);
+      setNotice("");
+      try {
+        await json(originsEndpoint, {method:"POST", body:form});
+        state.refresh();
+        setNotice(t("Receiver origins saved."));
+      } catch {
+        setNotice(t("Could not save receiver origins."));
+      } finally {
+        setSaving(false);
+      }
+    }}>
+      <label className="cw-field" data-field-key="collector-receiver-pair">{t("Primary and standby receiver pair")}
+        <select name="pair" defaultValue={state.data.selected}>
+          <option value="">{t("Deployment defaults")}</option>
+          {state.data.pairs.map(pair => <option key={pair.id} value={pair.id}>{pair.primary} / {pair.standby}</option>)}
+        </select>
+      </label>
+      <button className="cw-primary" disabled={saving}>{t("Save receiver origins")}</button>
+      {notice&&<p role="status">{notice}</p>}
+    </form>
+  </section>;
+}
+
 type DiskSettings=ArchivePolicy&{log_module_enabled:number;local_btrc_disk_log_enabled:number;max_local_log_gb:number;retention_days:number;auto_purge_enabled:number;alert_on_server_offline:number};
 type LogSettings={settings:DiskSettings;servers:{id:string;server_name:string;status:string;config_version:number;applied_config_version:number;last_heartbeat_at:string|null}[]};
 function CollectorRetention(){

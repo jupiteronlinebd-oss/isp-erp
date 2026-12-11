@@ -15,7 +15,7 @@ import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.serve
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
-import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
+import { canWriteD1Telemetry, runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
@@ -837,6 +837,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
         return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
       }
     } else {
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
       inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
     }
   }else if(eventType==="router_snapshot"){
@@ -873,6 +875,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
         return Response.json({success:false,error:"Collector router snapshot unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
       }
     }else{
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
       inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
     }
   }else if(eventType==="ping_sample"){
@@ -909,6 +913,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
         return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
       }
     } else {
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
       inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
     }
     // After site edits, stale router scripts can keep reporting the old destination.
@@ -925,6 +931,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const linkStatus=String(body?.status||"").toLowerCase();
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!["interface","wan","gateway","upstream"].includes(linkType)||!["up","down"].includes(linkStatus))
       return Response.json({success:false,error:"link_status requires interface_name, valid link_type and up/down status."},{status:400});
+    if(!await canWriteD1Telemetry(env.DB))
+      return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
     const previous=await env.DB.prepare("SELECT status FROM network_router_link_state WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).first<{status:string}>();
     if(previous?.status===linkStatus){
       await env.DB.prepare("UPDATE network_router_link_state SET last_seen_at=datetime('now') WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).run();
@@ -941,6 +949,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
         catch(error){console.error("IPAM heartbeat extension unavailable",error);}
       }
     }
+    if(!inserted&&!await canWriteD1Telemetry(env.DB))
+      return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
     if(!inserted)inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
   if((eventType!=="router_snapshot"||frozenSnapshot)&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
@@ -991,6 +1001,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
  const collectorMode=(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE;
+ if(!collectorMode&&!await canWriteD1Telemetry(env.DB))
+  return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers});
  const priorEvent=collectorMode?null:await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?(Array.isArray(body?.records)?body.records:[body]):body?.records;

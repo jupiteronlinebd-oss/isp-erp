@@ -76,6 +76,96 @@ const realFetch = global.fetch;
   assert.equal(switchReply.headers.get("Content-Disposition"),'attachment; filename="collector-switch.json"');
   assert.deepEqual(await switchReply.json(),{family:"switch",rows:[]});
 
+  const standbyEnv = {
+    ...env,
+    COLLECTOR_TELEMETRY_STANDBY_ORIGIN: "https://standby.example.test",
+    COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN: "s".repeat(40),
+  };
+  let primaryFailure = "timeout";
+  const historyOrigins = [];
+  global.fetch = async (url, options) => {
+    historyOrigins.push(url.hostname);
+    const primary = url.origin === env.COLLECTOR_TELEMETRY_ORIGIN;
+    assert.equal(options.redirect, "error");
+    assert.equal(new Headers(options.headers).get("Authorization"), "Bearer " +
+      (primary ? env.COLLECTOR_TELEMETRY_READ_TOKEN : standbyEnv.COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN));
+    if (primary && primaryFailure === "timeout") throw new Error("unreachable");
+    if (primary && primaryFailure) return new Response(null, {status: primaryFailure});
+    return new Response(primary ? "primary" : "standby", {headers: {"Content-Type": "text/csv"}});
+  };
+  assert.equal(await (await readCollectorTelemetry(standbyEnv, query)).text(), "standby");
+  primaryFailure = 503;
+  assert.equal(await (await readCollectorTelemetry(standbyEnv, query)).text(), "standby");
+  primaryFailure = 403;
+  assert.equal((await readCollectorTelemetry(standbyEnv, query)).status, 503);
+  primaryFailure = null;
+  assert.equal(await (await readCollectorTelemetry(standbyEnv, query)).text(), "primary");
+  assert.deepEqual(historyOrigins, [
+    "collector.example.test", "standby.example.test",
+    "collector.example.test", "standby.example.test",
+    "collector.example.test", "collector.example.test",
+  ]);
+
+  const attempts = historyOrigins.length;
+  assert.equal((await readCollectorTelemetry({
+    ...standbyEnv,
+    COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN: env.COLLECTOR_TELEMETRY_WRITE_TOKEN,
+  }, query)).status, 503);
+  assert.equal(historyOrigins.length, attempts, "standby may never receive the write credential");
+
+  let selected = "";
+  const pair = {id:"pop-a",primary:"https://primary-pair.example.test",standby:"https://standby-pair.example.test",
+    readToken:"a".repeat(40),writeToken:"b".repeat(40),standbyReadToken:"c".repeat(40)};
+  const pairEnv = {...env, COLLECTOR_TELEMETRY_RECEIVER_PAIRS: JSON.stringify([pair]), DB: {
+    prepare(sql) {
+      return {bind(key, value) {
+        assert.equal(key, "collector.telemetry.receiver-pair.tenant-a");
+        return {first: async () => ({value:selected}), run: async () => {
+          assert.match(sql, /INSERT INTO settings/);
+          selected = value;
+        }};
+      }};
+    },
+  }};
+  const pairRequest = id => new Request("https://erp.example.test/api/collector/hosts?origins=receiver", {
+    method:"POST",body:new URLSearchParams({pair:id}),
+  });
+  assert.equal((await mod.exports.collectorReceiverPairs(pairEnv, pairRequest("https://untrusted.example"))).status, 400);
+  const configured = await mod.exports.collectorReceiverPairs(pairEnv, pairRequest(pair.id));
+  assert.deepEqual(await configured.json(), {
+    pairs:[{id:pair.id,primary:pair.primary,standby:pair.standby}],selected:pair.id,
+  });
+  global.fetch = async (url, options) => {
+    const auth = new Headers(options.headers).get("Authorization");
+    if (url.origin === pair.primary) {
+      assert.equal(auth, "Bearer " + pair.readToken);
+      return new Response(null, {status:503});
+    }
+    assert.equal(url.origin, pair.standby);
+    assert.equal(auth, "Bearer " + pair.standbyReadToken);
+    return new Response("selected standby", {headers:{"Content-Type":"text/csv"}});
+  };
+  assert.equal(await (await readCollectorTelemetry(pairEnv, query)).text(), "selected standby");
+
+  const writeEnv = {...standbyEnv,COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN:"t".repeat(40)};
+  const writeOrigins = [];
+  let ingestStatus = 503;
+  global.fetch = async (url, options) => {
+    const isPrimary = url.origin === env.COLLECTOR_TELEMETRY_ORIGIN;
+    writeOrigins.push(url.hostname);
+    assert.equal(new Headers(options.headers).get("Authorization"), "Bearer " +
+      (isPrimary ? env.COLLECTOR_TELEMETRY_WRITE_TOKEN : writeEnv.COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN));
+    assert.equal(JSON.parse(options.body).event_id, "replay-1");
+    if (isPrimary && ingestStatus !== 200) return new Response(null,{status:ingestStatus});
+    return Response.json({ack:true,event_id:"replay-1",duplicate:false});
+  };
+  await storeRouterTelemetry(writeEnv,"ping",5,"replay-1",{});
+  ingestStatus = 409;
+  await assert.rejects(storeRouterTelemetry(writeEnv,"ping",5,"replay-1",{}), /ID conflict/);
+  ingestStatus = 200;
+  await storeRouterTelemetry(writeEnv,"ping",5,"replay-1",{});
+  assert.deepEqual(writeOrigins, ["collector.example.test","standby.example.test","collector.example.test","collector.example.test"]);
+
   const monthlySource = fs.readFileSync("workers/lib/btrc-dis-monthly.ts", "utf8");
   const monthlyCompiled = ts.transpileModule(monthlySource, {
     compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS},

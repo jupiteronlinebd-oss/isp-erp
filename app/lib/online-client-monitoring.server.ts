@@ -1,17 +1,66 @@
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import { connectionTimestamp, type ConnectionHistory } from "./connection-duration";
 
 /** Read historical connection evidence for an already authorized page. This
  * does not authorize liveness, commands or retention and never uses a router's
  * default logout timestamp. Empty history is different from unavailable data. */
 export async function loadClientConnectionHistory(
-  db: D1Database, customerIds: number[], actor: { staffId: number; allBranches: boolean }, now = Date.now(),
+  db: D1Database, customerIds: number[], actor: { staffId: number; allBranches: boolean }, now = Date.now(), receiver?:CollectorTelemetryEnv,
 ) {
   const ids = [...new Set(customerIds)].filter(id => Number.isSafeInteger(id) && id > 0);
   const unknown = (): ConnectionHistory => ({state:"unknown",lastConnectedAt:null,lastDisconnectedAt:null});
   const result = new Map<number, ConnectionHistory & {currentSessionStartedAt?: string|null}>(ids.map(id => [id, unknown()]));
   const scope = actor.allBranches ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
   const scopeArgs = actor.allBranches ? [] : [actor.staffId];
+  if(receiver?.COLLECTOR_SESSION_PAGE_STORAGE==="receiver"){
+    const {collectorSessionGeneration,readCollectorCustomerSessions}=await import("./collector-telemetry.server");
+    type Member={id:number;username:string;router_id:number;tenant_id:string};
+    const grouped=new Map<number,Member[]>();
+    for(let offset=0;offset<ids.length;offset+=90){
+      const batch=ids.slice(offset,offset+90);
+      try{
+        const {results}=await db.prepare(`SELECT c.id,lower(trim(c.username)) username,er.id router_id,i.tenant_id
+          FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+          JOIN erp_mikrotik_routers er ON er.id=COALESCE(NULLIF(c.mikrotik_router_id,0),p.mikrotik_router_id) AND er.is_active=1
+          JOIN reseller_wallet_installation i ON i.singleton=1
+          WHERE c.id IN (${batch.map(()=>"?").join(",")}) AND c.archived_at IS NULL
+            AND lower(trim(c.protocol_type))='pppoe'
+            AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers mr WHERE mr.router_id=er.id AND mr.tenant_id<>i.tenant_id)
+            AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired'
+              AND d.router_id IS NOT NULL AND d.router_id<>er.id)
+            ${scope}`).bind(...batch,...scopeArgs).all<Member>();
+        for(const row of results){
+          const group=grouped.get(row.router_id)??[];
+          group.push(row);grouped.set(row.router_id,group);
+        }
+      }catch{/* Missing scope or router evidence leaves these customers unknown. */}
+    }
+    const groups=[...grouped.entries()];
+    for(let offset=0;offset<groups.length;offset+=8){
+      await Promise.all(groups.slice(offset,offset+8).map(async ([router,rows])=>{
+        try{
+          const generation=await collectorSessionGeneration(receiver,rows[0].tenant_id,router);
+          if(!generation?.published_generation)return;
+          const byId=new Map(rows.map(row=>[row.id,row]));
+          for(let start=0;start<rows.length;start+=251){
+            const selected=rows.slice(start,start+251).map(row=>row.id);
+            const sessions=await readCollectorCustomerSessions(receiver,router,generation.published_generation,selected);
+            for(const session of sessions){
+              if(!selected.includes(session.customer)||session.username!==byId.get(session.customer)?.username||
+                session.observed_at_ms!==generation.published_at_ms||session.observed_at_ms>now||
+                !Number.isSafeInteger(session.uptime_seconds)||session.uptime_seconds<3)continue;
+              const started=session.observed_at_ms-session.uptime_seconds*1000;
+              if(started<=0)continue;
+              result.set(session.customer,{state:"connected",lastConnectedAt:new Date(session.observed_at_ms).toISOString(),
+                lastDisconnectedAt:null,currentSessionStartedAt:new Date(started).toISOString()});
+            }
+          }
+        }catch{/* Receiver failure does not invent a disconnected or never-connected state. */}
+      }));
+    }
+    return result;
+  }
   const nowText = new Date(now).toISOString();
   type EvidenceRow = { id:number;last_online_at:string|null;eligible:number;connection_status:string|null };
   type SessionHistoryRow = { customer_id:number;records:number;last_connected_at:string|null;last_disconnected_at:string|null };

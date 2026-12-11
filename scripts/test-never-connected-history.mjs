@@ -14,6 +14,20 @@ const now = Date.parse("2026-12-03T06:00:00Z");
 const time = seconds => new Date(now + seconds * 1000).toISOString();
 class Clock extends Date { static now() { return now; } }
 const modules = new Map();
+const receiverCalls=[];
+const receiverProjection={
+  collectorSessionGeneration:async(_env,tenant,router)=>{
+    assert.equal(tenant,"test-tenant");
+    assert.equal(router,10);
+    return {published_generation:"fixture-generation",published_at_ms:now-1000};
+  },
+  readCollectorCustomerSessions:async(_env,router,generation,ids)=>{
+    assert.equal(router,10);
+    assert.equal(generation,"fixture-generation");
+    receiverCalls.push(...ids);
+    return [{customer:910001,username:"receiver-proof",observed_at_ms:now-1000,uptime_seconds:120}];
+  },
+};
 function load(file) {
   file = path.resolve(file);
   if (modules.has(file)) return modules.get(file);
@@ -23,6 +37,7 @@ function load(file) {
   });
   assert.equal(compiled.diagnostics?.length || 0, 0, file + " compiles");
   vm.runInNewContext(compiled.outputText, { exports, Date: Clock, console, require(name) {
+    if (name === "./collector-telemetry.server") return receiverProjection;
     if (name === "react") return React;
     if (name === "react/jsx-runtime") return jsx;
     assert.ok(name.startsWith("."), "No external service imports");
@@ -312,5 +327,15 @@ if (process.argv.includes("--preview")) {
   fs.writeFileSync("artifacts/never-connected-preview.html", html);
   console.log("Preview: artifacts/never-connected-preview.html");
 }
+sqlite.exec(`INSERT INTO customers VALUES
+   (910001,'receiver-proof','pppoe',NULL,1,10),
+   (910002,'other-pop','pppoe',NULL,1,20)`);
+queryLog=[];
+const receiverModeHistory=await readHistory(db,[910001,910002],{staffId:100,allBranches:false},now,
+  {COLLECTOR_SESSION_PAGE_STORAGE:"receiver"});
+assert.deepEqual(receiverCalls,[910001]);
+assert.equal(receiverModeHistory.get(910001).currentSessionStartedAt,time(-121));
+assert.deepEqual(plain(receiverModeHistory.get(910002)),unknown);
+assert.ok(queryLog.every(({sql})=>!sql.includes("customer_connection_state")&&!sql.includes("network_pppoe_sessions")));
 sqlite.close();
 console.log("PASS never-connected history: real SQLite scope/identity/availability, 201-row batching, retained positive evidence, conservative legacy rows, stale/partial observations and real component SSR.");
