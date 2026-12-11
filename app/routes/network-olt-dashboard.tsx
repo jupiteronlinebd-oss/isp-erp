@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import "../components/network-management-nav.css";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
@@ -36,7 +37,7 @@ const ageMinutes=(v:string|null|undefined)=>{
 };
 
 export async function loader({context,request}:LoaderFunctionArgs){
-  const env=context.cloudflare.env as AuthEnv;
+  const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;
   // A transient session-store failure must not redirect an otherwise valid user.
   const session=await getStaffSession(env,request,false,{throwOnError:true})
     .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
@@ -84,6 +85,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
     ).bind(...ids).all<PonRow>(),
     db.prepare("SELECT device_id,connection_status,last_success_at,last_attempt_at FROM olt_connector_configs WHERE device_id IN ("+placeholders+")")
       .bind(...ids).all<ConnectorRow>().catch(()=>({results:[] as ConnectorRow[]})),
+    env.COLLECTOR_TELEMETRY_MODE?import("../lib/collector-telemetry.server").then(async ({readDeviceSnapshots})=>({
+      results:(await readDeviceSnapshots<LiveRow & {sample_type:string}>(env,"olt",ids.map(Number))).filter(row=>row.sample_type==="onu")
+    })):
     db.prepare(
       "SELECT s.device_id,s.item_key,s.status,s.source_timestamp FROM olt_connector_samples s "+
       "WHERE s.sample_type='onu' AND s.device_id IN ("+placeholders+") "+

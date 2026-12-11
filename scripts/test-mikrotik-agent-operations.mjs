@@ -31,12 +31,53 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
  "./hardware-permissions.server":{},"./hardware-permissions":{},"./mikrotik-workspace":model,"./mikrotik-cascade.server":modes,
  "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema
 });
+const receiverCards=[];
+const receiverKickLookups=[];
+let receiverKickUptime=null;
+let customerSessionFixture=null;
+let receiverReservation=null;
+const receiverPages=[];
+const receiverMembership=[];
+let failReceiverPage=false;
+let failReceiverCard=false;
+const storageGuard=load("app/lib/storage-governance.server.ts");
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
+ "../../app/lib/storage-governance.server":storageGuard,
  "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,
  "../../app/lib/mikrotik-collection.server":collection,"../../app/lib/mikrotik-workspace":model,
- "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema
+ "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema,
+ "../../app/lib/collector-telemetry.server":{storeCollectorSample:async(_env,family,source,id,payload)=>{
+   if(failReceiverCard)throw Error("receiver unavailable");
+   receiverCards.push(native({family,source,id,payload}));
+ },countCollectorOnlineAccounts:async(_env,router,generation,names)=>{
+   receiverMembership.push(native({router,generation,names}));
+   return 1;
+ },readCollectorSessionProjection:async(_env,router,generation)=>{
+   if(failReceiverPage)throw Error("receiver unavailable");
+   return receiverPages.filter(entry=>entry.router===router&&entry.generation===generation&&entry.page)
+    .flatMap(entry=>entry.page.rows);
+ },mirrorCollectorSessionPage:async(_env,router,generation,expected,expires,page,validateOnly)=>{
+   if(failReceiverPage)throw Error("receiver unavailable");
+   receiverPages.push(native({router,generation,expected,expires,page,validateOnly}));
+ }},
 });
 const agent=load("workers/lib/mikrotik-agent.ts",{
+ "../../app/lib/storage-governance.server":storageGuard,
+ "../../app/lib/collector-telemetry.server":{
+  collectorSessionGeneration:async(_env,_tenant,router)=>sql.prepare("SELECT published_generation,published_at_ms FROM mikrotik_agent_sync_batches WHERE router_id=? AND stream='sessions'").get(router),
+  readCollectorCustomerSessions:async(_env,_router,generation,customers,claim)=>{
+   if(!customerSessionFixture||generation!==customerSessionFixture.generation||!customers.includes(customerSessionFixture.customer))return [];
+   if(claim){
+    if(receiverReservation)return [];
+    assert.equal(claim.incarnation,customerSessionFixture.incarnation);
+    receiverReservation=claim.request;
+   }
+   return [customerSessionFixture];
+  },
+  readCollectorSessionUptime:async(_env,router,generation,username,session)=>{
+  receiverKickLookups.push({router,generation,username,session});
+  return receiverKickUptime;
+ }},
  "./mikrotik-agent-batch":batchProtocol,
  "../../app/lib/turbo-boost.server":{turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}},
  "../../app/lib/mikrotik-workspace":model,"../../app/lib/payment-tenant-policy.server":{paymentPortalTenant:()=>"fixture-tenant"},
@@ -622,7 +663,23 @@ let kicked=await enqueue({op:"pppoe-kick",customer_id:7000,expected_version:0,se
 assert.equal(kicked.status,202,JSON.stringify(kicked));
 const deferred=await poll({defer_operations:true});assert.equal(deferred.body.commands.some(c=>c.id===kicked.body.command_id),false);
 assert.equal(state(kicked.body.command_id).status,"pending");assert.equal(sql.prepare("SELECT value FROM settings WHERE key='mikrotik.agent.operations.5'").get().value,"1","deferral never downgrades capability");
+env.COLLECTOR_TELEMETRY_MODE="receiver-v1";
+env.COLLECTOR_SESSION_PAGE_MIRROR="1";
+assert.equal(await agent.operationsTestOnly.claimAgentOperation(env,5,hash,true),null);
+assert.equal(state(kicked.body.command_id).status,"pending");
+assert.equal(receiverKickLookups.length,1);
+assert.equal(receiverKickLookups[0].router,5);
+assert.equal(receiverKickLookups[0].username,"batch-kick");
+assert.equal(receiverKickLookups[0].session,"BATCH-KICK");
+receiverKickUptime=75;
 const delivered=await captureOne(sessionFor("00:01:15"));
+assert.equal(receiverKickLookups.at(-1).generation,delivered.body.sync_batch.generation);
+receiverKickUptime=null;
+receiverPages.length=0;
+receiverCards.length=0;
+receiverMembership.length=0;
+delete env.COLLECTOR_SESSION_PAGE_MIRROR;
+delete env.COLLECTOR_TELEMETRY_MODE;
 const exact=delivered.body.commands.find(c=>c.id===kicked.body.command_id);assert.ok(exact);assert.equal(exact.session_uptime_seconds,75);
 assert.equal(proofFor().incarnation,originalIncarnation,"continuous same session retains incarnation while fresh capture supplies dispatch uptime");
 assert.equal((await ack({...receipt(exact),session_uptime_seconds:60})).body.accepted,0,"stale captured uptime cannot produce a verified receipt");
@@ -697,6 +754,74 @@ assert.equal(recoveredCommand.id,recoveredId);assert.equal((await ack(receipt(re
 const currentCommand=(await poll({agent_version:"1.24"})).body.commands[0];assert.equal(currentCommand.id,busyCurrent);assert.equal((await ack(receipt(currentCommand))).body.accepted,1);
 assert.equal((await poll({agent_version:"1.24"})).body.commands.length,0,"successful latest receipts cannot replay superseded failures");
 for(const id of [...repeatedHistory.slice(0,-1),busyHistory,completedHistory,unrelatedHistory,newerFailed])assert.equal(state(id).status,"failed");
+
+const legacyCard=card();
+env.COLLECTOR_TELEMETRY_MODE="receiver-v1";
+const stagedInventory=await begin("inventory",manifest(1));
+assert.equal((await page("inventory",stagedInventory,0,[{kind:"pppoe",name:"receiver-only-account",profile:"default",disabled:false,service:"pppoe"}])).status,200);
+failReceiverCard=true;
+assert.equal((await commit("inventory",stagedInventory)).status,503);
+assert.deepEqual(card(),legacyCard);
+failReceiverCard=false;
+assert.equal((await commit("inventory",stagedInventory)).status,200);
+assert.equal(receiverCards.length,1);
+assert.equal(receiverCards[0].family,"pppoe_card");
+assert.equal(receiverCards[0].source,"router:5");
+assert.equal(receiverCards[0].payload.generation,stagedInventory);
+assert.equal(receiverCards[0].payload.total,1);
+assert.deepEqual(card(),legacyCard);
+const previousSummary=native(sql.prepare("SELECT * FROM mikrotik_agent_pppoe_summaries WHERE router_id=5").all());
+assert.equal(await batchProtocol.recordMikrotikAgentSummary(env,5,hash,{version:1,complete:true,total:8,online:3,disabled:1}),true);
+assert.deepEqual(native(sql.prepare("SELECT * FROM mikrotik_agent_pppoe_summaries WHERE router_id=5").all()),previousSummary);
+const localSummary=receiverCards.at(-1);
+assert.equal(localSummary.family,"pppoe_summary");
+assert.equal(localSummary.payload.total_pppoe,8);
+assert.equal(localSummary.payload.active_pppoe,3);
+assert.equal(localSummary.payload.agent_key_fingerprint,createHash("sha256").update(hash).digest("hex"));
+env.COLLECTOR_SESSION_PAGE_MIRROR="1";
+const mirrored=await begin("sessions",{sessions:1});
+const mirrorRow={name:"receiver-session-user",session_id:"mirrored-1",session_uptime:"1m"};
+failReceiverPage=true;
+assert.equal((await page("sessions",mirrored,0,[mirrorRow])).status,503);
+assert.equal(sql.prepare("SELECT next_offset FROM mikrotik_agent_sync_batches WHERE generation=?").get(mirrored).next_offset,0);
+failReceiverPage=false;
+assert.equal((await page("sessions",mirrored,0,[mirrorRow])).status,200);
+assert.equal((await commit("sessions",mirrored)).status,200);
+assert.equal(receiverPages.length,3);
+assert.equal(receiverPages[0].page.offset,0);
+assert.equal(receiverPages[0].page.rows[0].session_id,"mirrored-1");
+assert.equal(receiverPages[1].page,undefined);
+assert.equal(receiverPages[1].generation,mirrored);
+assert.equal(receiverPages[1].validateOnly,true);
+assert.equal(receiverPages[2].validateOnly,false);
+assert.deepEqual(receiverMembership,[{router:5,generation:mirrored,names:["receiver-only-account"]}]);
+assert.equal(receiverCards.at(-1).payload.online,1);
+assert.equal(receiverCards.at(-1).payload.offline,0);
+env.COLLECTOR_SESSION_PAGE_STORAGE="receiver";
+const pagesBeforeReceiverOnly=stagedCount();
+const localGeneration=await begin("sessions",{sessions:1});
+assert.equal((await page("sessions",localGeneration,0,[mirrorRow])).status,200);
+assert.equal(stagedCount(),pagesBeforeReceiverOnly,"receiver-only stage does not insert or prune D1 page rows");
+assert.equal((await commit("sessions",localGeneration)).status,200);
+assert.equal(stagedCount(),pagesBeforeReceiverOnly,"receiver-only commit does not use D1 page storage");
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_sync_pages WHERE generation=?").get(localGeneration).n,0);
+insertCustomer.run(7999,"receiver-session-user");
+customerSessionFixture={
+ customer:7999,username:"receiver-session-user",session_id:"mirrored-1",incarnation:"a".repeat(32),
+ uptime_seconds:60,generation:localGeneration,
+ observed_at_ms:sql.prepare("SELECT published_at_ms FROM mikrotik_agent_sync_batches WHERE generation=?").get(localGeneration).published_at_ms,
+};
+assert.equal(sql.prepare("SELECT count(*) n FROM mikrotik_agent_session_observations WHERE customer_id=7999").get().n,0);
+const receiverKick=await enqueue({op:"pppoe-kick",customer_id:7999,expected_version:0,
+ session_id:customerSessionFixture.session_id,session_incarnation:customerSessionFixture.incarnation});
+assert.equal(receiverKick.status,202,JSON.stringify(receiverKick));
+const verifiedReceiverClaim=await agent.operationsTestOnly.claimAgentOperation(env,5,hash,true);
+assert.equal(verifiedReceiverClaim?.command_id,receiverKick.body.command_id);
+assert.equal(verifiedReceiverClaim?.session_uptime_seconds,60);
+assert.ok(receiverReservation,"receiver must reserve the request before D1 records dispatch");
+delete env.COLLECTOR_SESSION_PAGE_STORAGE;
+delete env.COLLECTOR_SESSION_PAGE_MIRROR;
+delete env.COLLECTOR_TELEMETRY_MODE;
 
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");
 console.log("PASS Agent batch protocol: 5,201 accounts/5,100 sessions, typed display-only summary, bounded byte/row pages, idempotent retries, complete atomic publication, rollback, stale/tenant/token/pause fences, and no partial-page offline or Kick authority");

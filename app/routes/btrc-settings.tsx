@@ -126,6 +126,7 @@ function HaBackupConfiguration(){
          {saving?t("Saving…"):t("Save BTRC HA Draft")}
        </button>
      </div>
+     {lastSaved&&<p><a href="/api/btrc-ha-config?download=routeros" download>{t("Download MikroTik dual-receiver script")}</a>{" "}{t("Uses the saved WireGuard addresses and sends account logs to both receivers. Verify both listeners before importing.")}</p>}
      <a href="https://github.com/jupiteronlinebd-oss/isp-erp/blob/main/docs/BTRC_HA_LOG_CAPTURE.md"
        target="_blank" rel="noopener noreferrer" style={{fontSize:12,color:"#1167a0"}}>
        {t("Receiver installation, secure key setup and disaster-recovery checklist")}

@@ -51,7 +51,7 @@ export async function wireGuardPeer(f:FormData):Promise<Tunnel>{
     peer:`:if ([:len [/interface/wireguard/peers find where public-key="${publicKey}"]] = 0) do={ /interface/wireguard/peers add interface="${iface}" public-key="${publicKey}" allowed-address="${ip}/32" }`};
 }
 
-type NodeEnrollment={id:string;enrollment?:string;installer_sha256?:string};
+type NodeEnrollment={id:string;enrollment?:string;installer_sha256?:string;enrollment_expires_at?:number};
 export function cloudConfig(origin:string,ticket:string,sha:string,tunnel:Tunnel|null,node?:NodeEnrollment,networks:string[]=[]){
   if(new URL(origin).origin!==origin||!origin.startsWith("https://")||![ticket,sha].every(s=>/^[0-9a-f]{64}$/.test(s)))throw Error("Invalid setup ticket.");
   if(node&&(!/^[a-f0-9-]{36}$/.test(node.id)||![node.enrollment,node.installer_sha256].every(v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v))))throw Error("Invalid node enrollment.");
@@ -79,7 +79,7 @@ export function CollectorSetupGuide({pops,enroll}:{pops:{id:number;name:string}[
       const r=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_sync_bootstrap",private_networks:[String(f.get("network")).trim()]})});
       const v=await r.json() as {success?:boolean;error?:string;ticket:string;sha:string;expires:number;tenant:string};if(!r.ok||!v.success)throw Error(v.error??"Setup unavailable");
       const pop=Number(f.get("pop")),node=pop?await enroll(String(f.get("node")).trim(),pop):undefined;
-      if(active.current&&opened.current)setGuide({cloud:cloudConfig(location.origin,v.ticket,v.sha,peer,node,[String(f.get("network")).trim()]),peer:peer?.peer,expires:node?Math.min(v.expires,Date.now()+600000):v.expires,tenant:v.tenant});
+      if(active.current&&opened.current)setGuide({cloud:cloudConfig(location.origin,v.ticket,v.sha,peer,node,[String(f.get("network")).trim()]),peer:peer?.peer,expires:node?Math.min(v.expires,node.enrollment_expires_at??Date.now()+600000):v.expires,tenant:v.tenant});
     }catch(e){if(active.current)setError(e instanceof Error?e.message:"Setup unavailable")}finally{locked.current=false;if(active.current)setBusy(false)}
   }
   const output=(name:string,value:string)=><label>{t(name)}<textarea readOnly rows={4} value={value} onFocus={e=>e.currentTarget.select()}/><button type="button" onClick={()=>void navigator.clipboard.writeText(value).catch(()=>setError(t("Select the text and copy it.")))}>{t("Copy")} {t(name)}</button></label>;

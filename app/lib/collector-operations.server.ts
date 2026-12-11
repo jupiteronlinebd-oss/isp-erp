@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import { digestHex, isSameOrigin, readSessionToken, type StaffSession } from "./auth.server";
 import { requireCollectorOperator, type CatalogEnv } from "./collector-profiles.server";
 import { installationTenant } from "./installation-identity.server";
@@ -14,15 +15,19 @@ import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import {
   collectorControlKey, collectorDevicePrefix, collectorPolicyRevisionKey, collectionKinds, collectorScope,
-  readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
+  readCollectorControl, validCollectorControl, selectCollectorNode, collectorNodeSelection, type CollectorNodeState, type CollectionKind,
 } from "./collector-policy.server";
+import receiverSource from "../../tools/oracle-receiver/app/receiver.py?raw";
+import windowsInstallerTemplate from "../../scripts/mikrotik/collector-node-windows.ps1?raw";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
 import healthSource from "../../scripts/mikrotik/oracle-host-health.py?raw";
 import inspectorSource from "../../scripts/mikrotik/oracle-inspector-snmp.py?raw";
+const windowsInstallerSource = windowsInstallerTemplate.replace("__JUPITER_RECEIVER_BASE64__", () =>
+  btoa(Array.from(new TextEncoder().encode(receiverSource), byte=>String.fromCharCode(byte)).join("")));
 const agentSource = nodeSource.replace("# INSERT_SHARED_HOST_SENSORS", () => healthSource)
   .replace("# INSERT_SHARED_SNMP_OBSERVER", () => inspectorSource);
 
-type Env = CatalogEnv & {
+type Env = CatalogEnv & CollectorTelemetryEnv & {
   STAFF_WEBAUTHN_ORIGIN?: string;
   BACKUPS?: R2Bucket;
   COLLECTOR_VAULT_DATABASE_ID?: string;
@@ -205,6 +210,7 @@ async function adminAction(
     .bind(count, tenant, staff.staffId, credential.credential_id);
   const id = crypto.randomUUID(),
     secret = ["enroll", "vault-download"].includes(a.op) ? token() : "";
+  const enrollmentExpiresAt=now+15*60_000;
   const write =
     a.op === "vault-download"
       ? db
@@ -229,7 +235,7 @@ async function adminAction(
         AND collector_hosts.pop_id=excluded.pop_id AND collector_hosts.enrollment_until<=?
       RETURNING id`,
               )
-              .bind(tenant, id, a.target, await digestHex(secret), now + 600000, staff.staffId, a.pop, now)
+              .bind(tenant, id, a.target, await digestHex(secret), enrollmentExpiresAt, staff.staffId, a.pop, now)
           : a.op === "revoke"
             ? db
                 .prepare(
@@ -289,7 +295,9 @@ async function adminAction(
     return reply({
       id: (outcome[2].results[0] as { id: string }).id,
       enrollment: secret,
+      enrollment_expires_at: enrollmentExpiresAt,
       installer_sha256: await digestHex(agentSource),
+      windows_installer_sha256: await digestHex(windowsInstallerSource),
     });
   if (a.op === "vault-download") return reply({ download: secret });
   return reply({
@@ -441,7 +449,7 @@ export async function hostAdmin(request: Request, env: Env) {
   const [nodes, jobs, pops, devices, releases] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
-        "SELECT id,name,pop_id,enabled,token_hash IS NOT NULL AS enrolled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now',?) THEN metrics END AS metrics,last_seen_at>=datetime('now',?) AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
+        "SELECT id,name,pop_id,enabled,token_hash IS NOT NULL AS enrolled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,json_extract(metrics,'$.platform.name') AS os_name,json_extract(metrics,'$.platform.version') AS os_version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now',?) THEN metrics END AS metrics,enabled=1 AND token_hash IS NOT NULL AND last_seen_at>=datetime('now',?) AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
       )
       .bind("-" + control.offline_after_seconds + " seconds", "-" + control.offline_after_seconds + " seconds", tenant),
     db
@@ -515,9 +523,9 @@ export async function collectionEvidence(request: Request, env: Env) {
     env.DB.prepare(
       `SELECT t.id,t.name,'router' AS kind,t.is_active AND coalesce(m.is_active,1) AS enabled,COALESCE(si.value,st.value) AS policy,
       coalesce(m.id,t.id) AS control_id,CASE WHEN m.id IS NULL THEN 'telemetry' ELSE 'inventory' END AS control_kind,cs.value AS control_version,${configuredSql} AS control_enabled,
-      NULLIF(max(coalesce(rt.received_at,''),${latest}),'') AS last_ingest_at
+      ${env.COLLECTOR_TELEMETRY_MODE?"t.last_seen_at":`NULLIF(max(coalesce(rt.received_at,''),${latest}),'')`} AS last_ingest_at
       FROM network_ingest_routers t LEFT JOIN erp_mikrotik_routers m ON m.id=t.mikrotik_router_id
-      LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
+      ${env.COLLECTOR_TELEMETRY_MODE?"":"LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id"} LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}'||CASE WHEN m.id IS NULL THEN 'telemetry.'||t.id ELSE 'inventory.'||m.id END
       UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,m.id,'inventory',cs.value,${configuredSql},NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}inventory.'||m.id
@@ -596,8 +604,8 @@ export async function collectionEvidence(request: Request, env: Env) {
     ],
   });
 }
-export function hostInstaller() {
-  return new Response(agentSource, {
+export function hostInstaller(os: string | null = null) {
+  return new Response(os === "windows" ? windowsInstallerSource : agentSource, {
     headers: {
       "Content-Type": "text/plain; charset=UTF-8",
       "Cache-Control": "no-store",
@@ -606,8 +614,13 @@ export function hostInstaller() {
   });
 }
 function nodeMetrics(metrics:unknown,version:unknown){
-  const sensors=readMetrics(metrics);
-  return typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{...sensors,agent_version:version}:sensors;
+  const fields=metrics&&typeof metrics==="object"&&!Array.isArray(metrics)?metrics:{};
+  const {platform,...measurements}=fields as {platform?:{name?:unknown;version?:unknown}};
+  const sensors=readMetrics(measurements);
+  const identity=platform&&typeof platform.name==="string"&&/^[a-zA-Z0-9 ._-]{1,48}$/.test(platform.name)&&
+    typeof platform.version==="string"&&/^[a-zA-Z0-9 ._-]{1,48}$/.test(platform.version)
+    ?{name:platform.name,version:platform.version}:null;
+  return {...sensors,...(identity?{platform:identity}:{}),...(typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{agent_version:version}:{})};
 }
 export async function hostMachine(request: Request, env: Env) {
   const tenant = await installationTenant(env),
@@ -667,6 +680,26 @@ export async function hostMachine(request: Request, env: Env) {
     return reply({ accepted: true });
   }
   if (b.op === "identify") return reply({ active: true });
+  if (b.op === "config-sync") {
+    const control = await readCollectorControl(db);
+    const active = await db.prepare(
+      "SELECT 1 AS active FROM collector_hosts WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1",
+    ).bind(tenant, b.node, digest).first<{active: number}>();
+    if (!active) return fail(401, "Invalid node credential");
+    const routing = control.primary_node_id
+      ? await collectorNodeSelection(db,tenant,control)
+      : {selected_node_id:null,automatic_handover_available:false};
+    return reply({
+      read_only_snmp: {
+        role: b.node===control.primary_node_id?"primary":b.node===control.backup_node_id?"standby":"unassigned",
+        selected: routing.selected_node_id===b.node,
+        failover_enabled: control.failover_enabled&&routing.automatic_handover_available,
+        offline_after_seconds: control.offline_after_seconds,
+      },
+      collection_enabled: control.enabled && control.valid,
+      heartbeat_interval_seconds: Math.min(30, Math.floor(control.offline_after_seconds / 3)),
+    });
+  }
   if (b.op === "heartbeat") {
     await db
       .prepare(

@@ -23,12 +23,18 @@ runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace }
 const workspace = {}, tenantPolicy = {};
 runInNewContext(transpile(read("app/lib/mikrotik-workspace.ts")), {exports:workspace});
 runInNewContext(transpile(read("app/lib/payment-tenant-policy.server.ts")), {exports:tenantPolicy});
+const localAccounting = [];
+class CollectorTelemetryConflict extends Error {}
 const exports = {};
 runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   exports, module: { exports }, crypto: webcrypto, TextEncoder,
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("collector-telemetry.server")) return {CollectorTelemetryConflict, async storeCollectorSample(_env,family,source,eventId,payload){
+      localAccounting.push({family,source,eventId,payload});
+      return {meta:{changes:1}};
+    }};
     if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:()=>assert.fail("Accounting attempted to select a boost"),acknowledgeTurboBoost:()=>assert.fail("Accounting attempted to acknowledge a boost")};
     if (name.endsWith("/mikrotik-workspace")) return workspace;
     if (name.endsWith("/payment-tenant-policy.server")) return tenantPolicy;
@@ -332,5 +338,22 @@ for (const failure of ["schema", "usage"]) {
     assert.deepEqual(f.rows("network_pppoe_sessions"), []);
     assert.deepEqual(f.rows("network_pppoe_usage_samples"), []);
   } finally { f.sqlite.close(); }
+}
+{
+  const f = fixture();
+  try {
+    f.env.COLLECTOR_TELEMETRY_MODE = "receiver-v1";
+    f.customer(1,"mine",27);
+    const response = await ingest(f,[record("mine")]);
+    assert.equal(response.status,200);
+    assert.equal(response.body.accepted,1);
+    assert.equal(localAccounting.length,1);
+    assert.equal(localAccounting[0].family,"pppoe");
+    assert.equal(localAccounting[0].source,"agent-router:101");
+    assert.equal(localAccounting[0].payload.records[0].customer.id,1);
+    assert.deepEqual(f.rows("network_pppoe_sessions"),[]);
+    assert.deepEqual(f.rows("network_pppoe_usage_samples"),[]);
+    assert.deepEqual(f.rows("network_accounting_events"),[]);
+  } finally {f.sqlite.close();}
 }
 console.log("PASS PPPoE accounting: shipped schema, optional IPv6 variants, successive samples, atomic failures, authenticated router, shared username, foreign rejection, package mapping, ambiguity and disabled sources");

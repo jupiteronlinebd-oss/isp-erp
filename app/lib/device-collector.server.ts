@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
@@ -6,7 +7,7 @@ import {modeOrder,type Mode} from "./device-workspace";
 import {readBackupJson,collectorNetworkBackup} from "./network-config-backup.server";
 import {collectionPermitted} from "./collector-policy.server";
 
-export async function collectorTasks(request:Request,env:AuthEnv){
+export async function collectorTasks(request:Request,env:AuthEnv & CollectorTelemetryEnv){
   const headers={"Cache-Control":"no-store"};
   try{
     if(request.method!=="POST"||!await featureEnabled(env,"network_device_workspace"))return unavailable(404,"Unavailable.");
@@ -47,7 +48,11 @@ export async function collectorTasks(request:Request,env:AuthEnv){
     let known:string[]|undefined;
     if(!collection.discovery&&ordered.some(m=>["snmp","snmp2","snmp3"].includes(m))){
       if(agent.family==="switch")known=(await db.prepare("SELECT cast(if_index AS TEXT) k FROM switch_snmp_ports_latest WHERE device_id=? ORDER BY if_index LIMIT 1000").bind(id).all<{k:string}>()).results.map(r=>r.k);
-      if(agent.family==="olt")known=(await db.prepare("SELECT DISTINCT sample_type||':'||item_key k FROM olt_connector_samples WHERE device_id=? ORDER BY k LIMIT 4096").bind(id).all<{k:string}>()).results.map(r=>r.k);
+      if(agent.family==="olt"&&env.COLLECTOR_TELEMETRY_MODE){
+        const {readDeviceSnapshots}=await import("./collector-telemetry.server");
+        known=(await readDeviceSnapshots<{sample_type:string;item_key:string}>(env,"olt",[id]))
+          .map(row=>row.sample_type+":"+row.item_key).slice(0,4096);
+      }else if(agent.family==="olt")known=(await db.prepare("SELECT DISTINCT sample_type||':'||item_key k FROM olt_connector_samples WHERE device_id=? ORDER BY k LIMIT 4096").bind(id).all<{k:string}>()).results.map(r=>r.k);
     }
     const blocked=collection.discovery===false?[...disabled,"action.sync"]:disabled;
     const uuid=crypto.randomUUID(),lease=agent.id+"."+uuid;

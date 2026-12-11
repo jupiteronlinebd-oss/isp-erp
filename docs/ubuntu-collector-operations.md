@@ -44,7 +44,7 @@ Management commands keep the existing nominal 20-second polling cadence. Managed
 
 The existing Oracle read-only connection test still reports its own test-only status. Production ingest flows through the separately authorized telemetry registrations. A successful API connection, a healthy VPS or a default-enabled profile alone does not produce an ingest timestamp.
 
-Apply the release to an isolated ERP first. Configure the existing staff D1 session and passkey support for its HTTPS origin. Sign in with a platform Super Admin account and enroll a passkey in My Profile. Open **Network → Ubuntu Collector**, select an active POP, enter a unique node name and choose **Create enrollment token**. Confirm the passkey. The page displays a checksum-pinned command for this installation and a separate single-use token valid for ten minutes. Run the command once in the Ubuntu provider console. Enter the token at the hidden prompt. The installation can also run from a verified local checkout:
+Apply the release to an isolated ERP first. Configure the existing staff D1 session and passkey support for its HTTPS origin. Sign in with a platform Super Admin account and enroll a passkey in My Profile. Open **Network → Ubuntu Collector**, select an active POP, enter a unique node name and choose **Create enrollment token**. Confirm the passkey. The page displays a checksum-pinned command for this installation and a separate single-use token valid for fifteen minutes. Run the command once in the Ubuntu provider console. Enter the token at the hidden prompt. The installation can also run from a verified local checkout:
 
 ```bash
 sudo python3 -I scripts/mikrotik/collector-node.py --install "$ERP_ORIGIN" "$NODE_ID"
@@ -99,3 +99,236 @@ The companion polls `POST /device/poll` with its channel bearer and JSON `{"prov
 2. Take a fresh full production D1 export, verify SHA-256 and an isolated restore, rehearse the migrations twice on a second copy, record the verified backup and take a D1 Time Travel bookmark immediately before DDL. Compare existing object definitions before applying. The prerequisites are `2026-11-29-staff-session-d1-authority.sql`, `2026-11-29-staff-passkey-recovery.sql`, followed by `2026-12-09-collector-host-control.sql`. The original passkey migration includes a one-time column addition. Use the release planner on a verified copy to handle existing columns and check the postflight.
 3. Provision `STAFF_SESSION_D1_MODE=authoritative` and `STAFF_WEBAUTHN_ORIGIN` equal to the exact HTTPS ERP origin in the final deployment. Validate administrator sign-in, passkey enrollment and recovery on staging before changing live session authority. Deploy the tested artifact once, then verify the release header, the anonymous node route, authenticated status, host heartbeat and receipts.
 4. After release the owner can set both email secrets together from a private PowerShell window using `scripts/set-recovery-email-secrets.ps1`. The Resend provider must verify the sender domain. Email changes in My Profile require the current password and a verification code sent to the new address.
+
+## Collector-local telemetry staging
+
+The Oracle receiver supports a separate telemetry SQLite database next to
+`receiver.db`. Its authenticated `POST /telemetry` stores typed samples.
+`GET /telemetry` serves bounded JSON and CSV exports with a separate read secret.
+The two endpoints are for a dedicated installation receiver behind HTTPS.
+Keep the receiver data directory writable only by its service account and root.
+
+For staging, set `COLLECTOR_TELEMETRY_MODE=receiver-v1`,
+`COLLECTOR_TELEMETRY_TENANT` to the verified installation ID, and
+`COLLECTOR_TELEMETRY_ORIGIN` to the receiver's HTTPS origin. Set the
+Worker's `COLLECTOR_TELEMETRY_WRITE_TOKEN` and
+`COLLECTOR_TELEMETRY_READ_TOKEN` as secrets matching receiver
+`COLLECTOR_TOKEN` and `COLLECTOR_QUERY_TOKEN`, respectively. Use two
+different random secrets. The Collector workspace queries the receiver
+through the installation's authenticated ERP session.
+
+This staging mode redirects dedicated router ping, agent ping, interface
+bandwidth, NMS ingest, Switch SNMP ingest and new monthly BTRC DIS reports
+to the receiver. Monthly DIS views and CSV/JSON downloads read those reports
+from the receiver while preserving access to pre-cutover reports. Raw sample
+rotation excludes monthly DIS reports. Other monitoring pages still read
+their existing sources. NMS features that depend on D1 sample processing,
+including rollups, ONU auto-mapping and sample-derived alerts, still need
+local-mode replacements.
+
+The Collector workspace’s Retention view reads and saves the Linux receiver’s
+raw sample age, storage limit and disk reserve. FIFO reclamation runs on
+subsequent writes. Archive reports are not eligible for raw sample eviction.
+New databases use SQLite incremental auto-vacuum. Existing databases reuse
+freed pages but need an offline SQLite format migration before eviction can
+reliably return allocated pages to the data volume under disk pressure.
+
+The staged accounting endpoints retain validated raw PPPoE, flow, NAT and
+DNS events in the receiver. New Monthly DIS reports read locally observed
+PPPoE participation and join it to ERP subscriber metadata. The receiver
+keeps session facts for 90 days independently of raw sample FIFO eviction.
+The index covers accounting events accepted after this receiver update.
+Pre-existing raw accounting events and D1 sessions are not backfilled
+automatically. Existing saved DIS reports remain available. Staged daily PPPoE usage in the customer profile and bandwidth API uses
+retained receiver counters, reported by Bangladesh calendar date. The
+first retained counter establishes a baseline and is not counted as usage.
+BTRC flow, DNS and NAT exports enrich unknown subscribers only when the
+receiver can uniquely correlate their router, IP and observation time.
+Agent-only IP snapshots provide point-in-time evidence. The Switch detail
+page reads retained port snapshots by its authorized device and provides
+CSV/JSON exports. Live customer charts and legacy session-history views
+still read their prior sources.
+
+On a receiver sharing a host with the WireGuard syslog spool, include
+`compose.cef.yaml` alongside `compose.yaml`. Set
+`COLLECTOR_CEF_HOST_DIR` if the local CEF path differs from
+`/var/log/jupiterbd-btrc`. The overlay binds that directory read-only and the
+receiver imports complete records from the most recent 31 daily files. The
+Collector workspace BTRC query and CSV/JSON export include these records.
+SQLite copies participate in the receiver's raw FIFO. The original CEF
+spool keeps its own archive policy.
+
+Staging read paths include packet-loss history, MikroTik interface bandwidth
+graphs, NMS metric charts and the customer profile's PPPoE traffic and observed
+session history. Scoped graph exports offer CSV and JSON. Bandwidth and NMS
+aggregate on query from retained samples. Long ranges are limited to the
+receiver's available retention window. The PPPoE traffic chart leaves reset
+and long-gap rates unknown. Receiver session facts represent observed
+activity and do not establish a current online or disconnected state.
+
+Windows collector-local storage, automated ONU mapping, and the remaining
+alert workflows still need migration before production cutover.
+
+
+NMS staging writes preserve numeric hourly buckets for up to 90 days and
+daily buckets for up to 365 days. These buckets are separate from the raw
+FIFO, with sample counts, averages and extrema. The receiver derives
+interface rates from consecutive increasing counters and skips gaps and
+resets. Rollups cover observations accepted after this receiver update.
+Existing raw events have no automatic backfill, and durable buckets use
+the same SQLite storage budget as the receiver.
+
+
+Staging NMS ingest transfers scoped rule IDs and thresholds from ERP to
+the receiver. The receiver derives port down, high temperature and ONU
+optical/status alert state transactionally with the sample. The NMS
+dashboard reads those alerts for the operator's authorized devices and
+enabled rules. In staging, the five-minute Worker job delivers active
+receiver alerts using the current scoped ERP webhook configuration. The
+receiver claims each alert occurrence before the POST and records the
+result. Transport failures or interrupted claims require review because
+the remote service may already have received the alert. A recovery and
+new occurrence receive a new claim.
+
+
+For staged group optical rules the ERP supplies configured splitter
+membership, while the receiver evaluates fresh optical observations. It
+evaluates only single-OLT groups with at least two members and complete
+known signals. Staged ONU auto-matching on the NMS inventory uses recent
+receiver ONU MAC and PPPoE caller observations, with ERP router links and
+customer assignments checked before display. Explicit manual and
+unlinked mappings take precedence. This projection covers ONUs already
+registered in the ERP inventory and does not persist a match to D1.
+
+
+### Windows receiver preview
+
+In Collector onboarding select Windows and enable the local telemetry
+receiver option. Install machine-wide Python 3.11 or later under Program
+Files before running the checksum-verified installer. The installer prompts
+for separate receiver-only read and write credentials. The Windows service
+supervises the same receiver used on Linux, with SQLite and WAL files in
+the service's restricted `Telemetry` directory. The receiver listens on
+Windows loopback port 8080. Configure the installation's existing HTTPS
+reverse proxy or tunnel to that endpoint and set the ERP receiver origin
+and the matching read and write secrets for that installation. The existing
+Collector Retention controls call the same receiver policy endpoints.
+
+The Windows SCM lifecycle harness accepts `-TestLocalReceiver` to exercise
+the packaged source, retention update and durable SQLite ingestion. Windows
+service execution and reboot behavior require verification on Windows.
+With receiver mode enabled, direct OLT snapshots, RouterOS status snapshots,
+and PPPoE account card samples are sent to the receiver. ERP OLT monitoring,
+router status, and router cards query the receiver for the scoped device.
+The account card sample is separate from inventory, published session
+pages, and the agent's independent heartbeat summary. Those stores have
+their own migration requirements. Production cutover remains unqualified
+until remaining telemetry producers and consumers are migrated and verified.
+
+
+Receiver mode sends the agent's bounded PPPoE summary to the collector and
+uses the durable receiver rollup instead of the scheduled D1 NMS rollup.
+The summary is display-only and is checked against the currently enrolled
+agent credential fingerprint before presentation.
+
+For staged session-page validation, enable `COLLECTOR_SESSION_PAGE_MIRROR=1`
+at a new generation boundary. The receiver durably stores the normalized
+pages under the router and generation. Its authenticated read endpoint
+exposes only complete published generations until expiry. Conflicting
+replays and partial manifests are rejected. The Router Agent receives an
+acknowledgment after both paths accept a page or publish the generation.
+D1 still holds session pages for the command and snapshot fences during
+this validation mode. Receiver mirroring does not implement standby
+replication or promote a different receiver origin.
+
+With the matching receiver deployed, `COLLECTOR_SESSION_PAGE_STORAGE=receiver`
+can be tested alongside both receiver mode and session mirroring. Change
+the setting between upload generations. The ERP retains generation and
+progress metadata in D1 and submits the complete receiver-validated
+projection to the existing customer state and session incarnation
+transaction. New session pages are stored only on the receiver in this
+mode. Existing D1 rows are preserved. Publishing also projects mapped
+customer status and session incarnations into receiver SQLite. In this
+mode the MikroTik Clients workspace and PPPoE Kick use that projection.
+The receiver reserves a Kick once for the exact customer, generation,
+session and incarnation. D1 still enforces installation authorization
+and records command dispatch and receipts. Other ERP monitoring readers
+still use the parallel D1 projection.
+
+In mirror mode, PPPoE card counts match the D1 account inventory against the
+exact published receiver generation. Deploy the receiver with the authenticated
+`/session-membership` endpoint before deploying the Worker. An unavailable
+generation makes card publication retryable. The query returns an aggregate
+count and accepts at most 50,000 inventory names and 16 MiB of JSON.
+
+The telemetry cutover scope is raw monitoring data, logs and session pages.
+Client profiles, payments, billing, invoices, reseller and POP wallets,
+inventory and control-plane records continue to use the existing D1 read,
+write and retention paths. Receiver FIFO policies only apply to receiver data.
+
+Collector config-sync reports the node's role and current selection for
+same-POP read-only SNMP failover. The selection returns to an eligible
+primary when its heartbeat recovers. The installation still has one pinned
+telemetry receiver origin. Config-sync selection does not replicate
+receiver history or switch router ingest or ERP history reads to another
+database.
+
+
+In session-page mirror mode the receiver also validates a complete manifest
+before the ERP publishes it. An authenticated Kick needs a unique matching
+username and session ID in that published receiver generation. The existing
+D1 command claim still checks token, control revision and session incarnation
+and now also fences against a generation change after the receiver lookup.
+
+The receiver backup job includes the telemetry SQLite database if it exists.
+This gives an integrity-checked point-in-time seed for a standby. It is not
+continuous replication and is not used to promote the standby automatically.
+
+A standby can serve history from a completed telemetry SQLite backup by
+setting `COLLECTOR_HISTORY_SNAPSHOT` to its locally installed path. Publish
+refreshes by replacing the file atomically on the same filesystem. The
+standby opens each history query against an immutable copy. Use the standby's dedicated query token for
+`COLLECTOR_TELEMETRY_STANDBY_READ_TOKEN` and its HTTPS origin for
+`COLLECTOR_TELEMETRY_STANDBY_ORIGIN`. History on the standby is current
+through the most recently installed backup. Run `python3 backup.py --publish` on the primary alongside the receiver,
+with the same `COLLECTOR_DB_PATH` and `COLLECTOR_HISTORY_EXPORT_FILE`.
+The receiver serves the resulting backup at `/history-snapshot` when
+`COLLECTOR_HISTORY_SNAPSHOT_TOKEN` is configured. Use a dedicated
+replication token and an HTTPS route to the primary. Keep the token separate
+from both receiver API credentials.
+
+Run `python3 backup.py --follow` on the standby alongside its read-only
+receiver, using the same `COLLECTOR_HISTORY_SNAPSHOT` path,
+`COLLECTOR_HISTORY_SNAPSHOT_URL` set to the primary HTTPS snapshot endpoint,
+and the matching replication token. Both loops default to 60 seconds.
+An incomplete or invalid transfer preserves the previous backup. This
+asynchronous snapshot replication can lag behind the primary and supports
+history queries.
+
+Deployment operators can provide approved pairs in the Worker secret
+`COLLECTOR_TELEMETRY_RECEIVER_PAIRS`. Each entry has `id`, `primary`,
+`standby`, `readToken`, `writeToken` and `standbyReadToken` fields.
+Installation collector operators select a pair under Network → Collector
+→ Settings. The browser receives the labels and HTTPS origins. Credentials
+stay in Worker secrets. Choosing Deployment defaults restores the
+environment-configured pair.
+
+
+For Worker telemetry failover, configure the standby's separate ingest
+credential as `standbyWriteToken` in the selected pair, or as
+`COLLECTOR_TELEMETRY_STANDBY_WRITE_TOKEN` for the deployment defaults.
+Run the standby receiver with that credential as `COLLECTOR_TOKEN` and
+set `COLLECTOR_STANDBY_INGEST_QUEUE` to a separate writable SQLite path.
+Set `COLLECTOR_STANDBY_PRIMARY_ORIGIN` and
+`COLLECTOR_STANDBY_PRIMARY_WRITE_TOKEN` to the primary receiver's
+HTTPS origin and write credential. After committing an event to its queue,
+the standby acknowledges the Worker. It removes the event only after the
+primary acknowledges the same ID. History on the standby reflects the last
+published backup. Queued records appear in history after primary replay and
+the next backup refresh. This fallback covers Worker `/telemetry` calls.
+For direct BTRC syslog, enable the CEF archive mount on the standby and
+route syslog to that host during a primary outage. The standby reads its
+own CEF spool, commits each complete record to the same SQLite replay
+queue, then advances its local checkpoint. Source routing to the syslog
+listener is managed by the network. Session-page transactions use a separate
+path.

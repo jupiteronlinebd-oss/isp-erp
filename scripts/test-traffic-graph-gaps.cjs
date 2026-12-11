@@ -172,7 +172,7 @@ console.log('PASS actual customer Graph SSR: explicit offline/unknown, historica
 
 // Execute the actual profile query, not a reimplemented rate formula.
 const customerSource = fs.readFileSync('app/routes/customers.$customerId.tsx', 'utf8');
-const query = customerSource.match(/const liveTrafficSamples=await safeRows\("liveTrafficSamples",db\.prepare\(`([\s\S]*?)`\)\.bind\(id\)\.all\(\)\)/)?.[1];
+const query = customerSource.match(/const liveTrafficSamples=(?:localHistory\?\.traffic\?\?)?await safeRows\("liveTrafficSamples",db\.prepare\(`([\s\S]*?)`\)\.bind\(id\)\.all\(\)\)/)?.[1];
 assert.ok(query, 'The real scoped PPPoE traffic query must remain testable');
 const records = [
   [1, 1, 10, 'A', at(-900), 0, 0],

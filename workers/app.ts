@@ -1,3 +1,4 @@
+import {storeRouterTelemetry,type CollectorTelemetryEnv} from "../app/lib/collector-telemetry.server";
 import {routerConfigStamp} from "../app/lib/router-connection-evidence.server";
 import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {installationGate} from "../app/lib/installation-guard.server";
@@ -14,7 +15,7 @@ import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.serve
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
-import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
+import { canWriteD1Telemetry, runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
@@ -374,7 +375,12 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   const [mappings,traffic,telemetry,pings,pingHistory,links,linkEvents]=hasRouters?await Promise.all([
     env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map WHERE router_id IN ("+routerMarks+") ORDER BY router_id,device_id").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare("WITH recent AS (SELECT t.* FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') UNION ALL SELECT p.* FROM network_traffic_samples p WHERE p.router_id IN ("+routerMarks+") AND p.id IN (SELECT (SELECT p2.id FROM network_traffic_samples p2 WHERE p2.router_id=t.router_id AND p2.interface_name=t.interface_name AND julianday(p2.source_timestamp)<julianday('now','-24 hours') ORDER BY p2.source_timestamp DESC,p2.id DESC LIMIT 1) FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') GROUP BY t.router_id,t.interface_name)),traffic_with_previous AS (SELECT recent.*,LAG(source_timestamp) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_source_timestamp,LAG(rx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_rx_bps,LAG(tx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_tx_bps,ROW_NUMBER() OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM recent) SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp,t.received_at,t.previous_source_timestamp,t.previous_rx_bps,t.previous_tx_bps,CASE WHEN t.previous_source_timestamp IS NOT NULL AND julianday(t.source_timestamp)>julianday(t.previous_source_timestamp) THEN ROUND((julianday(t.source_timestamp)-julianday(t.previous_source_timestamp))*86400,3) ELSE NULL END AS elapsed_seconds FROM traffic_with_previous t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') AND t.sample_rank<=2881 ORDER BY t.source_timestamp DESC,t.id DESC").bind(...visibleRouterIds,...visibleRouterIds,...visibleRouterIds,...visibleRouterIds).all<any>(),
-    env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") ORDER BY t.received_at DESC").bind(...visibleRouterIds).all<any>(),
+    (env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE
+      ? import("../app/lib/collector-telemetry.server").then(async ({readDeviceSnapshots})=>({
+          results:(await readDeviceSnapshots<{router_id:number}>(env,"router_snapshot",visibleRouterIds))
+            .map(row=>({...row,router_name:visibleRouters.find(router=>Number(router.id)===row.router_id)?.name})),
+        }))
+      : env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") ORDER BY t.received_at DESC").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare(`WITH RECURSIVE targets(router_id,target_key) AS (
       SELECT r.id,(SELECT MIN(p.target_key) FROM network_router_ping_samples p WHERE p.router_id=r.id)
       FROM network_ingest_routers r WHERE r.id IN (${routerMarks})
@@ -500,6 +506,32 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
  if(fromMs!==null){where.push("julianday(p.source_timestamp)>=julianday(?)");params.push(new Date(fromMs).toISOString());}
  if(toMs!==null){where.push("julianday(p.source_timestamp)<julianday(?)");params.push(new Date(toMs+86400000).toISOString());}
+ if((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE){
+  const format=url.searchParams.get("format");
+  const canExport=networkIsAdmin(session)||hasPermission(session,"network.graphs.export");
+  if(format&&(!canExport||!["csv","json"].includes(format)))
+   return Response.json({success:false,error:"Graph export permission required."},{status:403});
+  try{
+   const {readCollectorPing}=await import("../app/lib/collector-telemetry.server");
+   const history=await readCollectorPing(env,routerFilter?[routerFilter]:ids,{
+    target,start:fromMs===null?"":new Date(fromMs).toISOString(),end:toMs===null?"":new Date(toMs+86400000).toISOString(),
+    limit:Math.floor(limit),offset:Math.floor(offset),
+   });
+   const names=new Map(accessible.map(router=>[Number(router.id),String(router.name)]));
+   const rows=history.rows.map(row=>({...row,router_name:names.get(row.router_id)??""}));
+   const headers={"Cache-Control":"private, no-store"};
+   if(format==="csv"){
+    const keys=["router_name","target_label","target_address","packet_loss","latency_ms","source_timestamp","received_at"] as const;
+    const cell=(v:unknown)=>{const value=String(v??"");return '"'+(/^\s*[=@+-]/.test(value)?"'":"")+value.replaceAll('"','""')+'"';};
+    const csv=[keys.join(","),...rows.map(row=>keys.map(key=>cell((row as Record<string,unknown>)[key])).join(","))].join("\r\n");
+    return new Response(csv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="packet-loss.csv"'}});
+   }
+   return Response.json({success:true,...history,rows,canExport},{headers:format==="json"
+    ? {...headers,"Content-Disposition":'attachment; filename="packet-loss.json"'}:headers});
+  }catch{
+   return Response.json({success:false,error:"Collector ping history unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+  }
+ }
  const clause=where.join(" AND ");
  // The legacy CHECK constraint permits only seven built-ins; custom ping rows remain isolated.
  const pingRows="(SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples)";
@@ -798,7 +830,17 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const rxBps=Number(body?.rx_bps),txBps=Number(body?.tx_bps);
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
+    if ((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE) {
+      try {
+        inserted = await storeRouterTelemetry(env,"bandwidth",routerId,eventId,{interface_name:interfaceName,rx_bps:rxBps,tx_bps:txBps,source_timestamp:isoTimestamp});
+      } catch {
+        return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    } else {
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
+      inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
+    }
   }else if(eventType==="router_snapshot"){
     // RouterOS metadata is display text, not an executable identifier. Preserve
     // printable Unicode and punctuation without truncating or hiding controls.
@@ -822,7 +864,21 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
       console.warn("Router telemetry snapshot rejected",{routerId,code,fields:invalidFields});
       return Response.json({success:false,error:"router_snapshot contains invalid metadata.",error_code:code,invalid_fields:invalidFields},{status:400});
     }
-    inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
+    if((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE){
+      const {storeCollectorSample}=await import("../app/lib/collector-telemetry.server");
+      try {
+        inserted=await storeCollectorSample(env,"router_snapshot","router:"+routerId,eventId,{
+          router_id:routerId,identity:identity||null,board_name:board||null,routeros_version:version||null,
+          uptime:uptime||null,cpu_load:cpu,free_memory:free,total_memory:total,source_timestamp:isoTimestamp,
+        });
+      } catch {
+        return Response.json({success:false,error:"Collector router snapshot unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    }else{
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
+      inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
+    }
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();
     const labels:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
@@ -850,7 +906,17 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
+    if ((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE) {
+      try {
+        inserted = await storeRouterTelemetry(env,"ping",routerId,eventId,{target_key:target,target_label:labels[target]||customTarget?.name,target_address:address||customTarget?.address||null,status:pingStatus,latency_ms:pingLatency,packet_loss:pingLoss,source_timestamp:isoTimestamp,source_ip:sourceIp,destination_ip:destinationIp,wan_interface:wanInterface,gateway_ip:gatewayIp});
+      } catch {
+        return Response.json({success:false,error:"Collector telemetry is unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    } else {
+      if(!await canWriteD1Telemetry(env.DB))
+        return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
+      inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
+    }
     // After site edits, stale router scripts can keep reporting the old destination.
     // The current configuration is synced only after an authenticated sample echoes the saved address.
     const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));
@@ -865,6 +931,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const linkStatus=String(body?.status||"").toLowerCase();
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!["interface","wan","gateway","upstream"].includes(linkType)||!["up","down"].includes(linkStatus))
       return Response.json({success:false,error:"link_status requires interface_name, valid link_type and up/down status."},{status:400});
+    if(!await canWriteD1Telemetry(env.DB))
+      return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
     const previous=await env.DB.prepare("SELECT status FROM network_router_link_state WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).first<{status:string}>();
     if(previous?.status===linkStatus){
       await env.DB.prepare("UPDATE network_router_link_state SET last_seen_at=datetime('now') WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).run();
@@ -881,6 +949,8 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
         catch(error){console.error("IPAM heartbeat extension unavailable",error);}
       }
     }
+    if(!inserted&&!await canWriteD1Telemetry(env.DB))
+      return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers:{"Cache-Control":"no-store"}});
     if(!inserted)inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
   if((eventType!=="router_snapshot"||frozenSnapshot)&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
@@ -930,12 +1000,16 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
- const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
+ const collectorMode=(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE;
+ if(!collectorMode&&!await canWriteD1Telemetry(env.DB))
+  return Response.json({success:false,error:"D1 telemetry storage guard active."},{status:503,headers});
+ const priorEvent=collectorMode?null:await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?(Array.isArray(body?.records)?body.records:[body]):body?.records;
  const maxRecords=type==="pppoe_session"?40:type==="pppoe_usage_sample"?40:50;
  if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
+ const localRecords:Record<string,unknown>[]=[];
  const usageSessionsInBatch=new Set<string>();
  for(const r of records){
   const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
@@ -947,11 +1021,13 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
    const upload=acctInt(r?.upload_bytes),download=acctInt(r?.download_bytes),duration=acctInt(r?.duration_seconds);
    const local=acctIp(r?.local_ip),remote=acctIp(r?.remote_ip),nas=acctIp(r?.nas_ip);
    if(!["active","closed","unknown"].includes(status)||!started||!ended&&r?.ended_at!=null||upload===null||download===null||duration===null||(r?.local_ip&&!local)||(r?.remote_ip&&!remote)||(r?.nas_ip&&!nas))return Response.json({success:false,error:"Invalid PPPoE session fields."},{status:400,headers});
+   if(collectorMode){localRecords.push({pppoe_username:username,session_id:sessionId,customer_id:customer?.id??null,status,started_at:started,ended_at:ended,duration_seconds:duration,upload_bytes:upload,download_bytes:download,local_ip:local,remote_ip:remote,nas_ip:nas,caller_id:acctText(r?.caller_id,64)||null,service_name:acctText(r?.service_name,64)||null,terminate_cause:acctText(r?.terminate_cause)||null});continue;}
    statements.push(env.DB.prepare("INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,local_ip,remote_ip,nas_ip,started_at,ended_at,last_seen_at,duration_seconds,upload_bytes,download_bytes,terminate_cause,status,source_event_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),service_name=COALESCE(excluded.service_name,network_pppoe_sessions.service_name),local_ip=COALESCE(excluded.local_ip,network_pppoe_sessions.local_ip),remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),nas_ip=COALESCE(excluded.nas_ip,network_pppoe_sessions.nas_ip),ended_at=COALESCE(excluded.ended_at,network_pppoe_sessions.ended_at),last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),terminate_cause=COALESCE(excluded.terminate_cause,network_pppoe_sessions.terminate_cause),status=excluded.status,source_event_id=excluded.source_event_id,updated_at=datetime('now')")
     .bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,acctText(r?.caller_id,64)||null,acctText(r?.service_name,64)||null,local,remote,nas,started,ended,timestamp,duration,upload,download,acctText(r?.terminate_cause)||null,status,eventId));
   }else if(type==="pppoe_usage_sample"){
    const upload=acctInt(r?.upload_bytes_total),download=acctInt(r?.download_bytes_total),sampled=acctTime(r?.sampled_at,timestamp!),remote=acctIp(r?.remote_ip);
    if(upload===null||download===null||!sampled||(r?.remote_ip&&!remote))return Response.json({success:false,error:"Invalid PPPoE usage sample."},{status:400,headers});
+   if(collectorMode){localRecords.push({pppoe_username:username,session_id:sessionId,customer_id:customer?.id??null,sampled_at:sampled,upload_bytes_total:upload,download_bytes_total:download,remote_ip:remote});continue;}
    const prev=await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(routerId,sessionId).first<{upload_bytes_total:number;download_bytes_total:number;sampled_at:string}>();
    if(prev&&Date.parse(sampled)<=Date.parse(prev.sampled_at))return Response.json({success:false,error:"Out-of-order usage sample rejected to protect cumulative usage totals."},{status:409,headers});
    const upDelta=prev&&upload>=Number(prev.upload_bytes_total)?upload-Number(prev.upload_bytes_total):upload;
@@ -961,19 +1037,35 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
   }else if(type==="flow_batch"){
    const src=acctIp(r?.source_ip),dst=acctIp(r?.destination_ip),sp=acctPort(r?.source_port),dp=acctPort(r?.destination_port),proto=acctText(r?.protocol,16).toLowerCase(),octets=acctInt(r?.bytes),packets=acctInt(r?.packets),first=acctTime(r?.first_seen_at,timestamp!),last=acctTime(r?.last_seen_at,timestamp!),translated=acctIp(r?.translated_source_ip),translatedPort=acctPort(r?.translated_source_port);
    if(!src||!dst||!["tcp","udp","icmp","icmpv6","gre","esp","other"].includes(proto)||octets===null||packets===null||!first||!last||(r?.source_port!=null&&sp===null)||(r?.destination_port!=null&&dp===null)||(r?.translated_source_ip&&!translated)||(r?.translated_source_port!=null&&translatedPort===null))return Response.json({success:false,error:"Invalid flow record."},{status:400,headers});
+   if(collectorMode){localRecords.push({pppoe_username:username,session_id:sessionId,customer_id:customer?.id??null,source_ip:src,source_port:sp,destination_ip:dst,destination_port:dp,protocol:proto,bytes:octets,packets,first_seen_at:first,last_seen_at:last,translated_source_ip:translated,translated_source_port:translatedPort,flow_direction:acctText(r?.flow_direction,16)});continue;}
    const ipMatch=customer?null:await acctSessionByRemoteIp(env,routerId,src,first),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
    statements.push(env.DB.prepare("INSERT INTO network_flow_records(router_id,customer_id,pppoe_username,customer_code,session_id,source_ip,source_port,destination_ip,destination_port,protocol,bytes,packets,first_seen_at,last_seen_at,translated_source_ip,translated_source_port,flow_direction,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,src,sp,dst,dp,proto,octets,packets,first,last,translated,translatedPort,["inbound","outbound","unknown"].includes(acctText(r?.flow_direction,16))?acctText(r.flow_direction,16):"unknown",eventId));
   }else if(type==="dns_activity_batch"){
    const clientIp=acctIp(r?.client_ip),resolverIp=acctIp(r?.resolver_ip),domain=acctText(r?.queried_domain,253).toLowerCase(),queryType=acctText(r?.query_type,16).toUpperCase()||"A",responseCode=acctText(r?.response_code,16).toUpperCase()||null,transport=acctText(r?.transport,8).toLowerCase()||"udp",queried=acctTime(r?.queried_at,timestamp!);
    const responseIps=Array.isArray(r?.response_ips)?r.response_ips.map((v:unknown)=>acctIp(v)).filter(Boolean).slice(0,16):[];
    if(!clientIp||!domain||! /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)||!queried||!["A","AAAA","CNAME","HTTPS","SVCB","PTR","MX","TXT","NS","OTHER"].includes(queryType)||!["udp","tcp","https","tls","other"].includes(transport)||(r?.resolver_ip&&!resolverIp)||(r?.response_ips!=null&&!Array.isArray(r.response_ips))||(Array.isArray(r?.response_ips)&&r.response_ips.some((v:unknown)=>!acctIp(v))))return Response.json({success:false,error:"Invalid DNS activity metadata."},{status:400,headers});
+   if(collectorMode){localRecords.push({pppoe_username:username,session_id:sessionId,customer_id:customer?.id??null,client_ip:clientIp,resolver_ip:resolverIp,queried_domain:domain,query_type:queryType,response_code:responseCode,response_ips:responseIps,transport,queried_at:queried});continue;}
    const ipMatch=username?null:await acctSessionByRemoteIp(env,routerId,clientIp,queried),linkedCustomer=customer||(ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
    statements.push(env.DB.prepare("INSERT INTO network_dns_activity_records(router_id,customer_id,pppoe_username,customer_code,session_id,client_ip,resolver_ip,queried_domain,query_type,response_code,response_ips,transport,queried_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,clientIp,resolverIp,domain,queryType,responseCode,responseIps.length?JSON.stringify(responseIps):null,transport,queried,eventId));
   }else{
    const priv=acctIp(r?.private_ip),pub=acctIp(r?.public_ip),privPort=acctPort(r?.private_port),pubPort=acctPort(r?.public_port),proto=acctText(r?.protocol,16).toLowerCase(),dst=acctIp(r?.destination_ip),dstPort=acctPort(r?.destination_port),started=acctTime(r?.mapping_started_at,timestamp!),ended=r?.mapping_ended_at==null?null:acctTime(r.mapping_ended_at,timestamp!);
    if(!priv||!pub||privPort===null||pubPort===null||!["tcp","udp","icmp","icmpv6","other"].includes(proto)||(r?.destination_ip&&!dst)||(r?.destination_port!=null&&dstPort===null)||!started||(r?.mapping_ended_at!=null&&!ended))return Response.json({success:false,error:"Invalid NAT mapping record."},{status:400,headers});
+   if(collectorMode){localRecords.push({pppoe_username:username,session_id:sessionId,customer_id:customer?.id??null,private_ip:priv,private_port:privPort,public_ip:pub,public_port:pubPort,destination_ip:dst,destination_port:dstPort,protocol:proto,mapping_started_at:started,mapping_ended_at:ended});continue;}
    const ipMatch=customer?null:await acctSessionByRemoteIp(env,routerId,priv,started),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
    statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
+  }
+ }
+ if(collectorMode){
+  const {storeCollectorSample,CollectorTelemetryConflict}=await import("../app/lib/collector-telemetry.server");
+  try{
+   const receipt=await storeCollectorSample(env,type.startsWith("pppoe_")?"pppoe":"btrc","router-accounting:"+routerId,eventId,{
+    event_type:type,source_timestamp:timestamp,records:localRecords,
+   });
+   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
+   return Response.json({success:true,duplicate:receipt.meta.changes===0,accepted:receipt.meta.changes?localRecords.length:0,event_type:type},{headers});
+  } catch(error){
+   const conflict=error instanceof CollectorTelemetryConflict;
+   return Response.json({success:false,error:conflict?"Accounting event ID conflict.":"Collector accounting unavailable."},{status:conflict?409:503,headers});
   }
  }
  await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
@@ -1873,7 +1965,7 @@ export default {
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
       if(event.cron==="*/5 * * * *"){ctx.waitUntil(collectorAutomation());await detectNmsDeviceOutages(env.DB);}
-      if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
+      if(event.cron==="0 2 * * *"&&!(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE)await rollupNmsMetrics(env.DB);
       return;
     }
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
@@ -1892,7 +1984,7 @@ export default {
     }
     if (event.cron === "0 2 * * *") {
       try { await runIpamRetention(env.DB); } catch (error) { console.error("IPAM retention unavailable",error); }
-      try { await rollupNmsMetrics(env.DB); } catch (error) { console.error("Scheduled NMS metric roll-up failed", error); }
+      if(!(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE)try { await rollupNmsMetrics(env.DB); } catch (error) { console.error("Scheduled NMS metric roll-up failed", error); }
       try {
         const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
         if(!result.ok)console.error("HRM private security archive incomplete",result);
@@ -1907,7 +1999,7 @@ export default {
       const autoOffConfigured=await env.DB.prepare("SELECT value FROM settings WHERE key='auto_off_enabled'").first<{value:string}>();
       if(!autoOffConfigured) await runAutoSuspend(env.DB);
       try {
-        await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
+        await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime), env);
       } catch (error) {
         console.error("Scheduled monthly BTRC DIS snapshot failed", error);
       }
@@ -1920,6 +2012,10 @@ export default {
     }
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(collectorAutomation());
+      if((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE==="receiver-v1"){
+        ctx.waitUntil(import("../app/lib/collector-telemetry.server").then(({deliverReceiverNmsAlerts})=>deliverReceiverNmsAlerts(env))
+          .catch(()=>console.warn("Receiver NMS webhook queue unavailable")));
+      }
       // Fallback during cron configuration propagation; the existing lease
       // and due timestamp also protect against simultaneous minute wakeups.
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
+import ts from "typescript";
 const root=new URL("../",import.meta.url);
 const read=(p)=>readFileSync(new URL(p,root),"utf8");
 const config=read("tools/btrc-ha/rsyslog-receiver.conf.tpl");
@@ -112,4 +113,32 @@ if (process.platform === "linux") {
   assert.equal(process.platform,"win32","Unexpected unsupported validation host");
   console.log("Windows CI: verified code contracts; Ubuntu-only bash and python syntax checks run on receiver host");
 }
+const compiledDraft=ts.transpileModule(draftApi,{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+}).outputText;
+const draftExports={};
+new Function("exports","require",compiledDraft)(draftExports,name=>{
+  assert.equal(name,"../lib/auth.server");
+  return {getStaffSession:env=>env.staff};
+});
+const savedDraft={
+  local_wireguard_ip:"10.99.99.1",oracle_wireguard_ip:"10.99.99.3",receiver_port:6514,
+  oracle_region:"",r2_bucket:"",r2_endpoint:"",alert_email:"",
+};
+const download=async (config,role="admin")=>draftExports.loader({
+  request:new Request("https://erp.example.test/api/btrc-ha-config?download=routeros"),
+  context:{cloudflare:{env:{staff:{role},DB:{prepare:()=>({bind:()=>({first:async()=>({value:JSON.stringify(config)})})})}}}},
+});
+const configDownload=await download(savedDraft);
+assert.equal(configDownload.status,200);
+assert.match(configDownload.headers.get("Content-Disposition"),/jupiter-btrc-syslog\.rsc/);
+const syslog=await configDownload.text();
+for(const ip of ["10.99.99.1","10.99.99.3"]){
+  assert.ok(syslog.includes(`remote=${ip} remote-port=6514 remote-protocol=tcp remote-log-format=cef`));
+}
+assert.equal(syslog.match(/topics=account\n/g).length,2);
+assert.doesNotMatch(syslog,/\bremove\b|firewall/);
+assert.equal((await download({...savedDraft,oracle_wireguard_ip:"10.99.99.1"})).status,400);
+assert.equal((await download({...savedDraft,oracle_wireguard_ip:"8.8.8.8"})).status,400);
+assert.equal((await download(savedDraft,"staff")).status,403);
 console.log("PASS: independent BTRC receivers, encrypted immutable R2 backup, host-appropriate checks, no live changes");

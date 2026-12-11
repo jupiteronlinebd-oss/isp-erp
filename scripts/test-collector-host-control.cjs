@@ -68,6 +68,8 @@ const mocks = {
   },
   "../../scripts/mikrotik/oracle-host-health.py?raw": { default: "fixture" },
   "../../scripts/mikrotik/oracle-inspector-snmp.py?raw": { default: "fixture" },
+  "../../tools/oracle-receiver/app/receiver.py?raw": { default: read("tools/oracle-receiver/app/receiver.py") },
+  "../../scripts/mikrotik/collector-node-windows.ps1?raw": { default: read("scripts/mikrotik/collector-node-windows.ps1") },
   "../../scripts/mikrotik/collector-node.py?raw": { default: "fixture" },
 };
 function compile(name) {
@@ -153,11 +155,16 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await confirm(enroll, challenge)).status, 403);
   uv = true;
   assert.equal((await confirm({ ...enroll, pop: 2 }, challenge)).status, 409);
+  const issuedAfter = Date.now();
   const issued = await confirm(enroll, challenge);
   assert.equal(issued.status, 200, await issued.clone().text());
   assert.equal((await confirm(enroll, challenge)).status, 409);
-  const { id, enrollment: expired } = await issued.json(),
+  const { id, enrollment: expired, enrollment_expires_at: expiry, windows_installer_sha256: windowsDigest } = await issued.json(),
     key = "3".repeat(64);
+  assert.equal(windowsDigest, await digest(read("scripts/mikrotik/collector-node-windows.ps1").replace("__JUPITER_RECEIVER_BASE64__",
+    Buffer.from(read("tools/oracle-receiver/app/receiver.py")).toString("base64"))));
+  assert.ok(expiry >= issuedAfter + 15 * 60000 && expiry <= Date.now() + 15 * 60000);
+  assert.equal(sql.prepare("SELECT enrollment_until FROM collector_hosts WHERE id=?").get(id).enrollment_until, expiry);
   assert.equal((await confirm(enroll, await begin(enroll))).status, 409);
   sql.prepare("UPDATE collector_hosts SET enrollment_until=? WHERE id=?").run(Date.now() - 1000, id);
   const reissue = await confirm(enroll, await begin(enroll));
@@ -186,7 +193,9 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await admin({ ...ping, op: "restart", target: "chr", phase: "challenge" })).status, 409);
   assert.equal((await confirm(ping, await begin(ping))).status, 200);
   sql.exec("UPDATE collector_hosts SET last_seen_at=datetime('now','-5 minutes')");
-  assert.equal((await machine({ op: "heartbeat", metrics: { cpu_percent: 12.5 } })).status, 200);
+  assert.equal((await machine({ op: "heartbeat", metrics: { cpu_percent: 12.5, platform: { name: "Ubuntu", version: "24.04" } } })).status, 200);
+  assert.deepEqual(JSON.parse(sql.prepare("SELECT metrics FROM collector_hosts").get().metrics).platform,
+    {name:"Ubuntu",version:"24.04"});
   assert.equal(
     JSON.parse(sql.prepare("SELECT metrics FROM collector_hosts").get().metrics).cpu_percent,
     12.5,
@@ -199,9 +208,22 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine({ ...ack, ok: false })).status, 409);
+  const sync = { op: "config-sync" };
+  assert.equal((await machine(sync, enrollment)).status, 401);
+  const activeConfig = await (await machine(sync)).json();
+  assert.equal(activeConfig.collection_enabled, true);
+  assert.equal(activeConfig.heartbeat_interval_seconds, 30);
+  const configPolicy = mocks["./collector-policy.server"];
+  sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(configPolicy.collectorControlKey,
+    JSON.stringify({ ...configPolicy.collectorControlDefaults(), enabled: false, offline_after_seconds: 60 }));
+  const pausedConfig = await (await machine(sync)).json();
+  assert.equal(pausedConfig.collection_enabled, false);
+  assert.equal(pausedConfig.heartbeat_interval_seconds, 20);
+  sql.prepare("DELETE FROM settings WHERE key=?").run(configPolicy.collectorControlKey);
   const revoke = { op: "revoke", node: id, target: "host" };
   assert.equal((await confirm(revoke, await begin(revoke))).status, 200);
   assert.equal((await machine({ op: "identify" })).status, 401);
+  assert.equal((await machine(sync)).status, 401);
   boundTenant = "owner_standalone";
   sql
     .prepare("INSERT INTO staff_auth_session_records VALUES(?,1,?,NULL,?)")
@@ -333,7 +355,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal(localBoard.control.selection_only, false);
   const primaryId = crypto.randomUUID(), backupId = crypto.randomUUID();
   for (const [id,name,key] of [[primaryId,"Primary","e".repeat(64)],[backupId,"Backup","f".repeat(64)]])
-    sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,key);
+    sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,await digest(key));
   const assigned = { ...defaults, primary_node_id: primaryId, backup_node_id: backupId, failover_enabled: true };
   // The assignment guard must match runtime capability selection: scalar and
   // object JSON are not capabilities arrays, even if they contain the name.
@@ -346,6 +368,17 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   const assignment = await settings({settings:assigned,expected:JSON.stringify(defaults)});
   assert.equal(assignment.status,200);
   const assignedVersion = (await assignment.json()).version;
+  const nodeSync = async (id,key) => (await call(hostMachine,{node:id,op:"config-sync"},key)).json();
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id IN (?,?)").run(primaryId,backupId);
+  assert.deepEqual((await nodeSync(primaryId,"e".repeat(64))).read_only_snmp,
+    {role:"primary",selected:true,failover_enabled:true,offline_after_seconds:180});
+  assert.equal((await nodeSync(backupId,"f".repeat(64))).read_only_snmp.selected,false);
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primaryId);
+  assert.deepEqual((await nodeSync(backupId,"f".repeat(64))).read_only_snmp,
+    {role:"standby",selected:true,failover_enabled:true,offline_after_seconds:180});
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primaryId);
+  assert.equal((await nodeSync(primaryId,"e".repeat(64))).read_only_snmp.selected,true);
+
   sql.prepare("UPDATE collector_hosts SET capabilities='[]' WHERE id=?").run(primaryId);
   const pausedAssigned = await settings({settings:{...assigned,enabled:false},expected:assignedVersion});
   assert.equal(pausedAssigned.status,200); // pausing remains possible after a worker stops

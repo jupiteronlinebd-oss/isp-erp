@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import {useRef} from "react";
 import {featureEnabled} from "../lib/enterprise-controls.server";
 import { BillReceiveButton } from "../components/BillReceiveButton";
@@ -33,7 +34,7 @@ function freshCustomerObservation(value: unknown): boolean {
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
- const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ const env=context.cloudflare.env as Env & CollectorTelemetryEnv & { NID_ENCRYPTION_KEY?: string };
  // Authenticate before querying any private customer data, including optional history.
  const staff=await getStaffSession(env as AuthEnv,request);
  if(!staff) throw new Response("Authentication required",{status:401});
@@ -93,7 +94,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    customer.offline_since=state.offline_since;
   }
  } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
- customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:staff.staffId,allBranches:staff.role==="admin"||staff.role==="super_admin"})).get(id);
+ customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:staff.staffId,allBranches:staff.role==="admin"||staff.role==="super_admin"},Date.now(),env)).get(id);
  let canViewNid=hasPermission(staff,"customers.nid.view");
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
   try {
@@ -135,9 +136,9 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  canViewInvoices?invoiceCustomerDue(db,staff,id).catch(error=>{console.error("Customer invoice balance unavailable",error);return null;}):Promise.resolve(null),
  canViewPayments?safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? AND (? IS NULL OR date(created_at)>=?) AND (? IS NULL OR date(created_at)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
- safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
- safeRows("legacySessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
- safeRows("agentUsage",db.prepare(`WITH ordered AS (
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("legacySessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("agentUsage",db.prepare(`WITH ordered AS (
   SELECT id,router_id,session_id,date(sampled_at) AS usage_date,sampled_at,remote_ip,
     download_bytes_total,upload_bytes_total,download_bytes_delta,upload_bytes_delta,
     LAG(sampled_at) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS previous_sampled_at,
@@ -168,7 +169,7 @@ SELECT daily.usage_date AS date,daily.download_bytes,daily.upload_bytes,
      AND COALESCE(s.ended_at,datetime('now'))>datetime(daily.usage_date)) AS online_hours,
   daily.ip_address
 FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFrom,usageTo,usageTo,id).all()),
- safeRows("agentSessions",db.prepare("SELECT id,pppoe_username,caller_id,started_at AS session_start,ended_at AS session_end,duration_seconds AS duration_sec,download_bytes,upload_bytes,remote_ip AS ip_address,last_seen_at,updated_at,status FROM network_pppoe_sessions WHERE customer_id=? AND (? IS NULL OR date(started_at)>=?) AND (? IS NULL OR date(started_at)<=?) ORDER BY started_at DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("agentSessions",db.prepare("SELECT id,pppoe_username,caller_id,started_at AS session_start,ended_at AS session_end,duration_seconds AS duration_sec,download_bytes,upload_bytes,remote_ip AS ip_address,last_seen_at,updated_at,status FROM network_pppoe_sessions WHERE customer_id=? AND (? IS NULL OR date(started_at)>=?) AND (? IS NULL OR date(started_at)<=?) ORDER BY started_at DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? AND (? IS NULL OR date(a.created_at)>=?) AND (? IS NULL OR date(a.created_at)<=?) ORDER BY a.created_at DESC,a.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  canViewInvoices?safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? AND (? IS NULL OR date(n.created_at)>=?) AND (? IS NULL OR date(n.created_at)<=?) ORDER BY n.created_at DESC,n.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
@@ -211,11 +212,21 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
   monitoringSources.lastUsageSample=sample?.last_sample||null;
  }catch(error){console.error("Customer Monitoring usage freshness diagnostic unavailable",error);}
  // Merge legacy billing telemetry with Router Agent records by date/session; Router Agent values win only when they represent the same period.
+ const collectorUsage=env.COLLECTOR_TELEMETRY_MODE
+   ? await safeRows("collectorUsage",import("../lib/collector-telemetry.server")
+       .then(({readCollectorUsage})=>readCollectorUsage(env,id,90))
+       .then(rows=>({results:rows.filter(row=>(!usageFrom||row.date>=usageFrom)&&(!usageTo||row.date<=usageTo))})))
+   : [];
  const usageByDate=new Map<string,any>();
  for(const row of legacyUsage) usageByDate.set(String(row.date),row);
  for(const row of agentUsage) usageByDate.set(String(row.date),row);
+ for(const row of collectorUsage) usageByDate.set(String(row.date),row);
  const usage=[...usageByDate.values()].sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date))).slice(0,500);
- const liveTrafficSamples=await safeRows("liveTrafficSamples",db.prepare(`WITH recent AS (
+ const localHistory=env.COLLECTOR_TELEMETRY_MODE?await import("../lib/collector-telemetry.server")
+   .then(({readCollectorCustomerHistory})=>readCollectorCustomerHistory(env,id,usageFrom?usageFrom+"T00:00:00+06:00":"",
+     usageTo?new Date(Date.parse(usageTo+"T00:00:00+06:00")+86400000).toISOString():""))
+   .catch(error=>{console.error("Collector customer history unavailable",error);return {traffic:[],sessions:[]};}):null;
+ const liveTrafficSamples=localHistory?.traffic??await safeRows("liveTrafficSamples",db.prepare(`WITH recent AS (
  SELECT id,router_id,session_id,sampled_at,download_bytes_total,upload_bytes_total
  FROM network_pppoe_usage_samples WHERE customer_id=? ORDER BY sampled_at DESC,id DESC LIMIT 120
  ), deltas AS (
@@ -237,6 +248,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
  const sessionsByKey=new Map<string,any>();
  for(const row of legacySessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
  for(const row of agentSessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
+ for(const row of localHistory?.sessions??[]) sessionsByKey.set(JSON.stringify([row.router_id,row.session_id,row.session_start]),row);
  const sessions=[...sessionsByKey.values()].sort((a:any,b:any)=>String(b.session_start).localeCompare(String(a.session_start))).slice(0,500);
  // Use the authenticated PPPoE caller MAC as a connected endpoint when no richer inventory record exists.
  const knownDeviceMacs=new Set(devices.map((device:any)=>String(device.mac_address||"").replace(/[^0-9a-f]/gi,"").toUpperCase()).filter(Boolean));

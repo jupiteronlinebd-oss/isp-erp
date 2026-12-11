@@ -1,3 +1,4 @@
+import {readCollectorPresence,type CollectorTelemetryEnv} from "../lib/collector-telemetry.server";
 import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
 import {fillLedgerNetwork} from "../lib/ledger-network.server";
 import {RosterPhoto,StaffLedgerCells,StaffLedgerProvider} from "../components/StaffLedgerCells";
@@ -44,7 +45,7 @@ type Client={
  connection_history?:ConnectionHistory;
  compactOptical?:CompactOptical;
 };
-const live="CASE WHEN julianday(ccs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') AND ccs.connection_status IN ('online','offline') THEN ccs.connection_status ELSE 'unknown' END";
+const legacyLive="CASE WHEN julianday(ccs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') AND ccs.connection_status IN ('online','offline') THEN ccs.connection_status ELSE 'unknown' END";
 const cleanId=(v:string)=>/^[1-9]\d{0,9}$/.test(v)&&Number.isSafeInteger(Number(v));
 
 export async function loader({context,request}:LoaderFunctionArgs){
@@ -150,9 +151,44 @@ export async function loader({context,request}:LoaderFunctionArgs){
   }
   conditions.push("("+alternatives.join(" OR ")+")");
  }
- const from=" FROM customers c LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
+ const receiverEnv=env as CollectorTelemetryEnv;
+ const receiverMode=receiverEnv.COLLECTOR_SESSION_PAGE_STORAGE==="receiver";
+ const live=receiverMode?"COALESCE(presence.state,'unknown')":legacyLive;
+ const lastSeen=receiverMode?"datetime(presence.observed_at_ms/1000,'unixepoch') AS last_checked_at,NULL AS online_since,NULL AS offline_since":"ccs.last_checked_at,ccs.online_since,ccs.offline_since";
+ const from=" FROM customers c "+(receiverMode?
+  "LEFT JOIN presence ON presence.customer=c.id "+
+  "AND presence.router=COALESCE(NULLIF(c.mikrotik_router_id,0),(SELECT p.mikrotik_router_id FROM packages p WHERE p.id=c.package_id)) "+
+  "AND presence.username=lower(trim(c.username)) ":
+  "LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id ")+
+  "LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
+ const presenceQuery=receiverMode?`WITH presence AS MATERIALIZED (
+  SELECT json_extract(value,'$[0]') customer,json_extract(value,'$[1]') router,
+    json_extract(value,'$[2]') username,json_extract(value,'$[3]') state,json_extract(value,'$[4]') observed_at_ms
+  FROM json_each(?)
+ ) `:"";
+ let presenceArgs:string[]=[];
+ if(receiverMode){
+  try{
+   const routers=(await db.prepare(`SELECT DISTINCT b.router_id,b.published_generation
+     FROM customers c LEFT JOIN packages pkg ON pkg.id=c.package_id
+     JOIN erp_mikrotik_routers r ON r.id=COALESCE(NULLIF(c.mikrotik_router_id,0),pkg.mikrotik_router_id) AND r.is_active=1
+     JOIN reseller_wallet_installation i ON i.singleton=1
+     JOIN mikrotik_agent_sync_batches b ON b.router_id=r.id AND b.tenant_id=i.tenant_id AND b.stream='sessions'
+     JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1
+       AND (t.token_hash=b.published_token_hash OR t.pending_token_hash=b.published_token_hash)
+     WHERE c.archived_at IS NULL AND b.published_generation IS NOT NULL AND b.published_at_ms>=?
+     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)
+     ${scope} LIMIT 501`).bind(Date.now()-120000,...scopeArgs).all<{router_id:number;published_generation:string}>()).results;
+   if(routers.length>500)throw Error("Collector presence router limit exceeded");
+   presenceArgs=[JSON.stringify(await readCollectorPresence(receiverEnv,routers.map(r=>[r.router_id,r.published_generation])))];
+   if(new TextEncoder().encode(presenceArgs[0]).byteLength>1_800_000)throw Error("Collector presence roster too large");
+  }catch{
+   if(f.status&&f.status!=="unknown")throw new Response("Collector presence filter temporarily unavailable.",{status:503});
+   presenceArgs=["[]"];
+  }
+ }
  const where=" WHERE "+conditions.join(" AND ");
- const summary=await db.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN "+live+"='online' THEN 1 ELSE 0 END) AS online,SUM(CASE WHEN "+live+"='offline' THEN 1 ELSE 0 END) AS offline,SUM(CASE WHEN "+live+"='unknown' THEN 1 ELSE 0 END) AS unknown"+from+where).bind(...args).first<{total:number;online:number;offline:number;unknown:number}>();
+ const summary=await db.prepare(presenceQuery+"SELECT COUNT(*) AS total,SUM(CASE WHEN "+live+"='online' THEN 1 ELSE 0 END) AS online,SUM(CASE WHEN "+live+"='offline' THEN 1 ELSE 0 END) AS offline,SUM(CASE WHEN "+live+"='unknown' THEN 1 ELSE 0 END) AS unknown"+from+where).bind(...presenceArgs,...args).first<{total:number;online:number;offline:number;unknown:number}>();
  const stats={total:Number(summary?.total||0),online:Number(summary?.online||0),offline:Number(summary?.offline||0),unknown:Number(summary?.unknown||0)};
  const matching=f.status?stats[f.status as "online"|"offline"|"unknown"]:stats.total;
  const n=Number(val("limit",4)||100),pageSize=[10,25,50,100].includes(n)?n:100;
@@ -185,7 +221,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const sortJoin=byBalance?" LEFT JOIN (WITH scoped_clients AS (SELECT c.id FROM customers c WHERE c.archived_at IS NULL"+scope+"), "+balanceQuery+") sort_balance ON sort_balance.id=c.id":"";
  const orderBy=sort?sortMap[sort]+" "+sortDir+",c.id DESC":"c.id DESC";
  const ledgerProjection=[ledgerFields.billState&&!networkView?"c.billing_status,":"",ledgerFields.name&&hasPermission(session,"customers.view")?"CASE WHEN length(trim(c.customer_photo_key))>0 THEN 1 ELSE 0 END AS has_profile_photo,":"",ledgerFields.address?"c.address,":"",ledgerFields.clientType?"c.client_type,":"",ledgerFields.speed?"pkg.speed_mbps,":"",ledgerFields.monthly?"c.monthly_bill,":"",ledgerFields.advance?"(SELECT SUM(py.advance_amount) FROM payments py WHERE py.customer_id=c.id AND lower(py.payment_status)='completed') AS advance,":""].join("");
- const result=await db.prepare("SELECT "+ledgerProjection+"c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,"+(canViewExpiry?"c.expire_date,":"")+"b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+sortJoin+where+(f.status?" AND "+live+"=?":"")+" ORDER BY "+orderBy+" LIMIT "+pageSize+" OFFSET ?").bind(...(byBalance?scopeArgs:[]),...args,...(f.status?[f.status]:[]),(currentPage-1)*pageSize).all<Client>();
+ const result=await db.prepare(presenceQuery+"SELECT "+ledgerProjection+"c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,"+(canViewExpiry?"c.expire_date,":"")+"b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+live+" AS live_status,"+lastSeen+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+sortJoin+where+(f.status?" AND "+live+"=?":"")+" ORDER BY "+orderBy+" LIMIT "+pageSize+" OFFSET ?").bind(...presenceArgs,...(byBalance?scopeArgs:[]),...args,...(f.status?[f.status]:[]),(currentPage-1)*pageSize).all<Client>();
  const clients=result.results||[];
  if(canViewBillingStatus&&clients.length){
   // Only enrich this already scoped page. Recheck scope in the same statement
@@ -217,7 +253,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const network=await loadClientNetworkObservations(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},admin,Date.now(),true,networkView&&canSearchMac);
  for(const client of clients){client.network=network.observations.get(client.id);client.online_since=null;}
  if(canNetworkDetails){
-  const history=await loadClientConnectionHistory(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin});
+  const history=await loadClientConnectionHistory(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},Date.now(),env);
   for(const client of clients){const evidence=history.get(client.id);client.connection_history=evidence;client.online_since=evidence?.currentSessionStartedAt??null;}
  }
  if(canOlt&&clients.length&&olts.length){

@@ -1,3 +1,5 @@
+import CollectorReceiverRetention from "./CollectorReceiverRetention";
+import CollectorTelemetry from "./CollectorTelemetry";
 import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import {useEffect,useRef,useState,type ReactNode} from "react";
@@ -10,7 +12,7 @@ import CollectorHostAlerts from "./CollectorHostAlerts";
 import type {ArchivePolicy} from "../lib/local-archive-policy";
 import "./collector-workspace.css";
 
-type Host={id:string;name:string;pop_id:number;enabled:number;online:number;enrolled?:number;version?:string|null;last_seen_at:string|null;capabilities:string;targets:string;metrics:string|null};
+type Host={id:string;name:string;pop_id:number;enabled:number;online:number;enrolled?:number;version?:string|null;os_name?:string|null;os_version?:string|null;last_seen_at:string|null;capabilities:string;targets:string;metrics:string|null};
 type Named={id:number;name:string};
 type Control={enabled:boolean;version:string|null;primary_node_id:string|null;backup_node_id:string|null;failover_enabled:boolean;offline_after_seconds:number;selected_node_id?:string|null;selection_only?:boolean;automatic_handover_available?:boolean;handover_scope?:"same_pop_read_only_snmp";valid?:boolean};
 type Board={
@@ -95,7 +97,7 @@ export async function confirmCollectorAction(action:{op:string;node:string;targe
   const send=<T,>(body:object)=>json<T>(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...action,...body})});
   const options=await send<{challenge:string;rpId:string;credentialId:string}>({phase:"challenge"});
   const assertion=await authenticateBrowserPasskey(options);
-  return send<{id:string;enrollment?:string;installer_sha256?:string;download?:string}>({phase:"confirm",challenge:options.challenge,assertion});
+  return send<{id:string;enrollment?:string;enrollment_expires_at?:number;installer_sha256?:string;windows_installer_sha256?:string;download?:string}>({phase:"confirm",challenge:options.challenge,assertion});
 }
 type Props={setup?:ReactNode;backups?:ReactNode;backupUnavailable?:string;contextualLinks?:{ip:boolean;upstream:boolean};hiddenMenuPaths?:string[];deviceControls?:ReactNode;inspector?:ReactNode;canViewCatalog?:boolean;error?:string};
 export default function CollectorHosts({setup,backups,backupUnavailable,contextualLinks,hiddenMenuPaths=[],deviceControls,inspector,canViewCatalog=false,error}:Props){
@@ -105,8 +107,10 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   const [node,setNode]=useState(""),[op,setOp]=useState(""),[target,setTarget]=useState("");
   const [name,setName]=useState(""),[pop,setPop]=useState(""),[pairing,setPairing]=useState(""),[day,setDay]=useState("");
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
-  const [install,setInstall]=useState<{command:string;token:string}|null>(null),locked=useRef(false);
-  useEffect(()=>{if(!install)return;const timer=window.setTimeout(()=>setInstall(null),600000);return()=>window.clearTimeout(timer)},[install]);
+  const [installerOs,setInstallerOs]=useState("ubuntu");
+  const [windowsReceiver,setWindowsReceiver]=useState(false);
+  const [install,setInstall]=useState<{command:string;token:string;expiresAt:number}|null>(null),locked=useRef(false);
+  useEffect(()=>{if(!install)return;const timer=window.setTimeout(()=>setInstall(null),Math.max(0,install.expiresAt-Date.now()));return()=>window.clearTimeout(timer)},[install]);
   useEffect(()=>{setNode("");setOp("");setTarget("");setInstall(null);setMessage("")},[scopeQuery]);
   const selected=board.data?.nodes.find(n=>n.id===node),metrics=parsed<Record<string,number>|null>(selected?.metrics,null);
   const caps=array(selected?.capabilities),installed=array(selected?.targets),control=board.data?.control;
@@ -159,9 +163,13 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       ) {
         const origin = window.location.origin;
         if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw Error("HTTPS installation origin required");
+        const windows = installerOs === "windows";
+        if (windows && !/^[a-f0-9]{64}$/.test(result.windows_installer_sha256 ?? "")) throw Error("Windows installer checksum unavailable");
+        const windowsCommand = `$ErrorActionPreference = 'Stop'; $f = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri '${origin}/downloads/collector-node.py?os=windows' -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '${result.windows_installer_sha256}') { throw 'Installer checksum mismatch' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -ErpOrigin '${origin}' -NodeId '${result.id}'${windowsReceiver?' -EnableLocalReceiver':''} } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }`;
         setInstall({
           token: result.enrollment,
-          command: `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsS '${origin}/downloads/collector-node.py' -o "$f"; printf '%s  %s\\n' '${result.installer_sha256}' "$f" | sha256sum -c -; sudo python3 -I "$f" --install '${origin}' '${result.id}')`,
+          expiresAt: result.enrollment_expires_at??Date.now()+10*60_000,
+          command: windows ? windowsCommand : `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsS '${origin}/downloads/collector-node.py' -o "$f"; printf '%s  %s\\n' '${result.installer_sha256}' "$f" | sha256sum -c -; sudo python3 -I "$f" --install '${origin}' '${result.id}')`,
         });
       } else
         setMessage(
@@ -214,6 +222,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
       {message&&<p className="cw-notice" role="status">{t(message)}</p>}
       {!board.data&&!board.error&&<p className="cw-note" role="status">{t("Loading collector status…")}</p>}
       {view==="matrix"&&<>
+        <CollectorTelemetry />
         {contextualLinks?.ip&&!hiddenMenuPaths.includes("/network/ip-management")&&<div className="cw-actions"><Link to="/network/ip-management" data-menu-key="collector-ip-management">{t("IP management")}</Link></div>}
         {control&&scope&&<section className="cw-panel" data-section-key="collector-isp-polling"><div className="cw-panel-heading"><div><h3>{scope.options.find(option=>option.id===scope.selected)?.label??scope.selected}</h3><p>{t("Pause or resume polling while preserving each device’s saved settings.")}</p></div>
           <button type="button" role="switch" aria-checked={control.enabled} aria-label={t("ISP polling")} className="cw-toggle" data-menu-key="collector-master-polling" disabled={busy} onClick={()=>saveControl({enabled:!control.enabled})}><span/>{t(control.enabled?"ON":"OFF")}</button></div>
@@ -230,6 +239,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         </section>
       </>}
       {view==="nodes"&&<>
+        <CollectorReceiverOrigins/>
         {contextualLinks?.upstream&&!hiddenMenuPaths.includes("/settings/upstream-failover")&&<div className="cw-actions"><Link to="/settings/upstream-failover" data-menu-key="collector-upstream-failover">{t("Upstream failover settings")}</Link></div>}
         <section className="cw-panel" data-section-key="collector-host-management"><div className="cw-panel-heading"><h3>{t("VPS nodes")}</h3><Link to={href("onboarding")}>{t("Enroll node")} ＋</Link></div>
           {board.data?.nodes.length?<div className="cw-table-scroll"><table><thead><tr>{["Node name","Status","Last heartbeat","Collector version","Host health"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{board.data.nodes.map(n=><tr key={n.id} data-collector-node={n.id}><td><button type="button" className="cw-text-button" onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{n.name}</button><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Node")}</small></td><td><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></td><td data-label={t("Last heartbeat")}>{stamp(n.last_seen_at)}</td><td data-label={t("Collector version")}><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td><td className="cw-node-metrics"><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/></td></tr>)}</tbody></table></div>:board.data&&<div className="cw-empty"><h3>{t("No collector node is enrolled")}</h3><p>{t("Create an enrollment token, complete installation, then verify the first heartbeat.")}</p><Link to={href("onboarding")}>{t("Open onboarding")} →</Link></div>}
@@ -245,9 +255,9 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
             <button className="cw-primary" disabled={busy}>{t("Save node preferences")}</button>
           </form></section>}
         {board.data&&<section className="cw-panel" data-section-key="collector-node-services"><h3>{t("Host health & services")}</h3>{hostSelector}
-          {selected&&<><p className="cw-note">{t(selected.online?"Online":selected.last_seen_at?"Offline":"Awaiting heartbeat")} · {stamp(selected.last_seen_at)}</p><dl className="cw-health">{[["CPU","cpu_percent"],["RAM","ram_percent"],["Root disk","disk_percent"],["Uptime (seconds)","uptime_seconds"]].map(([label,key])=><div key={key}><dt>{t(label)}</dt><dd>{metrics&&Number.isFinite(metrics[key])?metrics[key].toLocaleString()+(key.endsWith("percent")?"%":""):t("Unavailable")}</dd></div>)}</dl>
+          {selected&&<><p className="cw-note">{t(selected.online?"Online":selected.last_seen_at?"Offline":"Awaiting heartbeat")} · {stamp(selected.last_seen_at)}</p>{selected.os_name&&<p>{selected.os_name} {selected.os_version}</p>}<dl className="cw-health">{[["CPU","cpu_percent"],["RAM","ram_percent"],["Root disk","disk_percent"],["Uptime (seconds)","uptime_seconds"]].map(([label,key])=><div key={key}><dt>{t(label)}</dt><dd>{metrics&&Number.isFinite(metrics[key])?metrics[key].toLocaleString()+(key.endsWith("percent")?"%":""):t("Unavailable")}</dd></div>)}</dl>
             {!!selected.online&&serviceActions.length>0&&nodeServices.filter(service=>installed.includes(service)).map(service=><fieldset className="cw-service" key={service}><legend>{t({chr:"MikroTik CHR",collector:"Ubuntu collector service","messaging-bridge":"WhatsApp / SMS bridge"}[service])}</legend>{serviceActions.map(action=><button type="button" key={action} disabled={busy} onClick={()=>void perform(action,node,service)}>{t(action[0].toUpperCase()+action.slice(1))}</button>)}</fieldset>)}
-            {maintenance}<details className="cw-advanced"><summary>{t("Node access")}</summary><p>{t("Revoking this node prevents further authenticated host operations.")}</p><button type="button" disabled={busy} onClick={()=>void perform("revoke",node,"host")}>{t("Revoke node access")}</button></details>
+            {maintenance}<details className="cw-advanced"><summary>{t("Node access")}</summary><p>{t("Revoking this node prevents further authenticated host operations.")}</p><button type="button" disabled={busy} onClick={()=>void perform("revoke",node,"host")}>{t("Revoke Access")}</button></details>
           </>}
         </section>}
       </>}
@@ -255,13 +265,24 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         {setup&&<section className="cw-panel" data-section-key="collector-existing-host">{setup}</section>}
         <section className="cw-panel" data-section-key="collector-enrollment">{board.data&&<dl className="cw-health" data-section-key="collector-provisioning-state"><div><dt>{t("ISP collection preference")}</dt><dd>{control?t(control.enabled?"ON":"OFF"):t("Unavailable")}</dd></div><div><dt>{t("Enrolled hosts")}</dt><dd>{board.data.health?.enrolled??t("Not reported")}</dd></div><div><dt>{t("Current heartbeats")}</dt><dd>{board.data.health?.online??t("Not reported")}</dd></div><div><dt>{t("Provisioning")}</dt><dd>{t(board.data.health?.enrollment_required?"Enrollment required":"Review host evidence")}</dd></div></dl>}<h3>{t("Add or pair a VPS node")}</h3><p className="cw-note">{t("Enrollment remains pending until the node authenticates and sends its first heartbeat.")}</p>
           {board.data&&<form className="cw-form" onSubmit={e=>{e.preventDefault();void perform(pairing?"pair":"enroll",pairing.trim(),name.trim(),Number(pop))}}>
+            {!pairing&&<label className="cw-field">{t("Host operating system")}<select value={installerOs} onChange={e=>{setInstallerOs(e.target.value);setInstall(null)}}>
+              <option value="ubuntu">{t("Ubuntu · systemd")}</option>
+              <option value="linux-experimental">{t("Other Linux · Experimental / Unverified")}</option>
+              <option value="windows">{t("Windows Server / 10 / 11 · Preview")}</option>
+            </select></label>}
+            {installerOs==="windows"&&!pairing&&<p role="status">{t("Run the installer in Windows PowerShell as Administrator. Windows verifies enrollment and heartbeat. Live reboot verification is pending.")}</p>}
+            {installerOs==="windows"&&!pairing&&<label className="cw-check" data-field-key="collector-windows-local-receiver">
+              <input type="checkbox" checked={windowsReceiver} onChange={e=>{setWindowsReceiver(e.target.checked);setInstall(null)}} />
+              {t("Enable local telemetry receiver (machine-wide Python 3.11+ required)")}
+            </label>}
+            {installerOs==="linux-experimental"&&!pairing&&<p role="status">{t("This installer requires systemd, Python 3 and polkit. Compatibility on non-Ubuntu hosts is unverified.")}</p>}
             <label className="cw-field">{t("Node name")}<input name="node_name" required maxLength={64} value={name} onChange={e=>setName(e.target.value)}/></label>
             <label className="cw-field">{t("POP")}<select name="pop" required value={pop} onChange={e=>setPop(e.target.value)}><option value="">{t("Select POP")}</option>{board.data.pops.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
             <label className="cw-field cw-wide">{t("Installed Oracle host pairing ID (optional)")}<input name="pairing" value={pairing} maxLength={101} pattern="[a-f0-9\-]{36}\.[a-f0-9]{64}" onChange={e=>setPairing(e.target.value)}/></label>
             <button disabled={busy||!board.data.pops.length} className="cw-primary">{t(pairing?"Pair installed host":"Create enrollment token")}</button>
             {!board.data.pops.length&&<p className="cw-note">{t("An active authorized POP is required before enrolling a node.")}</p>}
           </form>}
-          {install&&<aside className="cw-install"><p>{t("Run once in the Ubuntu host console. Enter the token at the hidden prompt within ten minutes.")}</p><pre>{install.command}</pre><label className="cw-field">{t("Enrollment token")}<input readOnly type="password" autoComplete="off" value={install.token}/></label><div className="cw-actions"><button type="button" onClick={()=>void navigator.clipboard.writeText(install.token).catch(()=>setMessage("Select and copy the enrollment token"))}>{t("Copy token")}</button><button type="button" onClick={()=>setInstall(null)}>{t("Dismiss")}</button></div></aside>}
+          {install&&<aside className="cw-install"><p>{t("Run once in the host terminal and enter the single-use token at the hidden prompt.")} · {t("Expires")} {stamp(new Date(install.expiresAt).toISOString())}</p><pre>{install.command}</pre><label className="cw-field">{t("Enrollment token")}<input readOnly type="password" autoComplete="off" value={install.token}/></label><div className="cw-actions"><button type="button" onClick={()=>void navigator.clipboard.writeText(install.token).catch(()=>setMessage("Select and copy the enrollment token"))}>{t("Copy token")}</button><button type="button" onClick={()=>setInstall(null)}>{t("Dismiss")}</button></div></aside>}
         </section>
         <section className="cw-panel"><CollectorSetupGuide pops={board.data?.pops??[]} enroll={(name,pop)=>confirmCollectorAction({op:"enroll",node:"",target:name,pop})}/></section>
       </>}
@@ -281,6 +302,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         <h3>{t("Bridge hosts")}</h3>{board.data?.nodes.filter(n=>array(n.targets).includes("messaging-bridge")).length?<ul className="cw-list">{board.data.nodes.filter(n=>array(n.targets).includes("messaging-bridge")).map(n=><li key={n.id}><strong>{n.name}</strong><span className="cw-pill" data-state={n.enabled&&n.online?"online":"pending"}>{t(n.enabled&&n.online?"Online":"Awaiting heartbeat")}</span><time>{stamp(n.last_seen_at)}</time></li>)}</ul>:<p className="cw-empty">{t("No messaging bridge has reported its capability in this scope.")}</p>}
       </section></>}
       {view==="retention"&&<>
+        <CollectorReceiverRetention />
         {board.data&&<CollectorRetention/>}
         <section className="cw-panel" data-section-key="collector-retention"><h3>{t("Retention & storage policy")}</h3><p>{t("Manage retention through the existing storage and backup policy. Customer, billing and payment records are preserved.")}</p><div className="cw-actions"><Link to={localHref(board.data?.settings_links?.retention)??"/storage-governance"}>{t("Storage & retention policy")}</Link><Link to="/backup-settings">{t("Archive retention settings")}</Link></div></section>
         <section className="cw-panel"><h3>{t("Host cleanup")}</h3><p className="cw-note">{t("Only the host’s advertised log-rotation and cache-cleanup operations are available.")}</p>{hostSelector}{maintenance}</section>
@@ -324,6 +346,42 @@ function CollectorAlerts({pops}:{pops:Named[]}){
     {state.data?.alerts.length?<div className="cw-table-scroll"><table><thead><tr>{["Device / alert","Detected","Delivery","State"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>{state.data.alerts.map(alert=><tr key={alert.id}><td><strong>{alert.device_name??t("Network")}</strong><small>{alert.message}</small></td><td>{stamp(alert.detected_at)}</td><td>{t(alert.delivery_status??"Not reported")}</td><td>{t(alert.resolved_at?"Resolved":alert.severity)}</td></tr>)}</tbody></table></div>:state.data&&<p className="cw-empty">{t("No alert events recorded yet.")}</p>}
   </section>;
 }
+function CollectorReceiverOrigins() {
+  const {t} = useUiLanguage();
+  const originsEndpoint = endpoint + "?origins=receiver";
+  const state = usePolling<{pairs: {id:string; primary:string; standby:string}[]; selected:string}>(originsEndpoint);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  if (!state.data?.pairs?.length) return null;
+  return <section className="cw-panel" data-section-key="collector-receiver-origins">
+    <h3>{t("Receiver origins")}</h3>
+    <form className="cw-form" key={state.data.selected} onSubmit={async event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      setSaving(true);
+      setNotice("");
+      try {
+        await json(originsEndpoint, {method:"POST", body:form});
+        state.refresh();
+        setNotice(t("Receiver origins saved."));
+      } catch {
+        setNotice(t("Could not save receiver origins."));
+      } finally {
+        setSaving(false);
+      }
+    }}>
+      <label className="cw-field" data-field-key="collector-receiver-pair">{t("Primary and standby receiver pair")}
+        <select name="pair" defaultValue={state.data.selected}>
+          <option value="">{t("Deployment defaults")}</option>
+          {state.data.pairs.map(pair => <option key={pair.id} value={pair.id}>{pair.primary} / {pair.standby}</option>)}
+        </select>
+      </label>
+      <button className="cw-primary" disabled={saving}>{t("Save receiver origins")}</button>
+      {notice&&<p role="status">{notice}</p>}
+    </form>
+  </section>;
+}
+
 type DiskSettings=ArchivePolicy&{log_module_enabled:number;local_btrc_disk_log_enabled:number;max_local_log_gb:number;retention_days:number;auto_purge_enabled:number;alert_on_server_offline:number};
 type LogSettings={settings:DiskSettings;servers:{id:string;server_name:string;status:string;config_version:number;applied_config_version:number;last_heartbeat_at:string|null}[]};
 function CollectorRetention(){

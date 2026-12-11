@@ -18,6 +18,7 @@ const listeners=new Map();
 const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:(event,fn)=>{assert.equal(listeners.get(event),fn);listeners.delete(event);}};
 const window={setInterval(fn,ms){assert.equal(ms,30_000);interval=fn;return 7;},clearInterval(id){assert.equal(id,7);cleared++;}};
 const modules=new Map();
+let receiverPresence=null;
 function load(file){
   file=path.resolve(file);
   if(modules.has(file))return modules.get(file);
@@ -27,6 +28,10 @@ function load(file){
     exports:exported,Date,URL,URLSearchParams,Response,Request,Intl,TextEncoder,console,window,document,
     require(specifier){
       if(specifier.endsWith('.css'))return {};
+      if(specifier.endsWith('/collector-telemetry.server'))return {
+        readCollectorPresence:async()=>receiverPresence??[],
+        collectorSessionGeneration:async()=>null,
+      };
       if(specifier==='react')return {...React,useEffect:fn=>effects.push(fn)};
       if(specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return {
@@ -140,7 +145,7 @@ function statement(sql,args=[]){
 }
 const db={prepare:statement};
 const actor=(staffId,role='staff',permissions=['customers.view'])=>({staffId,role,permissions});
-const call=(query='')=>route.loader({context:{cloudflare:{env:{DB:db}}},request:new Request('https://erp.example.invalid/network/online-clients'+query)});
+const call=(query='',receiver=false)=>route.loader({context:{cloudflare:{env:{DB:db,...(receiver?{COLLECTOR_SESSION_PAGE_STORAGE:'receiver'}:{})}}},request:new Request('https://erp.example.invalid/network/online-clients'+query)});
 const read=(ids=[1],allBranches=true)=>loadClientNetworkObservations(db,ids,{staffId:100,allBranches},allBranches,now);
 const plain=value=>JSON.parse(JSON.stringify(value));
 function clearAccounting(){sqlite.exec('DELETE FROM network_pppoe_usage_samples; DELETE FROM network_pppoe_sessions;');}
@@ -885,6 +890,22 @@ assert.equal(routeData.clients[0].connection_history.state,'unknown');
 assert.doesNotMatch(renderPage(),/Never connected/,'Unavailable optional history is never rendered as an empty lifetime history');
 assertSingleStatus(renderPage(),'unknown',/<span aria-hidden="true">○<\/span><span>Unknown<\/span>/);
 failedQuery='';
+
+sqlite.exec(`
+ CREATE TABLE IF NOT EXISTS mikrotik_agent_sync_batches(tenant_id TEXT,router_id INTEGER,stream TEXT,published_generation TEXT,published_at_ms INTEGER,published_token_hash TEXT);
+ CREATE TABLE IF NOT EXISTS mikrotik_router_agent_tokens(router_id INTEGER,is_active INTEGER,token_hash TEXT,pending_token_hash TEXT);
+`);
+const presenceCustomer=sqlite.prepare("SELECT id,username,mikrotik_router_id FROM customers WHERE id=999").get();
+const presenceAt=Date.now()-1000;
+sqlite.prepare("INSERT INTO mikrotik_agent_sync_batches VALUES('test-tenant',?,'sessions','receiver-generation',?,'fixture-token')").run(presenceCustomer.mikrotik_router_id,presenceAt);
+sqlite.prepare("INSERT INTO mikrotik_router_agent_tokens VALUES(?,1,'fixture-token',NULL)").run(presenceCustomer.mikrotik_router_id);
+receiverPresence=[[999,presenceCustomer.mikrotik_router_id,presenceCustomer.username.trim().toLowerCase(),'online',presenceAt]];
+const filteredReceiver=await call('?q=client-999&status=online',true);
+assert.equal(filteredReceiver.stats.online,1);
+assert.deepEqual(Array.from(filteredReceiver.clients,c=>c.id),[999]);
+const offlineReceiver=await call('?q=client-999&status=offline',true);
+assert.equal(offlineReceiver.stats.offline,0);
+assert.equal(offlineReceiver.clients.length,0);
 
 if(process.env.ERP_MONITORING_PREVIEW){
   const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';

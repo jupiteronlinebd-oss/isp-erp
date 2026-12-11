@@ -291,11 +291,11 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
 const load = path => stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
-const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')();
+const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function('storageGuard',load('app/lib/switch-snmp.server.ts').replace('await import("./storage-governance.server")','storageGuard')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')({canWriteD1Telemetry:async()=>!storageFull});
 const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError);
 const token='z'.repeat(32),endpoint='https://erp.example.test/api/switch/collector';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),ports:[{if_index:1,status:'up'}]};
-let failAt=null,batchCalls=0,registered=true;
+let failAt=null,batchCalls=0,registered=true,storageFull=false;
 const db={prepare(sql){
  if(failAt==='prepare')throw Error('private database detail');
  return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
@@ -311,6 +311,10 @@ for(const invalid of [{...batch,ports:[]},{...batch,ports:[{if_index:1,status:'b
 registered=false;assert.equal((await send(batch)).status,422);registered=true;
 assert.equal((await send(batch,'wrong')).status,401);
 assert.equal(batchCalls,before);
+storageFull=true;
+assert.equal((await send(batch)).status,503);
+assert.equal(batchCalls,before);
+storageFull=false;
 const bodies=[],delays=[];
 const ack=await deliverSnmpBatch(endpoint,token,batch,{fetcher:async (_u,o)=>{
  bodies.push(o.body);failAt=bodies.length===1?'batch':null;
@@ -321,5 +325,14 @@ assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);assert.deepEqual
 let invalidCalls=0;
 await assert.rejects(deliverSnmpBatch(endpoint,token,{...batch,ports:[{if_index:1,status:'bogus'}]},{fetcher:async(_u,o)=>{invalidCalls++;return send(JSON.parse(o.body));},pause:async()=>assert.fail('permanent validation error retried')}),/HTTP 422/);
 assert.equal(invalidCalls,1);
+const localWrites=[];
+const localIngest=new Function('receiver',load('app/lib/switch-snmp.server.ts').replace('await import("./collector-telemetry.server")','receiver')+'\nreturn ingestSwitchSnmpPayload;')({
+ storeCollectorSample:async(_env,family,source,eventId,payload)=>localWrites.push({family,source,eventId,payload})
+});
+const beforeLocal=batchCalls;
+const local=await localIngest(db,batch,{COLLECTOR_TELEMETRY_MODE:"receiver-v1"});
+assert.equal(local.retention_mode,"collector");assert.equal(localWrites.length,1);
+assert.equal(localWrites[0].family,"switch");assert.equal(localWrites[0].source,"device:7");
+assert.equal(localWrites[0].payload.ports[0].if_index,1);assert.equal(batchCalls,beforeLocal);
 """],check=True)
 print("Switch receiver storage failure/identical retry and validation status regression passed")

@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import {agentOnline} from "./mikrotik-cascade.server";
 import type {workspacePolicy} from "./mikrotik-workspace.server";
 import type {RouterCardData,SubscriberCounts,LinkStatus} from "./router-card";
@@ -20,28 +21,56 @@ const AGENT_SUMMARY_MAX_AGE_MS=120000;
 const HEARTBEAT_MAX_AGE_MS=120000;
 const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
-export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean,evidenceColumns?:Awaited<ReturnType<typeof routerEvidenceColumns>>):Promise<RouterCardData>{
+export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean,evidenceColumns?:Awaited<ReturnType<typeof routerEvidenceColumns>>,env?:CollectorTelemetryEnv):Promise<RouterCardData>{
   const {policy,legacy}=source;
   const present=(key:string)=>policy.routes.some(r=>r.enabled&&r.key===key);
   const {configTime,sslTest}=evidenceColumns??await routerEvidenceColumns(db);
   const row=await db.prepare(`SELECT ${configTime} config_time,${sslTest} ssl_test,${legacyModeEvidenceSql} modes,
-    (SELECT json_object('seen',t.received_at,'version',t.routeros_version,'cpu',t.cpu_load,'total',t.total_memory,'free',t.free_memory,'uptime',t.uptime)
-      FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1) telemetry,
+    ${env?.COLLECTOR_TELEMETRY_MODE?"NULL":`(SELECT json_object('seen',t.received_at,'version',t.routeros_version,'cpu',t.cpu_load,'total',t.total_memory,'free',t.free_memory,'uptime',t.uptime)
+      FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1)`} telemetry,
     (SELECT measurement FROM mikrotik_sync_monitor WHERE tenant_id=i.tenant_id AND router_id=r.id) monitor,
     (SELECT json_group_array(json_object('mode',mode,'status',status,'checked_at',checked_at,'public_ip',public_ip,'tunnel_ip',tunnel_ip,'version',version))
       FROM mikrotik_sync_health WHERE tenant_id=i.tenant_id AND router_id=r.id) health,
-    (SELECT json_object('total',c.total,'online',c.online,'offline',c.offline,'disabled',c.disabled)
-      FROM mikrotik_pppoe_card_samples c JOIN mikrotik_sync_snapshots s USING(tenant_id,router_id,generation) WHERE c.tenant_id=i.tenant_id AND c.router_id=r.id) counts,
+    ${env?.COLLECTOR_TELEMETRY_MODE?"NULL":`(SELECT json_object('total',c.total,'online',c.online,'offline',c.offline,'disabled',c.disabled)
+      FROM mikrotik_pppoe_card_samples c JOIN mikrotik_sync_snapshots s USING(tenant_id,router_id,generation) WHERE c.tenant_id=i.tenant_id AND c.router_id=r.id)`} counts,
+    (SELECT generation FROM mikrotik_sync_snapshots s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id) generation,
     (SELECT collected_at FROM mikrotik_sync_snapshots s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id) collected,
     (SELECT transport FROM mikrotik_sync_snapshots s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id) transport,
     (SELECT observed_at FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) observed,
     (SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) active
     FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE r.id=? AND r.is_active=1
     AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`).bind(tenant,id)
-    .first<{config_time:string|null;ssl_test:string|null;modes:string;telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
+    .first<{config_time:string|null;ssl_test:string|null;modes:string;telemetry:string|null;monitor:string|null;health:string;counts:string|null;generation:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
   const modes:LegacyModeEvidence[]=JSON.parse(row?.modes??"[]"),boundary=routerConfigBoundary(row?.config_time??null,modes);
   const monitoring=collection.monitoring;
-  const telemetry:Telemetry|null=monitoring&&present("outbound_agent")&&row?.telemetry?JSON.parse(row.telemetry):null;
+  let telemetry:Telemetry|null=monitoring&&present("outbound_agent")&&row?.telemetry?JSON.parse(row.telemetry):null;
+  let receiverCounts:SubscriberCounts|null=null;
+  let receiverSummary:AgentSummary|null=null;
+  if(row&&env?.COLLECTOR_TELEMETRY_MODE){
+   const {readDeviceSnapshots}=await import("./collector-telemetry.server");
+   if(monitoring&&present("outbound_agent")){
+    const sources=await db.prepare("SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1").bind(id).all<{id:number}>();
+    const current=(await readDeviceSnapshots<{received_at:string;routeros_version:string;cpu_load:number;total_memory:number;free_memory:number;uptime:string;source_timestamp:string}>(
+      env,"router_snapshot",sources.results.map(item=>item.id))).sort((a,b)=>ms(b.source_timestamp)-ms(a.source_timestamp))[0];
+    if(current)telemetry={seen:current.received_at,version:current.routeros_version,cpu:current.cpu_load,total:current.total_memory,free:current.free_memory,uptime:current.uptime};
+   }
+   if(collection.discovery&&mayViewCounts&&monitoring&&policy.metrics.includes("active")){
+    const [sample]=await readDeviceSnapshots<SubscriberCounts & {generation:string}>(env,"pppoe_card",[id]);
+    if(sample&&sample.generation===row.generation)receiverCounts=sample;
+   }
+   if(mayViewCounts&&monitoring&&policy.metrics.includes("active")&&present("outbound_agent")){
+    const [summary]=await readDeviceSnapshots<Omit<AgentSummary,"observed_at"> & {agent_key_fingerprint:string;source_timestamp:string}>(env,"pppoe_summary",[id]);
+    if(summary){
+     const keys=await db.prepare("SELECT token_hash,pending_token_hash FROM mikrotik_router_agent_tokens WHERE router_id=? AND is_active=1").bind(id)
+      .first<{token_hash:string;pending_token_hash:string|null}>();
+     if(keys){
+      const fingerprints=await Promise.all([keys.token_hash,keys.pending_token_hash].filter((key):key is string=>!!key)
+       .map(async key=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))),byte=>byte.toString(16).padStart(2,"0")).join("")));
+      if(fingerprints.includes(summary.agent_key_fingerprint))receiverSummary={...summary,observed_at:summary.source_timestamp};
+     }
+    }
+   }
+  }
   const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
   const monitor=receipt&&present(receipt.mode)?receipt:null;
   const health:Health[]=JSON.parse(row?.health??"[]").filter((h:Health)=>present(h.mode)).sort((a:Health,b:Health)=>ms(b.checked_at)-ms(a.checked_at));
@@ -86,14 +115,14 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
   let counts:SubscriberCounts|null=null;
   let countsBasis:RouterCardData["countsBasis"]="accounts";
   if(mayViewCounts&&monitoring&&policy.metrics.includes("active")){
-    counts=collection.discovery&&row?.counts?JSON.parse(row.counts) as SubscriberCounts:{total:null,online:null,offline:null,disabled:null};
+    counts=receiverCounts??(collection.discovery&&row?.counts?JSON.parse(row.counts) as SubscriberCounts:{total:null,online:null,offline:null,disabled:null});
     const observationAge=Date.now()-ms(row?.observed);
     const agentSeen=legacy.find(l=>l.mode_key==="outbound_agent")?.last_seen_at??null;
     if(row&&present("outbound_agent")&&agentOnline(agentSeen)){
       // This bounded receipt is a measurement only. It never certifies an
       // inventory page, a customer's offline state, or a session for Kick.
-      let summary:AgentSummary|null=null;
-      try{
+      let summary:AgentSummary|null=receiverSummary;
+      if(!env?.COLLECTOR_TELEMETRY_MODE)try{
         summary=await db.prepare(`SELECT s.total_pppoe,s.active_pppoe,s.disabled_pppoe,s.observed_at
           FROM mikrotik_agent_pppoe_summaries s JOIN mikrotik_router_agent_tokens a ON a.router_id=s.router_id
           WHERE s.tenant_id=? AND s.router_id=? AND a.is_active=1

@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import { UiText } from "../components/UiText";
 import type {LoaderFunctionArgs} from "react-router";
 import {Link,useLoaderData,useRevalidator} from "react-router";
@@ -13,7 +14,7 @@ const speed=(n:number|null)=>n==null?"—":n>=10e9?(n/1e9).toFixed(0)+"G":n>=1e9
 const fresh=(t:string)=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0&&age<5*60*1000;};
 const moment=(t:string)=>new Date(t).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false});
 export async function loader({context,params,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv & {SWITCH_COLLECTOR_TOKEN?:string};
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv & {SWITCH_COLLECTOR_TOKEN?:string};
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Sign in required",{status:401});
  const admin=session.role==="admin"||session.role==="super_admin";
@@ -27,14 +28,36 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
   "AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id)))"
  ).bind(id,admin?1:0,session.staffId).first<Switch>();
  if(!device)throw new Response("Switch not found or outside permitted scope",{status:404});
- const ports=await env.DB.prepare(
+ const exportAllowed=admin||hasPermission(session,"network.graphs.export");
+ const local=!!env.COLLECTOR_TELEMETRY_MODE;
+ let list:Port[];
+ if(local){
+  const format=new URL(request.url).searchParams.get("format");
+  const {readCollectorTelemetry}=await import("../lib/collector-telemetry.server");
+  const query=new URLSearchParams({telemetry:"switch",limit:format?"100":"1"});
+  if(format){
+   if(!exportAllowed)throw new Response("Graph export permission required",{status:403});
+   query.set("format",format);
+   query.set("download","1");
+   return readCollectorTelemetry(env,query,"device:"+id);
+  }
+  const result=await readCollectorTelemetry(env,query,"device:"+id);
+  if(!result.ok)throw new Response("Collector switch samples unavailable",{status:503});
+  const snapshot=await result.json<{rows:{payload:{source_timestamp:string;ports:Omit<Port,"source_timestamp">[]}}[]}>();
+  const payload=snapshot.rows[0]?.payload;
+  if(payload&&(!Array.isArray(payload.ports)||!Number.isFinite(Date.parse(payload.source_timestamp))))
+    throw new Response("Collector switch sample invalid",{status:503});
+  list=(payload?.ports??[]).map(port=>({...port,source_timestamp:payload!.source_timestamp})).sort((a,b)=>a.if_index-b.if_index);
+ }else{
+  const ports=await env.DB.prepare(
    "SELECT if_index,if_name,if_alias,port_type,status,speed_bps,rx_bytes,tx_bytes,rx_bps,tx_bps,source_timestamp FROM switch_snmp_ports_latest WHERE device_id=? ORDER BY if_index LIMIT 512"
- ).bind(id).all<Port>();
- const list=ports.results||[];
- return {device,ports:list,up:list.filter(p=>p.status==="up"&&fresh(p.source_timestamp)).length,down:list.filter(p=>p.status==="down"&&fresh(p.source_timestamp)).length,collectorReady:Boolean(env.SWITCH_COLLECTOR_TOKEN&&env.SWITCH_COLLECTOR_TOKEN.length>=32)};
+  ).bind(id).all<Port>();
+  list=ports.results||[];
+ }
+ return {device,ports:list,up:list.filter(p=>p.status==="up"&&fresh(p.source_timestamp)).length,down:list.filter(p=>p.status==="down"&&fresh(p.source_timestamp)).length,collectorReady:Boolean(env.SWITCH_COLLECTOR_TOKEN&&env.SWITCH_COLLECTOR_TOKEN.length>=32),canExport:local&&exportAllowed};
 }
 export default function SwitchPortMatrix(){
- const {device,ports,up,down,collectorReady}=useLoaderData<typeof loader>();
+ const {device,ports,up,down,collectorReady,canExport}=useLoaderData<typeof loader>();
  const rev=useRevalidator();
  const latest=ports.map(p=>p.source_timestamp).filter(t=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0;}).sort().at(-1);
  const rejectedFutureSamples=ports.filter(p=>Date.parse(p.source_timestamp)>Date.now()).length;
@@ -48,6 +71,7 @@ export default function SwitchPortMatrix(){
    </div>
    <div style={{display:"flex",gap:8}}>
     <button disabled={rev.state!=="idle"} onClick={()=>rev.revalidate()} style={{padding:"9px 13px",borderRadius:8,border:0,background:"#163b59",color:"white"}}><UiText value={"Refresh"} /></button>
+    {canExport&&<><a href="?format=csv"><UiText value="Download CSV" /></a><a href="?format=json"><UiText value="Download JSON" /></a></>}
     <Link to="/modules/switches"><UiText value={"Switch Management"} /></Link>
    </div>
   </header>

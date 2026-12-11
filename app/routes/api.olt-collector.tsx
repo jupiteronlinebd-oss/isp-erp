@@ -1,8 +1,10 @@
+import {canWriteD1Telemetry} from "../lib/storage-governance.server";
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs } from "react-router";
-import { safeSecretEqual } from "../lib/auth.server";
+import { digestHex, safeSecretEqual } from "../lib/auth.server";
 
 /** Outbound HTTPS delivery from a trusted LAN SNMP reader; Workers never poll UDP/161. */
-type IngestEnv = { DB: D1Database; OLT_COLLECTOR_TOKEN?: string };
+type IngestEnv = CollectorTelemetryEnv & { DB: D1Database; OLT_COLLECTOR_TOKEN?: string };
 type Reading = {
   type?: unknown; key?: unknown; status?: unknown; pon_key?: unknown;
   rx_power_dbm?: unknown; tx_power_dbm?: unknown; distance_m?:unknown;
@@ -92,6 +94,16 @@ export async function action({ request, context }: ActionFunctionArgs) {
       "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
     ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
   ];
+  if(env.COLLECTOR_TELEMETRY_MODE){
+    const {storeCollectorSample}=await import("../lib/collector-telemetry.server");
+    const payload={device_id:deviceId,source_timestamp:timestamp,readings:verified};
+    try {
+      await storeCollectorSample(env,"olt","device:"+deviceId,await digestHex(JSON.stringify(payload)),payload);
+      await env.DB.batch(statements);
+      return respond({success:true,device_id:deviceId,accepted:verified.length,timestamp});
+    } catch { return respond({success:false,error:"Collector OLT storage unavailable"},503); }
+  }
+  if(!await canWriteD1Telemetry(env.DB))return respond({success:false,error:"D1 telemetry storage guard active"},503);
   for (const r of verified) {
     const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon, distance_m: r.distance });
     statements.push(env.DB.prepare(

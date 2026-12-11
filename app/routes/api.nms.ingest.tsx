@@ -1,3 +1,5 @@
+import {canWriteD1Telemetry} from "../lib/storage-governance.server";
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual, type AuthEnv } from "../lib/auth.server";
 import { readNmsIngestBody } from "../lib/nms-ingest-body.server.mjs";
@@ -8,7 +10,7 @@ const validStamp=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v)
 const key=(v:unknown,max=100)=>typeof v==="string"&&v.trim()?v.trim().slice(0,max):null;
 
 export async function action({request,context}:ActionFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
  const auth=request.headers.get("Authorization")||"",token=auth.startsWith("Bearer ")?auth.slice(7).trim():"";
  if(!/^[0-9a-f]{64}$/i.test(token))return json({success:false,error:"Bearer token required"},401);
  const contentType=request.headers.get("Content-Type")||"";
@@ -30,7 +32,7 @@ export async function action({request,context}:ActionFunctionArgs){
  // Receipt identifies the committed event envelope, not every submitted row,
  // downstream alerts, another destination, or long-term retention.
  const receipt = {version:1,scope:"event_commit",event_id:eventId,device_id:deviceId,payload_hash:payloadHash};
- const existingEvent = await findEvent();
+ const existingEvent = env.COLLECTOR_TELEMETRY_MODE ? null : await findEvent();
  const replayResponse = (event: NonNullable<typeof existingEvent>) =>
    event.agent_id === Number(agent.id) && event.payload_hash === payloadHash
      ? json({success:true,duplicate:true,receipt})
@@ -39,6 +41,49 @@ export async function action({request,context}:ActionFunctionArgs){
  // Keep uncommitted samples in the collector spool while collection is paused.
  if(!await collectionPermitted(env.DB,[["collector",agent.id],["device",deviceId]]))
    return json({success:false,paused:true,error:"Collection is paused; retain this event for retry"},503);
+ if(env.COLLECTOR_TELEMETRY_MODE){
+   const { storeCollectorSample, CollectorTelemetryConflict } = await import("../lib/collector-telemetry.server");
+   try {
+     const rules = await env.DB.prepare(`SELECT r.id,r.rule_type,r.threshold
+       FROM nms_alert_rules r JOIN network_devices d ON d.id=?
+       WHERE r.is_enabled=1 AND r.rule_type IN ('device_down','high_temperature','onu_power','group_power_drop')
+         AND (r.branch_id IS NULL OR r.branch_id=d.branch_id) AND (r.pop_id IS NULL OR r.pop_id=d.pop_id)
+       ORDER BY r.id LIMIT 64`).bind(deviceId).all();
+     let opticalGroups:unknown[]|undefined;
+     if(Array.isArray(body.onus)&&body.onus.length&&rules.results.some(rule=>rule.rule_type==="group_power_drop")){
+       const topology=await env.DB.prepare(`WITH RECURSIVE
+         ancestors(group_id,leaf_id) AS (
+           SELECT DISTINCT p.leaf_splitter_id,p.leaf_splitter_id
+           FROM nms_onu_paths p JOIN nms_olt_onus o ON o.id=p.onu_id
+           WHERE o.olt_device_id=? AND p.leaf_splitter_id IS NOT NULL
+           UNION
+           SELECT s.parent_splitter_id,a.leaf_id FROM ancestors a JOIN nms_splitters s ON s.id=a.group_id
+           WHERE s.parent_splitter_id IS NOT NULL
+         ), descendants(group_id,node_id) AS (
+           SELECT DISTINCT group_id,group_id FROM ancestors
+           UNION
+           SELECT tree.group_id,s.id FROM descendants tree JOIN nms_splitters s ON s.parent_splitter_id=tree.node_id
+         ), members AS (
+           SELECT DISTINCT tree.group_id,o.olt_device_id,o.pon_port_key AS pon,o.onu_key AS onu
+           FROM descendants tree JOIN nms_onu_paths p ON p.leaf_splitter_id=tree.node_id JOIN nms_olt_onus o ON o.id=p.onu_id
+         ) SELECT m.group_id,m.pon,m.onu FROM members m WHERE m.olt_device_id=?
+           AND NOT EXISTS(SELECT 1 FROM members other WHERE other.group_id=m.group_id AND other.olt_device_id<>m.olt_device_id)
+           ORDER BY m.group_id,m.pon,m.onu LIMIT 1025`).bind(deviceId,deviceId).all();
+       if(topology.results.length<=1024)opticalGroups=topology.results;
+     }
+     const committed = await storeCollectorSample(env,"nms","agent:"+agent.id+":device:"+deviceId,eventId,
+       {event_type:type,source_timestamp:new Date(stamp).toISOString(),payload_hash:payloadHash,
+        metrics:Array.isArray(body.metrics)?body.metrics.slice(0,120):[],
+        interfaces:Array.isArray(body.interfaces)?body.interfaces.slice(0,256):[],
+        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]},rules.results,opticalGroups);
+     await env.DB.prepare("UPDATE nms_agent_registrations SET last_seen_at=datetime('now'),last_error=NULL WHERE id=?").bind(agent.id).run();
+     return json({success:true,duplicate:committed.meta.changes===0,receipt});
+   } catch(error) {
+     if(error instanceof CollectorTelemetryConflict) return json({success:false,error:"Event ID conflict"},409);
+     return json({success:false,error:"Collector storage unavailable; retain this event for retry"},503);
+   }
+ }
+ if(!await canWriteD1Telemetry(env.DB))return json({success:false,error:"D1 telemetry storage guard active"},503);
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
  const statements: D1PreparedStatement[] = [env.DB.prepare(
    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"

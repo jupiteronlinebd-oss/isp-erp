@@ -121,7 +121,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
   const canInternet = Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage"));
   const isAdmin = session?.role==="admin" || session?.role==="super_admin";
-  if(canInternet)customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:session.staffId,allBranches:isAdmin})).get(id);
+  if(canInternet)customer.connection_history=(await loadClientConnectionHistory(db,[id],{staffId:session.staffId,allBranches:isAdmin},Date.now(),context.cloudflare.env)).get(id);
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};

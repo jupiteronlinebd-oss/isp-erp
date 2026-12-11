@@ -104,6 +104,7 @@ const DB = {
             if (sql.includes("FROM nms_ingest_events")) return savedEvent;
             throw new Error("Unexpected query");
           },
+          async all() { assert.match(sql, /nms_alert_rules/); return {results:[]}; },
           async run() {
             assert.match(sql, /^UPDATE nms_agent_registrations/);
           },
@@ -131,6 +132,31 @@ const submit = (value = 5) => action({
     }),
   }),
 });
+const localWrites = [];
+const localAction = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts",
+  "collectionPermitted", "receiver", source.replace('await import("../lib/collector-telemetry.server")', "receiver"))(
+  value => createHash("sha256").update(value).digest("hex"), (a,b) => a === b, readNmsIngestBody,
+  () => assert.fail("Legacy alert processing requires D1 observations"), collectionPermitted, {
+    async storeCollectorSample(_env,family,device,id,payload) {
+      localWrites.push({family,device,id,payload});
+      return {meta:{changes:1}};
+    },
+  });
+const localResponse = await localAction({
+  request:new Request("https://example.test/api/nms/ingest", {
+    method:"POST", headers:{Authorization:"Bearer "+"a".repeat(64),"Content-Type":"application/json"},
+    body:JSON.stringify({event_id:"local-1",event_type:"metric",device_id:1,timestamp:"2026-11-22T00:00:00Z",metrics:[{value:5}]}),
+  }),
+  context:{cloudflare:{env:{DB,COLLECTOR_TELEMETRY_MODE:"receiver-v1"}}},
+});
+assert.equal(localResponse.status,200);
+assert.equal((await localResponse.json()).receipt.event_id,"local-1");
+assert.equal(localWrites.length,1);
+assert.equal(localWrites[0].family,"nms");
+assert.equal(localWrites[0].device,"agent:1:device:1");
+assert.equal(localWrites[0].payload.metrics[0].value,5);
+assert.equal(batchCalls,0,"Receiver mode must not commit a D1 sample batch");
+
 const rejected = await submit();
 assert.equal(rejected.status,503);
 assert.equal((await rejected.json()).receipt,undefined);

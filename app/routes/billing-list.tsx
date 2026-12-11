@@ -263,7 +263,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Cache online_since is first-observed time; unknown current starts stay null.
   for(const row of rows.results as any[])row.online_since=null;
   if(readable("M.Status / Last Seen")&&rows.results.length){
-    const history=await loadClientConnectionHistory(db,(rows.results as any[]).map(row=>Number(row.id)),{staffId:session.staffId,allBranches:adminScope});
+    const history=await loadClientConnectionHistory(db,(rows.results as any[]).map(row=>Number(row.id)),{staffId:session.staffId,allBranches:adminScope},Date.now(),env);
     for(const row of rows.results as any[]){row.connection_history=history.get(Number(row.id));row.online_since=row.connection_history?.currentSessionStartedAt??null;}
   }
   const listView=await listForStaff(db,session,"billing",rows.results,layout,env);
