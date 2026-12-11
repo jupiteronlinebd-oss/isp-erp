@@ -322,14 +322,15 @@ function heldSmsBindingCurrent(env:HeldSmsEnv,db:D1Database,root:string|undefine
 // A callback alone cannot close the race with a role assignment, role
 // disable or staff-specific override change. Require the current role
 // lifecycle schema: this dormant path must not fall back to legacy grants.
-const SCHEDULED_SMS_BASE_PERMISSION_SQL = ["customers.view","billing.create_invoice"].map(key =>
-  `EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN ('${key}','*') AND (
+function scheduledSmsPermissionSql(keySql:string):string{
+  return `EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN (${keySql},'*') AND (
     EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=s.id AND ov.permission_id=perm.id AND ov.allowed=1)
     OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=s.id AND ov.permission_id=perm.id)
       AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles r ON r.id=sa.role_id AND r.is_active=1
         JOIN role_permissions rp ON rp.role_id=r.id AND rp.permission_id=perm.id AND rp.allowed=1
-        WHERE sa.staff_id=s.id))))`
-).join(" AND ");
+        WHERE sa.staff_id=s.id))))`;
+}
+const SCHEDULED_SMS_BASE_PERMISSION_SQL = ["customers.view","billing.create_invoice"].map(key=>scheduledSmsPermissionSql("'"+key+"'")).join(" AND ");
 export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = `(s.role IN ('admin','super_admin') OR (${SCHEDULED_SMS_BASE_PERMISSION_SQL}))`;
 // A Bulk receipt reserves its child IDs even before individual audit rows exist.
 // Use the same persisted, case-insensitive child namespace at each dormant
@@ -397,12 +398,35 @@ function matchesHeldSmsSnapshot(row:HeldSmsRow,expected:HeldSmsRow):boolean{
     row.authorized_at_ms===expected.authorized_at_ms&&row.encrypted_credentials===expected.encrypted_credentials&&
     row.encryption_iv===expected.encryption_iv&&row.stored_phone===expected.stored_phone&&row.staff_role===expected.staff_role;
 }
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string}):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
+// Resolve the published individual-message grant with the canonical staff and
+// list helpers. The surrounding read checks the actor's active account,
+// customer scope, consent and switch. No session impersonation or caller-
+// supplied grants: these keys are read from the current published layouts.
+async function currentScheduledSmsListGrants(db:D1Database,row:HeldSmsRow):Promise<string[]|null>{
+  const {currentStaffPermissions,hasPermission}=await import("./auth.server");
+  const {readListLayout,listActionGranted}=await import("./list-layout.server");
+  const {mergeTable,tableSettings}=await import("./ui-table.server");
+  const actor={staffId:row.staff_id,role:row.staff_role,name:"",email:"",permissions:await currentStaffPermissions(db,row.staff_id,row.staff_role)};
+  if(!hasPermission(actor,"customers.view")||!hasPermission(actor,"billing.create_invoice"))return null;
+  const keys=new Set<string>();
+  for(const list of ["clients","billing"] as const){
+    const layout=await mergeTable(db,list,await readListLayout(db,list),await tableSettings(db,list));
+    if(!listActionGranted(actor,layout,"message"))return null;
+    const item=layout.items.find(item=>item.id==="message");
+    for(const key of [item?.permission,item?.resourcePermission]){
+      if(key===undefined||key==="")continue;
+      if(typeof key!=="string"||!/^[a-zA-Z0-9._-]{1,100}$/.test(key)||key.length>100)return null;
+      keys.add(key);
+    }
+  }
+  return [...keys];
+}
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string},verifyListGrants=false):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
   if((expectedStatus==="sending")!==Boolean(expectedReservation)||gatewayFence&&!expectedReservation)return null;
-  const readCurrent=async(listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>)=>{
+  const readCurrent=async(listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>,listGrants:readonly string[]=[])=>{
     if(!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT q.*,s.role AS staff_role,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
@@ -421,8 +445,9 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=q.request_id)
       AND ${scheduledSmsUnreservedChildSql("q.request_id")}
+      ${listGrants.map(()=>`AND (s.role IN ('admin','super_admin') OR ${scheduledSmsPermissionSql("?")})`).join(" ")}
       AND (${listPolicy.condition}) LIMIT 2`)
-      .bind(tenant,requestId,expectedStatus,Date.now(),...(expectedReservation?[expectedReservation.reservedAtMs]:[]),...(gatewayFence?[gatewayFence.key,gatewayFence.value]:[]),...listPolicy.values).all<HeldSmsRow>();
+      .bind(tenant,requestId,expectedStatus,Date.now(),...(expectedReservation?[expectedReservation.reservedAtMs]:[]),...(gatewayFence?[gatewayFence.key,gatewayFence.value]:[]),...listGrants,...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
@@ -444,11 +469,13 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     const review:HeldSmsReview=Object.freeze({requestId,customerId:row.customer_id,staffId:row.staff_id,
       dueAtMs:row.due_at_ms,authorizedAtMs:row.authorized_at_ms,phone:payload.phone,message:payload.message,
       ...(smsProvider(payload.provider)?{provider:payload.provider}:{})});
-    if(!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized(review))!==true||!heldSmsBindingCurrent(env,db,root))return null;
+    if(!heldSmsBindingCurrent(env,db,root))return null;
+    const listGrants=verifyListGrants?await currentScheduledSmsListGrants(db,row):[];
+    if(listGrants===null||!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized(review))!==true||!heldSmsBindingCurrent(env,db,root))return null;
     // A change during decryption or permission lookup invalidates the review.
     // Compare the exact persisted envelope, metadata, current contact and role.
     // A role transition invalidates a permission review even if Branch/POP scope still permits access.
-    const fresh=await readCurrent(listPolicy);
+    const fresh=await readCurrent(listPolicy,listGrants);
     if(!fresh||fresh.status!==row.status||!matchesHeldSmsSnapshot(fresh,row)||
       !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
@@ -601,14 +628,14 @@ export async function dispatchReservedCustomSmsForWorker(env:HeldSmsEnv,claim:Re
         ctx.db===pinned.db&&ctx.tenantId===pinned.tenantId&&ctx.rootSecret===pinned.rootSecret&&
         ctx.approvedEndpoints?.[provider]===endpoint&&isCurrentSmsReservation(owned.reservedAtMs);
       const authorize=async(review:HeldSmsReview)=>localFence()&&review.provider===provider&&(await stillAuthorized(review))===true&&localFence();
-      const candidate=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned);
+      const candidate=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,undefined,true);
       if(candidate&&localFence()){
         const value=await readSmsVaultValue(pinned,provider);
         if(value!==null&&localFence()){
           const credentials=await openSmsGatewayCredentials(pinned,provider,parseSmsVaultEnvelope(value));
           const request=makeSmsGatewayRequest(pinned,provider,credentials,candidate.review.phone,candidate.review.message);
           if(provider==="android_sim_gateway"||provider==="whatsapp_qr_api")request.init.headers.set("Idempotency-Key",owned.row.request_id);
-          const finalReview=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,{key:smsVaultKey(pinned,provider),value});
+          const finalReview=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,{key:smsVaultKey(pinned,provider),value},true);
           if(finalReview&&localFence()){
             const response=await fetch(request.url.href,request.init);
             if(response.ok)receipt={provider,httpOk:true,body:await response.json()};

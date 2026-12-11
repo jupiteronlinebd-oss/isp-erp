@@ -13,7 +13,7 @@ function load(p,ctx={}) {
   if(p==="app/lib/sms-vault.server.ts"){
     const existing=context.require;
     context.require=name=>name==="./customer-branch-scope.server"?load("app/lib/customer-branch-scope.server.ts"):
-      name==="./ui-table.server"?load("app/lib/ui-table.server.ts",{require(dep){if(dep==="./list-layout")return {};throw Error(dep);}}):existing(name);
+      name==="./ui-table.server"?load("app/lib/ui-table.server.ts",{require(dep){if(dep==="./list-layout")return load("app/lib/list-layout.ts");throw Error(dep);}}):existing(name);
   }
   runInNewContext(transpiled.outputText,context);
   return exports;
@@ -2802,7 +2802,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.ok(pattern&&start>=0&&end>start);
   // Compile the canonical permission SQL from the vault, not a test-only copy.
   const vaultSource=read("app/lib/sms-vault.server.ts");
-  const guardStart=vaultSource.indexOf("const SCHEDULED_SMS_BASE_PERMISSION_SQL =");
+  const guardStart=vaultSource.indexOf("function scheduledSmsPermissionSql(");
   const guardEnd=vaultSource.indexOf("\n// A Bulk receipt",guardStart);
   assert.ok(guardStart>=0&&guardEnd>guardStart);
   const guard=vaultSource.slice(guardStart,guardEnd).replace("export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL","const SCHEDULED_SMS_ACTOR_PERMISSION_SQL");
@@ -3062,6 +3062,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   },require(name){
     if(name==="./sms")return shared;
     if(name==="./payment-merchant-vault.server")return merchant;
+    if(name==="./auth.server")return load("app/lib/auth.server.ts");
+    if(name==="./list-layout.server")return load("app/lib/list-layout.server.ts",{require(dep){
+      if(dep==="./auth.server")return load("app/lib/auth.server.ts");
+      if(dep==="./list-layout")return load("app/lib/list-layout.ts");
+      if(dep==="./customer-entry-storage")return load("app/lib/customer-entry-storage.ts");
+      if(dep==="./customer-entry.server")return load("app/lib/customer-entry.server.ts",{require(child){
+        if(child==="./customer-entry")return load("app/lib/customer-entry.ts");
+        throw Error(child);
+      }});
+      throw Error(dep);
+    }});
     throw Error(name);
   },fetch(...args){dispatchCalls++;if(!dispatchFixture)throw Error("Held SMS must not dispatch");return dispatchFixture(...args);}});
   let ambiguous=false,ambiguousRead=false,writes=0,beforeRun=()=>{};
@@ -3934,6 +3945,33 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await dispatch(sent.claim),"accepted");
   assert.equal(state(sent.id),"accepted");assert.equal(dispatchCalls,1);
   assert.equal(await dispatch(sent.claim),"not_eligible");
+  // Published individual-message permissions are not implied by the two
+  // base grants or by an affirmative caller callback. Exercise both lists,
+  // and an override revoked during the final authorization callback.
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7; INSERT INTO permissions VALUES(4,'fixture.message.send')");
+  const listModel=load("app/lib/list-layout.ts");
+  for(const [list,id] of [["clients",297],["billing",298]]){
+    const key="staff_list_layout_v1:"+list;
+    const items=listModel.initialItems(list).map(item=>item.id==="message"?{...item,permission:"fixture.message.send"}:item);
+    assert.ok(listModel.validListItems(list,items,new Set()));
+    fixture.prepare("INSERT INTO settings VALUES(?,?)").run(key,JSON.stringify({revision:1,items}));
+    const denied=await own(id);let calls=0;
+    assert.equal(await dispatch(denied.claim,async()=>{calls++;return true;}),"unknown_recorded");
+    assert.equal(calls,0);assert.equal(state(denied.id),"unknown");assert.equal(dispatchCalls,1);
+    fixture.prepare("DELETE FROM settings WHERE key=?").run(key);
+  }
+  const listKey="staff_list_layout_v1:billing";
+  fixture.prepare("INSERT INTO settings VALUES(?,?)").run(listKey,JSON.stringify({revision:1,items:listModel.initialItems("billing").map(item=>item.id==="message"?{...item,permission:"fixture.message.send"}:item)}));
+  fixture.exec("INSERT INTO role_permissions VALUES(81,4,1)");
+  const revokedList=await own(299);let listChecks=0;
+  assert.equal(await dispatch(revokedList.claim,async()=>{
+    if(++listChecks===2)fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
+    return true;
+  }),"unknown_recorded");
+  assert.equal(listChecks,2);assert.equal(state(revokedList.id),"unknown");assert.equal(dispatchCalls,1);
+  fixture.prepare("DELETE FROM settings WHERE key=?").run(listKey);
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4; DELETE FROM role_permissions WHERE permission_id=4; DELETE FROM permissions WHERE id=4; UPDATE staff SET role='admin' WHERE id=7");
+  console.log("PASS: dormant scheduled dispatcher uses canonical individual-message list grants and final SQL rechecks custom permission overrides; synthetic fetch only.");
   for(const [id,change,restore] of [
     [291,()=>fixture.exec("UPDATE settings SET value='0' WHERE key='sms_module_enabled'"),()=>fixture.exec("UPDATE settings SET value='1' WHERE key='sms_module_enabled'")],
     [292,()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11"),()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11")],
