@@ -60,6 +60,38 @@ const realFetch = global.fetch;
   global.fetch = async () => Response.json({ ack: true, event_id: "different", duplicate: false });
   await assert.rejects(storeRouterTelemetry(env, "ping", 5, "event-01", {}), /receipt mismatch/);
   assert.equal((await readCollectorTelemetry(env, query)).status, 503);
+  const monthlySource = fs.readFileSync("workers/lib/btrc-dis-monthly.ts", "utf8");
+  const monthlyCompiled = ts.transpileModule(monthlySource, {
+    compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS},
+  }).outputText;
+  const monthlyModule = { exports: {} };
+  new Function("module", "exports", "require", monthlyCompiled)(monthlyModule, monthlyModule.exports, name => {
+    assert.equal(name, "../../app/lib/collector-telemetry.server");
+    return mod.exports;
+  });
+  const {generateMonthlyBtrcDisReport} = monthlyModule.exports;
+  const archived = [];
+  global.fetch = async (url, options) => {
+    if (options.method === "POST") {
+      const event = JSON.parse(options.body);
+      assert.equal(event.family,"btrc");
+      assert.equal(event.source,"dis-monthly");
+      archived.push(event);
+      return Response.json({ack:true,event_id:event.event_id,duplicate:false});
+    }
+    assert.equal(url.searchParams.get("source"), "dis-monthly");
+    const month = url.searchParams.get("event_id");
+    return Response.json({rows:archived.filter(event => event.event_id === month)});
+  };
+  const reportDb = {prepare(sql) {
+    if(sql.startsWith("SELECT report_month")) return {bind(){return {all:async()=>({results:[]})};}};
+    assert.match(sql,/JOIN network_pppoe_sessions/);
+    return {bind() {return {all:async()=>({results:[{client_username:"subscriber-1",session_count:2}]})};}};
+  }};
+  assert.equal((await generateMonthlyBtrcDisReport(reportDb,"2026-11",env)).created,true);
+  assert.equal(archived[0].payload.rows[0].client_username,"subscriber-1");
+  assert.equal((await generateMonthlyBtrcDisReport(reportDb,"2026-11",env)).reason,"already_exists");
+  assert.equal(archived.length,1);
   console.log("PASS collector telemetry tenant pinning, distinct credentials, receipt validation and streamed CSV");
 })().catch(error => {
   console.error(error);

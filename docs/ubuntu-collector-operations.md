@@ -117,7 +117,13 @@ Worker's `COLLECTOR_TELEMETRY_WRITE_TOKEN` and
 different random secrets. The Collector workspace queries the receiver
 through the installation's authenticated ERP session.
 
-This staging mode switches the dedicated router telemetry endpoint's
-ping and interface bandwidth writes to the receiver. Existing monitoring
-pages still read their existing sources. MikroTik agent, NMS, Switch and
-BTRC producer migration and Windows storage integration are pending.
+This staging mode redirects dedicated router ping, agent ping, interface
+bandwidth, NMS ingest, Switch SNMP ingest and new monthly BTRC DIS reports
+to the receiver. Monthly DIS views and CSV/JSON downloads read those reports
+from the receiver while preserving access to pre-cutover reports. Raw sample
+rotation excludes monthly DIS reports. Other monitoring pages still read
+their existing sources. NMS features that
+depend on D1 sample processing, including rollups, ONU auto-mapping and
+sample-derived alerts, lack their local-mode replacements. PPPoE accounting,
+other telemetry writers, BTRC syslog producers and Windows integration remain outside
+the staging cutover.

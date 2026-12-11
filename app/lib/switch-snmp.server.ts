@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 /**
  * Standard IETF IF-MIB / IF-X-MIB read-only OIDs for Ethernet switch ports.
  * Only GET / GETNEXT / GETBULK / subtree operations; no SNMP SET or writes.
@@ -34,7 +35,7 @@ export type SwitchSnmpPayload={
  device_id:unknown;snmp_version:unknown;source_timestamp:unknown;ports:unknown;
 };
 /** Latest port snapshot + bounded CCTV-style FIFO traffic ring; never updates device or OLT rows. */
-export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload){
+export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload,env?:CollectorTelemetryEnv){
   if(payload.snmp_version!=="v2c"&&payload.snmp_version!=="v3")throw new SwitchSnmpValidationError("Only read-only SNMP v2c/v3 collector payloads are accepted");
   if(!Number.isSafeInteger(payload.device_id)||Number(payload.device_id)<1)throw new SwitchSnmpValidationError("Invalid switch ID");
   const deviceId=Number(payload.device_id);
@@ -49,6 +50,7 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
   if(!Array.isArray(payload.ports)||payload.ports.length===0||payload.ports.length>512)throw new SwitchSnmpValidationError("Supply 1–512 physical port samples");
   const seen=new Set<number>();
   const writes:D1PreparedStatement[]=[];
+  const localPorts: Record<string,unknown>[]=[];
   for(const raw of payload.ports as PortInput[]){
     if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new SwitchSnmpValidationError("Invalid port object");
     const idx=nint(raw.if_index,1_000_000);
@@ -67,6 +69,11 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
     if([raw.speed_bps,raw.rx_bytes,raw.tx_bytes,raw.rx_bps,raw.tx_bps].some((v,i)=>v!=null&&[speed,rx,tx,rxBps,txBps][i]===null))
       throw new SwitchSnmpValidationError("Invalid port counter or speed");
     const kind=classify(name,descr,speed);
+    if(env?.COLLECTOR_TELEMETRY_MODE){
+      localPorts.push({if_index:idx,if_name:name,if_alias:alias||null,port_type:kind,status,
+        speed_bps:speed,rx_bytes:rx,tx_bytes:tx,rx_bps:rxBps,tx_bps:txBps});
+      continue;
+    }
     writes.push(db.prepare(
       "INSERT INTO switch_snmp_ports_latest(device_id,if_index,if_name,if_alias,port_type,status,speed_bps,rx_bytes,tx_bytes,rx_bps,tx_bps,source_timestamp) "+
       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_id,if_index) DO UPDATE SET "+
@@ -77,6 +84,12 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
     writes.push(db.prepare(
       "INSERT OR IGNORE INTO switch_snmp_traffic_samples(device_id,if_index,source_timestamp,rx_bytes,tx_bytes,rx_bps,tx_bps) VALUES(?,?,?,?,?,?,?)"
     ).bind(deviceId,idx,timestamp,rx,tx,rxBps,txBps));
+  }
+  if(env?.COLLECTOR_TELEMETRY_MODE){
+    const {storeCollectorSample}=await import("./collector-telemetry.server");
+    await storeCollectorSample(env,"switch","device:"+deviceId,timestamp,
+      {device_id:deviceId,source_timestamp:timestamp,ports:localPorts});
+    return {device_id:deviceId,accepted:seen.size,source_timestamp:timestamp,retention_mode:"collector"};
   }
   // The SQLite AFTER INSERT trigger keeps the newest 160k traffic samples.
   // No age-based deletion. Device, customer, billing, and latest port data untouched.

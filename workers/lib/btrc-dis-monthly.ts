@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 type BtrcDisStatement = {
   bind(...values: unknown[]): BtrcDisStatement;
   all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
@@ -26,11 +27,15 @@ function bdMonthWindow(month: string) {
  * recorded PPPoE session overlapping the Bangladesh-local calendar month.
  * Safe to retry: report_month is the idempotency key.
  */
-export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string) {
+export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string, env?:CollectorTelemetryEnv) {
   const { start, end } = bdMonthWindow(month);
+  const local = env?.COLLECTOR_TELEMETRY_MODE
+    ? await import("../../app/lib/collector-telemetry.server") : null;
   const exists = await db.prepare("SELECT report_month FROM btrc_dis_monthly_reports WHERE report_month=?")
     .bind(month).all<{ report_month: string }>();
   if (exists.results?.length) return { created: false, reason: "already_exists", month };
+  if(local && env && (await local.readBtrcSnapshots(env,month)).some(row=>row.event_id===month))
+    return { created:false,reason:"already_exists",month };
 
   const result = await db.prepare(`
     SELECT c.id AS customer_id,
@@ -75,6 +80,17 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
   const sessionCount = rows.reduce((sum, row) => sum + row._session_count, 0);
   const publicRows = rows.map(({ _session_count, ...row }) => row);
   const status = "generated";
+  if(local && env){
+    try {
+      const receipt=await local.storeCollectorSample(env,"btrc","dis-monthly",month,
+        {headers:DIS_HEADERS,rows:publicRows,subscriber_count:publicRows.length,session_count:sessionCount,status});
+      if(!receipt.meta.changes)return {created:false,reason:"already_exists",month};
+    } catch(error) {
+      if(error instanceof local.CollectorTelemetryConflict) return {created:false,reason:"already_exists",month};
+      throw error;
+    }
+    return {created:true,month,subscriberCount:publicRows.length,sessionCount,status};
+  }
   await db.prepare(`
     INSERT OR IGNORE INTO btrc_dis_monthly_reports
       (report_month,period_start_utc,period_end_utc,subscriber_count,session_count,source,report_json,status)
@@ -85,12 +101,12 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
 }
 
 /** On Bangladesh-local day 1, snapshot the complete preceding calendar month. */
-export async function runMonthlyBtrcDisSchedule(db: BtrcDisDb, scheduledAt: Date) {
+export async function runMonthlyBtrcDisSchedule(db: BtrcDisDb, scheduledAt: Date, env?:CollectorTelemetryEnv) {
   const bd = new Date(scheduledAt.getTime() + 6 * 60 * 60 * 1000);
   if (bd.getUTCDate() !== 1) return null;
   const year = bd.getUTCFullYear();
   const month = bd.getUTCMonth(); // zero-based current month in Bangladesh
   const previous = new Date(Date.UTC(year, month - 1, 1));
   const reportMonth = `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, "0")}`;
-  return generateMonthlyBtrcDisReport(db, reportMonth);
+  return generateMonthlyBtrcDisReport(db, reportMonth, env);
 }

@@ -85,6 +85,13 @@ class ReceiverTests(unittest.TestCase):
                 db.execute("UPDATE telemetry SET received_at='2000-01-01T00:00:00+00:00' WHERE family='ping'")
             _, body = self.read_telemetry("family=ping", read_token)
             self.assertEqual(json.loads(body)["rows"], [])
+            monthly = {"event_id": "2026-11", "source": "dis-monthly", "family": "btrc", "payload": {"rows": []}}
+            self.assertEqual(self.post(monthly, path="/telemetry")[0], 200)
+            with closing(receiver.connect_telemetry()) as db, db:
+                db.execute("UPDATE telemetry SET received_at='2000-01-01T00:00:00+00:00' WHERE family='btrc'")
+            status, body = self.read_telemetry("family=btrc&source=dis-monthly&event_id=2026-11", read_token)
+            self.assertEqual(status, 200)
+            self.assertEqual([row["event_id"] for row in json.loads(body)["rows"]], ["2026-11"])
             self.assertEqual(self.rows(), [])
 
     def rows(self):

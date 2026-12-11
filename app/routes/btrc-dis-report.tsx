@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, redirect, useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -18,7 +19,7 @@ function previousCompleteBdMonth(now = new Date()) {
   return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 export async function action({ request, context }: ActionFunctionArgs) {
-  const env = context.cloudflare.env as AuthEnv;
+  const env = context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;
   const session = await getAdminSession(env, request);
   if (!session) throw new Response("Unauthorized", { status: 401 });
   if (!isSameOrigin(request)) throw new Response("Invalid request origin", { status: 403 });
@@ -30,7 +31,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!validMonth(month) || month !== previousCompleteBdMonth()) {
     throw new Response("Only the previous completed Bangladesh month can be generated manually.", { status: 400 });
   }
-  const result = await generateMonthlyBtrcDisReport(env.DB, month);
+  let result;
+  try { result = await generateMonthlyBtrcDisReport(env.DB, month, env); }
+  catch { throw new Response("Monthly report storage unavailable.", {status:503,headers:{"Cache-Control":"no-store"}}); }
   return redirect("/reports/btrc-dis?test=" + encodeURIComponent(result.created ? "created" : result.reason || "unchanged") + (result.created || result.reason === "already_exists" ? "&month=" + encodeURIComponent(month) : ""));
 }
 function snapshotRows(value: string, month: string): Row[] {
@@ -55,7 +58,7 @@ function snapshotRows(value: string, month: string): Row[] {
   }));
 }
 export async function loader({request,context}:LoaderFunctionArgs) {
-  const env=context.cloudflare.env as AuthEnv;
+  const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;
   const session=await getStaffSession(env,request,false,{throwOnError:true})
     .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"Cache-Control":"no-store"}}); });
   if(!session) throw new Response("Unauthorized",{status:401});
@@ -64,14 +67,39 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const month=(url.searchParams.get("month")||"").trim();
   if(month&&!validMonth(month)) throw new Response("Invalid report month",{status:400});
   const {results:months=[]}=await env.DB.prepare("SELECT report_month,subscriber_count,session_count,generated_at,status FROM btrc_dis_monthly_reports ORDER BY report_month DESC LIMIT 60").all<{report_month:string;subscriber_count:number;session_count:number;generated_at:string;status:string}>();
-  if(url.searchParams.get("format")==="csv") {
+  const localReports = new Map<string,{report_json:string;generated_at:string;session_count:number}>();
+  if(env.COLLECTOR_TELEMETRY_MODE){
+    try {
+      const {readBtrcSnapshots} = await import("../lib/collector-telemetry.server");
+      const reports=await readBtrcSnapshots(env);
+      if(month&&!reports.some(row=>row.event_id===month)) reports.push(...await readBtrcSnapshots(env,month));
+      for(const row of reports){
+        if(!validMonth(row.event_id)||!row.payload||typeof row.payload!=="object") continue;
+        const payload=row.payload as {subscriber_count?:number;session_count?:number;status?:string};
+        const sessions=Number(payload.session_count)||0;
+        localReports.set(row.event_id,{report_json:JSON.stringify(payload),generated_at:row.received_at,session_count:sessions});
+        const saved={report_month:row.event_id,subscriber_count:Number(payload.subscriber_count)||0,session_count:sessions,
+          generated_at:row.received_at,status:payload.status||"generated"};
+        const index=months.findIndex(item=>item.report_month===row.event_id);
+        if(index<0) months.push(saved);
+        else months[index]=saved;
+      }
+      months.sort((a,b)=>b.report_month.localeCompare(a.report_month));
+    } catch {
+      throw new Response("Monthly report archive unavailable.", {status:503,headers:{"Cache-Control":"no-store"}});
+    }
+  }
+  const format=url.searchParams.get("format");
+  if(format==="csv"||format==="json") {
     if(!hasPermission(session,"btrc.dis.export")) throw new Response("Forbidden",{status:403});
     if(!month) throw new Response("Select a saved monthly report before downloading CSV.",{status:400});
-    const snapshot=await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
+    const snapshot=localReports.get(month)??await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     let rows:Row[];
     try { rows=snapshotRows(snapshot.report_json,month); }
     catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
+    if(format==="json") return Response.json({month,rows},{headers:{"Cache-Control":"private, no-store",
+      "Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.json"'}});
     const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\r\n");
     return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
   }
@@ -79,7 +107,7 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   let generatedAt:string|null=null;
   let sessionCount=0;
   if(month) {
-    const snapshot=await env.DB.prepare("SELECT report_json,generated_at,session_count FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string;generated_at:string;session_count:number}>();
+    const snapshot=localReports.get(month)??await env.DB.prepare("SELECT report_json,generated_at,session_count FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string;generated_at:string;session_count:number}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     try { rows=snapshotRows(snapshot.report_json,month); } catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
     generatedAt=snapshot.generated_at;
@@ -94,7 +122,8 @@ export default function BtrcDisReport() {
   return <main style={{maxWidth:1400,margin:"0 auto",padding:20,display:"grid",gap:14,color:"#173047"}}>
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"6px 0"}}>{t("BTRC Monthly DIS Report")}</h1><small>{t("Automatic monthly snapshot · Excel-compatible CSV · 11 columns")}</small></div>
-      {d.month&&d.canExport?<a href={download} style={primary}>{t("Download CSV")}</a>:null}
+      {d.month&&d.canExport?<div><a href={download} style={primary}>{t("Download CSV")}</a>{" "}
+        <a href={"/reports/btrc-dis?month="+encodeURIComponent(d.month)+"&format=json"} style={primary}>{t("Download JSON")}</a></div>:null}
     </header>
     <section style={panel}>
       <form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}>

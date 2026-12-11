@@ -321,5 +321,14 @@ assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);assert.deepEqual
 let invalidCalls=0;
 await assert.rejects(deliverSnmpBatch(endpoint,token,{...batch,ports:[{if_index:1,status:'bogus'}]},{fetcher:async(_u,o)=>{invalidCalls++;return send(JSON.parse(o.body));},pause:async()=>assert.fail('permanent validation error retried')}),/HTTP 422/);
 assert.equal(invalidCalls,1);
+const localWrites=[];
+const localIngest=new Function('receiver',load('app/lib/switch-snmp.server.ts').replace('await import("./collector-telemetry.server")','receiver')+'\nreturn ingestSwitchSnmpPayload;')({
+ storeCollectorSample:async(_env,family,source,eventId,payload)=>localWrites.push({family,source,eventId,payload})
+});
+const beforeLocal=batchCalls;
+const local=await localIngest(db,batch,{COLLECTOR_TELEMETRY_MODE:"receiver-v1"});
+assert.equal(local.retention_mode,"collector");assert.equal(localWrites.length,1);
+assert.equal(localWrites[0].family,"switch");assert.equal(localWrites[0].source,"device:7");
+assert.equal(localWrites[0].payload.ports[0].if_index,1);assert.equal(batchCalls,beforeLocal);
 """],check=True)
 print("Switch receiver storage failure/identical retry and validation status regression passed")

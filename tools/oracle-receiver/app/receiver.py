@@ -20,6 +20,7 @@ TELEMETRY_MAX_BYTES = 128 * 1024 * 1024
 TELEMETRY_RETENTION_DAYS = 30
 MAX_TELEMETRY_PAYLOAD = 8192
 MAX_QUERY_ROWS = 500
+MAX_EXPORT_PAYLOAD = 4 * 1024 * 1024
 MIN_FREE_BYTES = 256 * 1024 * 1024
 
 class EventConflict(ValueError):
@@ -108,14 +109,16 @@ def connect_telemetry():
 
 def rotate_telemetry(db, now):
     cutoff = (now - timedelta(days=TELEMETRY_RETENTION_DAYS)).isoformat()
-    db.execute("DELETE FROM telemetry WHERE received_at < ?", (cutoff,))
+    # Monthly DIS artifacts remain available for reporting beyond the raw sample window.
+    raw_sample = "NOT (family='btrc' AND source='dis-monthly')"
+    db.execute("DELETE FROM telemetry WHERE received_at < ? AND " + raw_sample, (cutoff,))
     pages = db.execute("PRAGMA page_count").fetchone()[0]
     page_size = db.execute("PRAGMA page_size").fetchone()[0]
     if pages * page_size >= TELEMETRY_MAX_BYTES * 3 // 4:
         free_pages = db.execute("PRAGMA freelist_count").fetchone()[0]
         if free_pages * page_size < TELEMETRY_MAX_BYTES // 8:
             db.execute("DELETE FROM telemetry WHERE rowid IN "
-                       "(SELECT rowid FROM telemetry ORDER BY received_at LIMIT 4096)")
+                       "(SELECT rowid FROM telemetry WHERE " + raw_sample + " ORDER BY received_at LIMIT 4096)")
 
 
 def store_telemetry(event):
@@ -125,7 +128,8 @@ def store_telemetry(event):
     if not isinstance(event.get("payload"), dict):
         raise ValueError("Telemetry payload must be an object")
     payload = canonical_event(event["payload"])
-    if len(payload.encode()) > MAX_TELEMETRY_PAYLOAD:
+    budget = MAX_TELEMETRY_PAYLOAD if family in {"ping", "bandwidth"} else MAX_BODY
+    if len(payload.encode()) > budget:
         raise ValueError("Telemetry payload exceeds limit")
     now = datetime.now(timezone.utc)
     with closing(connect_telemetry()) as db, db:
@@ -144,12 +148,27 @@ def store_telemetry(event):
     return False
 
 
-def query_telemetry(family, limit):
+def query_telemetry(family, limit, source=None, event_id=None):
     with closing(connect_telemetry()) as db, db:
         rotate_telemetry(db, datetime.now(timezone.utc))
-        return db.execute("SELECT received_at,source,event_id,payload FROM telemetry "
-                          "WHERE family=? ORDER BY received_at DESC,rowid DESC LIMIT ?",
-                          (family, limit)).fetchall()
+        condition = "family=?"
+        args = [family]
+        if source is not None:
+            condition += " AND source=?"
+            args.append(source)
+        if event_id is not None:
+            condition += " AND event_id=?"
+            args.append(event_id)
+        cursor = db.execute("SELECT received_at,source,event_id,payload FROM telemetry WHERE " +
+                            condition + " ORDER BY received_at DESC,rowid DESC LIMIT ?", (*args, limit))
+        rows = []
+        remaining = MAX_EXPORT_PAYLOAD
+        for row in cursor:
+            remaining -= sum(len(value.encode()) for value in row)
+            if remaining < 0:
+                break
+            rows.append(row)
+        return rows
 
 
 def csv_safe(value):
@@ -176,18 +195,24 @@ class Handler(BaseHTTPRequestHandler):
         if not token or token == TOKEN or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
             return self.reply(401, {"error": "unauthorized"})
         try:
-            values = parse_qs(query, strict_parsing=True, max_num_fields=3, keep_blank_values=True)
-            if not values.keys() <= {"family", "format", "limit"} or any(len(v) != 1 for v in values.values()):
+            values = parse_qs(query, strict_parsing=True, max_num_fields=5, keep_blank_values=True)
+            if not values.keys() <= {"family", "format", "limit", "source", "event_id"} or any(len(v) != 1 for v in values.values()):
                 raise ValueError()
             family = values.get("family", [""])[0]
             format_name = values.get("format", ["json"])[0]
             limit = int(values.get("limit", ["100"])[0])
+            source = values.get("source", [None])[0]
+            event_id = values.get("event_id", [None])[0]
+            if event_id is not None and (source is None or not 1 <= len(event_id) <= 200):
+                raise ValueError()
+            if source is not None and not 1 <= len(source) <= 200:
+                raise ValueError()
             if family not in TELEMETRY_FAMILIES or format_name not in {"json", "csv"} or not 1 <= limit <= MAX_QUERY_ROWS:
                 raise ValueError()
         except ValueError:
             return self.reply(400, {"error": "invalid_query"})
         try:
-            rows = query_telemetry(family, limit)
+            rows = query_telemetry(family, limit, source, event_id)
         except sqlite3.Error:
             return self.reply(503, {"error": "storage_unavailable"})
         if format_name == "json":
@@ -230,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                 return self.reply(400, {"error": "invalid_request_framing"})
             size = int(self.headers.get("Content-Length", "0"))
-            if size <= 0 or size > MAX_BODY:
+            max_body = MAX_BODY + 4096 if self.path == "/telemetry" else MAX_BODY
+            if size <= 0 or size > max_body:
                 return self.reply(413, {"error": "invalid_size"})
 
             raw = self.rfile.read(size)

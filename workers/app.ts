@@ -1924,7 +1924,7 @@ export default {
       const autoOffConfigured=await env.DB.prepare("SELECT value FROM settings WHERE key='auto_off_enabled'").first<{value:string}>();
       if(!autoOffConfigured) await runAutoSuspend(env.DB);
       try {
-        await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
+        await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime), env);
       } catch (error) {
         console.error("Scheduled monthly BTRC DIS snapshot failed", error);
       }

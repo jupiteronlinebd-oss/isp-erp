@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual, type AuthEnv } from "../lib/auth.server";
 import { readNmsIngestBody } from "../lib/nms-ingest-body.server.mjs";
@@ -8,7 +9,7 @@ const validStamp=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v)
 const key=(v:unknown,max=100)=>typeof v==="string"&&v.trim()?v.trim().slice(0,max):null;
 
 export async function action({request,context}:ActionFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
  const auth=request.headers.get("Authorization")||"",token=auth.startsWith("Bearer ")?auth.slice(7).trim():"";
  if(!/^[0-9a-f]{64}$/i.test(token))return json({success:false,error:"Bearer token required"},401);
  const contentType=request.headers.get("Content-Type")||"";
@@ -30,7 +31,7 @@ export async function action({request,context}:ActionFunctionArgs){
  // Receipt identifies the committed event envelope, not every submitted row,
  // downstream alerts, another destination, or long-term retention.
  const receipt = {version:1,scope:"event_commit",event_id:eventId,device_id:deviceId,payload_hash:payloadHash};
- const existingEvent = await findEvent();
+ const existingEvent = env.COLLECTOR_TELEMETRY_MODE ? null : await findEvent();
  const replayResponse = (event: NonNullable<typeof existingEvent>) =>
    event.agent_id === Number(agent.id) && event.payload_hash === payloadHash
      ? json({success:true,duplicate:true,receipt})
@@ -39,6 +40,21 @@ export async function action({request,context}:ActionFunctionArgs){
  // Keep uncommitted samples in the collector spool while collection is paused.
  if(!await collectionPermitted(env.DB,[["collector",agent.id],["device",deviceId]]))
    return json({success:false,paused:true,error:"Collection is paused; retain this event for retry"},503);
+ if(env.COLLECTOR_TELEMETRY_MODE){
+   const { storeCollectorSample, CollectorTelemetryConflict } = await import("../lib/collector-telemetry.server");
+   try {
+     const committed = await storeCollectorSample(env,"nms","agent:"+agent.id+":device:"+deviceId,eventId,
+       {event_type:type,source_timestamp:new Date(stamp).toISOString(),payload_hash:payloadHash,
+        metrics:Array.isArray(body.metrics)?body.metrics.slice(0,120):[],
+        interfaces:Array.isArray(body.interfaces)?body.interfaces.slice(0,256):[],
+        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]});
+     await env.DB.prepare("UPDATE nms_agent_registrations SET last_seen_at=datetime('now'),last_error=NULL WHERE id=?").bind(agent.id).run();
+     return json({success:true,duplicate:committed.meta.changes===0,receipt});
+   } catch(error) {
+     if(error instanceof CollectorTelemetryConflict) return json({success:false,error:"Event ID conflict"},409);
+     return json({success:false,error:"Collector storage unavailable; retain this event for retry"},503);
+   }
+ }
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
  const statements: D1PreparedStatement[] = [env.DB.prepare(
    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"

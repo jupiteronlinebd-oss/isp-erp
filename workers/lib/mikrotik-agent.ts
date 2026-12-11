@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 import {turboDeliveryProfile,acknowledgeTurboBoost} from "../../app/lib/turbo-boost.server";
 import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
 import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
@@ -975,7 +976,7 @@ async function recordAgentSessionIncarnations(env:{DB:D1Database},routerId:numbe
 }
 
 
-export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
+export async function handleMikrotikAgentPing(request: Request, env: CollectorTelemetryEnv & { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json"))
@@ -1002,7 +1003,8 @@ export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Data
     youtube: { label: "YouTube", address: "youtube.com" }, whatsapp: { label: "WhatsApp", address: "whatsapp.com" },
     imo: { label: "IMO", address: "imo.im" }, cloudflare: { label: "Cloudflare", address: "cloudflare.com" }
   };
-  const seen = new Set<string>(), statements: any[] = [];
+  const seen = new Set<string>(), statements: D1PreparedStatement[] = [];
+  const localSamples: { eventId: string; payload: Record<string,unknown> }[] = [];
   for (const sample of samples) {
     const targetKey = String(sample?.target_key || "").trim().toLowerCase(), target = allowed[targetKey];
     const status = String(sample?.status || "").trim().toLowerCase(), loss = Number(sample?.packet_loss);
@@ -1014,11 +1016,29 @@ export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Data
         status !== (received > 0 ? "online" : "offline") || !/^[A-Za-z0-9._:-]{8,100}$/.test(eventId) || seen.has(targetKey))
       return Response.json({ success: false, error: "Invalid or duplicate ping result." }, { status: 400, headers });
     seen.add(targetKey);
+    if(env.COLLECTOR_TELEMETRY_MODE){
+      localSamples.push({eventId,payload:{target_key:targetKey,target_label:target.label,target_address:target.address,
+        status,latency_ms:null,packet_loss:loss,source_timestamp:new Date(timestampMs).toISOString()}});
+      continue;
+    }
     statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_router_ping_samples
       (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp)
       VALUES(?,?,?,?,?,?,NULL,?,?)`).bind(telemetryRouterId,eventId,targetKey,target.label,target.address,status,loss,timestamp));
   }
-  const results = await env.DB.batch(statements);
+  let results: {meta?:{changes?:number}}[];
+  if(env.COLLECTOR_TELEMETRY_MODE){
+    const {storeRouterTelemetry,CollectorTelemetryConflict}=await import("../../app/lib/collector-telemetry.server");
+    try {
+      results = await Promise.all(localSamples.map(({eventId,payload}) =>
+        storeRouterTelemetry(env,"ping",telemetryRouterId,eventId,payload)));
+    } catch(error){
+      if(error instanceof CollectorTelemetryConflict)
+        return Response.json({success:false,error:"Ping event ID conflict."},{status:409,headers});
+      return Response.json({success:false,error:"Collector telemetry unavailable."},{status:503,headers});
+    }
+  }else{
+    results = await env.DB.batch(statements);
+  }
   const accepted = results.reduce((count: number, row: any) => count + (Number(row?.meta?.changes) || 0), 0);
   if (accepted > 0) await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(telemetryRouterId).run();
   return Response.json({ success: true, accepted, duplicate: accepted === 0 }, { headers });

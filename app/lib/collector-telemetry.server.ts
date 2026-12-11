@@ -25,22 +25,42 @@ async function destination(env: CollectorTelemetryEnv, method: "GET" | "POST") {
   return { url: new URL("/telemetry", origin), authorization: "Bearer " + token };
 }
 
+export class CollectorTelemetryConflict extends Error {}
+
 export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "ping" | "bandwidth",
   routerId: number, eventId: string, payload: Record<string, unknown>) {
+  return storeCollectorSample(env, family, "router:" + routerId, eventId, payload);
+}
+
+export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc",
+  source: string, eventId: string, payload: Record<string, unknown>) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     headers: { Authorization: authorization, "Content-Type": "application/json" },
-    body: JSON.stringify({ family, event_id: eventId, source: "router:" + routerId, payload }),
+    body: JSON.stringify({ family, event_id: eventId, source, payload }),
   });
+  if (response.status === 409) throw new CollectorTelemetryConflict("Telemetry ID conflict");
   if (!response.ok) throw Error("Collector rejected telemetry");
   const receipt = await response.json<{ ack?: boolean; event_id?: string; duplicate?: boolean }>();
   if (receipt.ack !== true || receipt.event_id !== eventId || typeof receipt.duplicate !== "boolean") {
     throw Error("Collector receipt mismatch");
   }
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
+}
+
+export async function readBtrcSnapshots(env: CollectorTelemetryEnv, month?:string) {
+  const { url,authorization } = await destination(env,"GET");
+  const params = new URLSearchParams({family:"btrc",format:"json",limit:month?"1":"60",source:"dis-monthly"});
+  if(month) params.set("event_id",month);
+  url.search = params.toString();
+  const response = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok) throw Error("BTRC archive unavailable");
+  const data = await response.json<{rows?:{event_id:string;received_at:string;payload:unknown}[]}>();
+  if(!Array.isArray(data.rows)) throw Error("Invalid BTRC archive response");
+  return data.rows;
 }
 
 // Caller verifies the installation operator session before forwarding a query.
