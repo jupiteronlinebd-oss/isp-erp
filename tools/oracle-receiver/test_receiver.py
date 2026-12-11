@@ -428,6 +428,30 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(send({"op":"publish"})[0],200)
             self.assertEqual(read(1),(200,{"rows":[two],"next_offset":2,"total":2}))
             self.assertEqual(read(0,receiver.TOKEN)[0],401)
+            conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+            try:
+                conn.request("GET","/session-identity?router=4&generation="+manifest["generation"]+
+                             "&username=ONE&session_id=s1",headers={"Authorization":"Bearer reader"})
+                reply=conn.getresponse()
+                self.assertEqual(reply.status,200)
+                self.assertEqual(json.loads(reply.read()),{"match":{"session_id":"s1","uptime_seconds":5}})
+            finally:
+                conn.close()
+
+
+    def test_backup_preserves_sqlite_telemetry_with_open_wal(self):
+        spec = importlib.util.spec_from_file_location("receiver_backup", Path(__file__).parent / "app/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
+        raw = {"family":"ping","source":"router:1","event_id":"backup-fixture","payload":{"packet_loss":4}}
+        with closing(receiver.connect_telemetry()):
+            receiver.store_telemetry(raw)
+            destination=Path(self.temp.name)/"replica-bootstrap.db"
+            backup.backup_file(Path(receiver.DB+".telemetry"),destination)
+            with closing(sqlite3.connect(destination)) as db:
+                self.assertEqual(db.execute("SELECT event_id FROM telemetry").fetchall(),[("backup-fixture",)])
+            if os.name!="nt":
+                self.assertEqual(destination.stat().st_mode & 0o777,0o600)
 
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:

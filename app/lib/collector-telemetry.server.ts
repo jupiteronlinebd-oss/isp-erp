@@ -128,13 +128,23 @@ export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:nu
 }
 
 export async function mirrorCollectorSessionPage(env:CollectorTelemetryEnv,router:number,generation:string,
-  expected:number,expiresAt:number,page?:{offset:number;rows:Record<string,unknown>[]}){
+  expected:number,expiresAt:number,page?:{offset:number;rows:Record<string,unknown>[]},validateOnly=false){
   const {url,authorization}=await destination(env,"POST");
   url.pathname="/session-pages";
   const result=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
     headers:{Authorization:authorization,"Content-Type":"application/json"},
-    body:JSON.stringify({op:page?"page":"publish",router,generation,expected,expires_at:expiresAt,...page})});
+    body:JSON.stringify({op:page?"page":validateOnly?"validate":"publish",router,generation,expected,expires_at:expiresAt,...page})});
   if(!result.ok||(await result.json<{ack?:boolean}>()).ack!==true)throw Error("Receiver session snapshot unavailable");
+}
+
+export async function verifyCollectorSessionIdentity(env:CollectorTelemetryEnv,router:number,generation:string,username:string,sessionId:string){
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/session-identity";
+  url.search=new URLSearchParams({router:String(router),generation,username,session_id:sessionId}).toString();
+  const result=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!result.ok)throw Error("Receiver session evidence unavailable");
+  const {match}=await result.json<{match?:{session_id:string;uptime_seconds:number}|null}>();
+  return match?.session_id===sessionId&&Number.isSafeInteger(match.uptime_seconds)&&match.uptime_seconds>=3;
 }
 
 export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card"|"pppoe_summary",ids:number[]) {

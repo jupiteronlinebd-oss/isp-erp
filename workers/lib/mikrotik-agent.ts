@@ -244,7 +244,7 @@ async function endAgentOperation(db:D1Database,operation:AgentOperation,outcome:
   ]);
   await reconcileAfterAgentOperation(db,operation);
 }
-async function claimAgentOperation(env:{DB:D1Database},routerId:number,requestHash:string,allowDispatch:boolean,allowKick=true):Promise<(AgentOperation&{force_password:number;extended:true})|null>{
+async function claimAgentOperation(env:CollectorTelemetryEnv,routerId:number,requestHash:string,allowDispatch:boolean,allowKick=true):Promise<(AgentOperation&{force_password:number;extended:true})|null>{
   const db=env.DB;
   const stale=(await db.prepare(`SELECT m.* FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id
     WHERE q.router_id=? AND q.status='claimed' AND m.outcome IS NULL AND q.claimed_at<=datetime('now','-2 minutes') ORDER BY q.id LIMIT 5`).bind(routerId).all<AgentOperation>()).results;
@@ -256,13 +256,29 @@ async function claimAgentOperation(env:{DB:D1Database},routerId:number,requestHa
   if(!await operationEnvironment(env,operation.tenant_id)){
     await endAgentOperation(db,operation,"cancelled","Operation installation or feature authorization changed.");return null;
   }
+  let receiverGeneration:string|null=null;
+  if(operation.kind==="kick"&&env.COLLECTOR_TELEMETRY_MODE==="receiver-v1"&&env.COLLECTOR_SESSION_PAGE_MIRROR==="1"){
+    if(!operation.session_id)return null;
+    const current=await db.prepare(`SELECT published_generation FROM mikrotik_agent_sync_batches
+      WHERE tenant_id=? AND router_id=? AND stream='sessions' AND published_token_hash=? AND published_at_ms>=?`)
+      .bind(operation.tenant_id,routerId,requestHash,Date.now()-120000).first<{published_generation:string|null}>();
+    if(!current?.published_generation)return null;
+    try {
+      const {verifyCollectorSessionIdentity}=await import("../../app/lib/collector-telemetry.server");
+      if(!await verifyCollectorSessionIdentity(env,routerId,current.published_generation,operation.username,operation.session_id))return null;
+      receiverGeneration=current.published_generation;
+    }catch{return null;} // Leave pending without borrowing stale session evidence.
+  }
+  const receiverFence=receiverGeneration?`AND EXISTS(SELECT 1 FROM mikrotik_agent_sync_batches b
+    WHERE b.tenant_id=m.tenant_id AND b.router_id=m.router_id AND b.stream='sessions' AND b.published_generation=?
+    AND b.published_token_hash=? AND b.published_at_ms >= CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-120000)`:"";
   const token=crypto.randomUUID();
   const [claim,metadata]=await db.batch([
     db.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),attempt_count=attempt_count+1
       WHERE id=? AND router_id=? AND status='pending' AND EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id
-       AND m.claim_token IS NULL AND m.outcome IS NULL AND ${operationAuthoritySql(true)}
+       AND m.claim_token IS NULL AND m.outcome IS NULL AND ${operationAuthoritySql(true)} ${receiverFence}
        AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=m.router_id AND t.is_active=1 AND (t.token_hash=? OR t.pending_token_hash=?)))`)
-      .bind(operation.command_id,routerId,requestHash,requestHash),
+      .bind(operation.command_id,routerId,...(receiverGeneration?[receiverGeneration,requestHash]:[]),requestHash,requestHash),
     db.prepare(`UPDATE mikrotik_agent_command_metadata AS m SET claim_token=?,claimed_token_hash=?,
       session_uptime_seconds=CASE WHEN kind='kick' THEN (SELECT uptime_seconds FROM mikrotik_agent_session_observations s
         WHERE s.tenant_id=m.tenant_id AND s.router_id=m.router_id AND s.customer_id=m.customer_id AND s.incarnation=m.session_incarnation AND s.active=1) END

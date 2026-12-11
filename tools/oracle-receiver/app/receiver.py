@@ -906,7 +906,7 @@ def session_page_action(data):
     if op=="page":
         keys|={"offset","rows"}
     now=int(datetime.now(timezone.utc).timestamp()*1000)
-    if (set(data)!=keys or op not in ("page","publish") or type(router) is not int or not 0<router<2**53
+    if (set(data)!=keys or op not in ("page","validate","publish") or type(router) is not int or not 0<router<2**53
         or not isinstance(generation,str) or not re.fullmatch("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",generation)
         or type(expected) is not int or not 0<=expected<=50000 or type(expires) is not int
         or not now<expires<=now+125000):
@@ -956,7 +956,8 @@ def session_page_action(data):
                (router,generation)).fetchone()
             if count!=expected or distinct!=expected:
                 raise EventConflict("Incomplete or nonunique session manifest")
-            db.execute("UPDATE receiver_session_batches SET published=1 WHERE router=? AND generation=?",(router,generation))
+            if op=="publish":
+                db.execute("UPDATE receiver_session_batches SET published=1 WHERE router=? AND generation=?",(router,generation))
     return {"duplicate":False}
 
 
@@ -1328,6 +1329,36 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def published_session_identity(self, query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=4)
+            if set(params)!={"router","generation","username","session_id"} or any(len(v)!=1 for v in params.values()):
+                raise ValueError()
+            router=int(params["router"][0])
+            generation,username,session=(params[key][0] for key in ("generation","username","session_id"))
+            if (not 0<router<2**53 or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",generation)
+                or not 1<=len(username)<=255 or not re.fullmatch(r"[A-Za-z0-9:._-]{1,128}",session)):
+                raise ValueError()
+            now=int(datetime.now(timezone.utc).timestamp()*1000)
+            with closing(connect_telemetry()) as db:
+                rows=db.execute("""SELECT json_extract(j.value,'$.session_id'),json_extract(j.value,'$.uptime_seconds')
+                  FROM receiver_session_batches b JOIN receiver_session_pages p
+                    ON p.router=b.router AND p.generation=b.generation,json_each(p.payload) j
+                  WHERE b.router=? AND b.generation=? AND b.published=1 AND b.expires_at>?
+                    AND lower(trim(json_extract(j.value,'$.name')))=lower(trim(?)) LIMIT 2""",
+                    (router,generation,now,username)).fetchall()
+            if len(rows)!=1 or rows[0][0]!=session:
+                return self.reply(200,{"match":None})
+            return self.reply(200,{"match":{"session_id":session,"uptime_seconds":rows[0][1]}})
+        except (ValueError,TypeError):
+            return self.reply(400,{"error":"invalid_session_identity"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def published_session_page(self, query):
         token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
         auth=self.headers.get("Authorization","").encode()
@@ -1361,6 +1392,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self.path.partition("?")
+        if route[0] == "/session-identity":
+            return self.published_session_identity(route[2])
         if route[0] == "/session-pages":
             return self.published_session_page(route[2])
         if route[0] == "/device-snapshots":

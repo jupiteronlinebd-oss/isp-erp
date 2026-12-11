@@ -123,11 +123,11 @@ const activeRows=`SELECT j.value->>'name' name,lower(trim(j.value->>'name')) use
  WHERE b.tenant_id=? AND b.router_id=? AND b.stream='sessions' AND b.published_at_ms>=?
  AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=b.router_id AND t.is_active=1 AND (t.token_hash=b.published_token_hash OR t.pending_token_hash=b.published_token_hash))`;
 
-async function mirrorSessions(env:Env,batch:Batch,router:number,page?:{offset:number;rows:Record<string,unknown>[]}){
+async function mirrorSessions(env:Env,batch:Batch,router:number,page?:{offset:number;rows:Record<string,unknown>[]},validateOnly=false){
  if(batch.stream!=="sessions"||env.COLLECTOR_TELEMETRY_MODE!=="receiver-v1"||env.COLLECTOR_SESSION_PAGE_MIRROR!=="1")return true;
  try{
   const {mirrorCollectorSessionPage}=await import("../../app/lib/collector-telemetry.server");
-  await mirrorCollectorSessionPage(env,router,batch.generation,batch.row_total,batch.expires_at_ms,page);
+  await mirrorCollectorSessionPage(env,router,batch.generation,batch.row_total,batch.expires_at_ms,page,validateOnly);
   return true;
  }catch{return false;}
 }
@@ -212,6 +212,7 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   return {receipt:receipt(batch,"commit"),sessionCommitted:false};
  } // Lost receipt retries never claim another command.
  if(batch.next_offset!==batch.row_total||batch.received_json!==batch.expected_json)return reject(409,"Sync snapshot is incomplete.");
+ if(!await mirrorSessions(env,batch,router,undefined,true))return reject(503,"Receiver session manifest could not be verified.");
  return await commitBatch(env,scope,batch,now);
 }
 

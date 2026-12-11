@@ -247,3 +247,14 @@ primary when its heartbeat recovers. The installation still has one pinned
 telemetry receiver origin. Config-sync selection does not replicate
 receiver history or switch router ingest or ERP history reads to another
 database.
+
+
+In session-page mirror mode the receiver also validates a complete manifest
+before the ERP publishes it. An authenticated Kick needs a unique matching
+username and session ID in that published receiver generation. The existing
+D1 command claim still checks token, control revision and session incarnation
+and now also fences against a generation change after the receiver lookup.
+
+The receiver backup job includes the telemetry SQLite database if it exists.
+This gives an integrity-checked point-in-time seed for a standby. It is not
+continuous replication and is not used to promote the standby automatically.
