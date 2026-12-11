@@ -355,7 +355,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal(localBoard.control.selection_only, false);
   const primaryId = crypto.randomUUID(), backupId = crypto.randomUUID();
   for (const [id,name,key] of [[primaryId,"Primary","e".repeat(64)],[backupId,"Backup","f".repeat(64)]])
-    sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,key);
+    sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,await digest(key));
   const assigned = { ...defaults, primary_node_id: primaryId, backup_node_id: backupId, failover_enabled: true };
   // The assignment guard must match runtime capability selection: scalar and
   // object JSON are not capabilities arrays, even if they contain the name.
@@ -368,6 +368,17 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   const assignment = await settings({settings:assigned,expected:JSON.stringify(defaults)});
   assert.equal(assignment.status,200);
   const assignedVersion = (await assignment.json()).version;
+  const nodeSync = async (id,key) => (await call(hostMachine,{node:id,op:"config-sync"},key)).json();
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id IN (?,?)").run(primaryId,backupId);
+  assert.deepEqual((await nodeSync(primaryId,"e".repeat(64))).read_only_snmp,
+    {role:"primary",selected:true,failover_enabled:true,offline_after_seconds:180});
+  assert.equal((await nodeSync(backupId,"f".repeat(64))).read_only_snmp.selected,false);
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primaryId);
+  assert.deepEqual((await nodeSync(backupId,"f".repeat(64))).read_only_snmp,
+    {role:"standby",selected:true,failover_enabled:true,offline_after_seconds:180});
+  sql.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primaryId);
+  assert.equal((await nodeSync(primaryId,"e".repeat(64))).read_only_snmp.selected,true);
+
   sql.prepare("UPDATE collector_hosts SET capabilities='[]' WHERE id=?").run(primaryId);
   const pausedAssigned = await settings({settings:{...assigned,enabled:false},expected:assignedVersion});
   assert.equal(pausedAssigned.status,200); // pausing remains possible after a worker stops

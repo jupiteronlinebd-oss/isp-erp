@@ -15,7 +15,7 @@ import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import {
   collectorControlKey, collectorDevicePrefix, collectorPolicyRevisionKey, collectionKinds, collectorScope,
-  readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
+  readCollectorControl, validCollectorControl, selectCollectorNode, collectorNodeSelection, type CollectorNodeState, type CollectionKind,
 } from "./collector-policy.server";
 import receiverSource from "../../tools/oracle-receiver/app/receiver.py?raw";
 import windowsInstallerTemplate from "../../scripts/mikrotik/collector-node-windows.ps1?raw";
@@ -686,7 +686,16 @@ export async function hostMachine(request: Request, env: Env) {
       "SELECT 1 AS active FROM collector_hosts WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1",
     ).bind(tenant, b.node, digest).first<{active: number}>();
     if (!active) return fail(401, "Invalid node credential");
+    const routing = control.primary_node_id
+      ? await collectorNodeSelection(db,tenant,control)
+      : {selected_node_id:null,automatic_handover_available:false};
     return reply({
+      read_only_snmp: {
+        role: b.node===control.primary_node_id?"primary":b.node===control.backup_node_id?"standby":"unassigned",
+        selected: routing.selected_node_id===b.node,
+        failover_enabled: control.failover_enabled&&routing.automatic_handover_available,
+        offline_after_seconds: control.offline_after_seconds,
+      },
       collection_enabled: control.enabled && control.valid,
       heartbeat_interval_seconds: Math.min(30, Math.floor(control.offline_after_seconds / 3)),
     });

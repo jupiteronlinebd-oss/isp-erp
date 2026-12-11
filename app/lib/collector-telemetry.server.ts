@@ -32,7 +32,7 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
   return storeCollectorSample(env, family, "router:" + routerId, eventId, payload);
 }
 
-export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe" | "olt" | "router_snapshot" | "pppoe_card",
+export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe" | "olt" | "router_snapshot" | "pppoe_card" | "pppoe_summary",
   source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[], opticalGroups?: unknown[]) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
@@ -126,7 +126,7 @@ export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:nu
   return data.rows;
 }
 
-export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card",ids:number[]) {
+export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card"|"pppoe_summary",ids:number[]) {
   if(!ids.length)return [];
   const {url,authorization}=await destination(env,"GET");
   url.pathname="/device-snapshots";

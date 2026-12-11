@@ -224,3 +224,18 @@ The account card sample is separate from inventory, published session
 pages, and the agent's independent heartbeat summary. Those stores have
 their own migration requirements. Production cutover remains unqualified
 until remaining telemetry producers and consumers are migrated and verified.
+
+
+Receiver mode sends the agent's bounded PPPoE summary to the collector and
+uses the durable receiver rollup instead of the scheduled D1 NMS rollup.
+The summary is display-only and is checked against the currently enrolled
+agent credential fingerprint before presentation. Published session pages
+remain in D1 because authenticated command execution and snapshot fencing
+still consume them.
+
+Collector config-sync reports the node's role and current selection for
+same-POP read-only SNMP failover. The selection returns to an eligible
+primary when its heartbeat recovers. The installation still has one pinned
+telemetry receiver origin. Config-sync selection does not replicate
+receiver history or switch router ingest or ERP history reads to another
+database.

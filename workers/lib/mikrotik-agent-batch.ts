@@ -75,6 +75,18 @@ export function validPppoeSummary(value:unknown):value is {version:1;complete:tr
 export async function recordMikrotikAgentSummary(env:Env,router:number,token:string,value:unknown){
  if(!validPppoeSummary(value))return false;
  const scope=await currentScope(env,router,token);if(!scope?.counts)return false;
+ if(env.COLLECTOR_TELEMETRY_MODE){
+  const authorized=await env.DB.prepare(`SELECT 1 FROM
+    (SELECT ? tenant_id,? router_id,? token_hash,? collection_json,? policy_json) b WHERE ${authority("b")}`)
+    .bind(scope.tenant,scope.router,scope.token,scope.collection,scope.policy).first();
+  if(!authorized)return false;
+  const stamp=new Date(Math.floor(Date.now()/1000)*1000).toISOString();
+  const payload={total_pppoe:value.total,active_pppoe:value.online,disabled_pppoe:value.disabled,
+    source_timestamp:stamp,agent_key_fingerprint:await digest(token)};
+  const {storeCollectorSample}=await import("../../app/lib/collector-telemetry.server");
+  await storeCollectorSample(env,"pppoe_summary","router:"+router,await digest(JSON.stringify(payload)),payload);
+  return true;
+ }
  const [row]=await env.DB.batch([env.DB.prepare(`INSERT INTO mikrotik_agent_pppoe_summaries(tenant_id,router_id,token_hash,total_pppoe,active_pppoe,disabled_pppoe,observed_at)
  SELECT b.tenant_id,b.router_id,b.token_hash,?,?,?,datetime('now') FROM (SELECT ? tenant_id,? router_id,? token_hash,? collection_json,? policy_json) b WHERE ${authority("b")}
  ON CONFLICT(tenant_id,router_id) DO UPDATE SET token_hash=excluded.token_hash,total_pppoe=excluded.total_pppoe,active_pppoe=excluded.active_pppoe,disabled_pppoe=excluded.disabled_pppoe,observed_at=excluded.observed_at

@@ -1953,7 +1953,7 @@ export default {
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
       if(event.cron==="*/5 * * * *"){ctx.waitUntil(collectorAutomation());await detectNmsDeviceOutages(env.DB);}
-      if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
+      if(event.cron==="0 2 * * *"&&!(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE)await rollupNmsMetrics(env.DB);
       return;
     }
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
@@ -1972,7 +1972,7 @@ export default {
     }
     if (event.cron === "0 2 * * *") {
       try { await runIpamRetention(env.DB); } catch (error) { console.error("IPAM retention unavailable",error); }
-      try { await rollupNmsMetrics(env.DB); } catch (error) { console.error("Scheduled NMS metric roll-up failed", error); }
+      if(!(env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE)try { await rollupNmsMetrics(env.DB); } catch (error) { console.error("Scheduled NMS metric roll-up failed", error); }
       try {
         const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
         if(!result.ok)console.error("HRM private security archive incomplete",result);

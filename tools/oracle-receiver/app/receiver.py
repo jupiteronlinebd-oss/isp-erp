@@ -22,7 +22,7 @@ DB = os.environ.get("COLLECTOR_DB_PATH", "/data/receiver.db")
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
-TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc", "pppoe", "olt", "router_snapshot", "pppoe_card"}
+TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc", "pppoe", "olt", "router_snapshot", "pppoe_card", "pppoe_summary"}
 TELEMETRY_MAX_BYTES = 120 * 1024 * 1024
 TELEMETRY_RETENTION_DAYS = 30
 MAX_TELEMETRY_PAYLOAD = 8192
@@ -1221,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             family=params["family"][0]
             ids=[int(value) for value in params["ids"][0].split(",")]
-            if family not in {"olt","router_snapshot","pppoe_card"} or not 1<=len(ids)<=500 or any(not 0<key<2**53 for key in ids):
+            if family not in {"olt","router_snapshot","pppoe_card","pppoe_summary"} or not 1<=len(ids)<=500 or any(not 0<key<2**53 for key in ids):
                 raise ValueError()
             prefix="device:" if family=="olt" else "router:"
             with closing(connect_telemetry()) as db:

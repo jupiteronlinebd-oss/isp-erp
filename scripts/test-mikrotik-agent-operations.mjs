@@ -719,6 +719,14 @@ assert.equal(receiverCards[0].source,"router:5");
 assert.equal(receiverCards[0].payload.generation,stagedInventory);
 assert.equal(receiverCards[0].payload.total,1);
 assert.deepEqual(card(),legacyCard);
+const previousSummary=native(sql.prepare("SELECT * FROM mikrotik_agent_pppoe_summaries WHERE router_id=5").all());
+assert.equal(await batchProtocol.recordMikrotikAgentSummary(env,5,hash,{version:1,complete:true,total:8,online:3,disabled:1}),true);
+assert.deepEqual(native(sql.prepare("SELECT * FROM mikrotik_agent_pppoe_summaries WHERE router_id=5").all()),previousSummary);
+const localSummary=receiverCards.at(-1);
+assert.equal(localSummary.family,"pppoe_summary");
+assert.equal(localSummary.payload.total_pppoe,8);
+assert.equal(localSummary.payload.active_pppoe,3);
+assert.equal(localSummary.payload.agent_key_fingerprint,createHash("sha256").update(hash).digest("hex"));
 delete env.COLLECTOR_TELEMETRY_MODE;
 
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");

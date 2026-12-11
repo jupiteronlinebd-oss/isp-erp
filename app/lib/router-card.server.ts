@@ -45,6 +45,7 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
   const monitoring=collection.monitoring;
   let telemetry:Telemetry|null=monitoring&&present("outbound_agent")&&row?.telemetry?JSON.parse(row.telemetry):null;
   let receiverCounts:SubscriberCounts|null=null;
+  let receiverSummary:AgentSummary|null=null;
   if(row&&env?.COLLECTOR_TELEMETRY_MODE){
    const {readDeviceSnapshots}=await import("./collector-telemetry.server");
    if(monitoring&&present("outbound_agent")){
@@ -56,6 +57,18 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
    if(collection.discovery&&mayViewCounts&&monitoring&&policy.metrics.includes("active")){
     const [sample]=await readDeviceSnapshots<SubscriberCounts & {generation:string}>(env,"pppoe_card",[id]);
     if(sample&&sample.generation===row.generation)receiverCounts=sample;
+   }
+   if(mayViewCounts&&monitoring&&policy.metrics.includes("active")&&present("outbound_agent")){
+    const [summary]=await readDeviceSnapshots<Omit<AgentSummary,"observed_at"> & {agent_key_fingerprint:string;source_timestamp:string}>(env,"pppoe_summary",[id]);
+    if(summary){
+     const keys=await db.prepare("SELECT token_hash,pending_token_hash FROM mikrotik_router_agent_tokens WHERE router_id=? AND is_active=1").bind(id)
+      .first<{token_hash:string;pending_token_hash:string|null}>();
+     if(keys){
+      const fingerprints=await Promise.all([keys.token_hash,keys.pending_token_hash].filter((key):key is string=>!!key)
+       .map(async key=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))),byte=>byte.toString(16).padStart(2,"0")).join("")));
+      if(fingerprints.includes(summary.agent_key_fingerprint))receiverSummary={...summary,observed_at:summary.source_timestamp};
+     }
+    }
    }
   }
   const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
@@ -105,11 +118,11 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
     counts=receiverCounts??(collection.discovery&&row?.counts?JSON.parse(row.counts) as SubscriberCounts:{total:null,online:null,offline:null,disabled:null});
     const observationAge=Date.now()-ms(row?.observed);
     const agentSeen=legacy.find(l=>l.mode_key==="outbound_agent")?.last_seen_at??null;
-    if(!env?.COLLECTOR_TELEMETRY_MODE&&row&&present("outbound_agent")&&agentOnline(agentSeen)){
+    if(row&&present("outbound_agent")&&agentOnline(agentSeen)){
       // This bounded receipt is a measurement only. It never certifies an
       // inventory page, a customer's offline state, or a session for Kick.
-      let summary:AgentSummary|null=null;
-      try{
+      let summary:AgentSummary|null=receiverSummary;
+      if(!env?.COLLECTOR_TELEMETRY_MODE)try{
         summary=await db.prepare(`SELECT s.total_pppoe,s.active_pppoe,s.disabled_pppoe,s.observed_at
           FROM mikrotik_agent_pppoe_summaries s JOIN mikrotik_router_agent_tokens a ON a.router_id=s.router_id
           WHERE s.tenant_id=? AND s.router_id=? AND a.is_active=1
