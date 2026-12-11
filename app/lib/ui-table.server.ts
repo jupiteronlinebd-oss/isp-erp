@@ -16,7 +16,7 @@ export async function mergeTable(db:D1Database,list:ListName,layout:ListLayout,t
  // Initial/pre-V4 layouts still inherit its labels, then retain the original
  // required-field upgrade. This transient distinction is never persisted.
  const inheritedBilling=list==="billing"&&layout.billingPublicationInherited===true;
- if(layout.rosterVersion===4&&(layout.rosterOrder==="custom"||(list==="billing"&&layout.billingRosterVersion===1&&!inheritedBilling)))return {...layout,items:layout.items.map(item=>item.place==="column"?originals.get(item.id)!:item)};
+ if(layout.rosterVersion===4&&(layout.rosterOrder==="custom"||(list==="clients"&&layout.clientRosterVersion===1)||(list==="billing"&&layout.billingRosterVersion===1&&!inheritedBilling)))return {...layout,items:layout.items.map(item=>item.place==="column"?originals.get(item.id)!:item)};
  const columns:ListItem[]=[];
  for(const col of table.columns){const item=originals.get(col.key);if(!item)continue;originals.delete(col.key);columns.push({...item,label:col.label.en,labelBn:col.label.bn,showByDefault:col.visible,enabled:item.enabled&&col.visible,resourcePermission:restricted.has(list+"."+col.key)?"ui.resource.column."+list+"."+col.key+".view":""});}
  return normalizeRosterLayout(list,{...layout,...(inheritedBilling?{billingRosterVersion:undefined}:{}),items:[...columns,...originals.values(),...layout.items.filter(i=>i.place!=="column")]});

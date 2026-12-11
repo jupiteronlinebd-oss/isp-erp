@@ -76,7 +76,7 @@ for(const list of ['clients','billing']){
   const edited={...loaded,items:loaded.items.map(item=>item.id===serverId?{...item,enabled:false,showByDefault:false}:item)};
   assert.equal((await ctx.saveList(bind,list,edited)).status,200);
   const explicit=await ctx.readListLayout(bind,list);
-  assert.equal(explicit.revision,8);assert.equal(explicit.rosterOrder,list==='billing'?'reference':'custom');assert.equal(explicit.items.find(item=>item.id===serverId).enabled,false);
+  assert.equal(explicit.revision,8);assert.equal(explicit.rosterOrder,'reference');assert.equal(explicit.items.find(item=>item.id===serverId).enabled,false);
   const republished=await ctx.mergeTable(bind,list,explicit,table);
   assert.deepEqual(Array.from(republished.items.filter(item=>item.place==='column'),item=>item.id),Array.from(explicit.items.filter(item=>item.place==='column'),item=>item.id),'older publication cannot undo a V4 saved order');
   assert.equal(republished.items.find(item=>item.id===serverId).enabled,false);assert.equal(republished.items.find(item=>item.id===serverId).showByDefault,false);
@@ -185,6 +185,19 @@ for(const list of ['clients','billing']){
   assert.deepEqual(ctx.normalizeRosterLayout('clients',clients),clients);
   const clientView=await ctx.listForStaff(bind,admin,'clients',[],clients);
   assert.equal(Object.prototype.hasOwnProperty.call(clientView,'billingRosterVersion'),false);
+  const baseline=ctx.normalizeRosterLayout('clients',{revision:0,items:ctx.initialItems('clients')});
+  const columns=baseline.items.filter(item=>item.place==='column');
+  const legacy={...baseline,revision:4,rosterOrder:'custom',items:[
+    ...columns.slice(0,3).reverse(),...columns.slice(3),...baseline.items.filter(item=>item.place!=='column'),
+  ].map(item=>item.id==='c2'?{...item,label:'Saved name',enabled:false,permission:'customers.view'}:item)};
+  const repaired=ctx.normalizeRosterLayout('clients',legacy);
+  assert.equal(repaired.rosterOrder,'reference');
+  assert.equal(repaired.revision,4);
+  assert.deepEqual(Array.from(repaired.items.slice(0,3),item=>item.id),['c2','c1','c0']);
+  assert.deepEqual(repaired.items[0],legacy.items[2],'legacy repair must keep saved column grants and appearance');
+  assert.deepEqual(ctx.normalizeRosterLayout('clients',repaired),repaired);
+  const deliberate={...legacy,clientRosterVersion:1};
+  assert.deepEqual(ctx.normalizeRosterLayout('clients',deliberate),deliberate,'a newly saved custom order must remain custom');
 }
 console.log('PASS stamped legacy Billing repair, canonical actions, preserved grants/visibility/appearance, pipeline idempotence and later intentional customization');
 
