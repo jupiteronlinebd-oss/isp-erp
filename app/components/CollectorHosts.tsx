@@ -108,6 +108,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   const [name,setName]=useState(""),[pop,setPop]=useState(""),[pairing,setPairing]=useState(""),[day,setDay]=useState("");
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
   const [installerOs,setInstallerOs]=useState("ubuntu");
+  const [windowsReceiver,setWindowsReceiver]=useState(false);
   const [install,setInstall]=useState<{command:string;token:string;expiresAt:number}|null>(null),locked=useRef(false);
   useEffect(()=>{if(!install)return;const timer=window.setTimeout(()=>setInstall(null),Math.max(0,install.expiresAt-Date.now()));return()=>window.clearTimeout(timer)},[install]);
   useEffect(()=>{setNode("");setOp("");setTarget("");setInstall(null);setMessage("")},[scopeQuery]);
@@ -164,7 +165,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw Error("HTTPS installation origin required");
         const windows = installerOs === "windows";
         if (windows && !/^[a-f0-9]{64}$/.test(result.windows_installer_sha256 ?? "")) throw Error("Windows installer checksum unavailable");
-        const windowsCommand = `$ErrorActionPreference = 'Stop'; $f = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri '${origin}/downloads/collector-node.py?os=windows' -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '${result.windows_installer_sha256}') { throw 'Installer checksum mismatch' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -ErpOrigin '${origin}' -NodeId '${result.id}' } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }`;
+        const windowsCommand = `$ErrorActionPreference = 'Stop'; $f = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri '${origin}/downloads/collector-node.py?os=windows' -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '${result.windows_installer_sha256}') { throw 'Installer checksum mismatch' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -ErpOrigin '${origin}' -NodeId '${result.id}'${windowsReceiver?' -EnableLocalReceiver':''} } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }`;
         setInstall({
           token: result.enrollment,
           expiresAt: result.enrollment_expires_at??Date.now()+10*60_000,
@@ -269,6 +270,10 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
               <option value="windows">{t("Windows Server / 10 / 11 · Preview")}</option>
             </select></label>}
             {installerOs==="windows"&&!pairing&&<p role="status">{t("Run the installer in Windows PowerShell as Administrator. Windows verifies enrollment and heartbeat. Live reboot verification is pending.")}</p>}
+            {installerOs==="windows"&&!pairing&&<label className="cw-check" data-field-key="collector-windows-local-receiver">
+              <input type="checkbox" checked={windowsReceiver} onChange={e=>{setWindowsReceiver(e.target.checked);setInstall(null)}} />
+              {t("Enable local telemetry receiver (machine-wide Python 3.11+ required)")}
+            </label>}
             {installerOs==="linux-experimental"&&!pairing&&<p role="status">{t("This installer requires systemd, Python 3 and polkit. Compatibility on non-Ubuntu hosts is unverified.")}</p>}
             <label className="cw-field">{t("Node name")}<input name="node_name" required maxLength={64} value={name} onChange={e=>setName(e.target.value)}/></label>
             <label className="cw-field">{t("POP")}<select name="pop" required value={pop} onChange={e=>setPop(e.target.value)}><option value="">{t("Select POP")}</option>{board.data.pops.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>

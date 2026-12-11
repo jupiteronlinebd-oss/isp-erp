@@ -16,10 +16,13 @@ import {
   collectorControlKey, collectorDevicePrefix, collectorPolicyRevisionKey, collectionKinds, collectorScope,
   readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
 } from "./collector-policy.server";
-import windowsInstallerSource from "../../scripts/mikrotik/collector-node-windows.ps1?raw";
+import receiverSource from "../../tools/oracle-receiver/app/receiver.py?raw";
+import windowsInstallerTemplate from "../../scripts/mikrotik/collector-node-windows.ps1?raw";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
 import healthSource from "../../scripts/mikrotik/oracle-host-health.py?raw";
 import inspectorSource from "../../scripts/mikrotik/oracle-inspector-snmp.py?raw";
+const windowsInstallerSource = windowsInstallerTemplate.replace("__JUPITER_RECEIVER_BASE64__", () =>
+  btoa(Array.from(new TextEncoder().encode(receiverSource), byte=>String.fromCharCode(byte)).join("")));
 const agentSource = nodeSource.replace("# INSERT_SHARED_HOST_SENSORS", () => healthSource)
   .replace("# INSERT_SHARED_SNMP_OBSERVER", () => inspectorSource);
 

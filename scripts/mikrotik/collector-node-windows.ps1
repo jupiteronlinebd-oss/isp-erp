@@ -2,7 +2,8 @@
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][uri]$ErpOrigin,
-    [Parameter(Mandatory)][guid]$NodeId
+    [Parameter(Mandatory)][guid]$NodeId,
+    [switch]$EnableLocalReceiver
 )
 $ErrorActionPreference = 'Stop'
 if ($ErpOrigin.Scheme -ne 'https' -or $ErpOrigin.UserInfo -or $ErpOrigin.AbsolutePath -ne '/' -or $ErpOrigin.Query -or $ErpOrigin.Fragment) {
@@ -32,6 +33,38 @@ function Invoke-ServiceTool([string]$Tool, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)." }
 }
 
+function Read-ReceiverCredential([string]$Label) {
+    $secret = Read-Host $Label -AsSecureString
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+    try {
+        $value = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+        if ($value -cnotmatch '^[A-Za-z0-9_-]{32,256}$') { throw 'Invalid receiver credential format.' }
+        return $value
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+        $secret.Dispose()
+    }
+}
+
+$python = $null
+if ($EnableLocalReceiver) {
+    # LocalService executes only a machine-wide Python installation.
+    foreach ($version in @('314','313','312','311')) {
+        $parent = Join-Path $env:ProgramFiles "Python$version"
+        $candidate = Join-Path $parent 'python.exe'
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
+            -not ((Get-Item -LiteralPath $parent).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            -not ((Get-Item -LiteralPath $candidate).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $python = $candidate
+            break
+        }
+    }
+    if (-not $python) { throw 'Install Python 3.11 or later for all users under Program Files to enable the local receiver.' }
+    $receiverWrite = Read-ReceiverCredential 'Receiver write credential'
+    $receiverRead = Read-ReceiverCredential 'Receiver read credential'
+    if ($receiverWrite -ceq $receiverRead) { throw 'Use different receiver read and write credentials.' }
+}
+
 $registered = $false
 $activated = $false
 New-Item -Path $directory -ItemType Directory | Out-Null
@@ -42,6 +75,7 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.IO;
+using System.Diagnostics;
 using System.Net;
 using System.ServiceProcess;
 using System.Text;
@@ -51,16 +85,47 @@ using System.Web.Script.Serialization;
 sealed class Collector : ServiceBase {
     private Timer heartbeat;
     private int running;
+    private int stopping;
+    private Process receiver;
 
     public Collector() { ServiceName = "JupiterCollector"; }
     public static void Main() { Run(new Collector()); }
 
     protected override void OnStart(string[] args) {
+        StartReceiver();
         heartbeat = new Timer(SendHeartbeat, null, 0, 30000);
     }
     protected override void OnStop() {
+        Interlocked.Exchange(ref stopping, 1);
         if (heartbeat != null) heartbeat.Dispose();
+        if (receiver != null) {
+            try {
+                if (!receiver.HasExited) {
+                    receiver.Kill();
+                    receiver.WaitForExit(5000);
+                }
+            }
+            catch (InvalidOperationException) {}
+            receiver.Dispose();
+        }
     }
+    private void StartReceiver() {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        string path = Path.Combine(root, "receiver.conf");
+        if (!File.Exists(path)) return;
+        string[] config = File.ReadAllLines(path);
+        var start = new ProcessStartInfo(config[0], "-I -B -u \"" + Path.Combine(root, "receiver.py") + "\"");
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        start.WorkingDirectory = root;
+        start.EnvironmentVariables["COLLECTOR_TOKEN"] = config[1];
+        start.EnvironmentVariables["COLLECTOR_QUERY_TOKEN"] = config[2];
+        start.EnvironmentVariables["COLLECTOR_DB_PATH"] = Path.Combine(root, "Telemetry", "receiver.db");
+        receiver = new Process { StartInfo = start, EnableRaisingEvents = true };
+        receiver.Exited += (sender, args) => { if (Interlocked.CompareExchange(ref stopping,0,0)==0) Environment.Exit(1); };
+        receiver.Start();
+    }
+
     private void SendHeartbeat(object state) {
         if (Interlocked.Exchange(ref running, 1) != 0) return;
         try {
@@ -124,6 +189,16 @@ sealed class Collector : ServiceBase {
     $sid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
     Invoke-ServiceTool icacls.exe @($directory, '/grant:r', "*${sid}:(OI)(CI)RX")
     Invoke-ServiceTool sc.exe @('failure', $service, 'reset=', '86400', 'actions=', 'restart/5000/restart/15000/restart/30000')
+
+    if ($EnableLocalReceiver) {
+        $data = Join-Path $directory 'Telemetry'
+        New-Item -Path $data -ItemType Directory | Out-Null
+        Invoke-ServiceTool icacls.exe @($data, '/grant:r', "*${sid}:(OI)(CI)M")
+        [IO.File]::WriteAllBytes((Join-Path $directory 'receiver.py'),
+            [Convert]::FromBase64String('__JUPITER_RECEIVER_BASE64__'))
+        [IO.File]::WriteAllLines((Join-Path $directory 'receiver.conf'),
+            [string[]]@($python,$receiverWrite,$receiverRead))
+    }
 
     $secureToken = Read-Host '15-minute enrollment token' -AsSecureString
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)

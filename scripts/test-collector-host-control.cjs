@@ -68,6 +68,7 @@ const mocks = {
   },
   "../../scripts/mikrotik/oracle-host-health.py?raw": { default: "fixture" },
   "../../scripts/mikrotik/oracle-inspector-snmp.py?raw": { default: "fixture" },
+  "../../tools/oracle-receiver/app/receiver.py?raw": { default: read("tools/oracle-receiver/app/receiver.py") },
   "../../scripts/mikrotik/collector-node-windows.ps1?raw": { default: read("scripts/mikrotik/collector-node-windows.ps1") },
   "../../scripts/mikrotik/collector-node.py?raw": { default: "fixture" },
 };
@@ -160,7 +161,8 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await confirm(enroll, challenge)).status, 409);
   const { id, enrollment: expired, enrollment_expires_at: expiry, windows_installer_sha256: windowsDigest } = await issued.json(),
     key = "3".repeat(64);
-  assert.equal(windowsDigest, await digest(read("scripts/mikrotik/collector-node-windows.ps1")));
+  assert.equal(windowsDigest, await digest(read("scripts/mikrotik/collector-node-windows.ps1").replace("__JUPITER_RECEIVER_BASE64__",
+    Buffer.from(read("tools/oracle-receiver/app/receiver.py")).toString("base64"))));
   assert.ok(expiry >= issuedAfter + 15 * 60000 && expiry <= Date.now() + 15 * 60000);
   assert.equal(sql.prepare("SELECT enrollment_until FROM collector_hosts WHERE id=?").get(id).enrollment_until, expiry);
   assert.equal((await confirm(enroll, await begin(enroll))).status, 409);

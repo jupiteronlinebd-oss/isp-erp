@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-DB = "/data/receiver.db"
+DB = os.environ.get("COLLECTOR_DB_PATH", "/data/receiver.db")
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
@@ -1294,8 +1294,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     with closing(connect()):
         pass
-    cef_root = os.environ.get("COLLECTOR_CEF_DIR")
+    cef_root = os.environ.get("COLLECTOR_CEF_DIR") if os.name != "nt" else None
     if cef_root:
         threading.Thread(target=poll_cef,args=(cef_root,),daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    bind = "127.0.0.1" if os.name == "nt" else os.environ.get("COLLECTOR_BIND", "0.0.0.0")
+    ThreadingHTTPServer((bind, 8080), Handler).serve_forever()
 

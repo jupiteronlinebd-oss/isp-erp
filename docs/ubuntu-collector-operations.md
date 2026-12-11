@@ -199,3 +199,23 @@ receiver ONU MAC and PPPoE caller observations, with ERP router links and
 customer assignments checked before display. Explicit manual and
 unlinked mappings take precedence. This projection covers ONUs already
 registered in the ERP inventory and does not persist a match to D1.
+
+
+### Windows receiver preview
+
+In Collector onboarding select Windows and enable the local telemetry
+receiver option. Install machine-wide Python 3.11 or later under Program
+Files before running the checksum-verified installer. The installer prompts
+for separate receiver-only read and write credentials. The Windows service
+supervises the same receiver used on Linux, with SQLite and WAL files in
+the service's restricted `Telemetry` directory. The receiver listens on
+Windows loopback port 8080. Configure the installation's existing HTTPS
+reverse proxy or tunnel to that endpoint and set the ERP receiver origin
+and the matching read and write secrets for that installation. The existing
+Collector Retention controls call the same receiver policy endpoints.
+
+The Windows SCM lifecycle harness accepts `-TestLocalReceiver` to exercise
+the packaged source, retention update and durable SQLite ingestion. Windows
+service execution and reboot behavior require verification on Windows.
+This branch retains staging-only forwarding. Direct OLT snapshots, legacy
+router snapshots and PPPoE card samples still have D1 write paths.
