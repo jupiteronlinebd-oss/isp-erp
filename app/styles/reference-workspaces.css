@@ -656,6 +656,30 @@
  background-image:linear-gradient(#ffffff14,transparent 55%,#0f172a0a);
 }
 
+/* Center the observation under its switch. Larger switches need no larger clock. */
+:is([data-billing-reference-workspace],.ocm-page) .connection-list-control:has(.connection-pill){
+ --connection-pill-width:min(54px,var(--connection-switch-width,56px));
+ gap:3px;
+}
+:is([data-billing-reference-workspace],.ocm-page) .connection-list-control:has(.connection-pill) .connection-status-line{
+ container:roster-clock / inline-size;
+ gap:1px;padding:0;min-height:15px;line-height:1.2;border:0;font-family:Arial,sans-serif;
+}
+/* Reserve space for the presence dot and all four fields, including long day counts. */
+@container roster-clock (width > 0px){
+ .connection-status-line>span:first-child{font-size:7px}
+ .connection-status-line>span:last-child{
+  flex:0 1 auto;min-width:0;display:flex;justify-content:center;
+  font-size:10px;letter-spacing:-.2px;transform:scaleX(.76);
+ }
+}
+@container roster-clock (width < 53px){
+ .connection-status-line>span:last-child{transform:scaleX(.68)}
+}
+@container roster-clock (width < 48px){
+ .connection-status-line>span:last-child{transform:scaleX(.6)}
+}
+
 @media screen and (max-width:520px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-quickbar .billing-reference-pills:has([data-client-status-tab]){
   flex-wrap:wrap!important;gap:3px!important;overflow:visible;
