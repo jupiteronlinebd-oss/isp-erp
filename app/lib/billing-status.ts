@@ -24,3 +24,30 @@ export function isNonBillableStatus(value: unknown): boolean {
   const status = normalizeBillingStatus(value);
   return status === "free" || status === "left";
 }
+
+/** Old staff bookmarks used account status for the same visible list filter.
+ * Keep account blocks independent, and never reinterpret a Left link as All. */
+export function directoryStatusFilters(params: URLSearchParams) {
+  const read=(key:string)=>(params.get(key)||"").trim().toLowerCase().slice(0,100);
+  const legacy=read("customer_status")||read("status");
+  const view=read("client_view"), selected=normalizeBillingStatus(view);
+  if(view&&view!=="all"&&!selected)throw new Response("Invalid client view",{status:400});
+  const billing=legacy==="left"||selected==="left"?"left":
+    read("billing_status")||selected||(view==="all"?"":normalizeBillingStatus(legacy)||"");
+  const account=["blocked","deactivated","waiver"].includes(legacy)?legacy:"";
+  return {billing,account};
+}
+
+/** Saved statuses can outlive their setup option. Keep them searchable without
+ * turning a filter choice into a newly assignable status. */
+export function directoryStatusOptions(options:readonly {value:string;label:string}[],bangla=false) {
+  const labels=new Map<string,string>();
+  for(const option of options) {
+    const value=String(option.value??"").trim().toLowerCase();
+    if(value&&value!=="left")labels.set(value,option.label||billingStatusLabel(value,bangla));
+  }
+  for(const value of BILLING_STATUSES) {
+    if(value!=="left"&&!labels.has(value))labels.set(value,billingStatusLabel(value,bangla));
+  }
+  return Array.from(labels,([value,label])=>({value,label}));
+}

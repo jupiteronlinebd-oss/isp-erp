@@ -1,6 +1,109 @@
 // Real staff shell and list components at mobile and desktop widths, no production requests.
 const {chromium}=require("playwright"),{buildPreview}=require("./client-roster-preview.cjs");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),assert=require("node:assert/strict");
+// Check real text bounds, not only the CSS grid definition. A restored source
+// column used to create an implicit second row while the other slots looked OK.
+async function checkDesktopLedger(table, expected, label){
+ const result=await table.evaluate(async el=>{
+  await document.fonts.ready;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const visible=row=>Array.from(row.cells).filter(cell=>cell.getBoundingClientRect().width>0)
+   .sort((a,b)=>a.getBoundingClientRect().left-b.getBoundingClientRect().left);
+  const heads=visible(el.tHead.rows[0]),problems=[];
+  const slot=cell=>Number(cell.style.getPropertyValue("--staff-slot"));
+  for(const [i,head] of heads.entries()){
+   if(slot(head)!==i+1)problems.push(["header slot",head.dataset.staffCol,slot(head),i+1]);
+   const sort=head.querySelector(".staff-sort")?.getBoundingClientRect();
+   if(!sort||!head.dataset.ledgerKey)continue;
+   for(const node of head.childNodes){
+    if(node.nodeType!==Node.TEXT_NODE||!node.textContent.trim())continue;
+    const range=document.createRange();range.selectNodeContents(node);
+    for(const rect of range.getClientRects()){
+     if(rect.right>sort.left+0.5)problems.push(["text overlaps sort",head.dataset.staffCol,rect.right,sort.left]);
+    }
+   }
+  }
+  const rows=Array.from(el.querySelectorAll("tbody tr[data-client-id][data-ref-expanded=false]"));
+  for(const row of rows){
+   const cells=visible(row);
+   if(cells.length!==heads.length)problems.push(["cell count",row.dataset.clientId,cells.length,heads.length]);
+   for(const [i,cell] of cells.entries()){
+    const box=cell.getBoundingClientRect(),head=heads[i]?.getBoundingClientRect();
+    if(!head||cell.dataset.staffCol!==heads[i].dataset.staffCol||slot(cell)!==i+1||
+       Math.abs(box.left-head.left)>1||Math.abs(box.right-head.right)>1||
+       Math.abs(box.top-row.getBoundingClientRect().top)>1)
+     problems.push(["row slot",row.dataset.clientId,cell.dataset.staffCol,i+1,slot(cell)]);
+   }
+  }
+  const wrap=el.closest(".client-roster-wrap");
+  return {keys:heads.map(c=>c.dataset.staffCol),rows:rows.length,problems:problems.slice(0,8),
+   overflow:document.documentElement.scrollWidth-innerWidth,width:el.getBoundingClientRect().width,
+   viewport:wrap.clientWidth,scrollWidth:wrap.scrollWidth,mode:getComputedStyle(wrap).overflowX};
+ });
+ assert.deepEqual(result.keys,expected,label+" visible headers");
+ assert.ok(result.rows>=5,label+" populated fixture");
+ assert.deepEqual(result.problems,[],label+" aligned cells and readable headings");
+ const fits=result.width<=result.viewport+1;
+ const scrollable=result.scrollWidth>=result.width-1&&["auto","scroll"].includes(result.mode);
+ assert.ok(result.overflow<=1&&(fits||scrollable),label+" columns fit or scroll within the table "+JSON.stringify(result));
+}
+
+async function checkPersonLines(cell, order, label){
+ const lines=await cell.locator(".ledger-person-lines").evaluate(async container=>{
+  await document.fonts.ready;
+  return Array.from(container.querySelectorAll(".ledger-name-text,.ledger-extra-line[data-ledger-extra]"),line=>{
+   const rect=line.getBoundingClientRect(),text=document.createRange();
+   text.selectNodeContents(line);
+   return {key:line.dataset.ledgerExtra||"name",x:text.getClientRects()[0]?.left,top:rect.top,bottom:rect.bottom};
+  });
+ });
+ assert.deepEqual(lines.map(line=>line.key),["name",...order],label+" follows selection order");
+ for(let i=1;i<lines.length;i++){
+  const gap=lines[i].top-lines[i-1].bottom;
+  assert.ok(Math.abs(lines[i].x-lines[0].x)<=1,label+" aligns extra text with the name "+JSON.stringify(lines));
+  assert.ok(gap>=2&&gap<=3,label+" has a 2–3px gap between lines "+JSON.stringify(lines));
+ }
+}
+
+async function checkLedgerSources(page,table,start,expected,view){
+ // Use the standard IPv4, IPv6 and stale samples here. The separate connection
+ // scenario deliberately changes the third client to offline for timer checks.
+ await page.goto(start);
+ const cell=id=>table.locator('tr[data-client-id="'+id+'"] td[data-ledger-key=username]');
+ const link=id=>cell(id).locator("[data-ledger-live-ip] a[data-menu-key=client-remote-ip]");
+ const columns=page.locator(".list-columns"),summary=columns.locator("summary");
+ const server=columns.getByLabel("Server",{exact:true}),presence=columns.getByLabel("M.Status / Last Seen",{exact:true});
+ for(const [id,user,ip,href] of [[1,"rafiq1081","100.64.1.11","http://100.64.1.11/"],[3,"fatema3001","2001:db8::13","http://[2001:db8::13]/"]]){
+  await link(id).waitFor();
+  assert.deepEqual((await cell(id).innerText()).trim().split(/\s+/),[user,ip],view+" ID and one live address");
+  assert.equal(await link(id).getAttribute("href"),href);
+ }
+ for(const [id,user] of [[2,"mamun2082"],[5,"mizan5007"]]){
+  assert.equal((await cell(id).innerText()).trim(),user,view+" no offline or stale address");
+  assert.equal(await link(id).count(),0);
+ }
+ await page.goto(start+"&ledger_denied=1");await cell(1).waitFor();
+ assert.equal(await table.locator("td[data-ledger-key=username] [data-ledger-live-ip]").count(),0,view+" denied IP never mounted");
+ assert.equal((await cell(1).innerText()).trim(),"rafiq1081");
+ await page.goto(start);await link(1).waitFor();
+ await summary.click();await presence.uncheck();await link(1).waitFor({state:"hidden"});
+ assert.equal((await cell(1).innerText()).trim(),"rafiq1081",view+" hidden presence suppresses IP only");
+ await presence.check();await link(1).waitFor();await server.uncheck();await link(1).waitFor({state:"hidden"});
+ assert.equal((await cell(1).innerText()).trim(),"rafiq1081",view+" hidden Server suppresses IP only");
+ await columns.getByLabel("Mobile Number",{exact:true}).uncheck();
+ await columns.getByLabel("Payment Date",{exact:true}).uncheck();
+ await page.reload();await cell(1).waitFor();await link(1).waitFor({state:"hidden"});
+ await checkDesktopLedger(table,expected.filter(k=>!["ledger-phone","ledger-server","ledger-paymentDate"].includes(k)),view+" hidden after reload");
+ await summary.click();assert.equal(await server.isChecked(),false);
+ await columns.getByRole("button",{name:"Show all columns",exact:true}).click();
+ assert.equal(await columns.locator('input[type=checkbox]:not(:checked)').count(),0);
+ await summary.click();await link(1).waitFor();
+ await checkDesktopLedger(table,expected,view+" show all");
+ await page.reload();await link(1).waitFor();
+ await checkDesktopLedger(table,expected,view+" show all after reload");
+ await summary.click();await columns.getByRole("button",{name:"Reset",exact:true}).click();await summary.click();
+}
+
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"jupiter-brand-"));
  const server=http.createServer((req,res)=>{const file=new URL(req.url,"http://fixture.invalid").pathname==="/app.js"?"app.js":"index.html";res.setHeader("content-type",file==="app.js"?"application/javascript":"text/html");res.end(fs.readFileSync(path.join(dir,file)))});
@@ -24,6 +127,8 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
    const expected=["select","ledger-code","ledger-username","ledger-name","ledger-phone","ledger-zone","ledger-clientType","ledger-connectionType","ledger-package","ledger-speed","ledger-expire","ledger-monthly","ledger-received","ledger-vat","ledger-due","ledger-advance","ledger-paymentDate","ledger-server","control","status","actions"];
    const actual=await table.locator("thead th[data-staff-col]").evaluateAll(cells=>cells.filter(c=>c.getBoundingClientRect().width).sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x).map(c=>c.dataset.staffCol));assert.deepEqual(actual,expected,view+" desktop ledger order");assert.equal(await tools.getByLabel("Show entries").inputValue(),"100",view+" page size");
    const colors=await table.locator("tbody tr[data-client-id]>td:first-child").evaluateAll(cells=>cells.map(c=>getComputedStyle(c).backgroundColor));assert.ok(new Set(colors).size>=3,view+" distinct customer row colors");
+   await checkLedgerSources(page,table,origin+"/?page="+view,expected,view);
+   await page.goto(start);await header("ledger-name").waitFor();
    const editor=page.locator(".staff-card-editor");await editor.locator("summary").click();const available=editor.getByRole("combobox",{name:"Available cards"}),added=await available.inputValue();assert.ok(added);await editor.getByRole("button",{name:"Add card",exact:true}).click();
    const tile=page.locator('[data-summary-card="'+added+'"]'),choiceCard=editor.locator('[data-card-choice="'+added+'"]');await tile.waitFor();await choiceCard.getByRole("combobox").selectOption("large");await choiceCard.locator('input[type=color]').fill("#346ea2");await page.reload();await tile.waitFor();assert.equal(await tile.getAttribute("data-card-size"),"large");assert.equal(await tile.getAttribute("data-card-color"),"#346ea2");await editor.locator("summary").click();await choiceCard.getByRole("button",{name:/Remove card/}).click();assert.equal(await tile.count(),0);await editor.getByRole("button",{name:"Restore default cards"}).click();await editor.locator("summary").click();
    if(view==="billing"){await editor.locator("summary").click();for(const state of ["online","offline"]){const add=editor.getByRole("button",{name:"+ "+(state==="online"?"Online Clients":"Offline Clients"),exact:true});await add.click();await page.locator('[data-connection-card="'+state+'"]').waitFor()}await page.reload();for(const state of ["online","offline"]){const card=page.locator('[data-connection-card="'+state+'"]');const count=Number(await card.locator("strong").innerText());await card.click();await page.waitForFunction(n=>document.querySelectorAll("#billing-list-table tbody tr[data-client-id]").length===n,count)}await page.goto(start);await editor.locator("summary").click();await editor.getByRole("button",{name:"Restore default cards"}).click();await editor.locator("summary").click()}
@@ -45,16 +150,40 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
    await editor.locator("summary").click();await editor.getByRole("button",{name:"Save",exact:true}).click();assert.equal(await editor.locator("details").getAttribute("open"),null);
    await menu.click();await page.locator(".staff-list-tools>strong").first().click();assert.equal(await tools.locator(".staff-col-settings").getAttribute("open"),null);
    const before=await header("ledger-name").boundingBox(),row=table.locator("tbody tr[data-client-id]").first(),nameCell=row.locator("td[data-ledger-key=name]"),tableBefore=await table.boundingBox();await menu.click();
-   const dest=tools.getByLabel("Destination column"),extra=tools.getByLabel("Extra information",{exact:true});await dest.selectOption("name");for(const field of ["phone","address"]){await extra.selectOption(field);await tools.getByRole("button",{name:"Add information",exact:true}).click();if(field==="phone"){assert.equal(await nameCell.locator("[data-ledger-extra]").count(),1);assert.equal(await nameCell.locator("[data-ledger-extra=phone]").textContent(),await row.locator("td[data-ledger-key=phone]").textContent());assert.equal(await nameCell.locator("[data-ledger-extra=address]").count(),0)}}
+   const dest=tools.getByLabel("Destination column"),extra=tools.getByRole("group",{name:"Extra information",exact:true});
+   const add=tools.getByRole("button",{name:"Add information",exact:true});
+   const addFields=async (...keys)=>{
+    assert.equal(await add.isEnabled(),false,"Add waits for a selection");
+    for(const key of keys)await extra.locator('input[type=checkbox][value="'+key+'"]').check();
+    assert.equal(await extra.locator("input:checked").count(),keys.length);
+    await add.click();
+    assert.equal(await extra.locator("input:checked").count(),0,"Clear the pending selection");
+    for(const key of keys)assert.equal(await extra.locator('input[value="'+key+'"]').count(),0,"No duplicate "+key+" option");
+   };
+   await dest.selectOption("name");await addFields("phone");
+   assert.equal(await nameCell.locator("[data-ledger-extra]").count(),1);
+   assert.equal(await nameCell.locator("[data-ledger-extra=phone]").textContent(),await row.locator("td[data-ledger-key=phone]").textContent());
+   assert.equal(await nameCell.locator("[data-ledger-extra=address]").count(),0);
+   await tools.getByRole("button",{name:/Remove information · Mobile/}).click();
+   assert.equal(await nameCell.locator("[data-ledger-extra]").count(),0);
+   await addFields("phone","address");
+   assert.equal(await nameCell.locator("[data-ledger-extra=phone]").count(),1);
    await menu.click();await nameCell.locator("[data-ledger-extra=phone]").waitFor();assert.equal(await nameCell.locator("[data-ledger-extra]").count(),2);assert.equal(await nameCell.locator("[data-ledger-extra=address]").textContent(),"Synthetic address · "+"Building-Avenue-South-".repeat(16));assert.equal(await nameCell.locator("[data-ledger-extra=address]>*").count(),0);const extraBox=await nameCell.locator("[data-ledger-extra=address]").evaluate(el=>({height:el.getBoundingClientRect().height,width:el.clientWidth,scroll:el.scrollWidth,lh:parseFloat(getComputedStyle(el).lineHeight)}));assert.ok(extraBox.height>extraBox.lh*2&&extraBox.scroll<=extraBox.width+1,"Long address wraps inside the same cell");
+   await checkPersonLines(nameCell,["phone","address"],view+" grouped name");
    const headerColor=await header("ledger-name").evaluate(el=>getComputedStyle(el).backgroundColor),rowColor=await nameCell.evaluate(el=>getComputedStyle(el).backgroundColor);assert.notEqual(headerColor,rowColor,"Header has its own background");
    const widthAfter=await table.boundingBox();assert.ok(Math.abs(tableBefore.width-widthAfter.width)<2,"Grouped fields do not widen the table");
-   await menu.click();await extra.selectOption("opticalRx");await tools.getByRole("button",{name:"Add information",exact:true}).click();
+   await menu.click();await addFields("opticalRx");
    await nameCell.locator("[data-ledger-extra=opticalRx]").waitFor();assert.equal(await nameCell.locator("[data-ledger-extra=opticalRx]").innerText(),"-19.25");assert.equal(await nameCell.locator("[data-ledger-extra=opticalTx]").count(),0);
-   await extra.selectOption("opticalTx");await tools.getByRole("button",{name:"Add information",exact:true}).click();await nameCell.locator("[data-ledger-extra=opticalTx]").waitFor();assert.equal(await nameCell.locator("[data-ledger-extra=opticalTx]").innerText(),"2.15");
+   await addFields("opticalTx");await nameCell.locator("[data-ledger-extra=opticalTx]").waitFor();assert.equal(await nameCell.locator("[data-ledger-extra=opticalTx]").innerText(),"2.15");
    await tools.getByRole("button",{name:"Remove information · Optical RX (dBm)",exact:true}).click();await tools.getByRole("button",{name:"Remove information · Optical TX (dBm)",exact:true}).click();
+   // Re-add in reverse order to distinguish the user's selection from the
+   // order in which the picker lists the fields.
+   await tools.getByRole("button",{name:/Remove information · Mobile/}).click();
+   await tools.getByRole("button",{name:"Remove information · Address",exact:true}).click();
+   await addFields("address","phone");
    await tools.getByRole("button",{name:"Save",exact:true}).click();assert.equal(await tools.locator(".staff-col-settings").getAttribute("open"),null);
    await page.reload();await nameCell.locator("[data-ledger-extra=address]").waitFor();
+   await checkPersonLines(nameCell,["address","phone"],view+" saved grouped name");
    await page.goto(start+"&staff=other");await header("ledger-name").waitFor();assert.equal(await nameCell.locator("[data-ledger-extra]").count(),0,"Another staff account cannot inherit combined fields");await page.goto(start);await nameCell.locator("[data-ledger-extra=address]").waitFor();await menu.click();await tools.getByRole("button",{name:"Remove information · Address",exact:true}).click();assert.equal(await nameCell.locator("[data-ledger-extra=address]").count(),0);
    await tools.getByRole("button",{name:"Restore default",exact:true}).click();assert.equal(await nameCell.locator("[data-ledger-extra]").count(),0);
 await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
@@ -62,6 +191,12 @@ await choice.getByRole("button",{name:/Move right/}).click();await menu.click();
    await header("ledger-name").getByRole("separator").focus();await page.keyboard.press("ArrowRight");await page.keyboard.press("ArrowRight");
    await menu.click();const width=choice.getByRole("spinbutton");await width.fill("177");await width.press("Enter");await menu.click();await page.reload();await header("ledger-name").waitFor();
    await page.waitForFunction(()=>Math.abs(document.querySelector("th[data-staff-col=ledger-name]").getBoundingClientRect().width-177)<2);
+   const reordered=expected.slice();reordered.splice(4,0,...reordered.splice(3,1));
+   await checkDesktopLedger(table,reordered,view+" saved order and width");
+   await menu.click();const phoneWidth=tools.locator("[data-col-choice=ledger-phone]").getByRole("spinbutton");
+   await phoneWidth.fill("64");await phoneWidth.press("Enter");await menu.click();await page.reload();
+   await page.waitForFunction(()=>Math.abs(document.querySelector("th[data-staff-col=ledger-phone]")?.getBoundingClientRect().width-64)<2);
+   await checkDesktopLedger(table,reordered,view+" narrow saved heading");
    await menu.click();await tools.getByRole("button",{name:"Restore default"}).click();await menu.click();
    // A status refresh must not dismantle and rebuild every desktop grid slot:
    // that caused transient rightward Action button shifts on the dense Billing ledger.

@@ -119,7 +119,7 @@ export async function getCustomersPaginated(
   ];
   for (const [key, column] of exactTextFilters) {
     const value = String(filters[key] || "").trim().slice(0, 100);
-    if (value) { conditions.push(key==="protocol"?`lower(trim(COALESCE(${column},''))) = lower(?)`:`${column} = ?`); searchParams.push(value); }
+    if (value) { conditions.push(key==="protocol"||key==="billingStatus"?`lower(trim(COALESCE(${column},''))) = lower(?)`:`${column} = ?`); searchParams.push(value); }
   }
   const idFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
     ["zone", "z.id"], ["subZone", "sz.id"], ["box", "b.id"], ["packageId", "c.package_id"],

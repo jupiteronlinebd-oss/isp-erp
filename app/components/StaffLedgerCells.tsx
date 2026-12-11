@@ -1,5 +1,7 @@
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from "react";
 import {ledgerNetworkLabels,type NetworkField} from "../lib/ledger-network";
+import {billingStatusLabel} from "../lib/billing-status";
+import {ClientRemoteIpLink} from "./ClientNetworkDetails";
 import {Link,useSearchParams} from "react-router";
 import {createPortal} from "react-dom";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -7,10 +9,10 @@ import {columnNames} from "../lib/list-layout";
 import type {ListView} from "./ListColumns";
 
 export const ledgerColumns=[
- ["code","C.Code",0,0],["username","ID/IP",1,1],["name","Cus. Name",2,2],["phone","MobileNumber",3,3],["zone","Zone",4,4],
+ ["code","C.Code",0,0],["username","ID/IP",1,1],["name","Cus. Name",2,2],["phone","Mobile Number",3,3],["zone","Zone",4,4],
  ["clientType","Cus. Type",5,5],["connectionType","Conn. Type",6,6],["package","Package",8,8],["speed","Speed",8,9],["expire","Ex.Date",11,10],
- ["monthly","M.Bill",12,11],["received","Received",13,12],["vat","VAT",14,13],["due","BalanceDue",15,14],["advance","Advance",16,15],
- ["paymentDate","PaymentDate",17,16],["server","Server",18,17],
+ ["monthly","M.Bill",12,11],["received","Received",13,12],["vat","VAT",14,13],["due","Balance Due",15,14],["advance","Advance",16,15],
+ ["paymentDate","Payment Date",17,16],["server","Server",18,17],
 ] as const;
 export const ledgerOrder=["select",...ledgerColumns.map(([key])=>"ledger-"+key),"control","status","actions"];
 type LedgerList="clients"|"billing"|"monitoring";
@@ -60,7 +62,7 @@ export function RosterPhoto({id,name,photo,className,children}:{id:number;name:s
  return <span className={className}><span aria-hidden="true">{initials||"•"}</span>{available&&<button ref={trigger} className="roster-photo-trigger" type="button" aria-label={t("View customer photo")+" · "+name} aria-haspopup="dialog" onClick={event=>{event.stopPropagation();const shell=event.currentTarget.closest<HTMLElement>(".j-shell");if(shell)setContainer(shell);}}><img src={src} alt="" loading="lazy" decoding="async" onError={()=>setFailed(src)}/></button>}{children}
  {container&&available&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={t("Customer photo")+" · "+name} onClose={close} onClick={event=>{if(event.target===event.currentTarget)event.currentTarget.close()}}><header><strong>{name}</strong><button type="button" autoFocus onClick={()=>dialog.current?.close()}>{t("Close")}</button></header><img src={src} alt={name} onError={()=>setFailed(src)}/></dialog>,container)}</span>;
 }
-function LedgerName({id,name,photo,status,checkedAt}:{id:number;name:string;photo:boolean;status:unknown;checkedAt:unknown}){
+function LedgerName({id,name,photo,status,checkedAt,children}:{id:number;name:string;photo:boolean;status:unknown;checkedAt:unknown;children?:ReactNode}){
  const {t}=useUiLanguage(),refresh=useContext(portraitRefresh);
  const raw=String(checkedAt??"").trim().replace(" ","T"),ts=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");
  const age=Date.now()-ts,busy=refresh.pending===id;
@@ -70,11 +72,75 @@ function LedgerName({id,name,photo,status,checkedAt}:{id:number;name:string;phot
  const label=t(presence==="online"?"Online":presence==="offline"?"Offline":"Unknown");
 
  return <span className="staff-ledger-person"><RosterPhoto id={id} name={name} photo={photo} className="ledger-portrait">
- {refresh.visible&&<><span className="ledger-presence-dot" data-presence={presence} role="img" aria-label={label} title={label}/><button type="button" className="ledger-photo-sync" aria-label={t("Refresh connection status")+" · "+name} title={t("Refresh connection status")+" · "+label} aria-busy={busy} aria-disabled={refresh.pending!==null} onClick={event=>{event.stopPropagation();refresh.read(id)}}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 13-2L20 9M4 15l1.5 3a7.5 7.5 0 0 0 13-2"/></svg></button></>}</RosterPhoto><Link className="staff-ledger-name ledger-name-text" to={"/customers/"+id}>{name}</Link></span>;
+ {refresh.visible&&<><span className="ledger-presence-dot" data-presence={presence} role="img" aria-label={label} title={label}/><button type="button" className="ledger-photo-sync" aria-label={t("Refresh connection status")+" · "+name} title={t("Refresh connection status")+" · "+label} aria-busy={busy} aria-disabled={refresh.pending!==null} onClick={event=>{event.stopPropagation();refresh.read(id)}}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 13-2L20 9M4 15l1.5 3a7.5 7.5 0 0 0 13-2"/></svg></button></>}</RosterPhoto>
+ <span className="ledger-person-lines">
+  <Link className="staff-ledger-name ledger-name-text" to={"/customers/"+id}>{name}</Link>
+  {children}
+ </span></span>;
+}
+// A manual reading stays local to this row and expires before the next refresh.
+// Printing, sorting or opening a list must never initiate a router request.
+function CheckRemoteIp({id,list}:{id:number;list:LedgerList}){
+ const {language}=useUiLanguage(),bn=language==="bn";
+ const [ip,setIp]=useState(""),[failed,setFailed]=useState(false),[busy,setBusy]=useState(false);
+ const pending=useRef<AbortController|null>(null);
+ useEffect(()=>()=>pending.current?.abort(),[]);
+ useEffect(()=>{
+  if(!ip)return;
+  const timer=window.setTimeout(()=>setIp(""),30_000);
+  return ()=>window.clearTimeout(timer);
+ },[ip]);
+ const read=async()=>{
+  if(pending.current)return;
+  const controller=new AbortController();
+  pending.current=controller;setBusy(true);setFailed(false);
+  try{
+   const result=await fetch("/api/client-remote-ip?customer_id="+id+"&list="+list,{
+    credentials:"same-origin",cache:"no-store",headers:{"X-Requested-With":"JupiterERP"},signal:controller.signal
+   });
+   const data=result.ok?await result.json() as {success?:boolean;customer_id?:number;ip?:string}:null;
+   if(!data?.success||data.customer_id!==id||typeof data.ip!=="string"||!data.ip)throw Error();
+   if(!controller.signal.aborted)setIp(data.ip);
+  }catch{if(!controller.signal.aborted)setFailed(true)}
+  finally{pending.current=null;if(!controller.signal.aborted)setBusy(false)}
+ };
+ if(ip)return <span data-ledger-live-ip><ClientRemoteIpLink state="live" ip={ip}/></span>;
+ const hint=failed?(bn?"বর্তমান IP পাওয়া যায়নি। আবার দেখুন":"No verified IP available. Try again"):(bn?"বর্তমান PPPoE IP দেখুন":"Check current PPPoE IP");
+ return <button type="button" data-menu-key="check-client-remote-ip" className="ledger-ip-refresh" title={hint} aria-label={hint}
+  aria-busy={busy} disabled={busy} onClick={e=>{e.stopPropagation();void read()}}>
+  {busy?"IP …":failed?(bn?"IP নেই ↻":"IP unavailable ↻"):"IP ↻"}
+ </button>;
 }
 export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing"|"monitoring",view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>}){
- const {t}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={...r.ledgerNetworkValues,code:r.client_code,username:r.username||r.network?.live_pppoe_ip,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:bill?r.period_payment_status:r.payment_status||r.list_payment_status||r.billing_status};
- return <>{ledgerColumns.map(([key,label,clientId,billId])=>{const field="c"+(bill?billId:clientId),item=view?.items.find(x=>x.place==="column"&&x.id===field);if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
- const attr={"data-list-col":field,"data-ledger-key":key,className:"staff-ledger-cell","data-list-ink":item?.text||undefined,"data-list-paper":item?.background||undefined};
- return row?<td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>{key==="name"&&row.id?<LedgerName id={row.id} name={text(value[key])} photo={Number(row.has_profile_photo)===1} status={list==="monitoring"?r.live_status:r.connection_status} checkedAt={r.last_checked_at}/>:text(value[key])}{(groups[key]||[]).map(id=>{const src=sources.find(f=>f.key===id);if(!src)return null;const v=text(value[id]);if(!v.trim()||v==="—")return null;return <span key={id} className="ledger-extra-line" data-ledger-extra={id} data-source-field={src.field}>{v}</span>})}</td>:<th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][bill?billId:clientId]?t(item.label):t(label)}</th>})}</>
+ const {t,language}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={...r.ledgerNetworkValues,code:r.client_code,username:r.username,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:billingStatusLabel(r.billing_status,language==="bn")};
+ // Authorization is evaluated by each loader. Only a verified current PPPoE
+ // observation can supply the ID/IP line. Never substitute the assigned address.
+ const sample=list==="monitoring"?r.network:r.live_traffic;
+ const ipAllowed=["remoteAddress","server","presence"].every(k=>sources.some(f=>f.key===k));
+ const remote=ipAllowed&&sample?.ip_state==="live"&&typeof sample.live_pppoe_ip==="string"?sample.live_pppoe_ip.trim():"";
+ const manual=ipAllowed&&!remote&&sample?.ip_state!=="ambiguous"&&value.presence==="online"&&r.username&&Number.isSafeInteger(r.id)&&
+  <span data-list-col={bill?"c17":"c18"}><span data-list-col={bill?"c18":"c19"}>
+   <CheckRemoteIp key={JSON.stringify([r.id,r.username,r.last_checked_at,list])} id={r.id} list={list}/>
+  </span></span>;
+ const address=remote&&<span data-list-col={bill?"c17":"c18"} data-ledger-live-ip>
+  <span data-list-col={bill?"c18":"c19"}><ClientRemoteIpLink ip={remote} state="live"/></span>
+ </span>;
+ return <>{ledgerColumns.map(([key,label,clientId,billId])=>{
+  const index=bill?billId:clientId,field="c"+index,item=view?.items.find(x=>x.place==="column"&&x.id===field);
+  if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
+  const attr={"data-list-col":field,"data-ledger-key":key,className:"staff-ledger-cell","data-list-ink":item?.text||undefined,"data-list-paper":item?.background||undefined};
+  if(!row)return <th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][index]?t(item.label):t(label)}</th>;
+  const extra=(groups[key]||[]).map(id=>{
+   if(id==="remoteAddress"&&key==="username")return null;
+   const src=sources.find(f=>f.key===id);
+   if(!src)return null;
+   const v=text(id==="remoteAddress"?remote:value[id]);
+   if(!v.trim()||v==="—")return null;
+   return <span key={id} className="ledger-extra-line" data-ledger-extra={id} data-source-field={src.field}>{id==="remoteAddress"?address:v}</span>;
+  });
+  return <td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>
+   {key==="name"&&row.id?<LedgerName id={row.id} name={text(value[key])} photo={Number(row.has_profile_photo)===1} status={list==="monitoring"?r.live_status:r.connection_status} checkedAt={r.last_checked_at}>{extra}</LedgerName>:
+    <>{text(value[key])}{key==="username"&&(address||manual)}{extra}</>}
+  </td>;
+ })}</>
 }

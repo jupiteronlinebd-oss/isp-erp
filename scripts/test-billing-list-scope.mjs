@@ -27,6 +27,12 @@ const listLayoutModule=await import('../app/lib/list-layout.ts');
 context.columnNames=listLayoutModule.columnNames;
 context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
+const {directoryStatusFilters,directoryStatusOptions}=await import('../app/lib/billing-status.ts');
+context.directoryStatusFilters=directoryStatusFilters;
+const filterOptions=directoryStatusOptions([{value:" ACTIVE ",label:"Running"},{value:"on-hold",label:"On hold"},{value:"LEFT",label:"Left"}]);
+assert.deepEqual(filterOptions.map(x=>x.value).sort(),["active","free","inactive","on-hold","pending","personal"]);
+assert.equal(filterOptions.find(x=>x.value==="active").label,"Running");
+assert.equal(filterOptions.find(x=>x.value==="pending").label,"Pending");
 context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
@@ -726,6 +732,12 @@ console.log('PASS ordinary Billing excludes both Left classifications, without c
    const view=await call("?billing_status="+value+"&limit=all");
    assert.deepEqual(sortedIds(view.rows),[scopedIds[i]],value+" Billing view remains scoped");
    assert.equal(view.total,1,value+" Billing total matches the filtered rows");
+   for(const key of ["status","client_view","customer_status"]) {
+    assert.deepEqual(sortedIds((await call("?"+key+"="+value+"&limit=all")).rows),[scopedIds[i]],key+" matches the displayed status");
+   }
+   set.run(" "+value.toUpperCase()+" ",scopedIds[i]);
+   assert.deepEqual(sortedIds((await call("?billing_status="+value+"&limit=all")).rows),[scopedIds[i]],"Legacy spelling is normalized");
+   set.run(value,scopedIds[i]);
   }
   assert.equal((await call("?billing_status=left")).rows.length,0,"Left must never reappear in ordinary Billing");
  }finally{for(const row of saved)set.run(row.billing_status,row.id);}

@@ -75,3 +75,13 @@
     word-break:normal!important;line-height:1.08!important;
   }
 }
+
+/* Allow both lines of the Billing title to fit alongside the header actions. */
+@media screen and (min-width:376px) and (max-width:411px){
+  .j-shell[data-list-page] .j-topbar > .ref-mobile-title:has(> b){
+    font-size:14px!important;white-space:normal!important;overflow-wrap:anywhere!important;line-height:1.08!important;
+  }
+  .j-shell .j-topbar .ref-mobile-title .ref-bill-platform{
+    white-space:normal!important;overflow-wrap:anywhere;line-height:1.1;
+  }
+}

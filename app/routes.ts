@@ -260,6 +260,7 @@ export default [
   route("api/map-customers", "routes/api.map-customers.tsx"),
   route("api/map-devices", "routes/api.map-devices.tsx"),
   route("api/map-fiber", "routes/api.map-fiber.tsx"),
+  route("api/client-remote-ip", "routes/api.client-remote-ip.ts"),
   route("api/nms", "routes/api.nms.tsx"),
   route("api/nms/ingest", "routes/api.nms.ingest.tsx"),
   route("api/nms/agent-config", "routes/api.nms.agent-config.tsx"),

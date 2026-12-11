@@ -5,6 +5,115 @@ const {buildPreview}=require("./client-roster-preview.cjs");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http");
 const assert=require("node:assert/strict");
 
+// A saved grid can put Actions in the middle of the row. Re-enable the six
+// columns to its right through the real visibility menu after a cold reload.
+async function checkRestoredClientColumns(browser,origin){
+ const order=["select","ledger-code","ledger-username","ledger-name","ledger-phone","ledger-zone",
+  "ledger-package","ledger-speed","ledger-expire","ledger-monthly","ledger-due","ledger-server",
+  "control","status","actions","ledger-clientType","ledger-connectionType","ledger-received",
+  "ledger-vat","ledger-advance","ledger-paymentDate"];
+ const page=await browser.newPage({viewport:{width:2390,height:1280},deviceScaleFactor:0.8});
+ const errors=[];
+ page.on("pageerror",error=>errors.push(error.message));
+ await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+ try{
+  await page.goto(origin+"/?page=customers&status_fixture=1&scenario=all-columns");
+  const table=page.locator("#customer-list-table[data-personal-grid=true]");
+  const columns=page.locator(".list-columns"),summary=columns.locator("summary");
+  await table.waitFor();
+  // Only this isolated localhost browser context gets synthetic preferences.
+  await page.evaluate(order=>{
+   const key=location.host+"."+encodeURIComponent("fixture:admin")+".clients";
+   localStorage.setItem("jupiter.staff-grid.v1."+key,JSON.stringify({widths:{},hidden:[],order}));
+   localStorage.setItem("jupiter.ledger-groups.v1."+key,JSON.stringify({
+    code:["username"],name:["phone"],username:["opticalRx","opticalTx"]
+   }));
+  },order);
+  await summary.click();
+  for(const label of ["Client Type","Connection Type","Received","VAT","Advance","Payment Date"]){
+   await columns.getByLabel(label,{exact:true}).uncheck();
+  }
+  const check=async(expected,label)=>{
+   await table.locator("tr[data-client-id='1'] [data-ledger-extra=opticalTx]").waitFor();
+   const result=await table.evaluate(async t=>{
+    await document.fonts.ready;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const rect=el=>el.getBoundingClientRect();
+    const visible=row=>Array.from(row.cells).filter(cell=>rect(cell).width>0)
+     .sort((a,b)=>rect(a).left-rect(b).left);
+    const heads=visible(t.tHead.rows[0]),rows=Array.from(t.tBodies[0].rows),issues=[];
+    for(const head of heads.filter(h=>["control","status","actions"].includes(h.dataset.rosterGroup))){
+     const before=getComputedStyle(head,"::before");
+     if(parseFloat(getComputedStyle(head).fontSize)!==0||!(parseFloat(before.fontSize)>0)||
+        before.display==="none"||["none","normal",'""'].includes(before.content))
+      issues.push(["missing or repeated heading",head.dataset.staffCol]);
+    }
+    const textLeft=el=>{
+     const range=document.createRange();range.selectNodeContents(el);
+     return range.getClientRects()[0]?.left;
+    };
+    for(const row of rows){
+     const cells=visible(row),id=row.dataset.clientId;
+     if(cells.length!==heads.length)issues.push(["count",id,cells.length]);
+     for(const [i,cell] of cells.entries()){
+      const head=heads[i],box=rect(cell);
+      if(!head||head.dataset.staffCol!==cell.dataset.staffCol||
+         Math.abs(box.left-rect(head).left)>1||Math.abs(box.width-rect(head).width)>1||
+         Math.abs(box.right-rect(head).right)>1||Math.abs(box.top-rect(row).top)>1)
+       issues.push(["alignment",id,cell.dataset.staffCol,i]);
+     }
+     const name=row.querySelector(".ledger-person-lines .ledger-name-text");
+     const phone=row.querySelector(".ledger-person-lines [data-ledger-extra=phone]");
+     if(!name||!phone||!(Math.abs(textLeft(name)-textLeft(phone))<=1)||
+        rect(phone).top-rect(name).bottom<2||rect(phone).top-rect(name).bottom>3||
+        phone.textContent!==row.querySelector("td[data-ledger-key=phone]").textContent)
+      issues.push(["name and phone",id]);
+    }
+    const first=rows[0],identity=first.querySelector("td[data-ledger-key=username]");
+    return {headers:heads.map(h=>h.dataset.staffCol),rows:rows.length,issues:issues.slice(0,12),
+     overflow:document.documentElement.scrollWidth-innerWidth,
+     extras:Array.from(first.querySelectorAll("[data-ledger-extra]"),el=>el.dataset.ledgerExtra),
+     identity:identity.innerText.trim().split(/\s+/),
+     href:identity.querySelector("[data-ledger-live-ip] a")?.getAttribute("href")};
+   });
+   assert.deepEqual(result.headers,expected,label+" exact visible order");
+   assert.equal(result.rows,13,label+" populated rows");
+   assert.deepEqual(result.issues,[],label+" heading, cell and name alignment");
+   assert.ok(result.overflow<=1,label+" no page overflow");
+   assert.deepEqual(result.extras,["username","opticalRx","opticalTx","phone"],label+" saved extra fields");
+   assert.deepEqual(result.identity,["demo1001","100.64.1.11","-19.25","2.15"],label+" live address and optical values");
+   assert.equal(result.href,"http://100.64.1.11/",label+" verified address link");
+  };
+  await page.reload();
+  await check(order.slice(0,-6),"Six hidden columns after reload");
+  await summary.click();
+  await columns.getByRole("button",{name:"Show all columns",exact:true}).click();
+  assert.equal(await columns.locator("input[type=checkbox]:not(:checked)").count(),0);
+  await summary.click();
+  for(const width of [1280,1440,1536,1920,2390]){
+   await page.setViewportSize({width,height:1280});
+   await check(order,"All 21 columns at "+width);
+  }
+  await page.reload();
+  await check(order,"Restored 21 columns after reload");
+  const reads=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith("/api/client-remote-ip")).length);
+  assert.equal(await reads(),0,"A list render must not contact a router");
+  const second=table.locator('tr[data-client-id="2"] td[data-ledger-key=username]');
+  await second.locator(".ledger-ip-refresh").click();
+  await second.locator("[data-ledger-live-ip] a").waitFor();
+  assert.equal(await second.locator("[data-ledger-live-ip] a").innerText(),"100.64.1.12");
+  assert.equal(await reads(),1,"One scoped request per click");
+  const fifth=table.locator('tr[data-client-id="5"] td[data-ledger-key=username]');
+  await fifth.locator(".ledger-ip-refresh").click();
+  await fifth.getByText("IP unavailable",{exact:false}).waitFor();
+  assert.equal(await fifth.locator("[data-ledger-live-ip]").count(),0);
+  assert.equal(await table.locator('tr[data-client-id="3"] .ledger-ip-refresh').count(),0,"Offline row");
+  assert.equal(await table.locator('tr[data-client-id="3"] [data-menu-key="receive-bill"]').count(),0,"Free row");
+  assert.deepEqual(errors,[],"Browser errors in the saved 13-row Client grid");
+  console.log("PASS 13 synthetic clients, six restored columns after Actions, 21 headings at five widths and reload");
+ }finally{await page.close()}
+}
+
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"jupiter-4-list-"));
  const evidence=path.join("artifacts","client-roster","four-list-matrix");
@@ -20,6 +129,7 @@ const assert=require("node:assert/strict");
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+  await checkRestoredClientColumns(browser,origin);
   let completed=0;
   // The old test compared only the four list routes, all of which inherited
   // the same WRONG list-only palette. Compare each one against a non-list
@@ -169,6 +279,17 @@ const assert=require("node:assert/strict");
        const rect=e=>e?.getBoundingClientRect();
        const q=rect(quick),f=rect(filter),r=rect(root);
        const rows=[...root.querySelectorAll(view==="left"?"tbody>tr[data-left-row]":"tbody>tr[data-client-id]")].filter(el=>rect(el)?.height>0).slice(0,4);
+       if(view==="left"&&innerWidth>=1000&&rows.length){
+        const color=key=>getComputedStyle(rows[0].querySelector('[data-left-field="'+key+'"]')).backgroundColor;
+        if(color("code")===color("username"))throw Error("Left must distinguish its leading data cell");
+       }
+       if(view!=="left"&&innerWidth>=1000&&rows.length>1){
+        const first=rows[0].querySelector("td[data-staff-first]"),others=[...rows[0].cells].filter(c=>c.matches("td[data-staff-col]")&&c.offsetWidth>0&&!c.classList.contains("roster-select"));
+        const bg=cell=>getComputedStyle(cell).backgroundColor;
+        if(!first||first!==others.sort((a,b)=>rect(a).left-rect(b).left)[0]||
+          bg(first)===bg(others[1])||bg(others[1])===bg(rows[1].querySelector('td[data-staff-col="'+others[1].dataset.staffCol+'"]')))
+         throw Error(view+" must distinguish the leading data cell and the first row");
+       }
        const rowHeights=rows.map(el=>Math.round(rect(el).height*10)/10);
        const kpis=[...root.querySelectorAll("[data-staff-kpis]>[data-summary-card]")].filter(el=>rect(el)?.height>0).slice(0,4).map(el=>({x:rect(el).x,y:rect(el).y,width:rect(el).width,height:rect(el).height}));
        const rowCount=view==="left"?root.querySelectorAll("tr[data-left-row]").length:root.querySelectorAll("tbody tr[data-client-id]").length;

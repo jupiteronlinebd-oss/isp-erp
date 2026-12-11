@@ -17,6 +17,7 @@ export type BillingStatusActionProps = {
   received?: number;
   expiry?: string;
   period?: string;
+  billingStatus?: string | null;
   status: "paid" | "partial" | "unpaid" | "no-invoice";
   allowed: boolean;
   canViewPayments?: boolean;
@@ -59,13 +60,17 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   const [openFor, setOpenFor] = useState<string | null>(null);
   const [receiptOpenFor, setReceiptOpenFor] = useState<string | null>(null);
   const [submittedFor, setSubmittedFor] = useState<string | null>(null);
-  const open = openFor === identity && props.allowed;
+  // The list shortcut must not invite collection for Free/Personal clients.
+  // Leave the existing authorized receipt/history menu available on paid rows.
+  const excluded = ["free","personal"].includes(String(props.billingStatus??"").trim().toLowerCase());
+  const open = openFor === identity && props.allowed && !excluded;
   const submitted = submittedFor === currentLedger && props.canViewPayments;
   // A local submission notice cannot assert the approval state after the ledger
   // changes, including a partial approval that leaves the status "partial".
   useEffect(() => { setSubmittedFor(null); }, [currentLedger]);
-  useEffect(() => { setOpenFor(null); setReceiptOpenFor(null); }, [identity, props.allowed]);
+  useEffect(() => { setOpenFor(null); setReceiptOpenFor(null); }, [identity, props.allowed, excluded]);
   useEffect(() => { if (props.status === "paid") setOpenFor(null); }, [props.status]);
+  if (excluded && props.status !== "paid") return null;
   const amount = typeof props.due === "number" && Number.isFinite(props.due) ? " " + money(Math.max(0, props.due)) : "";
   const label = props.status === "paid" ? "✓ " + t("Paid") : props.status === "partial"
     ? t("Partial") + amount : props.status === "no-invoice" ? (bn ? "ইনভয়েস নেই" : "No invoice") : t("Due") + amount;
@@ -82,7 +87,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       summaryProps={paidSummaryProps}
       summary={<><span>{props.compactActions?t("View"):label}</span><span aria-hidden="true">⌄</span></>}
       onToggle={isOpen => setReceiptOpenFor(isOpen ? identity : null)}>
-        {props.allowed && <button type="button" data-menu-key="collect-payment-advance" onClick={() => setOpenFor(identity)}>{bn ? "বিল / অগ্রিম আদায়" : "Collect Payment / Advance"}</button>}
+        {props.allowed && !excluded && <button type="button" data-menu-key="collect-payment-advance" onClick={() => setOpenFor(identity)}>{bn ? "বিল / অগ্রিম আদায়" : "Collect Payment / Advance"}</button>}
         {hasReceipt ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
           : props.canViewPayments && receiptOpenFor === identity ? <ApprovedReceiptLink key={identity} customerId={props.customerId} period={props.period} />
           : <span className="billing-unavailable">{bn ? "অনুমোদিত রসিদ পাওয়া যায়নি" : "Approved receipt unavailable"}</span>}

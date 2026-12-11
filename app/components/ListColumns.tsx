@@ -103,8 +103,8 @@ export function ListColumns({list,view,scope}:{list:ListName;view:ListView;scope
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
-  return <details className="list-menu list-columns"><summary data-menu-key={displayScope+"-columns"}>{t("Column Visibility")}</summary>
-    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
+  return <details className="list-menu list-columns" data-column-visibility={hidden.join(" ")}><summary data-menu-key={displayScope+"-columns"}>{t("Column Visibility")}</summary>
+    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" disabled={!hidden.length} onClick={()=>update([])}>{t("Show all columns")}</button><button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
     <style>{visibilityCss}</style>
   </details>;
 }
@@ -257,6 +257,7 @@ function CustomerRowDialogAction({kind,customerId,customerName,href,label,face,s
 }
 export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod,returnTo,rowDetails}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string;returnTo?:"clients"|"billing"|"monitoring";rowDetails?:ReactNode}) {
   const {t,language}=useUiLanguage();
+  const [showMore,setShowMore]=useState(false);
   const referenceRow=view.rosterActionsVersion===1||view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
@@ -289,7 +290,13 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
   }
   const at=(place:Place)=>view.items.filter(i=>i.place===place&&!exclude.includes(i.id)).map(render).filter(Boolean);
   const menu=(items:ReactNode[],label:string,perRow=false)=>(items.length>0||(perRow&&Boolean(rowDetails)))&&(perRow
-    ?<ListActionDisclosure summary={<span aria-hidden="true">⋯</span>} summaryProps={{"data-menu-key":list+"-row-actions","aria-label":label+" · "+String(row?.name||row?.client_code||""),title:label} as ComponentPropsWithoutRef<"summary">}>{items}{rowDetails}</ListActionDisclosure>
+    ?<ListActionDisclosure onToggle={open=>{if(!open)setShowMore(false)}} panelClassName={items.length>3&&!showMore?"roster-primary-only":""}
+      summary={<span aria-hidden="true">⋯</span>} summaryProps={{"data-menu-key":list+"-row-actions","aria-label":label+" · "+String(row?.name||row?.client_code||""),title:label} as ComponentPropsWithoutRef<"summary">}>
+      {items}{rowDetails}
+      {items.length>3&&<button type="button" className="roster-more-actions" data-menu-key={list+"-more-actions"} aria-expanded={showMore} onClick={()=>setShowMore(v=>!v)}>
+        {language==="bn"?(showMore?"কম দেখুন":"আরও"):(showMore?"Show less":"More")} <span aria-hidden="true">{showMore?"▴":"▾"}</span>
+      </button>}
+    </ListActionDisclosure>
     :<details className="list-menu"><summary data-menu-key={list+"-tools"}>{label}</summary><nav className="list-menu-items">{items}</nav></details>);
   if(mode==="row"){
     if(referenceRow){

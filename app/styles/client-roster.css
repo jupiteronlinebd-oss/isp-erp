@@ -217,3 +217,7 @@
 @media screen and (max-width:400px){
  .j-shell .j-content #customer-list-table.client-roster-table tbody>tr{row-gap:6px!important}
 }
+
+/* Keep secondary controls mounted so closing the menu never unmounts a dialog. */
+.j-shell .j-content .list-row-actions>.roster-menu-panel.roster-primary-only>:not([data-roster-action=profile],[data-roster-action=edit],.roster-details-item,.roster-more-actions){display:none!important}
+.j-shell .j-content .list-row-actions>.roster-menu-panel>button.roster-more-actions{border-top:1px solid var(--jos-line,#dce5f1);font-weight:650}

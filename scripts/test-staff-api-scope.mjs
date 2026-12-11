@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,12,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,13,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -120,7 +120,7 @@ sqlite.exec(`
   CREATE TABLE mikrotik_managed_routers(tenant_id TEXT,router_id INTEGER);
 `);
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka'}).format(new Date());
-const customerInsert=sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,status,client_code,created_at,updated_at,archived_at) VALUES(?,?,?, ?,?,'active',?,?,?,?)");
+const customerInsert=sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,status,billing_status,client_code,created_at,updated_at,archived_at) VALUES(?,?,?, ?,?,'active','active',?,?,?,?)");
 for(const [id,pkg,router,archived] of [[1,1,1,null],[2,2,2,null],[3,3,3,null],[4,5,null,null],[5,1,1,null],[6,1,1,'2026-01-01'],[7,1,null,null],[8,4,4,null],[9,5,null,null]]) {
   customerInsert.run(id,'Customer '+id,'0170000000'+id,pkg,router,'C'+id,today,today,archived);
   sqlite.prepare("INSERT INTO invoices(id,invoice_number,customer_id,package_id,amount,status,issue_date,due_date,created_at) VALUES(?,?,?,?,1000,'unpaid',?,?,?)").run(id,'INV-'+id,id,pkg,today,today,today);
@@ -205,18 +205,45 @@ principal=actor();
 // All ordinary Billing Status views use the existing scoped Client loader.
 // Test matching foreign customers, other statuses and the exclusive Left view.
 {
- const saved=sqlite.prepare("SELECT id,billing_status FROM customers WHERE id IN (1,3,7,9)").all();
+ sqlite.exec("SAVEPOINT customer_status_filters");
+ const statusKeys=["billing_status","status","customer_status","client_view"];
  const set=sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=?");
  try{
   principal=actor();
   for(const value of ["pending","active","free","personal","inactive"]){
-   set.run(value,1);set.run(value,3);set.run(value==="active"?"pending":"active",7);set.run("left",9);
-   const view=await customerPage.loader(args("/customers?billing_status="+value+"&limit=50"));
-   assert.deepEqual(ids(view.data),[1],value+" filter must not reveal another Branch/POP or Left client");
-   assert.equal(view.total,1,value+" count shares the scoped filter");
+   set.run(" "+value.toUpperCase()+" ",1);set.run(value,3);set.run(value==="active"?"pending":"active",7);set.run("left",9);
+   for(const key of statusKeys){
+    const view=await customerPage.loader(args("/customers?"+key+"="+value+"&limit=50"));
+    assert.deepEqual(ids(view.data),[1],key+"="+value+" filter must not reveal another Branch/POP or Left client");
+    assert.equal(view.total,1,value+" count shares the scoped filter");
+    assert.equal(view.filters.billingStatus,value);
+    assert.equal(view.status,"","Old links must not also filter the operational account status");
+    assert.equal(view.stats.active,1,"The Active card counts only the saved Active billing status");
+   }
   }
-  assert.equal((await customerPage.loader(args("/customers?billing_status=left"))).total,0,"Left stays on its exclusive history route");
- }finally{for(const row of saved)set.run(row.billing_status,row.id);}
+  const clients=query=>customerPage.loader(args("/customers?"+query));
+  for(const key of statusKeys)assert.equal((await clients(key+"=left")).total,0,"Left stays on its exclusive history route");
+  assert.deepEqual(ids((await clients("client_view=all")).data),[1,7],"All ordinary statuses exclude Left");
+  assert.deepEqual(ids((await clients("status=active&billing_status=inactive")).data),[1],"The explicit billing filter wins over an old bookmark");
+  set.run(null,7);
+  assert.equal((await clients("status=active")).total,0,"An active service with missing billing status must not be inferred as billed Active");
+  set.run("active",7);
+  await assert.rejects(clients("client_view=invalid"),error=>error.status===400);
+  sqlite.exec(`INSERT INTO config_options(name,category,status,code) VALUES
+    ('On hold','billing-status','active','on-hold'),('Left','billing-status','active','LEFT'),
+    ('Expired option','billing-status','inactive','expired');
+    UPDATE customers SET billing_status='On-Hold' WHERE id=1;
+    UPDATE customers SET status=' Left ' WHERE id=7;`);
+  const custom=await clients("billing_status=ON-HOLD");
+  assert.deepEqual(ids(custom.data),[1]);
+  assert.deepEqual(Array.from(custom.filterOptions.billingStatuses,o=>o.value),["on-hold"]);
+  assert.equal(custom.stats.active,0,"A Left account cannot count toward Active even when billing_status is active");
+  for(const legacy of ["blocked","deactivated","waiver"]){
+   sqlite.prepare("UPDATE customers SET status=? WHERE id=1").run(legacy);
+   assert.deepEqual(ids((await clients("status="+legacy+"&billing_status=on-hold")).data),[1]);
+   assert.equal((await clients("status="+legacy+"&billing_status=free")).total,0);
+  }
+ }finally{sqlite.exec("ROLLBACK TO customer_status_filters; RELEASE customer_status_filters");}
 }
 console.log("PASS all Billing Status views retain Client List data scope and exclusive Left classification");
 assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
@@ -254,6 +281,12 @@ for(const id of ['c13','c15']){
   await assert.rejects(customerPage.loader(args('/customers?attention=expired_due')),error=>error.status===403);
   if(id==='c15')await assert.rejects(customerPage.loader(args('/customers?sort=due')),error=>error.status===403);
 }
+setDeniedClientColumn('c22');
+const deniedBilling=await customerPage.loader(args('/customers'));
+assert.equal(deniedBilling.stats.active,undefined);
+assert.equal(deniedBilling.filterOptions.billingStatuses.length,0);
+assert.ok(deniedBilling.data.every(row=>!('billing_status' in row)));
+for(const key of ['billing_status','client_view','status','customer_status'])await assert.rejects(customerPage.loader(args('/customers?'+key+'=active')),error=>error.status===403);
 setDeniedClientColumn('c18');
 const deniedServer=await customerPage.loader(args('/customers'));
 assert.equal(deniedServer.canFilterServer,false);assert.equal(deniedServer.filterOptions.servers.length,0);

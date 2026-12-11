@@ -136,6 +136,12 @@ async function checkMenus(page, name, label) {
       await menu.locator('summary').click();
       await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
       assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions,'All three pages expose the same eight canonical actions in the reference order');
+      const more=menu.locator('.roster-more-actions');
+      assert.deepEqual(await menu.locator('[data-roster-action]:visible').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),['profile','edit'],'Only primary commands start visible');
+      assert.ok(await menu.locator('.roster-details-item').isVisible());
+      assert.equal(await more.getAttribute('aria-expanded'),'false');
+      await more.click();await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Expanded Action menu');
+      assert.equal(await more.getAttribute('aria-expanded'),'true');
       for(const action of referenceActions)assert.equal(await menu.locator(`[data-roster-action="${action}"]`).isVisible(),true,action+' is visible in the open shared Action menu');
       assert.equal(await menu.locator('[data-roster-action="extend-date"]').getAttribute('aria-haspopup'),'dialog','Expiry now opens the scoped billing settings dialog');
       for(const [action,pathname] of [['edit',`/customers/${index+1}/edit`]]){
@@ -199,6 +205,8 @@ async function checkActionDialogs(page,name,label,readOnly=false){
   for(const action of readOnly?['profile','message']:['profile','message','history','laser']){
     if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
     if(readOnly)assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),['profile','message'],'Read-only staff can only read the profile and compose a message for the scoped phone');
+    const more=menu.locator('.roster-more-actions[aria-expanded=false]');
+    if(await more.count()&&!await menu.locator(`[data-roster-action="${action}"]`).isVisible())await more.click();
     await menu.locator(`[data-roster-action="${action}"]`).click();
     const dialog=page.locator(`dialog[data-roster-dialog="${action}"]`);await dialog.waitFor({state:'visible'});
     if(action==='profile'){
@@ -588,7 +596,7 @@ async function openProfileBills(page){
 }
 async function checkBillingSettingsWorkflow(page,label){
   const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');
-  await menu.locator('summary').click();await menu.locator('[data-roster-action="extend-date"]').click();
+  await menu.locator('summary').click();await menu.locator('.roster-more-actions').click();await menu.locator('[data-roster-action="extend-date"]').click();
   const dialog=page.locator('dialog.cbs-dialog');await dialog.locator('[data-billing-setting="expiry"]').waitFor();
   assert.equal(await dialog.locator('input[aria-label="Client code"]').inputValue(),'JBD-1001');
   assert.equal(await dialog.locator('input[aria-label="PPPoE username"]').inputValue(),'rafiq1081');
@@ -617,7 +625,7 @@ async function checkBillingSettingsWorkflow(page,label){
   const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
   assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
   if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
-  await menu.locator('[data-roster-action="extend-date"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  await menu.locator('.roster-more-actions').click();await menu.locator('[data-roster-action="extend-date"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
   assert.equal(await dialog.locator('[data-billing-setting="expiry"]').inputValue(),'2026-12-05');
   assert.equal(await dialog.locator('[data-billing-setting="grace"]').inputValue(),'2026-12-07');
   assert.equal(await dialog.locator('[data-billing-setting="vip"]').isChecked(),true);
@@ -1444,6 +1452,7 @@ async function main() {
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
             await assertMenuBounds(page,first.locator(':scope>.roster-menu-panel'),'Restored customer actions');
+            await first.locator('.roster-more-actions').click();
             for(const title of ['View Profile','Extend Expire Date','Money Receipt','Edit Client'])assert.equal(await first.getByText(title,{exact:true}).isVisible(),true);
             await page.keyboard.press('Escape');
             if(width===390){await checkSavedCollection(page,name,label);await checkVisibility(page,name);}
@@ -1747,6 +1756,8 @@ async function main() {
         assert.equal(await page.locator('.client-roster-table [data-roster-group="control"] .connection-status-line').count(),5,'Connection observations remain independent of payment access');
         assert.equal(await page.locator('.client-roster-table [data-roster-group="status"] .connection-status-badge').count(),0,'The payment column never repeats connection status');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
+        for(const key of ["monthly","received","vat","due","advance","paymentDate","expire"])
+          assert.equal(await page.locator('table.client-roster-table [data-ledger-key="'+key+'"]').count(),0,key+" must not be mounted without billing access");
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
         assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');

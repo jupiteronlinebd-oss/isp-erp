@@ -97,7 +97,8 @@ function createVideoRosterRows(){
  });
 }
 // End shared fixture row seed.
-const rows=savedState?.rows||createRosterRows();
+const rows=savedState?.rows||(search.get("scenario")==="all-columns"?createVideoRosterRows():createRosterRows());
+if(search.get("scenario")==="all-columns")rows[0].live_traffic=createRosterRows()[0].live_traffic;
 if(search.get("long_label")==="1"&&rows[0])rows[0].address="Synthetic address · "+"Building-Avenue-South-".repeat(16);
 // Deterministic connection evidence cases for the actual-route compact display.
 if(connectionStatusScenario){
@@ -196,6 +197,11 @@ window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(search.get("scenario")==="all-columns"&&u.pathname==="/api/client-remote-ip"){
+  if(method==="GET"&&options.headers?.["X-Requested-With"]==="JupiterERP"&&u.searchParams.get("list")==="clients"&&u.searchParams.get("customer_id")==="2")
+   return Response.json({success:true,customer_id:2,ip:"100.64.1.12"});
+  return Response.json({success:false},{status:409});
+ }
  if(page==="dashboard"&&method==="GET"&&u.pathname==="/api/network-ingest/status")return Response.json({success:true,routers:[],trafficSamples:[...trafficPreview].reverse(),pingSamples:[]});
  if(page==="dashboard"&&method==="GET"&&u.pathname.includes("overview"))return Response.json(analyzerPreview);
  if(page==='collector'&&method==='GET'){return Response.json(u.pathname.includes("evidence")?{profiles:[]}:{nodes:collectorPreview,devices:[],actions:[],pops:[],vaultDownloads:false,scope:{selected:"all",options:[],multiTenant:false},health:{enrollment_required:false,enrolled:3,online:2}})}
@@ -312,8 +318,9 @@ if(savedState){
  if(savedState.canReadFinance)billing.periodSummary={total_clients:5,total_bills:4,billed_clients:4,paid_clients:2,unpaid_clients:1,partial_clients:1,due_clients:2,collected:1900,due:1000};
  else{billing.periodSummary={};billing.summary={};clients.stats={active:5,newThisMonth:1,presence:{available:false}};}
 }
-if(videoScenario){
- Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active:13,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
+if(videoScenario||search.get("scenario")==="all-columns"){
+ const active=search.get("scenario")==="all-columns"&&search.get("status_fixture")==="1"?3:13;
+ Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
  Object.assign(billing,{total:13,limit:100,periodSummary:{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}});
 }
 if(billingParityScenario){
