@@ -9,7 +9,8 @@ function load(file,imports={}){
 }
 const policy=load("app/lib/billing-proration.server.ts");
 const scope=load("app/lib/customer-branch-scope.server.ts");
-const billing=load("app/lib/monthly-billing.server.ts",{"./billing-proration.server":policy,"./customer-branch-scope.server":scope});
+const sms=load("app/lib/sms.ts");
+const billing=load("app/lib/monthly-billing.server.ts",{"./billing-proration.server":policy,"./customer-branch-scope.server":scope,"./sms":sms});
 const sql=new DatabaseSync(":memory:");
 sql.exec("CREATE TABLE settings(key PRIMARY KEY,value); INSERT INTO settings VALUES('billing.prorate_activation_cycle','1'); CREATE TABLE customers(id INTEGER PRIMARY KEY,status,archived_at,monthly_bill REAL,billing_day,connection_date,package_id,billing_start_month,email,phone); CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,package_id,amount,status,issue_date,due_date,notes,billing_period,billing_run_id,UNIQUE(customer_id,billing_period)); CREATE TABLE invoice_notification_queue(invoice_id,channel); CREATE TABLE invoice_generation_runs(run_id,billing_period,due_date,initiated_by,initiated_by_name,initiated_by_email,source,invoice_count,total_amount,sms_requested,email_requested); CREATE TABLE monthly_billing_settings(id,enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,generation_mode,fixed_billing_day,invoice_due_day); INSERT INTO monthly_billing_settings VALUES(1,1,1,0,0,10,0,0,'monthly_fixed_date',31,10);");
 for(const [id,start] of [[1,"2024-02-14"],[2,"2020-01-01"],[3,"2024-04-01"],[4,null]])sql.prepare("INSERT INTO customers(id,status,monthly_bill,billing_day,connection_date) VALUES(?,'active',290,31,?)").run(id,start);
@@ -82,6 +83,31 @@ assert.equal(global.canManageSchedule,true);
 assert.equal(global.preview.eligible,3);
 assert.equal((await (await submit(manualRun,runBody)).json()).created,3);
 assert.equal((await submit(settingsAction,{...schedule,prorate_activation:true})).status,200);
+// The actual monthly producer must preserve invoices and email while fencing legacy SMS.
+sql.exec("INSERT OR REPLACE INTO settings VALUES('sms_module_enabled','1'); UPDATE customers SET phone='01700000000',email='fixture@example.invalid' WHERE id=1");
+const ownerSms={PAYMENT_POLICY_MODE:"owner_standalone"};
+const smsCases=[
+ [undefined,1,true,0],
+ [{},1,true,0],
+ [{PAYMENT_POLICY_MODE:"managed"},1,true,0],
+ [{...ownerSms,PAYMENT_POLICY_TENANT_ID:"tenant"},1,true,0],
+ [{...ownerSms,PAYMENT_POLICY_DB:{}},1,true,0],
+ [ownerSms,0,true,0],
+ [ownerSms,1,false,0],
+ [ownerSms,1,true,1]
+];
+for(const [index,[smsPolicy,enabled,notifySms,expected]] of smsCases.entries()){
+ const period="2025-"+String(index+1).padStart(2,"0");
+ sql.prepare("UPDATE settings SET value=? WHERE key='sms_module_enabled'").run(String(enabled));
+ const generated=await billing.generateMonthlyInvoices(db,{
+  period,dueDate:period+"-28",initiatedBy:null,initiatedByName:"Fixture",initiatedByEmail:"",
+  source:"scheduled",notifySms,notifyEmail:true,generationMode:"monthly_fixed_date",
+  fixedBillingDay:1,dueDay:28,asOfDate:period+"-01"
+ },smsPolicy);
+ assert.ok(generated.created>0);
+ assert.equal(generated.smsQueued,expected);
+ assert.equal(generated.emailQueued,1);
+}
 const batch=db.batch;
 db.batch=ops=>{
  sql.prepare("INSERT INTO enterprise_staff_scopes VALUES(?,20,2)").run(actor.staffId);

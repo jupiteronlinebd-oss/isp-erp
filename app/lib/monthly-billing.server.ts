@@ -1,5 +1,6 @@
 import {prorateActivation,activationCycleSql} from "./billing-proration.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+import { allowsLegacySmsInstallation } from "./sms";
 
 /** Evaluate installation-wide admin access and current assignments in the same query. */
 export function billingRunCustomerScope(staffId: number, role: string) {
@@ -29,7 +30,11 @@ type MonthlyBillingInput = {
   | { source: "scheduled"; initiatedBy: null }
 );
 
-export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
+type LegacySmsPolicy = Parameters<typeof allowsLegacySmsInstallation>[0];
+
+export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput, policy?: LegacySmsPolicy) {
+  // Legacy invoice notification contacts have no tenant key. Missing or managed bindings fail closed.
+  const smsAllowed = input.notifySms && allowsLegacySmsInstallation(policy ?? {});
   // The fixed-date mode must stamp the configured billing date, not the first
   // of the month. Clamp 29–31 to the actual last day (including leap years).
   const [billingYear, billingMonth] = input.period.split("-").map(Number);
@@ -88,7 +93,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       SELECT i.id, 'sms' FROM invoices i JOIN customers c ON c.id=i.customer_id
       WHERE i.billing_run_id=? AND ?=1 AND trim(coalesce(c.phone,''))<>''
         AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
-    `).bind(runId, input.notifySms ? 1 : 0),
+    `).bind(runId, smsAllowed ? 1 : 0),
     db.prepare(`
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)
       SELECT i.id, 'email' FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -121,7 +126,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   };
 }
 
-export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
+export async function runScheduledMonthlyBilling(db: D1Database, now: Date, policy?: LegacySmsPolicy) {
   const settings = await db.prepare(`
     SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,
       generation_mode,fixed_billing_day,invoice_due_day
@@ -156,8 +161,8 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   };
   if(mode==="client_billing_date"&&await prorateActivation(db)){
     const previous=new Date(Date.UTC(Number(parts.year),Number(parts.month)-2,1)).toISOString().slice(0,7);
-    await generateMonthlyInvoices(db,{...details,period:previous,activationCatchUp:true});
+    await generateMonthlyInvoices(db,{...details,period:previous,activationCatchUp:true},policy);
   }
-  return generateMonthlyInvoices(db,details);
+  return generateMonthlyInvoices(db,details,policy);
 }
 

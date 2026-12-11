@@ -51,6 +51,7 @@ context.loadClientConnectionHistory=async(db,ids,scope)=>{
 };
 let networkReads=0,networkSamples=new Map();
 context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {observations:new Map(ids.map(id=>[id,networkSamples.get(id)||{live_pppoe_ip:null,ip_state:'waiting',download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))};};
+context.allowsLegacySmsInstallation = (await import('../app/lib/sms.ts')).allowsLegacySmsInstallation;
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
 const loaderSource = source.slice(source.indexOf('const PAGE_SIZES'), source.indexOf('\nconst money='));
@@ -181,6 +182,30 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
 assert.equal(smsReads, 0, 'Read-only billing staff cannot access notification credentials');
 principal = actor(100, ['*']);
 assert.deepEqual(sortedIds((await call()).rows), north, 'Wildcard permissions do not bypass Branch/POP restrictions');
+// Exercise the real installation policy in the SQLite loader fixture. A
+// wildcard capability alone cannot read installation-global SMS credentials.
+const readsBeforePolicy = smsReads;
+assert.equal((await call()).smsConfigured, false, 'Absent policy fails closed');
+for (const policy of [
+  { PAYMENT_POLICY_MODE: 'managed' },
+  { PAYMENT_POLICY_MODE: 'owner_standalone', PAYMENT_POLICY_TENANT_ID: 'fixture-tenant' },
+  { PAYMENT_POLICY_MODE: 'owner_standalone', PAYMENT_POLICY_DB: {} },
+]) {
+  Object.assign(env, policy);
+  assert.equal((await call()).smsConfigured, false, 'Managed or ambiguous installation must hide SMS');
+  for (const key of Object.keys(policy)) delete env[key];
+}
+assert.equal(smsReads, readsBeforePolicy, 'Denied installation policy must not read SMS configuration');
+env.PAYMENT_POLICY_MODE = 'owner_standalone';
+try {
+  assert.equal((await call()).smsConfigured, true, 'Explicit standalone policy and notification permission permit the configuration lookup');
+  assert.equal(smsReads, readsBeforePolicy + 1);
+  principal = actor(100);
+  assert.equal((await call()).smsConfigured, false, 'Read-only staff cannot access SMS even on standalone installation');
+  assert.equal(smsReads, readsBeforePolicy + 1);
+} finally {
+  delete env.PAYMENT_POLICY_MODE;
+}
 principal = actor(100);
 for (const query of ['?q=Client%202', '?server=server-2', '?zone=1002', '?sub_zone=2002', '?box=3002', '?package=2', '?customer_status=active&q=%27%20OR%201%3D1--']) {
   const data = await call(query);

@@ -12,7 +12,7 @@ const load=(path,imports={})=>{
  return module.exports;
 };
 function wrap(sqlite){
- const statement=(sql,args=[])=>({bind:(...values)=>statement(sql,values),first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>{const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes,last_row_id:Number(r.lastInsertRowid)}}}});
+ const statement=(sql,args=[])=>({bind:(...values)=>statement(sql,values),first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({success:true,results:sqlite.prepare(sql).all(...args)}),run:async()=>{const r=sqlite.prepare(sql).run(...args);return {success:true,meta:{changes:r.changes,last_row_id:Number(r.lastInsertRowid)}}}});
  return {prepare:sql=>statement(sql),batch:async statements=>{sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result}catch(error){sqlite.exec('ROLLBACK');throw error}}};
 }
 const hash=async value=>Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex');
@@ -87,7 +87,7 @@ console.log('PASS: free/trial periods, legacy zero invoices, tenant limits and i
 const sqlite=new DatabaseSync(':memory:');sqlite.exec(`
  PRAGMA foreign_keys=ON;
  CREATE TABLE customers(id INTEGER PRIMARY KEY,name,client_code,status,expire_date,updated_at,archived_at,package_id,mikrotik_router_id,phone,mobile_number);
- CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active);CREATE TABLE packages(id,mikrotik_router_id);
+ CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active,role TEXT NOT NULL);CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);CREATE TABLE packages(id,mikrotik_router_id);
  CREATE TABLE erp_mikrotik_routers(id,is_active,branch_id,pop_id);CREATE TABLE customer_network_devices(customer_id,router_id,status);
  CREATE TABLE enterprise_staff_scopes(staff_id,branch_id,pop_id);CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
  CREATE TABLE customer_connection_state(customer_id,connection_status,offline_since,last_checked_at);
@@ -95,21 +95,32 @@ const sqlite=new DatabaseSync(':memory:');sqlite.exec(`
  CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number,customer_id,subject,description,priority,status,created_at DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE fixture_optical(customer_id,rx_power_dbm,last_seen_at DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
- CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key UNIQUE,module,action,description);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key);CREATE TABLE role_permissions(role_id,permission_id,allowed);
+ CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key UNIQUE,module,action,description);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key,is_active INTEGER NOT NULL);CREATE TABLE role_permissions(role_id,permission_id,allowed);
+ CREATE TABLE staff_role_assignments(staff_id,role_id);CREATE TABLE hrm_staff_permission_overrides(staff_id,permission_id,allowed);
  CREATE TABLE settings(key PRIMARY KEY,value);CREATE TABLE system_logs(id INTEGER PRIMARY KEY,level,category,message,entity_type,entity_id,staff_id,created_at DEFAULT CURRENT_TIMESTAMP);
- INSERT INTO staff VALUES(7,1);INSERT INTO roles VALUES(1,'admin');
+ INSERT INTO staff VALUES(7,1,'admin');INSERT INTO roles VALUES(1,'admin',1);INSERT INTO hrm_staff_account_controls VALUES(7,1);
  INSERT INTO customers VALUES(1,'First customer','A1','inactive','2020-01-01','v1',NULL,NULL,11,'01712345678',NULL),(2,'Other branch','B2','inactive','2020-01-01','v1',NULL,NULL,12,'01812345678',NULL);
  INSERT INTO erp_mikrotik_routers VALUES(11,1,10,1),(12,1,20,2);
  INSERT INTO enterprise_staff_scopes VALUES(7,10,1);INSERT INTO customer_notification_consent VALUES(1,1,1,NULL,NULL,NULL);
- INSERT INTO settings VALUES('sms_module_enabled','1');
+ INSERT INTO settings VALUES('sms_module_enabled','1'),('sms_api_url','https://sms.example.test'),('sms_api_key','synthetic-only'),('sms_sender_id','Fixture');
 `);
 sqlite.exec(readFileSync('migrations/2026-11-30-phase2-customer-retention.sql','utf8'));
-const businessDb=wrap(sqlite),businessEnv={DB:businessDb},actor={staffId:7,role:'admin',permissions:['*']};let enabled=true,readable=true,dispatches=0;
+// The immediate SMS claim shares the scheduled reservation namespace. Use the
+// real additive candidate migration in this isolated retention fixture too.
+sqlite.exec(readFileSync('migrations/2026-12-08-scheduled-custom-sms.sql','utf8'));
+const businessDb=wrap(sqlite),businessEnv={DB:businessDb,PAYMENT_POLICY_MODE:'owner_standalone'},actor={staffId:7,role:'admin',permissions:['*']};let enabled=true,readable=true,dispatches=0;
 const auth={getStaffSession:async()=>actor,hasPermission:(a,p)=>a.permissions.includes('*')||a.permissions.includes(p),digestHex:hash,isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin,verifyPassword:async()=>false};
 const scope=load('app/lib/customer-branch-scope.server.ts'),logic=load('app/lib/customer-retention.ts');
 const layouts={readListLayout:async()=>({items:[]}),listFieldsGranted:()=>readable,listActionGranted:()=>true,listForStaff:async()=>({})};
-const tables={mergeTable:async()=>({items:[]}),tableSettings:async()=>({})};
-const sms={isSmsModuleEnabled:async()=>sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get().value==='1',getSmsConfig:async()=>({apiUrl:'https://sms.example.test'}),sendSms:async()=>{dispatches++;return {success:true}},SMS_GATEWAY_PRESETS:{},renderSmsTemplate:()=>{throw Error('Unexpected template')}};
+const tables={mergeTable:async()=>({items:[]}),tableSettings:async()=>({}),readListPolicyGuard:load("app/lib/ui-table.server.ts",{"./list-layout":{}}).readListPolicyGuard};
+// Use the actual SMS policy, normalization, template and configuration functions.
+ // Only the outbound transport is replaced; this fixture must never send a real SMS.
+const sms={...load('app/lib/sms.ts'),sendSms:async(_db,phone,message,requestId)=>{
+ assert.equal(phone,'8801712345678');
+ assert.equal(message,'Please contact support if you would like help.');
+ assert.match(requestId,/^[0-9a-f-]{36}$/);
+ dispatches++;return {success:true};
+}};
 const retention=load('app/lib/customer-retention.server.ts',{'./auth.server':auth,'./installation-identity.server':{installationTenant:async()=> 'tenant-a'},'./enterprise-controls.server':{featureEnabled:async()=>enabled},'./customer-branch-scope.server':scope,'./list-layout.server':layouts,'./ui-table.server':tables,'./smart-noc.server':{verifiedOpticalSource:'FROM customers c LEFT JOIN fixture_optical o ON o.customer_id=c.id WHERE ?=1 AND ?=0'},'./sms':sms,'./customer-retention':logic});
 const request=new Request('https://erp.example.test/customer-retention');
 enabled=false;await assert.rejects(retention.retentionAccess(businessEnv,request),e=>e.status===404);enabled=true;
@@ -128,14 +139,49 @@ await retention.recordRetentionAction(businessEnv,access,review,{...action,reque
 assert.equal(sqlite.prepare('SELECT sms_opt_in FROM customer_notification_consent WHERE customer_id=1').get().sms_opt_in,0);
 assert.deepEqual({...sqlite.prepare('SELECT status,expire_date FROM customers WHERE id=1').get()},{status:'inactive',expire_date:'2020-01-01'});
 
-const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-vault.server':{},'../lib/customer-retention.server':retention});
-const submit=async(id,snapshot)=>api.action({request:new Request('https://erp.example.test/api/sms-send',{method:'POST',headers:{Origin:'https://erp.example.test','Content-Type':'application/json'},body:JSON.stringify({customer_id:1,request_id:id,message:'Please contact support if you would like help.',purpose:'retention',retention_snapshot:snapshot})}),context:{cloudflare:{env:businessEnv}},params:{}});
+// Compile the production permission predicate rather than substituting an always-allow stub.
+const vaultSource=readFileSync('app/lib/sms-vault.server.ts','utf8');
+const guardStart=vaultSource.indexOf('function scheduledSmsPermissionSql(');
+const guardBase=vaultSource.indexOf('const SCHEDULED_SMS_BASE_PERMISSION_SQL =',guardStart);
+const guardEnd=vaultSource.indexOf('\n// A Bulk receipt',guardBase);
+assert.ok(guardStart>=0&&guardBase>guardStart&&guardEnd>guardBase);
+const guardModule={exports:{}};
+const guardCode=ts.transpileModule(vaultSource.slice(guardStart,guardEnd),{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
+assert.deepEqual(guardCode.diagnostics,[]);
+new Function('exports','module',guardCode.outputText)(guardModule.exports,guardModule);
+assert.equal(typeof guardModule.exports.SCHEDULED_SMS_ACTOR_PERMISSION_SQL,'string');
+const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-vault.server':guardModule.exports,'../lib/customer-retention.server':retention});
+const submit=async(id,snapshot,requestEnv=businessEnv)=>api.action({request:new Request('https://erp.example.test/api/sms-send',{method:'POST',headers:{Origin:'https://erp.example.test','Content-Type':'application/json'},body:JSON.stringify({customer_id:1,request_id:id,message:'Please contact support if you would like help.',purpose:'retention',retention_snapshot:snapshot})}),context:{cloudflare:{env:requestEnv}},params:{}});
 review=await retention.retentionPreview(businessEnv,access,1);
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,0,'No consent means no dispatch');
 sqlite.exec('UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=1');review=await retention.retentionPreview(businessEnv,access,1);
 sqlite.exec("UPDATE settings SET value='0' WHERE key='sms_module_enabled'");assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,403);assert.equal(dispatches,0,'Master OFF means no dispatch');
 sqlite.exec("UPDATE settings SET value='1' WHERE key='sms_module_enabled'");
-const sendId=crypto.randomUUID();assert.equal((await submit(sendId,review.snapshot)).status,200);assert.equal(dispatches,1);
+// Ambiguous or shared installation bindings must deny even a consented recipient.
+for(const deniedEnv of [
+ {DB:businessDb},
+ {...businessEnv,PAYMENT_POLICY_MODE:'central_managed'},
+ {...businessEnv,PAYMENT_POLICY_TENANT_ID:'foreign-tenant'},
+ {...businessEnv,PAYMENT_POLICY_DB:{}},
+]){
+ assert.equal((await submit(crypto.randomUUID(),review.snapshot,deniedEnv)).status,403);
+ assert.equal(dispatches,0);
+}
+assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0,'Denied installation cannot consume a send claim');
+const reservedId=crypto.randomUUID(),sendId=crypto.randomUUID();
+const reserveScheduled=sqlite.prepare('INSERT INTO scheduled_custom_sms VALUES(?,?,?,?,?,?,?,?,?)');
+reserveScheduled.run('owner_standalone',reservedId.toUpperCase(),1,8,2000,1000,'fixture-only','fixture-only','unknown');
+reserveScheduled.run('tenant-b',sendId.toUpperCase(),1,8,2000,1000,'fixture-only','fixture-only','held');
+assert.equal((await submit(reservedId,review.snapshot)).status,409,'A scheduled reservation blocks a retention SMS across staff and request-ID case');
+assert.equal(dispatches,0,'A reserved retention ID cannot call the outbound transport');
+assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0,'A reserved retention ID cannot consume a send claim or cooldown');
+// A stale session stub must not bypass a persisted account login revocation.
+sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0 WHERE staff_id=7');
+assert.equal((await submit(sendId,review.snapshot)).status,409,'Persisted login revocation blocks the atomic retention SMS claim');
+assert.equal(dispatches,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM system_logs WHERE category='sms'").get().n,0);
+sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=7');
+assert.equal((await submit(sendId,review.snapshot)).status,200,'A foreign tenant reservation cannot block this isolated installation');assert.equal(dispatches,1);
 assert.equal((await submit(sendId,review.snapshot)).status,200);assert.equal(dispatches,1,'Retry cannot submit twice');
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,1,'Retention has a 24-hour recipient cooldown');
 const neutral={status:'active',expire_date:null,open_tickets:0,recent_tickets:0,connection_status:'offline',offline_since:'2020-01-01 00:00:00',last_checked_at:'2020-01-02 00:00:00',rx_power_dbm:null};

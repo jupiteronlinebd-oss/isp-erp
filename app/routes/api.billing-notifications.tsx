@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { getSmsConfig, isSmsModuleEnabled } from "../lib/sms";
+import { allowsLegacySmsInstallation, getSmsConfig, isSmsModuleEnabled } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 type OutstandingInvoiceRow = {
@@ -45,6 +45,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   if (channel === "sms") {
+    // Legacy invoice queue and contacts are installation-scoped.
+    if (!allowsLegacySmsInstallation(env)) {
+      return Response.json({ success: false, error: "Isolated installation required." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
     if (!await isSmsModuleEnabled(env.DB)) return Response.json({ success: false, skipped: true, error: "SMS module is disabled." }, { status: 403 });
     const config = await getSmsConfig(env.DB);
     if (!config?.apiUrl) return Response.json({ success: false, error: "SMS gateway is not configured." }, { status: 503 });

@@ -11,6 +11,7 @@ import {readSessionToken,reserveStaffLoginQuota} from "../lib/auth.server";
 import {configuredPasskeyScope,readPasskeyRequirement,passkeyUserHandle,issueNativeChallenge,enrollNativePasskey,type RegistrationWire} from "../lib/staff-webauthn.server";
 import { permittedStaffDocumentAction } from "../lib/hrm-staff-document-access.server";
 import { normalizeBangladeshMobile } from "../lib/customer-onboarding-otp.server";
+import { allowsLegacySmsInstallation, isSmsModuleEnabled } from "../lib/sms";
 import { STAFF_DOCUMENT_MAX_BYTES } from "../lib/hrm-staff-document-utils";
 import { action as uploadDocument } from "./api.hrm.staff-documents";
 
@@ -160,7 +161,8 @@ async function sendCode(
         }),
       })
     ).ok;
-  if (channel === "mobile" && env.SMS_GATEWAY_URL && env.SMS_GATEWAY_TOKEN)
+  if (channel === "mobile" && env.SMS_GATEWAY_URL && env.SMS_GATEWAY_TOKEN &&
+      allowsLegacySmsInstallation(env) && await isSmsModuleEnabled(env.DB))
     return (
       await fetch(env.SMS_GATEWAY_URL, {
         method: "POST",
@@ -378,6 +380,10 @@ export async function action(args: ActionFunctionArgs) {
     return fail("This contact is already in use.", 409);
   const now = Date.now();
   if (intent === "send") {
+    // No legacy mobile challenge may be reserved in an unscoped installation
+    // or while the persisted master switch is disabled. sendCode rechecks.
+    if (channel === "mobile" && (!allowsLegacySmsInstallation(env) || !await isSmsModuleEnabled(db)))
+      return fail("Mobile verification is unavailable. Check delivery settings.", 503);
     const nonce = crypto.randomUUID(),
       code = String(
         crypto.getRandomValues(new Uint32Array(1))[0] % 1000000,
