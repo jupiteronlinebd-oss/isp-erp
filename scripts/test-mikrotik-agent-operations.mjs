@@ -34,6 +34,7 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
 const receiverCards=[];
 const receiverKickLookups=[];
 const receiverPages=[];
+const receiverMembership=[];
 let failReceiverPage=false;
 let failReceiverCard=false;
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
@@ -43,6 +44,9 @@ const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  "../../app/lib/collector-telemetry.server":{storeCollectorSample:async(_env,family,source,id,payload)=>{
    if(failReceiverCard)throw Error("receiver unavailable");
    receiverCards.push(native({family,source,id,payload}));
+ },countCollectorOnlineAccounts:async(_env,router,generation,names)=>{
+   receiverMembership.push(native({router,generation,names}));
+   return 1;
  },mirrorCollectorSessionPage:async(_env,router,generation,expected,expires,page,validateOnly)=>{
    if(failReceiverPage)throw Error("receiver unavailable");
    receiverPages.push(native({router,generation,expected,expires,page,validateOnly}));
@@ -763,6 +767,9 @@ assert.equal(receiverPages[1].page,undefined);
 assert.equal(receiverPages[1].generation,mirrored);
 assert.equal(receiverPages[1].validateOnly,true);
 assert.equal(receiverPages[2].validateOnly,false);
+assert.deepEqual(receiverMembership,[{router:5,generation:mirrored,names:["receiver-only-account"]}]);
+assert.equal(receiverCards.at(-1).payload.online,1);
+assert.equal(receiverCards.at(-1).payload.offline,0);
 delete env.COLLECTOR_SESSION_PAGE_MIRROR;
 delete env.COLLECTOR_TELEMETRY_MODE;
 

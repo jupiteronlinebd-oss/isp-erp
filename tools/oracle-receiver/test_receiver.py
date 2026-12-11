@@ -423,11 +423,15 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(send({"op":"page","offset":0,"rows":[two]})[0],409)
             self.assertEqual(send({"op":"publish"})[0],409)
             self.assertEqual(read(0)[0],404)
+            membership={"router":4,"generation":manifest["generation"],"names":["one","one","TWO","missing"]}
+            self.assertEqual(self.post(membership,token="reader",path="/session-membership")[0],404)
             self.assertEqual(send({"op":"page","offset":1,"rows":[two]})[0],200)
             self.assertEqual(send({"op":"publish"})[0],200)
             self.assertEqual(send({"op":"publish"})[0],200)
             self.assertEqual(read(1),(200,{"rows":[two],"next_offset":2,"total":2}))
             self.assertEqual(read(0,receiver.TOKEN)[0],401)
+            self.assertEqual(self.post(membership,path="/session-membership")[0],401)
+            self.assertEqual(self.post(membership,token="reader",path="/session-membership"),(200,{"online":1}))
             conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
             try:
                 conn.request("GET","/session-identity?router=4&generation="+manifest["generation"]+

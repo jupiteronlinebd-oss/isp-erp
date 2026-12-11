@@ -278,7 +278,15 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
 
 async function publishReceiverCard(env:Env,scope:Scope,now:number){
  try{
-  const counts=await env.DB.prepare(`WITH active_names AS MATERIALIZED (SELECT DISTINCT name FROM (${activeRows}))
+  const usePublishedMirror=env.COLLECTOR_SESSION_PAGE_MIRROR==="1";
+  const counts=await env.DB.prepare(usePublishedMirror?`SELECT s.generation,s.collected_at,a.published_generation,a.published_at_ms,
+      count(o.name) AS total,count(CASE WHEN o.disabled=1 THEN 1 END) AS disabled,NULL AS online
+    FROM mikrotik_sync_snapshots s
+    LEFT JOIN mikrotik_agent_sync_batches a ON a.tenant_id=s.tenant_id AND a.router_id=s.router_id AND a.stream='sessions'
+      AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=s.router_id AND t.is_active=1
+        AND (t.token_hash=a.published_token_hash OR t.pending_token_hash=a.published_token_hash))
+    LEFT JOIN mikrotik_sync_objects o ON o.tenant_id=s.tenant_id AND o.router_id=s.router_id AND o.generation=s.generation AND o.kind='pppoe'
+    WHERE s.tenant_id=? AND s.router_id=? GROUP BY s.generation`:`WITH active_names AS MATERIALIZED (SELECT DISTINCT name FROM (${activeRows}))
     SELECT s.generation,s.collected_at,a.published_generation,a.published_at_ms,
       count(o.name) AS total,CASE WHEN a.published_generation IS NOT NULL THEN count(n.name) END AS online,
       count(CASE WHEN o.disabled=1 THEN 1 END) AS disabled
@@ -289,12 +297,20 @@ async function publishReceiverCard(env:Env,scope:Scope,now:number){
     LEFT JOIN mikrotik_sync_objects o ON o.tenant_id=s.tenant_id AND o.router_id=s.router_id AND o.generation=s.generation AND o.kind='pppoe'
     LEFT JOIN active_names n ON n.name=o.name
     WHERE s.tenant_id=? AND s.router_id=? GROUP BY s.generation`)
-    .bind(scope.tenant,scope.router,now-120000,scope.tenant,scope.router)
+    .bind(...(usePublishedMirror?[scope.tenant,scope.router]:[scope.tenant,scope.router,now-120000,scope.tenant,scope.router]))
     .first<{generation:string;collected_at:string;published_generation:string|null;published_at_ms:number|null;total:number;online:number|null;disabled:number}>();
   if(!counts)return true;
   const fresh=counts.published_at_ms!==null&&counts.published_at_ms>=now-120000;
   const observed=fresh?counts.published_generation:null;
-  const online=fresh?counts.online:null;
+  let online=fresh?counts.online:null;
+  if(usePublishedMirror&&observed){
+   const names=(await env.DB.prepare(`SELECT name FROM mikrotik_sync_objects
+     WHERE tenant_id=? AND router_id=? AND generation=? AND kind='pppoe' LIMIT 50001`)
+     .bind(scope.tenant,scope.router,counts.generation).all<{name:string}>()).results;
+   if(names.length!==counts.total||names.length>maximumRows)return false;
+   const {countCollectorOnlineAccounts}=await import("../../app/lib/collector-telemetry.server");
+   online=await countCollectorOnlineAccounts(env,scope.router,observed,names.map(({name})=>name));
+  }
   const collected=Date.parse(counts.collected_at.replace(" ","T")+"Z");
   const {storeCollectorSample}=await import("../../app/lib/collector-telemetry.server");
   await storeCollectorSample(env,"pppoe_card","router:"+scope.router,counts.generation+":"+(observed??"none"),{

@@ -241,6 +241,17 @@ D1 still holds session pages for the command and snapshot fences during
 this validation mode. Receiver mirroring does not implement standby
 replication or promote a different receiver origin.
 
+In mirror mode, PPPoE card counts match the D1 account inventory against the
+exact published receiver generation. Deploy the receiver with the authenticated
+`/session-membership` endpoint before deploying the Worker. An unavailable
+generation makes card publication retryable. The query returns an aggregate
+count and accepts at most 50,000 inventory names and 16 MiB of JSON.
+
+The telemetry cutover scope is raw monitoring data, logs and session pages.
+Client profiles, payments, billing, invoices, reseller and POP wallets,
+inventory and control-plane records continue to use the existing D1 read,
+write and retention paths. Receiver FIFO policies only apply to receiver data.
+
 Collector config-sync reports the node's role and current selection for
 same-POP read-only SNMP failover. The selection returns to an eligible
 primary when its heartbeat recovers. The installation still has one pinned

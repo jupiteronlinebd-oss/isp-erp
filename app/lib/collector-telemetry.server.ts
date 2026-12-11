@@ -137,6 +137,18 @@ export async function mirrorCollectorSessionPage(env:CollectorTelemetryEnv,route
   if(!result.ok||(await result.json<{ack?:boolean}>()).ack!==true)throw Error("Receiver session snapshot unavailable");
 }
 
+export async function countCollectorOnlineAccounts(env: CollectorTelemetryEnv, router: number, generation: string, names: string[]) {
+  const {url, authorization} = await destination(env, "GET");
+  url.pathname = "/session-membership";
+  const response = await fetch(url, {method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+    headers: {Authorization: authorization, "Content-Type": "application/json"},
+    body: JSON.stringify({router, generation, names})});
+  if (!response.ok) throw Error("Collector published session membership unavailable");
+  const {online} = await response.json<{online: number}>();
+  if (!Number.isSafeInteger(online) || online < 0 || online > names.length) throw Error("Invalid collector membership count");
+  return online;
+}
+
 export async function verifyCollectorSessionIdentity(env:CollectorTelemetryEnv,router:number,generation:string,username:string,sessionId:string){
   const {url,authorization}=await destination(env,"GET");
   url.pathname="/session-identity";

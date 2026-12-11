@@ -1443,7 +1443,53 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError,sqlite3.Error):
             return self.reply(503,{"error":"session_storage_unavailable"})
 
+    def session_membership(self):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN", "")
+        auth = self.headers.get("Authorization", "").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(auth, ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                raise ValueError()
+            size = int(self.headers["Content-Length"])
+            if not 1 <= size <= 16 * 1024 * 1024:
+                return self.reply(413, {"error": "invalid_size"})
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError()
+            data = parse_event(raw)
+            if not isinstance(data, dict) or set(data) != {"router", "generation", "names"}:
+                raise ValueError()
+            router, generation, names = (data[key] for key in ("router", "generation", "names"))
+            if (type(router) is not int or not 0 < router < 2**53
+                    or not isinstance(generation, str)
+                    or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", generation)
+                    or not isinstance(names, list) or len(names) > 50000
+                    or any(not isinstance(name, str) or not 1 <= len(name) <= 255 for name in names)):
+                raise ValueError()
+            now = int(datetime.now(timezone.utc).timestamp() * 1000)
+            with closing(connect_telemetry()) as db:
+                result = db.execute("""WITH published AS MATERIALIZED (
+                      SELECT router,generation FROM receiver_session_batches
+                      WHERE router=? AND generation=? AND published=1 AND expires_at>?
+                    ), active AS MATERIALIZED (
+                      SELECT DISTINCT json_extract(j.value,'$.name') name
+                      FROM published b JOIN receiver_session_pages p USING(router,generation), json_each(p.payload) j
+                    )
+                    SELECT (SELECT count(*) FROM published), count(*)
+                    FROM (SELECT DISTINCT value FROM json_each(?)) inventory JOIN active ON active.name=inventory.value""",
+                    (router, generation, now, json.dumps(names, ensure_ascii=False))).fetchone()
+            if not result[0]:
+                return self.reply(404, {"error": "snapshot_unavailable"})
+            return self.reply(200, {"online": result[1]})
+        except (ValueError, TypeError, RecursionError):
+            return self.reply(400, {"error": "invalid_session_membership"})
+        except (OSError, sqlite3.Error):
+            return self.reply(503, {"error": "session_storage_unavailable"})
+
     def do_POST(self):
+        if self.path == "/session-membership":
+            return self.session_membership()
         if self.path == "/session-pages":
             return self.session_pages()
         if self.path == "/nms-webhook-delivery":
