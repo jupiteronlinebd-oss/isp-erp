@@ -317,6 +317,60 @@ class ReceiverTests(unittest.TestCase):
         self.assertNotEqual(next_alert["detected_at"],alert["detected_at"])
         self.assertFalse(delivery({"op":"claim",**key})[1]["changed"])
 
+    def test_group_alert_requires_fresh_complete_local_optical_evidence(self):
+        now=receiver.datetime.now(receiver.timezone.utc)-receiver.timedelta(minutes=1)
+        def emit(key,seconds,onu,rx):
+            return self.post({"family":"nms","source":"agent:1:device:4","event_id":key,
+               "alert_rules":[{"id":7,"rule_type":"group_power_drop","threshold":-27}],
+               "optical_groups":[{"group_id":6,"pon":"1","onu":item} for item in ("a","b")],
+               "payload":{"source_timestamp":(now+receiver.timedelta(seconds=seconds)).isoformat(),
+                          "onus":[{"pon_port_key":"1","onu_key":onu,"status":"online","rx_power_dbm":rx}]}},
+                             path="/telemetry")
+        def states():
+            with closing(receiver.connect_telemetry()) as db:
+                return db.execute("SELECT entity_kind,entity_key,resolved_at FROM nms_sample_alerts").fetchall()
+        self.assertEqual(emit("a",0,"a",-31)[0],200)
+        self.assertEqual(states(),[])
+        self.assertEqual(emit("b",10,"b",-30)[0],200)
+        self.assertEqual(states(),[("splitter","6",None)])
+        self.assertEqual(emit("recovered",20,"a",-21)[0],200)
+        recovered=states()
+        self.assertIsNotNone(recovered[0][2])
+        self.assertEqual(emit("late",15,"a",-35)[0],200)
+        self.assertEqual(states(),recovered)
+
+    def test_onu_matching_requires_unique_fresh_optical_and_router_evidence(self):
+        now=receiver.datetime.now(receiver.timezone.utc)
+        source="router-accounting:9"
+        def pppoe(event, session, customer, status, delta=0):
+            stamp=(now+receiver.timedelta(seconds=delta)).isoformat()
+            return self.post({"family":"pppoe","source":source,"event_id":event,
+                "payload":{"event_type":"pppoe_session","source_timestamp":stamp,"records":[
+                {"customer_id":customer,"session_id":session,"started_at":now.isoformat(),"caller_id":"00-11-22-33-44-55",
+                 "status":status}]}},path="/telemetry")
+        def candidates(links):
+            conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+            try:
+                conn.request("GET","/onu-matches?links="+links,headers={"Authorization":"Bearer receiver-read"})
+                response=conn.getresponse()
+                self.assertEqual(response.status,200)
+                return json.loads(response.read())["rows"]
+            finally:
+                conn.close()
+        self.assertEqual(pppoe("session-1","first",44,"active")[0],200)
+        self.assertEqual(self.post({"family":"nms","source":"agent:1:device:4","event_id":"onu-one",
+            "payload":{"source_timestamp":now.isoformat(),"onus":[{"pon_port_key":"1","onu_key":"a","status":"online",
+              "learned_mac":"00:11:22:33:44:55"}]}},path="/telemetry")[0],200)
+        with patch.dict(os.environ,{"COLLECTOR_QUERY_TOKEN":"receiver-read"}):
+            self.assertEqual(candidates("4:8"),[])
+            self.assertEqual(candidates("4:9")[0]["customer_id"],44)
+            self.assertEqual(pppoe("conflict","second",55,"active")[0],200)
+            self.assertEqual(candidates("4:9"),[])
+            self.assertEqual(pppoe("closed","second",55,"closed",1)[0],200)
+            self.assertEqual(candidates("4:9")[0]["customer_id"],44)
+            self.assertEqual(pppoe("finish","first",44,"closed",2)[0],200)
+            self.assertEqual(candidates("4:9"),[])
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

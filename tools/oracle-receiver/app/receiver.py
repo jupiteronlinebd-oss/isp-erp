@@ -6,6 +6,7 @@ import json
 import hmac
 import hashlib
 import logging
+import re
 import stat
 import threading
 import sqlite3
@@ -163,6 +164,20 @@ def connect_telemetry():
         alert_id INTEGER NOT NULL, detected_at TEXT NOT NULL, state TEXT NOT NULL,
         PRIMARY KEY(alert_id,detected_at)
     ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS local_onu_observations (
+      device_id INTEGER NOT NULL,pon TEXT NOT NULL,onu TEXT NOT NULL,status TEXT NOT NULL,rx REAL,
+      sampled_at TEXT NOT NULL, PRIMARY KEY(device_id,pon,onu)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS local_onu_observation_age ON local_onu_observations(sampled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS local_onu_macs (
+      device_id INTEGER NOT NULL,pon TEXT NOT NULL,onu TEXT NOT NULL,mac TEXT,sampled_at TEXT NOT NULL,
+      PRIMARY KEY(device_id,pon,onu)
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS local_pppoe_macs (
+      router_id INTEGER NOT NULL,session_id TEXT NOT NULL,customer_id INTEGER NOT NULL,mac TEXT,
+      sampled_at TEXT NOT NULL,PRIMARY KEY(router_id,session_id)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS local_pppoe_mac_lookup ON local_pppoe_macs(mac,sampled_at)")
     return db
 
 
@@ -216,6 +231,13 @@ def session_timestamp(value):
     return None
 
 
+def normalized_mac(value):
+    if not isinstance(value,str):
+        return None
+    result=re.sub(r"[:.\-\s]","",value).upper()
+    return result if re.fullmatch(r"[0-9A-F]{12}",result) and result not in ("000000000000","FFFFFFFFFFFF") else None
+
+
 def record_pppoe_sessions(db, source, payload):
     prefix, _, router = source.partition(":")
     is_agent = prefix == "agent-router" and payload.get("event_type") == "agent_accounting_snapshot"
@@ -246,6 +268,12 @@ def record_pppoe_sessions(db, source, payload):
               observed_until=max(pppoe_session_facts.observed_until,excluded.observed_until)
             WHERE pppoe_session_facts.customer_id=excluded.customer_id""",
                    (int(router), session, customer, start, end))
+        mac=normalized_mac(row.get("callerId" if is_agent else "caller_id"))
+        if observed and (is_agent or row.get("status") in ("active","closed")):
+            db.execute("""INSERT INTO local_pppoe_macs VALUES(?,?,?,?,?)
+              ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=excluded.customer_id,mac=excluded.mac,
+                sampled_at=excluded.sampled_at WHERE excluded.sampled_at>local_pppoe_macs.sampled_at""",
+                       (int(router),session,customer,mac if row.get("status")!="closed" else None,observed))
         if not is_agent and row.get("status")=="closed" and row.get("ended_at"):
             db.execute("""INSERT INTO pppoe_session_ends VALUES (?,?,?,?,?)
                 ON CONFLICT(router_id,session_id,customer_id,started_at) DO UPDATE SET ended_at=max(ended_at,excluded.ended_at)""",
@@ -333,10 +361,43 @@ def record_nms_rollup(db, source, event_id, payload, serialized, now):
     return False
 
 
+def write_sample_alert(db,rule_id,device,entity_kind,entity,severity,message,stamp,active):
+    db.execute("""INSERT INTO nms_sample_alerts(rule_id,device_id,entity_kind,entity_key,severity,message,sampled_at,detected_at,resolved_at)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(rule_id,device_id,entity_kind,entity_key) DO UPDATE SET
+        sampled_at=excluded.sampled_at,
+        severity=CASE WHEN excluded.resolved_at IS NULL THEN excluded.severity ELSE nms_sample_alerts.severity END,
+        message=CASE WHEN excluded.resolved_at IS NULL THEN excluded.message ELSE nms_sample_alerts.message END,
+        detected_at=CASE WHEN excluded.resolved_at IS NULL AND nms_sample_alerts.resolved_at IS NOT NULL
+                         THEN excluded.detected_at ELSE nms_sample_alerts.detected_at END,
+        resolved_at=CASE WHEN excluded.resolved_at IS NULL THEN NULL ELSE coalesce(nms_sample_alerts.resolved_at,excluded.resolved_at) END
+      WHERE excluded.sampled_at>nms_sample_alerts.sampled_at""",
+               (rule_id,device,entity_kind,entity,severity,message,stamp,stamp,None if active else stamp))
+
+
+def group_optical_signals(db,device,groups,now):
+    if not isinstance(groups,list) or len(groups)>1024:
+        return {}
+    topology={}
+    for member in groups:
+        if not isinstance(member,dict):
+            continue
+        group,pon,onu=(member.get(key) for key in ("group_id","pon","onu"))
+        if type(group) is not int or not 0<group<2**53 or not isinstance(pon,str) or not isinstance(onu,str):
+            continue
+        topology.setdefault(group,set()).add((pon,onu))
+    if not topology:
+        return {}
+    cutoff=(now-timedelta(minutes=5)).isoformat(timespec="milliseconds")
+    state={(pon,onu):(status,rx,stamp) for pon,onu,status,rx,stamp in db.execute(
+          "SELECT pon,onu,status,rx,sampled_at FROM local_onu_observations WHERE device_id=? AND sampled_at>=?",(device,cutoff))}
+    return {group:[state[key] for key in members] for group,members in topology.items()
+            if len(members)>=2 and all(key in state for key in members)}
+
+
 def evaluate_sample_alerts(db, event, now):
     rules=event.get("alert_rules")
-    if not isinstance(rules,list) or not rules:
-        return
+    if not isinstance(rules,list):
+        rules=[]
     source=event["source"].split(":")
     if len(source)!=4 or source[0]!="agent" or source[2]!="device" or not source[3].isascii() or not source[3].isdecimal() or len(source[3])>15:
         return
@@ -365,6 +426,7 @@ def evaluate_sample_alerts(db, event, now):
         if isinstance(entity,str) and 1<=len(entity)<=120 and type(value) is int and 1<=value<=7:
             signals["device_down","interface",entity]=value
     onus=payload.get("onus")
+    updated_onus=False
     for row in onus[:512] if isinstance(onus,list) else []:
         if not isinstance(row,dict):
             continue
@@ -372,11 +434,32 @@ def evaluate_sample_alerts(db, event, now):
         if (isinstance(pon,str) and 1<=len(pon)<=80 and isinstance(onu,str) and 1<=len(onu)<=120
             and status in ("online","offline","los","unknown")):
             signals["onu_power","onu",json.dumps([pon,onu],separators=(",",":"))]=(status,rx)
+            change=db.execute("""INSERT INTO local_onu_observations VALUES(?,?,?,?,?,?)
+              ON CONFLICT(device_id,pon,onu) DO UPDATE SET status=excluded.status,rx=excluded.rx,sampled_at=excluded.sampled_at
+              WHERE excluded.sampled_at>local_onu_observations.sampled_at""",
+                       (device,pon,onu,status,rx if type(rx) in (int,float) and -100<=rx<=100 else None,stamp))
+            updated_onus=updated_onus or change.rowcount>0
+            if change.rowcount>0:
+                db.execute("""INSERT OR REPLACE INTO local_onu_macs VALUES(?,?,?,?,?)""",
+                           (device,pon,onu,normalized_mac(row.get("learned_mac")) if status=="online" else None,stamp))
+    db.execute("DELETE FROM local_onu_macs WHERE sampled_at<?",(cutoff,))
+    groups=group_optical_signals(db,device,event.get("optical_groups"),now) if updated_onus else {}
+    db.execute("DELETE FROM local_onu_observations WHERE sampled_at<?",(cutoff,))
     for rule in rules[:64]:
         if not isinstance(rule,dict):
             continue
         rule_id,kind,threshold=(rule.get(key) for key in ("id","rule_type","threshold"))
         if type(rule_id) is not int or not 0<rule_id<2**53 or (threshold is not None and type(threshold) not in (int,float)):
+            continue
+        if kind=="group_power_drop":
+            for group,members in groups.items():
+                minimum=threshold if threshold is not None else -27
+                if any(status=="unknown" or (status=="online" and rx is None) for status,rx,_ in members):
+                    continue
+                impaired=sum(status in ("offline","los") or (rx is not None and rx<=minimum) for status,rx,_ in members)
+                write_sample_alert(db,rule_id,device,"splitter",str(group),"critical",
+                    f"Splitter {group}: all {len(members)} ONUs are offline or have weak optical power.",
+                    now.isoformat(timespec="microseconds"),impaired==len(members))
             continue
         for (signal,entity_kind,entity),value in signals.items():
             if signal!=kind:
@@ -395,16 +478,7 @@ def evaluate_sample_alerts(db, event, now):
             else:
                 active=value!=1
                 message=f"Port {entity} is down"
-            db.execute("""INSERT INTO nms_sample_alerts(rule_id,device_id,entity_kind,entity_key,severity,message,sampled_at,detected_at,resolved_at)
-              VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(rule_id,device_id,entity_kind,entity_key) DO UPDATE SET
-                sampled_at=excluded.sampled_at,
-                severity=CASE WHEN excluded.resolved_at IS NULL THEN excluded.severity ELSE nms_sample_alerts.severity END,
-                message=CASE WHEN excluded.resolved_at IS NULL THEN excluded.message ELSE nms_sample_alerts.message END,
-                detected_at=CASE WHEN excluded.resolved_at IS NULL AND nms_sample_alerts.resolved_at IS NOT NULL
-                                 THEN excluded.detected_at ELSE nms_sample_alerts.detected_at END,
-                resolved_at=CASE WHEN excluded.resolved_at IS NULL THEN NULL ELSE coalesce(nms_sample_alerts.resolved_at,excluded.resolved_at) END
-              WHERE excluded.sampled_at>nms_sample_alerts.sampled_at""",
-                       (rule_id,device,entity_kind,entity,severity,message,stamp,stamp,None if active else stamp))
+            write_sample_alert(db,rule_id,device,entity_kind,entity,severity,message,stamp,active)
     db.execute("DELETE FROM nms_sample_alerts WHERE resolved_at IS NOT NULL AND sampled_at<?",(cutoff,))
     db.execute("DELETE FROM nms_alert_deliveries WHERE detected_at<? AND NOT EXISTS "
                "(SELECT 1 FROM nms_sample_alerts a WHERE a.id=alert_id AND a.detected_at=nms_alert_deliveries.detected_at)",(cutoff,))
@@ -463,6 +537,7 @@ def store_telemetry(event):
                 db.execute("DELETE FROM pppoe_session_facts WHERE observed_until < ?", (cutoff,))
                 db.execute("DELETE FROM pppoe_ip_facts WHERE last_seen < ?", (cutoff,))
                 db.execute("DELETE FROM pppoe_session_ends WHERE ended_at < ?", (cutoff,))
+                db.execute("DELETE FROM local_pppoe_macs WHERE sampled_at < ?", (cutoff,))
     return False
 
 
@@ -1093,8 +1168,52 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError,sqlite3.Error):
             return self.reply(503,{"error":"delivery_storage_unavailable"})
 
+    def onu_matches(self, query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=1)
+            if set(params)!={"links"} or len(params["links"])!=1:
+                raise ValueError()
+            raw=params["links"][0].split(",")
+            if not 1<=len(raw)<=250:
+                raise ValueError()
+            links=[]
+            for pair in raw:
+                device,router=map(int,pair.split(":"))
+                if not 0<device<2**53 or not 0<router<2**53:
+                    raise ValueError()
+                links.append((device,router))
+            with closing(connect_telemetry()) as db:
+                db.row_factory=sqlite3.Row
+                rows=db.execute("""WITH eligible AS (
+                    SELECT json_extract(value,'$[0]') AS device,json_extract(value,'$[1]') AS router FROM json_each(?)
+                  ) SELECT o.device_id,o.pon,o.onu,o.mac,p.customer_id,p.router_id,o.sampled_at
+                  FROM local_onu_macs o JOIN eligible e ON e.device=o.device_id
+                  JOIN local_pppoe_macs p ON p.router_id=e.router AND p.mac=o.mac
+                  WHERE julianday(o.sampled_at)>=julianday('now','-5 minutes')
+                    AND julianday(o.sampled_at)<=julianday('now','+1 minute')
+                    AND julianday(p.sampled_at)>=julianday('now','-5 minutes')
+                    AND julianday(p.sampled_at)<=julianday('now','+1 minute')
+                    AND NOT EXISTS(SELECT 1 FROM local_pppoe_macs other WHERE other.mac=p.mac
+                      AND other.customer_id<>p.customer_id AND julianday(other.sampled_at)>=julianday('now','-5 minutes'))
+                    AND NOT EXISTS(SELECT 1 FROM local_onu_macs other WHERE other.mac=o.mac
+                      AND (other.device_id,other.pon,other.onu)<>(o.device_id,o.pon,o.onu)
+                      AND julianday(other.sampled_at)>=julianday('now','-5 minutes'))
+                  GROUP BY o.device_id,o.pon,o.onu HAVING count(DISTINCT p.router_id)=1
+                  ORDER BY o.sampled_at DESC LIMIT 300""",(json.dumps(links),)).fetchall()
+            return self.reply(200,{"rows":[dict(row) for row in rows]})
+        except (TypeError,ValueError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def do_GET(self):
         route = self.path.partition("?")
+        if route[0] == "/onu-matches":
+            return self.onu_matches(route[2])
         if route[0] == "/nms-history":
             return self.nms_history(route[2])
         if route[0] == "/ping-history":
@@ -1134,7 +1253,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                 return self.reply(400, {"error": "invalid_request_framing"})
             size = int(self.headers.get("Content-Length", "0"))
-            max_body = MAX_BODY + 16384 if self.path == "/telemetry" else MAX_BODY
+            max_body = MAX_BODY + 512 * 1024 if self.path == "/telemetry" else MAX_BODY
             if size <= 0 or size > max_body:
                 return self.reply(413, {"error": "invalid_size"})
 

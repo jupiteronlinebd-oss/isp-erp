@@ -124,6 +124,49 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const url=new URL(request.url), deviceId=int(url.searchParams.get("device_id")), metricKey=text(url.searchParams.get("metric"),80), entityKey=text(url.searchParams.get("entity_key"),120), range=text(url.searchParams.get("range"),20)||"24h",customFrom=url.searchParams.get("from")||"",customTo=url.searchParams.get("to")||"";
  let graph:any[]=[];
  if(deviceId&&metricKey){if(!can(session,"network.nms.graphs.view"))return json({success:false,error:"NMS graph permission required"},403);const visible=(devices.results||[]).some((d:any)=>Number(d.id)===deviceId);if(!visible)return json({success:false,error:"Device is outside your assigned Branch/POP scope."},403);const match="device_id=? AND metric_key=? AND (? IS NULL OR entity_key=?)";let rows:any;if(range==="custom"){const valid=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;if(!valid(customFrom)||!valid(customTo)||customFrom>customTo)return json({success:false,error:"Custom graph range needs valid from/to dates"},400);rows=await env.DB.prepare(`SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE ${match} AND source_timestamp>=? AND source_timestamp<datetime(?,'+1 day') AND source_timestamp>=datetime('now','-30 days') UNION ALL SELECT bucket_at AS source_timestamp,avg_value AS metric_value,NULL AS metric_text FROM nms_metric_hourly WHERE ${match} AND bucket_at>=? AND bucket_at<datetime(?,'+1 day') AND bucket_at>=datetime('now','-365 days') AND bucket_at<datetime('now','-30 days') UNION ALL SELECT bucket_date AS source_timestamp,avg_value AS metric_value,NULL AS metric_text FROM nms_metric_daily WHERE ${match} AND bucket_date>=? AND bucket_date<=? AND bucket_date<date('now','-365 days') ORDER BY source_timestamp LIMIT 2000`).bind(deviceId,metricKey,entityKey,entityKey,customFrom,customTo,deviceId,metricKey,entityKey,entityKey,customFrom,customTo,deviceId,metricKey,entityKey,entityKey,customFrom,customTo).all();}else if(range==="1y"){rows=await env.DB.prepare(`SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE ${match} AND source_timestamp>=datetime('now','-30 days') UNION ALL SELECT bucket_at AS source_timestamp,avg_value AS metric_value,NULL AS metric_text FROM nms_metric_hourly WHERE ${match} AND bucket_at>=datetime('now','-365 days') AND bucket_at<datetime('now','-30 days') ORDER BY source_timestamp LIMIT 2000`).bind(deviceId,metricKey,entityKey,entityKey,deviceId,metricKey,entityKey,entityKey).all();}else if(range==="lifetime"){rows=await env.DB.prepare(`SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE ${match} AND source_timestamp>=datetime('now','-30 days') UNION ALL SELECT bucket_at AS source_timestamp,avg_value AS metric_value,NULL AS metric_text FROM nms_metric_hourly WHERE ${match} AND bucket_at>=datetime('now','-365 days') AND bucket_at<datetime('now','-30 days') UNION ALL SELECT bucket_date AS source_timestamp,avg_value AS metric_value,NULL AS metric_text FROM nms_metric_daily WHERE ${match} AND bucket_date<date('now','-365 days') ORDER BY source_timestamp LIMIT 2000`).bind(deviceId,metricKey,entityKey,entityKey,deviceId,metricKey,entityKey,entityKey,deviceId,metricKey,entityKey,entityKey).all();}else{const duration:Record<string,string>={"1h":"-1 hour","24h":"-1 day","7d":"-7 days","30d":"-30 days"};const since=duration[range]||duration["24h"];rows=await env.DB.prepare(`SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE ${match} AND source_timestamp>=datetime('now',?) ORDER BY source_timestamp LIMIT 2000`).bind(deviceId,metricKey,entityKey,entityKey,since).all();}graph=rows.results||[];}
+ let displayOnus=onus.results||[];
+ if(env.COLLECTOR_TELEMETRY_MODE&&displayOnus.length){
+  displayOnus=displayOnus.map(onu=>onu.confidence==="manual"||onu.confidence==="unlinked"?onu:{
+   ...onu,confidence:null,customer_id:null,pppoe_username:null,resolved_user_name:null,
+   resolved_client_name:null,resolved_client_code:null,resolved_client_mac:null});
+  try{
+   const ids=[...new Set(displayOnus.map(onu=>Number(onu.olt_device_id)))];
+   const links=await env.DB.prepare(`SELECT DISTINCT d.id AS device_id,r.id AS router_id
+       FROM network_device_router_links link JOIN network_devices d ON d.id=link.device_id
+       JOIN erp_mikrotik_routers m ON m.id=link.router_id AND m.is_active=1
+       JOIN network_ingest_routers r ON r.mikrotik_router_id=m.id AND r.is_active=1
+       WHERE d.id IN (SELECT value FROM json_each(?)) AND link.removed_at IS NULL
+          AND d.branch_id IS m.branch_id AND d.pop_id IS m.pop_id LIMIT 251`)
+     .bind(JSON.stringify(ids)).all<{device_id:number;router_id:number}>();
+   if(links.results.length<=250){
+    const {readCollectorOnuMatches}=await import("../lib/collector-telemetry.server");
+    const matches=await readCollectorOnuMatches(env,links.results);
+    const linked=new Set(links.results.map(link=>link.device_id+":"+link.router_id));
+    const candidates=matches.filter(row=>linked.has(row.device_id+":"+row.router_id));
+    const verified=await env.DB.prepare(`SELECT json_extract(h.value,'$.device_id') AS device_id,
+        json_extract(h.value,'$.pon') AS pon,json_extract(h.value,'$.onu') AS onu,
+        json_extract(h.value,'$.mac') AS mac,c.id,c.name,c.client_code,c.username
+      FROM json_each(?) h
+      JOIN customers c ON c.id=json_extract(h.value,'$.customer_id') AND c.archived_at IS NULL
+      LEFT JOIN packages p ON p.id=c.package_id
+      JOIN network_ingest_routers r ON r.id=json_extract(h.value,'$.router_id') AND r.is_active=1
+        AND r.mikrotik_router_id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+      WHERE lower(c.protocol_type)='pppoe'`).bind(JSON.stringify(candidates)).all<{
+       device_id:number;pon:string;onu:string;mac:string;id:number;name:string;client_code:string|null;username:string;
+      }>();
+    const key=(device:unknown,pon:unknown,onu:unknown)=>JSON.stringify([Number(device),pon,onu]);
+    const auto=new Map(verified.results.map(row=>[key(row.device_id,row.pon,row.onu),row]));
+    displayOnus=displayOnus.map(onu=>{
+     if(onu.confidence==="manual"||onu.confidence==="unlinked")return onu;
+     const match=auto.get(key(onu.olt_device_id,onu.pon_port_key,onu.onu_key));
+     return {...onu,confidence:match?"auto_mac":null,customer_id:match?.id??null,
+      pppoe_username:match?.username??null,resolved_user_name:match?.username??null,
+      resolved_client_name:match?.name??null,resolved_client_code:match?.client_code??null,
+      resolved_client_mac:match?.mac??null};
+    });
+   }
+  }catch{return json({success:false,error:"Collector ONU matches unavailable."},503);}
+ }
  let displayAlerts:unknown[]=alerts.results||[];
  if(env.COLLECTOR_TELEMETRY_MODE){
   try{
@@ -134,7 +177,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
      .filter(row=>names.has(row.device_id)).map(row=>({...row,device_name:names.get(row.device_id)}));
   }catch{return json({success:false,error:"Collector NMS alerts unavailable."},503);}
  }
- return json({success:true,devices:devices.results||[],agents:agents.results||[],onus:onus.results||[],alerts:displayAlerts,splitters:splitters.results||[],fiberRoutes:fiberRoutes.results||[],auditLogs:auditLogs.results||[],interfaces:interfaces.results||[],graph,permissions:{enrollInventory:admin(session),manageOracleSync:canManageCollector(env,session),manageDevices:can(session,"network.nms.devices.manage"),manageTopology:can(session,"network.nms.topology.manage"),manageSnmp:can(session,"network.nms.snmp.manage"),viewGraphs:can(session,"network.nms.graphs.view"),viewAudit:can(session,"network.nms.audit.view"),manageAlerts:can(session,"network.nms.alerts.manage")}});
+ return json({success:true,devices:devices.results||[],agents:agents.results||[],onus:displayOnus,alerts:displayAlerts,splitters:splitters.results||[],fiberRoutes:fiberRoutes.results||[],auditLogs:auditLogs.results||[],interfaces:interfaces.results||[],graph,permissions:{enrollInventory:admin(session),manageOracleSync:canManageCollector(env,session),manageDevices:can(session,"network.nms.devices.manage"),manageTopology:can(session,"network.nms.topology.manage"),manageSnmp:can(session,"network.nms.snmp.manage"),viewGraphs:can(session,"network.nms.graphs.view"),viewAudit:can(session,"network.nms.audit.view"),manageAlerts:can(session,"network.nms.alerts.manage")}});
 }
 
 export async function action({request,context}:ActionFunctionArgs){

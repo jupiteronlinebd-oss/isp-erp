@@ -188,5 +188,14 @@ receiver alerts using the current scoped ERP webhook configuration. The
 receiver claims each alert occurrence before the POST and records the
 result. Transport failures or interrupted claims require review because
 the remote service may already have received the alert. A recovery and
-new occurrence receive a new claim. Group optical alerts and ONU
-auto-mapping are pending.
+new occurrence receive a new claim.
+
+
+For staged group optical rules the ERP supplies configured splitter
+membership, while the receiver evaluates fresh optical observations. It
+evaluates only single-OLT groups with at least two members and complete
+known signals. Staged ONU auto-matching on the NMS inventory uses recent
+receiver ONU MAC and PPPoE caller observations, with ERP router links and
+customer assignments checked before display. Explicit manual and
+unlinked mappings take precedence. This projection covers ONUs already
+registered in the ERP inventory and does not persist a match to D1.

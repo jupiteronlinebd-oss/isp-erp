@@ -144,6 +144,23 @@ const realFetch = global.fetch;
   await mod.exports.deliverReceiverNmsAlerts(deliveryEnv);
   await mod.exports.deliverReceiverNmsAlerts(deliveryEnv);
   assert.equal(delivered.length,1);
+  const {DatabaseSync}=require("node:sqlite");
+  const topologyDb=new DatabaseSync(":memory:");
+  try{
+    topologyDb.exec(`
+      CREATE TABLE nms_olt_onus(id INTEGER,olt_device_id INTEGER,pon_port_key TEXT,onu_key TEXT);
+      CREATE TABLE nms_onu_paths(onu_id INTEGER,leaf_splitter_id INTEGER);
+      CREATE TABLE nms_splitters(id INTEGER,parent_splitter_id INTEGER);
+      INSERT INTO nms_olt_onus VALUES(1,4,'1','a'),(2,4,'1','b'),(3,9,'3','c');
+      INSERT INTO nms_splitters VALUES(10,20),(11,20),(20,NULL);
+      INSERT INTO nms_onu_paths VALUES(1,10),(2,10),(3,11);
+    `);
+    const source=fs.readFileSync("app/routes/api.nms.ingest.tsx","utf8");
+    const topology=source.match(/const topology=await env.DB.prepare\(`([\s\S]+?)`\)\.bind\(deviceId,deviceId\)/)?.[1];
+    assert.ok(topology,"ERP topology query must remain executable");
+    const rows=topologyDb.prepare(topology).all(4,4);
+    assert.deepEqual(rows.map(row=>[row.group_id,row.pon,row.onu]),[[10,"1","a"],[10,"1","b"]]);
+  }finally{topologyDb.close();}
   console.log("PASS collector telemetry tenant pinning, distinct credentials, receipt validation and streamed CSV");
 })().catch(error => {
   console.error(error);

@@ -33,14 +33,14 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
 }
 
 export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe",
-  source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[]) {
+  source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[], opticalGroups?: unknown[]) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     headers: { Authorization: authorization, "Content-Type": "application/json" },
-    body: JSON.stringify({ family, event_id: eventId, source, payload, ...(alertRules ? { alert_rules: alertRules } : {}) }),
+    body: JSON.stringify({ family, event_id: eventId, source, payload, ...(alertRules ? { alert_rules: alertRules } : {}), ...(opticalGroups ? { optical_groups: opticalGroups } : {}) }),
   });
   if (response.status === 409) throw new CollectorTelemetryConflict("Telemetry ID conflict");
   if (!response.ok) throw Error("Collector rejected telemetry");
@@ -100,6 +100,18 @@ export async function deliverReceiverNmsAlerts(env: CollectorTelemetryEnv) {
     // rather than sending a potentially duplicate alert.
     await receiverCall({op:"finish",...key,state});
   }
+}
+
+export async function readCollectorOnuMatches(env:CollectorTelemetryEnv,links:{device_id:number;router_id:number}[]){
+  if(!links.length)return [];
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/onu-matches";
+  url.search=new URLSearchParams({links:links.map(link=>link.device_id+":"+link.router_id).join(",")}).toString();
+  const result=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!result.ok)throw Error("Collector ONU matching unavailable");
+  const data=await result.json<{rows:{device_id:number;router_id:number;customer_id:number;pon:string;onu:string;mac:string}[]}>();
+  if(!Array.isArray(data.rows)||data.rows.length>300)throw Error("Invalid ONU matching response");
+  return data.rows;
 }
 
 export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:number[], rules:number[]) {

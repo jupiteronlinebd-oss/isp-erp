@@ -45,14 +45,36 @@ export async function action({request,context}:ActionFunctionArgs){
    try {
      const rules = await env.DB.prepare(`SELECT r.id,r.rule_type,r.threshold
        FROM nms_alert_rules r JOIN network_devices d ON d.id=?
-       WHERE r.is_enabled=1 AND r.rule_type IN ('device_down','high_temperature','onu_power')
+       WHERE r.is_enabled=1 AND r.rule_type IN ('device_down','high_temperature','onu_power','group_power_drop')
          AND (r.branch_id IS NULL OR r.branch_id=d.branch_id) AND (r.pop_id IS NULL OR r.pop_id=d.pop_id)
        ORDER BY r.id LIMIT 64`).bind(deviceId).all();
+     let opticalGroups:unknown[]|undefined;
+     if(Array.isArray(body.onus)&&body.onus.length&&rules.results.some(rule=>rule.rule_type==="group_power_drop")){
+       const topology=await env.DB.prepare(`WITH RECURSIVE
+         ancestors(group_id,leaf_id) AS (
+           SELECT DISTINCT p.leaf_splitter_id,p.leaf_splitter_id
+           FROM nms_onu_paths p JOIN nms_olt_onus o ON o.id=p.onu_id
+           WHERE o.olt_device_id=? AND p.leaf_splitter_id IS NOT NULL
+           UNION
+           SELECT s.parent_splitter_id,a.leaf_id FROM ancestors a JOIN nms_splitters s ON s.id=a.group_id
+           WHERE s.parent_splitter_id IS NOT NULL
+         ), descendants(group_id,node_id) AS (
+           SELECT DISTINCT group_id,group_id FROM ancestors
+           UNION
+           SELECT tree.group_id,s.id FROM descendants tree JOIN nms_splitters s ON s.parent_splitter_id=tree.node_id
+         ), members AS (
+           SELECT DISTINCT tree.group_id,o.olt_device_id,o.pon_port_key AS pon,o.onu_key AS onu
+           FROM descendants tree JOIN nms_onu_paths p ON p.leaf_splitter_id=tree.node_id JOIN nms_olt_onus o ON o.id=p.onu_id
+         ) SELECT m.group_id,m.pon,m.onu FROM members m WHERE m.olt_device_id=?
+           AND NOT EXISTS(SELECT 1 FROM members other WHERE other.group_id=m.group_id AND other.olt_device_id<>m.olt_device_id)
+           ORDER BY m.group_id,m.pon,m.onu LIMIT 1025`).bind(deviceId,deviceId).all();
+       if(topology.results.length<=1024)opticalGroups=topology.results;
+     }
      const committed = await storeCollectorSample(env,"nms","agent:"+agent.id+":device:"+deviceId,eventId,
        {event_type:type,source_timestamp:new Date(stamp).toISOString(),payload_hash:payloadHash,
         metrics:Array.isArray(body.metrics)?body.metrics.slice(0,120):[],
         interfaces:Array.isArray(body.interfaces)?body.interfaces.slice(0,256):[],
-        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]},rules.results);
+        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]},rules.results,opticalGroups);
      await env.DB.prepare("UPDATE nms_agent_registrations SET last_seen_at=datetime('now'),last_error=NULL WHERE id=?").bind(agent.id).run();
      return json({success:true,duplicate:committed.meta.changes===0,receipt});
    } catch(error) {
