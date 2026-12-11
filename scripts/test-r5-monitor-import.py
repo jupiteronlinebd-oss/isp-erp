@@ -645,7 +645,7 @@ def require_graph_flow(initial_counters):
 
 try:
     checkpoint("legacy-monitor", "started")
-    guest.expect(r"(?i)login:")
+    guest.expect(r"(?i)login:", timeout=240)
     guest.send("admin+ct\r")
     guest.expect(r"(?i)password:")
     guest.send("\r")
@@ -798,7 +798,7 @@ try:
     checkpoint("canonical-monitor-prefix", "started")
     expected_monitor_endpoint = fixture_origin + "/api/network-ingest/7"
     foreign_monitor_endpoint = expected_monitor_endpoint + "0"
-    command(f'{{ :global fixtureOriginalMonitorSource; :local at [:find $fixtureOriginalMonitorSource "{expected_monitor_endpoint}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_monitor_endpoint_marker" }}; /system script set [find where name="{monitor_name}"] source=([:pick $fixtureOriginalMonitorSource 0 $at] . "{foreign_monitor_endpoint}" . [:pick $fixtureOriginalMonitorSource ($at+{len(expected_monitor_endpoint)}) [:len $fixtureOriginalMonitorSource]]); :global fixtureForeignMonitorDigest [:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex] }}')
+    command(f'{{ :global fixtureOriginalMonitorSource; :local at [:find $fixtureOriginalMonitorSource "{expected_monitor_endpoint}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_monitor_endpoint_marker" }}; /system script set [find where name="{monitor_name}"] source=([:pick $fixtureOriginalMonitorSource 0 $at] . "{foreign_monitor_endpoint}" . [:pick $fixtureOriginalMonitorSource ($at+{len(expected_monitor_endpoint)}) [:len $fixtureOriginalMonitorSource]]); :global fixtureForeignMonitorDigest [:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex] }}', timeout=240)
     require_rejection(canonical["command"], timeout=150)
     require_output(f':put ([:convert [/system script get [find where name="{agent_name}"] source] from=raw transform=sha512 to=hex]="{canonical["controlDigest"]}")', "true")
     require_output(f':global fixtureForeignMonitorDigest; :put ([:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex]=$fixtureForeignMonitorDigest)', "true")

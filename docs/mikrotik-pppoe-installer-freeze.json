@@ -310,6 +310,15 @@
         "typed-operation-regressions"
       ],
       "acceptance_evidence": "Local freeze verification passed for all 67 existing boundaries. The protected route block required no edit. Tests passed for typed operations, 5,201 accounts and 5,100 sessions, receipt and scope checks, optional Agent schema compatibility, tenant isolation, PPPoE accounting at quota and Collector telemetry. No hashes, selectors or coverage pins were updated. Real router acceptance, Oracle qualification and live verification remain separate. No new lifetime baseline is claimed."
+    },
+    {
+      "owner_approval": "2026-12-12 Asia/Dhaka. Following the protected-file warning, the owner approved “অনুমতি দিলাম — প্রথম বুট ও ৮০১ নম্বর লাইনে ২৪০ সেকেন্ড” and deferred any test skipping. The warning covered up to 300 extra seconds, continued failure on a lost console, no change to live devices or services, and rollback of both timeouts and the test pin.",
+      "reason": "Give only the isolated CHR initial login prompt and canonical-monitor-prefix fixture command 240 seconds. The Oracle trace reached line 801 after boot and timed out waiting for the admin prompt during file transfer. A login screen still cannot pass a command check.",
+      "previous_baseline": "Parent 9bd284623f64fab84183fe4effb23ee507005ec6. Prior test SHA-256 7a7dc597f8c0e4877efbd86a5caa95887db6a3bde593087dc90788d358cf6b60. Prior manifest SHA-256 4645dbd5490077ba655f0ac5191619eab439310118cf15abc31ce02996634b94.",
+      "affected_boundaries": [
+        "routeros-native-regression"
+      ],
+      "acceptance_evidence": "Python compile and AST comparison show only two timeout arguments changed. A simulated guest verified boot, the shared transfer/import/cleanup deadline, the unchanged 90-second default and failure without retry on a lost prompt. All 66 other pins and all selectors remain unchanged. Actual Oracle CHR and release QA require separate verification. No new lifetime baseline is claimed."
     }
   ],
   "protected": [
@@ -360,7 +369,7 @@
     {"id":"billing-observed-presence","path":"app/routes/billing-list.tsx","kind":"typescript-declarations","names":["observedPresence"],"sha256":"ab7ac6da09d7ad4909853d5720b865c2371aed64432c915c66408c5b2c831ac7"},
     {"id":"connection-control-regressions","path":"scripts/test-customer-connection-polling.mjs","kind":"file","sha256":"27f29bb2126c4f2cac5d09cbc0f6c420541b1bdc24f37dc2315f6ac63ab9be83"},
     {"id":"connection-control-browser-regressions","path":"scripts/test-client-roster-browser.cjs","kind":"typescript-declarations","names":["assertConnectionFill","assertPillGeometry","assertConnectionBadges","checkConnectionPills","checkDirectConnectionToggle"],"sha256":"5d8915e97c47a2691c8666d185d6c6420d4d228a11512d270ccce1bf86248b43"},
-    {"id":"routeros-native-regression","path":"scripts/test-r5-monitor-import.py","kind":"file","sha256":"7a7dc597f8c0e4877efbd86a5caa95887db6a3bde593087dc90788d358cf6b60"},
+    {"id":"routeros-native-regression","path":"scripts/test-r5-monitor-import.py","kind":"file","sha256":"499c5f3f369ee8046c2c7594bb3d179e66a711410aa890646a0a24be11176d40"},
     {"id":"connection-roster-legacy-exclusion-1","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-1 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-1 */","sha256":"af33f057a15ea4f879f383603b3d444ff8513f23307acc889b0842aa196d7cf4"},
     {"id":"connection-roster-legacy-exclusion-2","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-2 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-2 */","sha256":"89a289fbd030682e2698e312ca2f5bb4c589dc43ad0a35a1fef6299a174b9355"},
     {"id":"connection-roster-legacy-exclusion-3","path":"app/styles/client-roster.css","kind":"text-region","start":"/* BEGIN owner-freeze: connection-roster-legacy-exclusion-3 */","end":"/* END owner-freeze: connection-roster-legacy-exclusion-3 */","sha256":"8348c494ad3c01f0b313f10b7e447b7faf57d247079558793ef039ed62487a12"},
