@@ -51,6 +51,28 @@ export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
 }
 
+export async function readDisParticipants(env: CollectorTelemetryEnv, start:string, end:string) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/dis-participants";
+  const participants:{customer_id:number;session_count:number}[]=[];
+  let after=0;
+  for(let page=0;page<40;page++){
+    url.search=new URLSearchParams({start,end,after:String(after)}).toString();
+    const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+    if(!response.ok) throw Error("Collector participation query failed");
+    const data=await response.json<{rows?:{customer_id:number;session_count:number}[]}>();
+    if(!Array.isArray(data.rows)||data.rows.length>250) throw Error("Invalid participation response");
+    for(const row of data.rows){
+      if(!row||!Number.isSafeInteger(row.customer_id)||row.customer_id<=after||
+          !Number.isSafeInteger(row.session_count)||row.session_count<1) throw Error("Invalid participation row");
+      after=row.customer_id;
+      participants.push(row);
+    }
+    if(data.rows.length<250) return participants;
+  }
+  throw Error("Collector participation limit exceeded");
+}
+
 export async function readBtrcSnapshots(env: CollectorTelemetryEnv, month?:string) {
   const { url,authorization } = await destination(env,"GET");
   const params = new URLSearchParams({family:"btrc",format:"json",limit:month?"1":"60",source:"dis-monthly"});

@@ -134,7 +134,19 @@ freed pages but need an offline SQLite format migration before eviction can
 reliably return allocated pages to the data volume under disk pressure.
 
 The staged accounting endpoints retain validated raw PPPoE, flow, NAT and
-DNS events in the receiver. Customer usage totals, session correlation,
-and Monthly DIS generation still depend on legacy session data in D1.
-The WireGuard syslog listener already writes raw CEF to local disk and has
-not been connected to the SQLite receiver or its retention settings.
+DNS events in the receiver. New Monthly DIS reports read locally observed
+PPPoE participation and join it to ERP subscriber metadata. The receiver
+keeps session facts for 90 days independently of raw sample FIFO eviction.
+The index covers accounting events accepted after this receiver update.
+Pre-existing raw accounting events and D1 sessions are not backfilled
+automatically. Existing saved DIS reports remain available. Customer usage
+totals and session correlation still depend on legacy D1 session data.
+
+On a receiver sharing a host with the WireGuard syslog spool, include
+`compose.cef.yaml` alongside `compose.yaml`. Set
+`COLLECTOR_CEF_HOST_DIR` if the local CEF path differs from
+`/var/log/jupiterbd-btrc`. The overlay binds that directory read-only and the
+receiver imports complete records from the most recent 31 daily files. The
+Collector workspace BTRC query and CSV/JSON export include these records.
+SQLite copies participate in the receiver's raw FIFO. The original CEF
+spool keeps its own archive policy.

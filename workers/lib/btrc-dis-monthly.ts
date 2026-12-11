@@ -37,6 +37,13 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string,
   if(local && env && (await local.readBtrcSnapshots(env,month)).some(row=>row.event_id===month))
     return { created:false,reason:"already_exists",month };
 
+  const participants=local&&env?await local.readDisParticipants(env,start,end):null;
+  const participationJoin=participants
+    ? "JOIN json_each(?) participation ON json_extract(participation.value,'$.customer_id')=c.id"
+    : "JOIN network_pppoe_sessions s ON s.customer_id=c.id";
+  const sessionCountExpression=participants ? "json_extract(participation.value,'$.session_count')" : "COUNT(s.id)";
+  const criteria=participants ? "" : "WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ? GROUP BY c.id";
+  const argumentsForQuery=participants ? [JSON.stringify(participants)] : [end,start];
   const result = await db.prepare(`
     SELECT c.id AS customer_id,
       COALESCE(c.client_type,'') AS client_type,
@@ -56,14 +63,13 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string,
       COALESCE(c.mobile_number,c.phone,'') AS client_mobile,
       COALESCE(c.email,'') AS client_email,
       c.monthly_bill AS selling_price_bdt_excluding_vat,
-      COUNT(s.id) AS session_count
+      ${sessionCountExpression} AS session_count
     FROM customers c
-    JOIN network_pppoe_sessions s ON s.customer_id=c.id
+    ${participationJoin}
     LEFT JOIN packages p ON p.id=c.package_id
-    WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ?
-    GROUP BY c.id
+    ${criteria}
     ORDER BY c.id
-  `).bind(end, start).all<Record<string, unknown>>();
+  `).bind(...argumentsForQuery).all<Record<string, unknown>>();
 
   const rows = (result.results || []).map((r) => ({
     client_username: String(r.client_username || ""),

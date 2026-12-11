@@ -126,6 +126,46 @@ class ReceiverTests(unittest.TestCase):
             self.assertNotIn("raw-0", saved)
             self.assertIn("new", saved)
 
+    def test_cef_import_commits_complete_lines_and_resumes(self):
+        root = Path(self.temp.name) / "cef"
+        now = receiver.datetime.now(receiver.timezone.utc)
+        spool = root / now.strftime("%Y/%m/%d") / "jupiter-r5.cef.log"
+        spool.parent.mkdir(parents=True)
+        spool.write_bytes(b"CEF:0|RouterOS|firewall|1|allow|first|1|\npartial")
+        self.assertEqual(receiver.import_cef(root, now), 1)
+        self.assertEqual(receiver.import_cef(root, now), 0)
+        with spool.open("ab") as file:
+            file.write(b" record\n")
+        self.assertEqual(receiver.import_cef(root, now), 1)
+        rows = receiver.query_telemetry("btrc", 10, "wireguard-cef")
+        self.assertEqual([json.loads(row[3])["line"] for row in rows],
+                         ["partial record", "CEF:0|RouterOS|firewall|1|allow|first|1|"])
+        self.assertTrue(spool.exists())
+
+    def test_dis_participation_survives_raw_rotation_and_deduplicates(self):
+        from urllib.parse import urlencode
+        now = receiver.datetime.now(receiver.timezone.utc)
+        stamp = now.isoformat()
+        payload = {"event_type":"pppoe_session","source_timestamp":stamp,
+                   "records":[{"customer_id":22,"session_id":"fixture","started_at":stamp}]}
+        for event_id in ["first","second"]:
+            status, _ = self.post({"family":"pppoe","source":"router-accounting:1",
+                                   "event_id":event_id,"payload":payload}, path="/telemetry")
+            self.assertEqual(status, 200)
+        with closing(receiver.connect_telemetry()) as db, db:
+            db.execute("DELETE FROM telemetry WHERE family='pppoe'")
+        query = urlencode({"start":(now-receiver.timedelta(days=1)).isoformat(),
+                           "end":(now+receiver.timedelta(days=1)).isoformat(),"after":0})
+        with patch.dict(os.environ, {"COLLECTOR_QUERY_TOKEN":"distinct-read-token"}):
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            try:
+                conn.request("GET", "/dis-participants?" + query, headers={"Authorization":"Bearer distinct-read-token"})
+                result = conn.getresponse()
+                self.assertEqual(result.status, 200)
+                self.assertEqual(json.loads(result.read())["rows"], [{"customer_id":22,"session_count":1}])
+            finally:
+                conn.close()
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

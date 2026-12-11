@@ -3,11 +3,16 @@ import io
 import os
 import json
 import hmac
+import hashlib
+import logging
+import stat
+import threading
 import sqlite3
 import socket
 import shutil
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -111,6 +116,14 @@ def connect_telemetry():
         id INTEGER PRIMARY KEY CHECK(id=1), retention_days INTEGER NOT NULL,
         max_bytes INTEGER NOT NULL, reserve_bytes INTEGER NOT NULL
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pppoe_session_facts (
+        router_id INTEGER NOT NULL, session_id TEXT NOT NULL, customer_id INTEGER NOT NULL,
+        started_at TEXT NOT NULL, observed_until TEXT NOT NULL,
+        PRIMARY KEY(router_id,session_id,started_at)
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cef_import_cursor (
+        name TEXT PRIMARY KEY, device INTEGER NOT NULL, inode INTEGER NOT NULL, offset INTEGER NOT NULL
+    )""")
     return db
 
 
@@ -154,6 +167,48 @@ def reclaim_telemetry(db, incoming_bytes):
             db.execute("PRAGMA incremental_vacuum(256)")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
+def session_timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    except (AttributeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def record_pppoe_sessions(db, source, payload):
+    prefix, _, router = source.partition(":")
+    is_agent = prefix == "agent-router" and payload.get("event_type") == "agent_accounting_snapshot"
+    if not (is_agent or (prefix == "router-accounting" and payload.get("event_type") == "pppoe_session")):
+        return
+    if not router.isascii() or not router.isdecimal() or len(router) > 15:
+        return
+    if is_agent and payload.get("session_enabled") is not True:
+        return
+    records = payload.get("records")
+    if not isinstance(records, list):
+        return
+    observed = session_timestamp(payload.get("source_timestamp"))
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        nested = row.get("customer") if is_agent else row
+        customer = nested.get("id" if is_agent else "customer_id") if isinstance(nested, dict) else None
+        session = row.get("sessionId" if is_agent else "session_id")
+        start = session_timestamp(row.get("sessionStartedAt" if is_agent else "started_at"))
+        end = session_timestamp(row.get("ended_at")) if row.get("ended_at") else observed
+        if type(customer) is not int or not 0 < customer < 2 ** 53 or not isinstance(session, str) or not 1 <= len(session) <= 128:
+            continue
+        if not start or not end or end < start:
+            continue
+        db.execute("""INSERT INTO pppoe_session_facts VALUES (?,?,?,?,?)
+            ON CONFLICT(router_id,session_id,started_at) DO UPDATE SET
+              observed_until=max(pppoe_session_facts.observed_until,excluded.observed_until)
+            WHERE pppoe_session_facts.customer_id=excluded.customer_id""",
+                   (int(router), session, customer, start, end))
+
+
 def store_telemetry(event):
     family = event.get("family")
     if not isinstance(family, str) or family not in TELEMETRY_FAMILIES:
@@ -190,6 +245,10 @@ def store_telemetry(event):
                 raise sqlite3.OperationalError("Telemetry storage limit reached")
             db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
                        (family, event["source"], event["event_id"], now.isoformat(), payload))
+            if family == "pppoe":
+                record_pppoe_sessions(db, event["source"], event["payload"])
+                cutoff = (now - timedelta(days=90)).isoformat(timespec="milliseconds")
+                db.execute("DELETE FROM pppoe_session_facts WHERE observed_until < ?", (cutoff,))
     return False
 
 
@@ -218,6 +277,69 @@ def query_telemetry(family, limit, source=None, event_id=None):
 
 def csv_safe(value):
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
+
+
+def import_cef(root, now=None, limit=100):
+    """Import complete lines from the WireGuard syslog receiver's daily spool."""
+    root = Path(root).resolve(strict=True)
+    now = now or datetime.now(timezone.utc)
+    imported = 0
+    active_days = [(now.date() - timedelta(days=age)).strftime("%Y/%m/%d") for age in range(30, -1, -1)]
+    for day in active_days:
+        name = day + "/jupiter-r5.cef.log"
+        candidate = root / name
+        if not candidate.exists() or candidate.resolve() != candidate:
+            continue
+        fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as spool:
+            meta = os.fstat(spool.fileno())
+            if not stat.S_ISREG(meta.st_mode):
+                continue
+            with closing(connect_telemetry()) as db:
+                saved = db.execute("SELECT device,inode,offset FROM cef_import_cursor WHERE name=?", (name,)).fetchone()
+            if saved and saved[:2] == (meta.st_dev, meta.st_ino) and saved[2] <= meta.st_size:
+                spool.seek(saved[2])
+            while imported < limit:
+                offset = spool.tell()
+                line = spool.readline(16385)
+                if not line:
+                    break
+                oversized = len(line) > 16384
+                if oversized:
+                    # Drain a malformed oversized line without loading it into memory.
+                    for _ in range(64):
+                        if not line or line.endswith(b"\n"):
+                            break
+                        line = spool.readline(16385)
+                if not line.endswith(b"\n"):
+                    break
+                if oversized:
+                    logging.warning("Oversized CEF record retained only in source archive")
+                else:
+                    digest = hashlib.sha256(f"{name}:{meta.st_dev}:{meta.st_ino}:{offset}:".encode() + line).hexdigest()
+                    store_telemetry({"family":"btrc","source":"wireguard-cef","event_id":digest,
+                                     "payload":{"archive_date":day.replace("/", "-"),
+                                                "line":line.rstrip(b"\r\n").decode("utf-8",errors="replace")}})
+                with closing(connect_telemetry()) as db, db:
+                    db.execute("INSERT OR REPLACE INTO cef_import_cursor VALUES(?,?,?,?)",
+                               (name,meta.st_dev,meta.st_ino,spool.tell()))
+                imported += 1
+        if imported >= limit:
+            break
+    oldest = active_days[0]
+    with closing(connect_telemetry()) as db, db:
+        db.execute("DELETE FROM cef_import_cursor WHERE name < ?", (oldest,))
+    return imported
+
+
+def poll_cef(root):
+    tick = threading.Event()
+    while True:
+        try:
+            import_cef(root)
+        except (OSError,sqlite3.Error,ValueError):
+            logging.warning("CEF ingestion unavailable; source archive retained")
+        tick.wait(5)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -312,7 +434,32 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             return self.reply(503, {"error": "storage_unavailable"})
 
+    def dis_participants(self, query):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN", "")
+        authorization = self.headers.get("Authorization", "").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            params = parse_qs(query, strict_parsing=True, max_num_fields=3)
+            if set(params) != {"start", "end", "after"} or any(len(values) != 1 for values in params.values()):
+                raise ValueError()
+            start, end = (session_timestamp(params[key][0]) for key in ("start", "end"))
+            after = int(params["after"][0])
+            if not start or not end or not start < end or not 0 <= after < 2 ** 53:
+                raise ValueError()
+            with closing(connect_telemetry()) as db:
+                rows = db.execute("""SELECT customer_id,count(DISTINCT printf('%d:%d:%s',router_id,length(session_id),session_id))
+                    FROM pppoe_session_facts WHERE started_at < ? AND observed_until >= ? AND customer_id > ?
+                    GROUP BY customer_id ORDER BY customer_id LIMIT 250""", (end,start,after)).fetchall()
+            return self.reply(200, {"rows": [{"customer_id": customer, "session_count": count} for customer,count in rows]})
+        except (ValueError, TypeError):
+            return self.reply(400, {"error": "invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503, {"error": "storage_unavailable"})
+
     def do_GET(self):
+        if self.path.startswith("/dis-participants?"):
+            return self.dis_participants(urlsplit(self.path).query)
         if self.path == "/retention":
             return self.retention()
         if self.path.startswith("/telemetry?"):
@@ -379,5 +526,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     with closing(connect()):
         pass
+    cef_root = os.environ.get("COLLECTOR_CEF_DIR")
+    if cef_root:
+        threading.Thread(target=poll_cef,args=(cef_root,),daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
 

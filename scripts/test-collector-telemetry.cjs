@@ -79,13 +79,19 @@ const realFetch = global.fetch;
       archived.push(event);
       return Response.json({ack:true,event_id:event.event_id,duplicate:false});
     }
+    if(url.pathname==="/dis-participants"){
+      assert.equal(url.searchParams.get("after"),"0");
+      assert.equal(url.searchParams.get("start"),"2026-10-31T18:00:00.000Z");
+      return Response.json({rows:[{customer_id:1,session_count:2}]});
+    }
     assert.equal(url.searchParams.get("source"), "dis-monthly");
     const month = url.searchParams.get("event_id");
     return Response.json({rows:archived.filter(event => event.event_id === month)});
   };
   const reportDb = {prepare(sql) {
     if(sql.startsWith("SELECT report_month")) return {bind(){return {all:async()=>({results:[]})};}};
-    assert.match(sql,/JOIN network_pppoe_sessions/);
+    assert.match(sql,/JOIN json_each/);
+    assert.doesNotMatch(sql,/network_pppoe_sessions/);
     return {bind() {return {all:async()=>({results:[{client_username:"subscriber-1",session_count:2}]})};}};
   }};
   assert.equal((await generateMonthlyBtrcDisReport(reportDb,"2026-11",env)).created,true);
