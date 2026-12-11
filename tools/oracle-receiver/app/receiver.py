@@ -131,6 +131,11 @@ def connect_telemetry():
         PRIMARY KEY(router_id,session_id,customer_id,remote_ip,first_seen)
     ) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS pppoe_ip_lookup ON pppoe_ip_facts(router_id,remote_ip,last_seen)")
+    db.execute("""CREATE TABLE IF NOT EXISTS pppoe_session_ends (
+        router_id INTEGER NOT NULL, session_id TEXT NOT NULL, customer_id INTEGER NOT NULL,
+        started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
+        PRIMARY KEY(router_id,session_id,customer_id,started_at)
+    ) WITHOUT ROWID""")
     return db
 
 
@@ -214,6 +219,10 @@ def record_pppoe_sessions(db, source, payload):
               observed_until=max(pppoe_session_facts.observed_until,excluded.observed_until)
             WHERE pppoe_session_facts.customer_id=excluded.customer_id""",
                    (int(router), session, customer, start, end))
+        if not is_agent and row.get("status")=="closed" and row.get("ended_at"):
+            db.execute("""INSERT INTO pppoe_session_ends VALUES (?,?,?,?,?)
+                ON CONFLICT(router_id,session_id,customer_id,started_at) DO UPDATE SET ended_at=max(ended_at,excluded.ended_at)""",
+                       (int(router),session,customer,start,end))
         # A snapshot can establish presence at sampling time. Never guess that
         # an IP reported by the agent covered the session's entire history.
         remote = row.get("remoteIp" if is_agent else "remote_ip")
@@ -271,6 +280,7 @@ def store_telemetry(event):
                 cutoff = (now - timedelta(days=90)).isoformat(timespec="milliseconds")
                 db.execute("DELETE FROM pppoe_session_facts WHERE observed_until < ?", (cutoff,))
                 db.execute("DELETE FROM pppoe_ip_facts WHERE last_seen < ?", (cutoff,))
+                db.execute("DELETE FROM pppoe_session_ends WHERE ended_at < ?", (cutoff,))
     return False
 
 
@@ -304,12 +314,7 @@ def csv_safe(value):
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
 
 
-def pppoe_usage(customer, days, now=None):
-    now = now or datetime.now(timezone.utc)
-    bd_day = (now + timedelta(hours=6)).date()
-    cutoff = (bd_day - timedelta(days=days - 1)).isoformat()
-    with closing(connect_telemetry()) as db:
-        rows = db.execute("""
+PPPOE_COUNTERS = """
             WITH counters AS (
               SELECT CAST(substr(source,instr(source,':')+1) AS INTEGER) AS router,
                 coalesce(json_extract(r.value,'$.sessionId'),json_extract(r.value,'$.session_id')) AS session,
@@ -328,6 +333,15 @@ def pppoe_usage(customer, days, now=None):
               FROM counters WHERE router>0 AND session IS NOT NULL AND stamp IS NOT NULL
                AND typeof(up)='integer' AND typeof(down)='integer' AND up>=0 AND down>=0
             )
+"""
+
+
+def pppoe_usage(customer, days, now=None):
+    now = now or datetime.now(timezone.utc)
+    bd_day = (now + timedelta(hours=6)).date()
+    cutoff = (bd_day - timedelta(days=days - 1)).isoformat()
+    with closing(connect_telemetry()) as db:
+        rows = db.execute(PPPOE_COUNTERS + """
             SELECT date(stamp,'+6 hours'),up,down,
                 lag(up) OVER session_time,lag(down) OVER session_time
             FROM dedup WHERE duplicate=1
@@ -344,6 +358,35 @@ def pppoe_usage(customer, days, now=None):
             daily["upload_bytes"] += up - previous_up if up >= previous_up else up
             daily["download_bytes"] += down - previous_down if down >= previous_down else down
     return [{**row,"total_bytes":row["upload_bytes"]+row["download_bytes"]} for row in totals.values()]
+
+
+def pppoe_history(customer, start, end):
+    with closing(connect_telemetry()) as db:
+        db.row_factory=sqlite3.Row
+        traffic=db.execute(PPPOE_COUNTERS+""", deltas AS (
+             SELECT *,lag(stamp) OVER series AS prev_stamp,lag(up) OVER series AS prev_up,lag(down) OVER series AS prev_down
+             FROM dedup WHERE duplicate=1 WINDOW series AS (PARTITION BY router,session ORDER BY stamp)
+          )
+          SELECT router AS router_id,session AS session_id,strftime('%Y-%m-%dT%H:%M:%fZ',stamp) AS sampled_at,
+            strftime('%Y-%m-%dT%H:%M:%fZ',prev_stamp) AS prev_at,up AS upload_bytes_total,down AS download_bytes_total,
+            CASE WHEN (stamp-prev_stamp)*86400 BETWEEN 0.999 AND 180.001 AND up>=prev_up
+                 THEN (up-prev_up)*8/((stamp-prev_stamp)*86400) END AS upload_bps,
+            CASE WHEN (stamp-prev_stamp)*86400 BETWEEN 0.999 AND 180.001 AND down>=prev_down
+                 THEN (down-prev_down)*8/((stamp-prev_stamp)*86400) END AS download_bps
+          FROM deltas ORDER BY stamp DESC LIMIT 60""",(customer,)).fetchall()
+        sessions=db.execute("""SELECT f.router_id,f.session_id,f.started_at AS session_start,
+            CASE WHEN e.ended_at>=f.observed_until THEN e.ended_at END AS session_end,
+            f.observed_until AS last_seen_at,CASE WHEN e.ended_at>=f.observed_until THEN 'closed' ELSE 'observed' END AS status,
+            max(0,round((julianday(f.observed_until)-julianday(f.started_at))*86400)) AS duration_sec,
+            (SELECT remote_ip FROM pppoe_ip_facts ip WHERE ip.router_id=f.router_id AND ip.session_id=f.session_id
+              AND ip.customer_id=f.customer_id AND ip.first_seen>=f.started_at AND ip.last_seen<=f.observed_until
+              ORDER BY ip.last_seen DESC LIMIT 1) AS ip_address
+          FROM pppoe_session_facts f LEFT JOIN pppoe_session_ends e
+            ON e.router_id=f.router_id AND e.session_id=f.session_id AND e.customer_id=f.customer_id AND e.started_at=f.started_at
+          WHERE f.customer_id=? AND (?='' OR julianday(f.started_at)>=julianday(?))
+            AND (?='' OR julianday(f.started_at)<julianday(?))
+          ORDER BY f.started_at DESC LIMIT 500""",(customer,start,start,end,end)).fetchall()
+    return {"traffic":[dict(row) for row in traffic],"sessions":[dict(row) for row in sessions]}
 
 
 def pppoe_ip_match(db, router, remote, at):
@@ -382,6 +425,133 @@ def correlate_accounting(db, source, raw_payload):
         if match:
             record["session_match"] = match
     return canonical_event(payload)
+
+
+def nms_graph(device, metric, entity, start, end, bucket):
+    # Observations retain the authenticated agent/device source namespace.
+    base = """WITH events AS (
+        SELECT payload,json_extract(payload,'$.source_timestamp') AS at
+        FROM telemetry WHERE family='nms' AND source LIKE ?
+    ), measurements AS (
+        SELECT at AS source_timestamp,json_extract(row.value,'$.value') AS metric_value,
+          json_extract(row.value,'$.text') AS metric_text,json_extract(row.value,'$.entity_key') AS entity
+        FROM events,json_each(events.payload,'$.metrics') row
+        WHERE json_extract(row.value,'$.metric_key')=?
+    ), interfaces AS (
+        SELECT at,json_extract(row.value,'$.if_name') AS entity,json_extract(row.value,'$.if_index') AS if_index,
+          json_extract(row.value,'$.rx_octets') AS rx,json_extract(row.value,'$.tx_octets') AS tx,
+          json_extract(row.value,'$.oper_status') AS oper
+        FROM events,json_each(events.payload,'$.interfaces') row
+    ), deltas AS (
+        SELECT *,lag(at) OVER series AS prior_at,lag(rx) OVER series AS prior_rx,lag(tx) OVER series AS prior_tx
+        FROM interfaces WHERE if_index IS NOT NULL
+        WINDOW series AS (PARTITION BY if_index ORDER BY julianday(at))
+    ), combined AS (
+        SELECT * FROM measurements
+        UNION ALL SELECT at,CASE ?
+          WHEN 'oper_status' THEN oper
+          WHEN 'rx_bps' THEN CASE WHEN rx>=prior_rx AND (julianday(at)-julianday(prior_at))*86400 BETWEEN 1 AND 3600
+             THEN (rx-prior_rx)*8/((julianday(at)-julianday(prior_at))*86400) END
+          WHEN 'tx_bps' THEN CASE WHEN tx>=prior_tx AND (julianday(at)-julianday(prior_at))*86400 BETWEEN 1 AND 3600
+             THEN (tx-prior_tx)*8/((julianday(at)-julianday(prior_at))*86400) END END,NULL,entity FROM deltas
+    ), selected AS (
+        SELECT * FROM combined WHERE (?='' OR entity=?) AND julianday(source_timestamp) IS NOT NULL
+          AND (?='' OR julianday(source_timestamp)>=julianday(?)) AND (?='' OR julianday(source_timestamp)<julianday(?))
+          AND (typeof(metric_value) IN ('integer','real') OR typeof(metric_text)='text')
+    ) """
+    args = (f"agent:%:device:{device}",metric,metric,entity,entity,start,start,end,end)
+    with closing(connect_telemetry()) as db:
+        db.row_factory=sqlite3.Row
+        if bucket=="raw":
+            rows=db.execute(base+"SELECT source_timestamp,metric_value,metric_text FROM selected "
+                            "ORDER BY julianday(source_timestamp) DESC LIMIT 2000",args).fetchall()[::-1]
+        else:
+            pattern="%Y-%m-%dT%H:00:00Z" if bucket=="hour" else "%Y-%m-%dT00:00:00Z"
+            rows=db.execute(base+"""SELECT strftime(?,source_timestamp) AS source_timestamp,
+                  avg(metric_value) AS metric_value,NULL AS metric_text,count(*) AS samples
+                FROM selected WHERE typeof(metric_value) IN ('integer','real')
+                GROUP BY strftime(?,source_timestamp) ORDER BY strftime(?,source_timestamp) LIMIT 2000""",
+                (*args,pattern,pattern,pattern)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def ping_history(routers, target, start, end, limit, offset):
+    fields = ("target_key","target_label","target_address","source_ip","gateway_ip","destination_ip",
+              "wan_interface","packet_loss","latency_ms","source_timestamp")
+    projected = ",".join(f"json_extract(payload,'$.{field}') AS {field}" for field in fields)
+    base = """WITH points AS (
+        SELECT rowid AS id,CAST(substr(source,8) AS INTEGER) AS router_id,event_id,received_at,"""+projected+"""
+        FROM telemetry WHERE family='ping' AND source IN
+          (SELECT 'router:'||value FROM json_each(?))
+    ), selected AS (
+      SELECT * FROM points WHERE typeof(packet_loss) IN ('integer','real') AND packet_loss BETWEEN 0 AND 100
+       AND (?='' OR target_key=?) AND (?='' OR julianday(source_timestamp)>=julianday(?))
+       AND (?='' OR julianday(source_timestamp)<julianday(?))
+    ) """
+    args = (json.dumps(routers),target,target,start,start,end,end)
+    with closing(connect_telemetry()) as db:
+        db.row_factory=sqlite3.Row
+        rows = db.execute(base+"SELECT * FROM selected WHERE packet_loss>=1 ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT ? OFFSET ?",(*args,limit,offset)).fetchall()
+        stats = db.execute(base+"""SELECT target_key,target_label,count(*) AS incidents,round(avg(packet_loss),2) AS average_loss,
+            max(packet_loss) AS maximum_loss,max(source_timestamp) AS last_occurrence
+            FROM selected WHERE packet_loss>=1 GROUP BY target_key,target_label ORDER BY incidents DESC""",args).fetchall()
+        meta = db.execute(base+"""SELECT count(*) AS records,count(nullif(trim(source_ip),'')) AS source_ips,
+            count(nullif(trim(gateway_ip),'')) AS gateway_ips,count(nullif(trim(wan_interface),'')) AS wan_interfaces,
+            coalesce(sum(CASE WHEN nullif(trim(destination_ip),'') IS NOT NULL OR
+                (target_address GLOB '[0-9]*.[0-9]*.[0-9]*.[0-9]*' AND target_address NOT GLOB '*[^0-9.]*')
+                THEN 1 ELSE 0 END),0) AS destination_ips FROM selected WHERE packet_loss>=1""",args).fetchone()
+        hourly = db.execute(base+"""SELECT cast(strftime('%H',source_timestamp,'+6 hours') AS INTEGER) AS hour,
+            count(*) AS samples,sum(CASE WHEN packet_loss>=1 THEN 1 ELSE 0 END) AS loss_events,
+            round(avg(packet_loss),2) AS average_loss,round(max(packet_loss),2) AS peak_loss
+            FROM selected WHERE julianday(source_timestamp) IS NOT NULL
+              AND (?=0 OR julianday(source_timestamp)>=julianday('now','-7 days'))
+            GROUP BY hour ORDER BY hour""",(*args,int(not start and not end))).fetchall()
+    return {"rows":[dict(row) for row in rows],"summary":[dict(row) for row in stats],"total":meta["records"],
+            "metadata":dict(meta),"hourly":[dict(row) for row in hourly],"limit":limit,"offset":offset,
+            "hourlyPeriod":"selected_dates" if start or end else "last_7_days"}
+
+
+def bandwidth_graph(router, interface, start, end, group):
+    base = """WITH points AS (
+        SELECT rowid AS id, json_extract(payload,'$.interface_name') AS port,
+         json_extract(payload,'$.rx_bps') AS rx_bps, json_extract(payload,'$.tx_bps') AS tx_bps,
+         json_extract(payload,'$.source_timestamp') AS source_timestamp,received_at
+        FROM telemetry WHERE family='bandwidth' AND source=?
+    ), valid AS (
+        SELECT * FROM points WHERE typeof(port)='text' AND julianday(source_timestamp) IS NOT NULL
+          AND typeof(rx_bps) IN ('integer','real') AND typeof(tx_bps) IN ('integer','real')
+          AND rx_bps BETWEEN 0 AND 1000000000000 AND tx_bps BETWEEN 0 AND 1000000000000
+    ) """
+    source = f"router:{router}"
+    with closing(connect_telemetry()) as db:
+        db.row_factory = sqlite3.Row
+        ports = db.execute(base + "SELECT DISTINCT port FROM valid ORDER BY port LIMIT 300",(source,)).fetchall()
+        measured = db.execute(base + """SELECT port AS name,max(source_timestamp) AS last_source_timestamp,count(*) AS sample_count
+             FROM valid WHERE julianday(source_timestamp)>=julianday('now','-24 hours')
+             GROUP BY port ORDER BY last_source_timestamp DESC LIMIT 300""",(source,)).fetchall()
+        points = []
+        if interface:
+            where = (" FROM valid WHERE port=? AND (? IS NULL OR julianday(source_timestamp)>=julianday(?))"
+                     " AND (? IS NULL OR julianday(source_timestamp)<julianday(?))")
+            args = (source,interface,start,start,end,end)
+            if group == "raw":
+                points = db.execute(base + """SELECT id,rx_bps,tx_bps,rx_bps AS peak_rx_bps,tx_bps AS peak_tx_bps,
+                    1 AS sample_count,source_timestamp,received_at""" + where +
+                    " ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000",args).fetchall()[::-1]
+            else:
+                unit = "hour" if group == "hourly_avg" else "day"
+                if group == "lifetime_avg":
+                    bounds = db.execute(base + "SELECT max(julianday(source_timestamp))-min(julianday(source_timestamp)) AS span" + where,args).fetchone()
+                    span = bounds["span"] or 0
+                    unit = "minute" if span<=1 else "hour" if span<=45 else "day" if span<=730 else "month"
+                pattern = {"minute":"%Y-%m-%dT%H:%M:00","hour":"%Y-%m-%dT%H:00:00","day":"%Y-%m-%d","month":"%Y-%m"}[unit]
+                points = db.execute(base + """SELECT min(id) AS id,avg(rx_bps) AS rx_bps,avg(tx_bps) AS tx_bps,
+                    max(rx_bps) AS peak_rx_bps,max(tx_bps) AS peak_tx_bps,count(*) AS sample_count,
+                    min(source_timestamp) AS source_timestamp,max(source_timestamp) AS last_source_timestamp,
+                    max(received_at) AS received_at,strftime(?,source_timestamp,'+6 hours') AS bucket,? AS bucket_unit"""
+                    + where + " GROUP BY bucket ORDER BY bucket LIMIT 2000",(source,pattern,unit,*args[1:])).fetchall()
+    return {"interfaces":[row[0] for row in ports],"measured":[dict(row) for row in measured],
+            "samples":[dict(row) for row in points]}
 
 
 def import_cef(root, now=None, limit=100):
@@ -568,7 +738,7 @@ class Handler(BaseHTTPRequestHandler):
         if not token or token == TOKEN or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
             return self.reply(401, {"error": "unauthorized"})
         try:
-            params = parse_qs(query, strict_parsing=True, max_num_fields=3)
+            params = parse_qs(query, strict_parsing=True, max_num_fields=3, keep_blank_values=True)
             if any(len(value) != 1 for value in params.values()):
                 raise ValueError()
             if path == "/pppoe-usage" and set(params) == {"customer", "days"}:
@@ -576,6 +746,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < customer < 2 ** 53 or not 1 <= days <= 90:
                     raise ValueError()
                 return self.reply(200, {"rows":pppoe_usage(customer,days)})
+            if path == "/pppoe-history" and set(params) == {"customer", "start", "end"}:
+                customer=int(params["customer"][0])
+                start,end=(params[key][0] for key in ("start","end"))
+                if not 0<customer<2**53 or (start and not session_timestamp(start)) or (end and not session_timestamp(end)):
+                    raise ValueError()
+                return self.reply(200,pppoe_history(customer,start,end))
             if path == "/pppoe-session" and set(params) == {"router", "ip", "at"}:
                 router = int(params["router"][0])
                 remote = str(ipaddress.ip_address(params["ip"][0]))
@@ -590,9 +766,79 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503, {"error":"storage_unavailable"})
 
+    def nms_history(self, query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=6,keep_blank_values=True)
+            keys=("device","metric","entity","start","end","bucket")
+            if set(params)!=set(keys) or any(len(values)!=1 for values in params.values()):
+                raise ValueError()
+            raw_device,metric,entity,start,end,bucket=(params[key][0] for key in keys)
+            device=int(raw_device)
+            if (not 0<device<2**53 or not 1<=len(metric)<=80 or len(entity)>120 or bucket not in {"raw","hour","day"}
+                or (start and not session_timestamp(start)) or (end and not session_timestamp(end))):
+                raise ValueError()
+            return self.reply(200,{"rows":nms_graph(device,metric,entity,start,end,bucket)})
+        except (TypeError,ValueError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
+    def router_ping(self, query):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth = self.headers.get("Authorization","").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params = parse_qs(query,strict_parsing=True,max_num_fields=6,keep_blank_values=True)
+            if set(params)!={"routers","target","start","end","limit","offset"} or any(len(v)!=1 for v in params.values()):
+                raise ValueError()
+            routers = [int(raw) for raw in params["routers"][0].split(",")]
+            target,start,end = (params[key][0] for key in ("target","start","end"))
+            limit,offset = (int(params[key][0]) for key in ("limit","offset"))
+            if (not 1<=len(routers)<=500 or any(not 0<router<2**53 for router in routers) or len(target)>64 or
+                not 1<=limit<=200 or not 0<=offset<=100000 or
+                (start and not session_timestamp(start)) or (end and not session_timestamp(end))):
+                raise ValueError()
+            return self.reply(200,ping_history(routers,target,start,end,limit,offset))
+        except (TypeError,ValueError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
+    def router_graph(self, query):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth = self.headers.get("Authorization","").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params = parse_qs(query,strict_parsing=True,max_num_fields=5,keep_blank_values=True)
+            if set(params) != {"router","interface","start","end","group"} or any(len(values)!=1 for values in params.values()):
+                raise ValueError()
+            router = int(params["router"][0])
+            interface, start, end, group = (params[key][0] for key in ("interface","start","end","group"))
+            if (not 0<router<2**53 or len(interface)>128 or
+                group not in {"raw","hourly_avg","daily_avg","lifetime_avg"} or
+                (start and not session_timestamp(start)) or (end and not session_timestamp(end))):
+                raise ValueError()
+            return self.reply(200,bandwidth_graph(router,interface,start or None,end or None,group))
+        except (TypeError,ValueError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def do_GET(self):
         route = self.path.partition("?")
-        if route[0] in {"/pppoe-usage","/pppoe-session"}:
+        if route[0] == "/nms-history":
+            return self.nms_history(route[2])
+        if route[0] == "/ping-history":
+            return self.router_ping(route[2])
+        if route[0] == "/bandwidth-graph":
+            return self.router_graph(route[2])
+        if route[0] in {"/pppoe-usage","/pppoe-session","/pppoe-history"}:
             return self.pppoe_query(route[0],route[2])
         if self.path.startswith("/dis-participants?"):
             return self.dis_participants(urlsplit(self.path).query)

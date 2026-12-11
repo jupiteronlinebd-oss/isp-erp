@@ -157,3 +157,15 @@ receiver imports complete records from the most recent 31 daily files. The
 Collector workspace BTRC query and CSV/JSON export include these records.
 SQLite copies participate in the receiver's raw FIFO. The original CEF
 spool keeps its own archive policy.
+
+Staging read paths include packet-loss history, MikroTik interface bandwidth
+graphs, NMS metric charts and the customer profile's PPPoE traffic and observed
+session history. Scoped graph exports offer CSV and JSON. Bandwidth and NMS
+aggregate on query from retained samples. Long ranges are limited to the
+receiver's available retention window. The PPPoE traffic chart leaves reset
+and long-gap rates unknown. Receiver session facts represent observed
+activity and do not establish a current online or disconnected state.
+
+Windows collector-local storage, long-term NMS rollups independent of raw
+retention, automated ONU mapping, and sample-derived alert processing still
+need migration before production cutover.

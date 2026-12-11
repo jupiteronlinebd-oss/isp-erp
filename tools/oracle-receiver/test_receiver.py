@@ -182,6 +182,11 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(sum(row["upload_bytes"] for row in totals),55)
         self.assertEqual(sum(row["download_bytes"] for row in totals),145)
         self.assertEqual(receiver.pppoe_usage(43,2,now),[])
+        traffic = receiver.pppoe_history(42,"","")["traffic"]
+        self.assertEqual(len(traffic),4)
+        self.assertAlmostEqual(traffic[0]["download_bps"],36.0,places=2)
+        self.assertIsNone(traffic[1]["download_bps"])
+        self.assertIsNone(traffic[-1]["download_bps"])
 
         def session(id_,customer):
             return {"family":"pppoe","source":router,"event_id":id_,"payload":{
@@ -189,6 +194,14 @@ class ReceiverTests(unittest.TestCase):
                 "records":[{"customer_id":customer,"session_id":id_,
                             "remote_ip":"192.0.2.9","started_at":earlier.isoformat()}]}}
         self.assertEqual(self.post(session("s1",42),path="/telemetry")[0],200)
+        sessions=receiver.pppoe_history(42,"","")["sessions"]
+        self.assertEqual(sessions[0]["session_id"],"s1")
+        self.assertEqual(sessions[0]["status"],"observed")
+        closed=session("s1",42)
+        closed["event_id"]="s1-close"
+        closed["payload"]["records"][0].update({"status":"closed","ended_at":now.isoformat()})
+        self.assertEqual(self.post(closed,path="/telemetry")[0],200)
+        self.assertEqual(receiver.pppoe_history(42,"","")["sessions"][0]["status"],"closed")
         dns = {"family":"btrc","source":router,"event_id":"dns-1","payload":{
             "event_type":"dns_activity_batch","source_timestamp":now.isoformat(),
             "records":[{"client_ip":"192.0.2.9","queried_at":earlier.isoformat(),"customer_id":None}]}}
@@ -198,6 +211,29 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(self.post(session("s2",43),path="/telemetry")[0],200)
         row = receiver.query_telemetry("btrc",10)[0]
         self.assertNotIn("session_match",json.loads(row[3])["records"][0])
+
+    def test_graphs_scope_measurements_to_requested_device_and_time(self):
+        now = receiver.datetime.now(receiver.timezone.utc)
+        old = (now - receiver.timedelta(days=2)).isoformat()
+        recent = (now - receiver.timedelta(minutes=1)).isoformat()
+        start = (now - receiver.timedelta(hours=1)).isoformat()
+        for source, stamp, value in [("router:1",old,99),("router:1",recent,10),("router:2",recent,70)]:
+            for family,payload in [
+                ("bandwidth",{"interface_name":"ether1","source_timestamp":stamp,"rx_bps":value,"tx_bps":value}),
+                ("ping",{"target_key":"google","target_label":"Google","source_timestamp":stamp,"packet_loss":value}),
+                ("nms",{"source_timestamp":stamp,"metrics":[{"metric_key":"temperature_c","entity_key":"sensor","value":value}]}),
+            ]:
+                namespace = source if family != "nms" else "agent:3:device:" + source.split(":")[1]
+                receiver.store_telemetry({"family":family,"source":namespace,"event_id":stamp,"payload":payload})
+        graph = receiver.bandwidth_graph(1,"ether1",start,None,"hourly_avg")
+        self.assertEqual(graph["interfaces"],["ether1"])
+        self.assertEqual([p["rx_bps"] for p in graph["samples"]],[10])
+        ping = receiver.ping_history([1],"google",start,"",50,0)
+        self.assertEqual(ping["total"],1)
+        self.assertEqual(ping["hourly"][0]["average_loss"],10)
+        self.assertEqual(ping["rows"][0]["router_id"],1)
+        nms = receiver.nms_graph(1,"temperature_c","sensor",start,"","hour")
+        self.assertEqual([row["metric_value"] for row in nms],[10])
 
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:

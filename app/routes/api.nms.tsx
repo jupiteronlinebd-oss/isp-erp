@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import {canManageCollector,canOperateCollector} from "../lib/collector-profiles.server";
 import {hardwareAccess} from "../lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight} from "../lib/hardware-permissions";
@@ -23,7 +24,7 @@ async function deviceInScope(db:D1Database,session:any,id:number){
 }
 
 export async function loader({request,context}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv, session=await getStaffSession(env,request);
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv, session=await getStaffSession(env,request);
  if(!session)return json({success:false,error:"Authentication required"},401);
  if(!can(session,"network.nms.view"))return json({success:false,error:"NMS view permission required"},403);
  // A row popover receives only this authorized customer's measurements. Keep
@@ -71,6 +72,44 @@ export async function loader({request,context}:LoaderFunctionArgs){
  WHERE sc.staff_id=? AND sc.branch_id IS d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id)
  AND (hp.scope IS NULL OR EXISTS(SELECT 1 FROM json_each(hp.grants_json) j WHERE j.value=(CASE lower(coalesce(d.device_type,d.type)) WHEN 'router' THEN 'mikrotik' ELSE lower(coalesce(d.device_type,d.type)) END)||'.view'))))`;
  const bindScope=restricted?[0,session.staffId]:[1,session.staffId];
+ if(env.COLLECTOR_TELEMETRY_MODE&&query.searchParams.has("metric")){
+  if(!can(session,"network.nms.graphs.view"))return json({success:false,error:"NMS graph permission required"},403);
+  const device=int(query.searchParams.get("device_id")),metric=text(query.searchParams.get("metric"),80);
+  const entity=text(query.searchParams.get("entity_key"),120)||"",range=query.searchParams.get("range")||"24h";
+  if(!device||!metric)return json({success:false,error:"Device and metric required"},400);
+  const visible=await env.DB.prepare(`SELECT d.id FROM network_devices d WHERE d.id=? AND ${scope}`).bind(device,...bindScope).first();
+  if(!visible)return json({success:false,error:"Device is outside your assigned Branch/POP scope."},403);
+  const canExport=can(session,"network.graphs.export"),format=query.searchParams.get("format");
+  if(format&&!canExport)return json({success:false,error:"Graph export permission required"},403);
+  if(format&&!["csv","json"].includes(format))return json({success:false,error:"Invalid export format"},400);
+  let start="",end="",bucket="raw";
+  if(range==="custom"){
+   const from=query.searchParams.get("from")||"",to=query.searchParams.get("to")||"";
+   const day=(d:string)=>{const stamp=Date.parse(d+"T00:00:00Z");return /^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===d?stamp:NaN;};
+   const first=day(from),last=day(to);
+   if(!Number.isFinite(first)||!Number.isFinite(last)||first>last)return json({success:false,error:"Invalid custom graph dates"},400);
+   start=new Date(first).toISOString();end=new Date(last+86400000).toISOString();
+   if(last-first>=7*86400000)bucket="day";
+  }else if(range==="lifetime")bucket="day";
+  else{
+   const hours:Record<string,number>={"1h":1,"24h":24,"7d":168,"30d":720,"1y":8760};
+   if(!Object.hasOwn(hours,range))return json({success:false,error:"Invalid graph range"},400);
+   start=new Date(Date.now()-hours[range]*3600000).toISOString();
+   if(range==="1y")bucket="day";
+  }
+  try{
+   const {readNmsHistory}=await import("../lib/collector-telemetry.server");
+   const graph=await readNmsHistory(env,device,{metric,entity,start,end,bucket});
+   const headers={"Cache-Control":"private, no-store"};
+   if(format==="csv"){
+    const cell=(v:unknown)=>{const value=String(v??"");return '"'+(/^\s*[=@+-]/.test(value)?"'":"")+value.replaceAll('"','""')+'"';};
+    const csv=["source_timestamp,metric_value,metric_text",...graph.map(row=>[row.source_timestamp,row.metric_value,row.metric_text].map(cell).join(","))].join("\r\n");
+    return new Response(csv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="nms-history.csv"'}});
+   }
+   return Response.json({success:true,graph,canExport},{headers:format==="json"
+     ? {...headers,"Content-Disposition":'attachment; filename="nms-history.json"'}:headers});
+  }catch{return json({success:false,error:"Collector NMS history unavailable."},503);}
+ }
  const [devices,agents,onus,alerts,splitters,fiberRoutes,auditLogs,interfaces]=await Promise.all([
   env.DB.prepare(`SELECT d.id,d.name,d.type,d.brand,d.model,d.vendor,d.management_host,d.management_port,d.firmware_version,d.device_type,d.mikrotik_router_id,d.ip_address,d.status,d.branch_id,d.pop_id,loc.latitude,loc.longitude,COALESCE(s.connection_mode,'outbound_agent') connection_mode,s.snmp_version,s.snmp_port,s.polling_enabled,s.updated_at,CASE WHEN ${routerSnmpLink} THEN 1 ELSE 0 END AS router_snmp_linked FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id LEFT JOIN device_locations loc ON loc.device_id=d.id WHERE ${scope} ORDER BY d.name LIMIT 500`).bind(...bindScope).all(),
   env.DB.prepare(`SELECT a.id,a.router_device_id,d.name router_name,a.agent_name,a.is_active,a.last_seen_at,a.last_error,a.created_at FROM nms_agent_registrations a JOIN network_devices d ON d.id=a.router_device_id WHERE ${scope} ORDER BY a.created_at DESC LIMIT 100`).bind(...bindScope).all(),

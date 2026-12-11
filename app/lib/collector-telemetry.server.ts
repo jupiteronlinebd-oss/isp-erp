@@ -51,7 +51,58 @@ export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
 }
 
+export async function readNmsHistory(env: CollectorTelemetryEnv, device:number, selection:{
+  metric:string;entity:string;start:string;end:string;bucket:string;
+}) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/nms-history";
+  url.search=new URLSearchParams({device:String(device),...selection}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector NMS history unavailable");
+  const data=await response.json<{rows:{source_timestamp:string;metric_value:number|null;metric_text:string|null}[]}>();
+  if(!Array.isArray(data.rows))throw Error("Invalid collector NMS response");
+  return data.rows;
+}
+
+export async function readCollectorPing(env: CollectorTelemetryEnv, routers:number[], selection:{
+  target:string;start:string;end:string;limit:number;offset:number;
+}) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/ping-history";
+  url.search=new URLSearchParams({routers:routers.join(","),target:selection.target,
+    start:selection.start,end:selection.end,limit:String(selection.limit),offset:String(selection.offset)}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector ping history unavailable");
+  const result=await response.json<{rows:{router_id:number;[key:string]:unknown}[];summary:unknown[];hourly:unknown[];total:number;metadata:unknown;hourlyPeriod:string;limit:number;offset:number}>();
+  if(!Array.isArray(result.rows)||!Array.isArray(result.summary)||!Array.isArray(result.hourly))throw Error("Invalid collector ping response");
+  return result;
+}
+
+export async function readCollectorGraph(env: CollectorTelemetryEnv, router: number, selection: {
+  interface: string; start: string; end: string; group: string;
+}) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/bandwidth-graph";
+  url.search=new URLSearchParams({router:String(router),...selection}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector graph unavailable");
+  const result=await response.json<{interfaces:string[];measured:{name:string;last_source_timestamp:string;sample_count:number}[];samples:Record<string,unknown>[]}>();
+  if(!Array.isArray(result.interfaces)||!Array.isArray(result.measured)||!Array.isArray(result.samples))throw Error("Invalid collector graph response");
+  return result;
+}
+
 export type CollectorUsageRow = { date: string; upload_bytes: number; download_bytes: number; total_bytes: number };
+
+export async function readCollectorCustomerHistory(env: CollectorTelemetryEnv, customer:number, start:string, end:string) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/pppoe-history";
+  url.search=new URLSearchParams({customer:String(customer),start,end}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector customer history unavailable");
+  const result=await response.json<{traffic:Record<string,unknown>[];sessions:Record<string,unknown>[]}>();
+  if(!Array.isArray(result.traffic)||!Array.isArray(result.sessions))throw Error("Invalid collector customer history");
+  return result;
+}
 
 export async function readCollectorUsage(env: CollectorTelemetryEnv, customer: number, days: number) {
   const {url,authorization}=await destination(env,"GET");

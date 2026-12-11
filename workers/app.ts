@@ -501,6 +501,32 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
  if(fromMs!==null){where.push("julianday(p.source_timestamp)>=julianday(?)");params.push(new Date(fromMs).toISOString());}
  if(toMs!==null){where.push("julianday(p.source_timestamp)<julianday(?)");params.push(new Date(toMs+86400000).toISOString());}
+ if((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE){
+  const format=url.searchParams.get("format");
+  const canExport=networkIsAdmin(session)||hasPermission(session,"network.graphs.export");
+  if(format&&(!canExport||!["csv","json"].includes(format)))
+   return Response.json({success:false,error:"Graph export permission required."},{status:403});
+  try{
+   const {readCollectorPing}=await import("../app/lib/collector-telemetry.server");
+   const history=await readCollectorPing(env,routerFilter?[routerFilter]:ids,{
+    target,start:fromMs===null?"":new Date(fromMs).toISOString(),end:toMs===null?"":new Date(toMs+86400000).toISOString(),
+    limit:Math.floor(limit),offset:Math.floor(offset),
+   });
+   const names=new Map(accessible.map(router=>[Number(router.id),String(router.name)]));
+   const rows=history.rows.map(row=>({...row,router_name:names.get(row.router_id)??""}));
+   const headers={"Cache-Control":"private, no-store"};
+   if(format==="csv"){
+    const keys=["router_name","target_label","target_address","packet_loss","latency_ms","source_timestamp","received_at"] as const;
+    const cell=(v:unknown)=>{const value=String(v??"");return '"'+(/^\s*[=@+-]/.test(value)?"'":"")+value.replaceAll('"','""')+'"';};
+    const csv=[keys.join(","),...rows.map(row=>keys.map(key=>cell((row as Record<string,unknown>)[key])).join(","))].join("\r\n");
+    return new Response(csv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="packet-loss.csv"'}});
+   }
+   return Response.json({success:true,...history,rows,canExport},{headers:format==="json"
+    ? {...headers,"Content-Disposition":'attachment; filename="packet-loss.json"'}:headers});
+  }catch{
+   return Response.json({success:false,error:"Collector ping history unavailable."},{status:503,headers:{"Cache-Control":"no-store"}});
+  }
+ }
  const clause=where.join(" AND ");
  // The legacy CHECK constraint permits only seven built-ins; custom ping rows remain isolated.
  const pingRows="(SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples)";

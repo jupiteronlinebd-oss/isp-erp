@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
 
@@ -112,8 +113,21 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
  return result.results;
 }
 
+async function localRouterGraph(env:CollectorTelemetryEnv, id:number, port:string, window:GraphWindow){
+ const {readCollectorGraph}=await import("../lib/collector-telemetry.server");
+ let start="",end="";
+ if(window.range==="custom"){
+  start=window.from!+"T00:00:00+06:00";
+  end=new Date(Date.parse(window.to!+"T00:00:00+06:00")+86400000).toISOString();
+ }else if(window.range!=="lifetime"){
+  const [amount,unit]=lookback[window.range].split(" ");
+  start=new Date(Date.now()+Number(amount)*(unit==="hours"?3600000:86400000)).toISOString();
+ }
+ return readCollectorGraph(env,id,{interface:port,start,end,group:window.group});
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;
  const s=await getStaffSession(env,request);
  if(!s)return respond({success:false,error:"Authentication required"},401);
  const allowed=types.filter(t=>canView(s,t));
@@ -123,8 +137,19 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const allDevices=await devices(env.DB,s,type);
  const deviceId=validId(url.searchParams.get("device_id"));
  if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
+ const port=url.searchParams.get("interface")||"";
+ if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
+ const graphWindow=readWindow(url);
+ if(!graphWindow)return respond({success:false,error:"Select a valid time range or a custom Bangladesh-date range of 366 days or less"},400);
+ const range=graphWindow.range;
+ const useLocal=!!env.COLLECTOR_TELEMETRY_MODE&&type==="mikrotik";
+ let localGraph:Awaited<ReturnType<typeof localRouterGraph>>|null=null;
+ if(useLocal&&deviceId!==null){
+  try { localGraph=await localRouterGraph(env,deviceId,port,graphWindow); }
+  catch { return respond({success:false,error:"Collector bandwidth graph unavailable."},503); }
+ }
  const [knownPorts,measured,configured]=deviceId===null?[[],[],[]] as [string[],MeasuredInterface[],ConfiguredGraph[]]:await Promise.all([
-  interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId),
+  localGraph?.interfaces??interfaces(env.DB,type,deviceId),localGraph?.measured??measuredInterfaces(env.DB,type,deviceId),
   env.DB.prepare("SELECT g.id,g.device_type,g.device_id,g.interface_name,g.graph_title,g.enabled,g.created_by,g.created_at,CASE WHEN b.graph_id IS NOT NULL THEN 1 ELSE 0 END AS btrc_shared FROM network_graph_definitions g LEFT JOIN network_graph_btrc_shares b ON b.graph_id=g.id WHERE g.device_type=? AND g.device_id=? ORDER BY g.enabled DESC,g.graph_title,g.id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
  ]);
  const measuredNames=new Set(measured.map(m=>m.name));
@@ -135,29 +160,28 @@ export async function loader({context,request}:LoaderFunctionArgs){
   if(b.toLowerCase()==="aggregate")return 1;
   return a.localeCompare(b);
  });
- const port=url.searchParams.get("interface")||"";
- if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
- const graphWindow=readWindow(url);
- if(!graphWindow)return respond({success:false,error:"Select a valid time range or a custom Bangladesh-date range of 366 days or less"},400);
- const range=graphWindow.range;
+
  // Saved favorites are user-owned and must not leak now-inaccessible devices.
  const [folderRows,favoriteRows]=await Promise.all([
   env.DB.prepare("SELECT id,device_type,name FROM network_graph_folders WHERE staff_id=? AND device_type=? ORDER BY name,id").bind(s.staffId,type).all(),
   env.DB.prepare("SELECT id,folder_id,device_type,device_id,interface_name FROM network_graph_favorites WHERE staff_id=? AND device_type=? ORDER BY id").bind(s.staffId,type).all()
  ]);
  const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
- const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,graphWindow):[];
+ const data=localGraph?.samples??(deviceId!==null&&port?await samples(env.DB,type,deviceId,port,graphWindow):[]);
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
  const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
  const canShare=isAdmin(s)||hasPermission(s,"network.graphs.share");
- if(url.searchParams.get("format")==="csv"){
+ const exportFormat=url.searchParams.get("format");
+ if(exportFormat==="csv"||exportFormat==="json"){
   if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
   if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
   if(!data.length)return respond({success:false,error:"No measured interface samples"},404);
   const csv=[["Device type","Device","Interface","Series","Avg/Instant RX bps","Avg/Instant TX bps","Sample Count","Observed Peak RX bps","Observed Peak TX bps","Period First Sample (UTC)","Received (UTC)"].map(csvCell).join(","),
    ...data.map((row:any)=>[type,allDevices.find(d=>Number(d.id)===deviceId)?.name||"",port,graphWindow.group,row.rx_bps,row.tx_bps,row.sample_count,row.peak_rx_bps,row.peak_tx_bps,row.source_timestamp,row.received_at].map(csvCell).join(","))].join("\r\n");
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,from:graphWindow.from,to:graphWindow.to,aggregation:graphWindow.group,rows:data.length})).run();
+  if(exportFormat==="json") return Response.json({type,device_id:deviceId,interface:port,range,samples:data},{
+   headers:{"Content-Disposition":'attachment; filename="JupiterBD-network-graph.json"',"Cache-Control":"private, no-store"}});
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
  }
  return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,seriesMode:graphWindow.group,from:graphWindow.from,to:graphWindow.to,canExport,canManageFolders,canConfigure,canShare,
@@ -166,7 +190,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
 }
 export async function action({context,request}:ActionFunctionArgs){
- const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
+ const env=context.cloudflare.env as AuthEnv & CollectorTelemetryEnv,s=await getStaffSession(env,request);
  if(!s)return respond({success:false,error:"Authentication required"},401);
  if(!isSameOrigin(request))return respond({success:false,error:"Cross-origin request blocked"},403);
  if(request.method!=="POST")return respond({success:false,error:"Method not allowed"},405);
@@ -219,7 +243,12 @@ export async function action({context,request}:ActionFunctionArgs){
   const device=scoped.find(d=>Number(d.id)===deviceId);
   if(!device)return respond({success:false,error:"Device not accessible in your Branch/POP"},403);
   const verified=new Set(await interfaces(env.DB,type,deviceId));
-  const measured=await measuredInterfaces(env.DB,type,deviceId);
+  let measured:MeasuredInterface[];
+  try {
+   measured=env.COLLECTOR_TELEMETRY_MODE&&type==="mikrotik"
+    ? (await localRouterGraph(env,deviceId,"",{range:"day",group:"raw"})).measured
+    : await measuredInterfaces(env.DB,type,deviceId);
+  }catch{return respond({success:false,error:"Collector bandwidth graph unavailable."},503);}
   for(const sample of measured)verified.add(sample.name);
   if(selected.some(name=>!verified.has(name)))return respond({success:false,error:"Interface not discovered on this device. Refresh discovery; graph not created."},400);
   const statements=selected.map(name=>env.DB.prepare(
