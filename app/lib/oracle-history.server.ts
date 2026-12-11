@@ -10,6 +10,7 @@ export type OracleHistoryEnv = {
   ORACLE_HISTORY_PRIMARY_MODE?: string;
   ORACLE_HISTORY_PRIMARY_GENERATION_ID?: string;
   ORACLE_HISTORY_PRIMARY_SEAL?: string;
+  ORACLE_NMS_ARCHIVE_SHA256?: string;
   RAW_HISTORY_SOURCE_MODE?: string;
 };
 export type BtrcHistorySample = {
@@ -123,6 +124,21 @@ export function requestOracleHistoryRead(env: OracleHistoryEnv, tenant: string,
   operation: "traffic_series"|"router_live"|"ipam_probes"|"ingest_status"|"collection_evidence", scope: JsonObject): Promise<JsonObject> {
   if (!["traffic_series","router_live","ipam_probes","ingest_status","collection_evidence"].includes(operation)) return unavailable();
   return requestHistory(env, tenant, operation, scope);
+}
+
+/** Only closed date ranges covered by the operator-pinned NMS archive. */
+export async function requestOracleNmsArchiveGraph(env: OracleHistoryEnv, tenant:string,
+  deviceId:number, metricKey:string, entityKey:string|null, from:string, to:string) {
+  const pin=env.ORACLE_NMS_ARCHIVE_SHA256;
+  if (!pin || !/^[a-f0-9]{64}$/.test(pin) || !integer(deviceId,1) || !date(from) || !date(to) || from>to)
+    return unavailable();
+  const result=await requestHistory(env,tenant,"nms_archive_graph",{device_id:deviceId,metric_key:metricKey,
+    entity_key:entityKey,from_date:from,to_date:to,archive_sha256:pin});
+  if (!Array.isArray(result.rows) || result.rows.length>2000 || !result.rows.every(row=>object(row)&&
+      typeof row.source_timestamp==="string" && (row.metric_text===null || typeof row.metric_text==="string") &&
+      (row.metric_value===null || typeof row.metric_value==="number" && Number.isFinite(row.metric_value))))
+    return unavailable();
+  return result.rows.map(row=>({source_timestamp:row.source_timestamp,metric_value:row.metric_value,metric_text:row.metric_text}));
 }
 
 function coverage(value: unknown, minimum: number): HistoryCoverage {

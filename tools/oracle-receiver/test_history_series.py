@@ -131,5 +131,44 @@ class HistorySeriesTests(unittest.TestCase):
         self.assertTrue(all(row["rx_bps"] == row["peak_rx_bps"] for row in reply["rows"]))
 
 
+    def test_signed_archive_range_and_pin(self):
+        f = self.fixture
+        day = (datetime.datetime.fromtimestamp(f.now, datetime.timezone.utc).date()
+               - datetime.timedelta(days=2)).isoformat()
+        path = f.archive / 'nms-history.sqlite'
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript('''CREATE TABLE nms_metric_samples(device_id, metric_key, entity_key, source_timestamp, metric_value, metric_text);
+              CREATE TABLE nms_metric_hourly(device_id, metric_key, entity_key, bucket_at, avg_value);
+              CREATE TABLE nms_metric_daily(device_id, metric_key, entity_key, bucket_date, avg_value);''')
+            db.executemany('INSERT INTO nms_metric_samples VALUES(?,?,?,?,?,?)', [
+                (1, 'rx', 'onu:1', day + ' 12:00:00', -21.5, None),
+                (2, 'rx', 'onu:1', day + ' 12:00:00', -9, None),
+                (1, 'rx', 'onu:2', day + ' 12:00:00', -8, None)])
+            db.commit()
+        path.chmod(0o600)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        request = f.request('nms_archive_graph', device_id=1, metric_key='rx', entity_key='onu:1',
+                            from_date=day, to_date=day, archive_sha256=digest)
+        with self.assertRaisesRegex(f.history.HistoryError, 'nms_archive_unavailable'):
+            f.call(request)
+        f.store.close()
+        f.config['nms_archive'] = {'sha256':digest, 'covered_from':day, 'covered_through':day}
+        f.save_config()
+        f.store = f.history.HistoryStore(f.config_file, clock=lambda: f.now)
+        self.assertEqual(f.call(request)['rows'], [
+            {'source_timestamp':day + ' 12:00:00', 'metric_value':-21.5, 'metric_text':None}])
+        with self.assertRaisesRegex(f.history.HistoryError, 'nms_archive_coverage_unavailable'):
+            f.call({**request, 'from_date':'2001-01-01'})
+        with self.assertRaisesRegex(f.history.HistoryError, 'history_scope_mismatch'):
+            f.call({**request, 'tenant_id':'other-tenant'})
+        with self.assertRaisesRegex(f.history.HistoryError, 'nms_archive_coverage_unavailable'):
+            f.call({**request, 'archive_sha256':'0'*64})
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('UPDATE nms_metric_samples SET metric_value=0')
+            db.commit()
+        with self.assertRaisesRegex(f.history.HistoryError, 'nms_archive_mismatch'):
+            f.call(request)
+
+
 if __name__ == "__main__":
     unittest.main()

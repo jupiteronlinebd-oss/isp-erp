@@ -48,6 +48,17 @@ The [code deployment workflow](DEPLOYMENT.md) installs code only; it does not
 modify production mounts, environment files, keys or data. Successful legacy
 receiver health is not proof that this optional history service is configured.
 
+For verified NMS archives, an optional `nms_archive` object in the private
+receiver configuration contains exactly `sha256`, `covered_from` and
+`covered_through` (inclusive complete UTC dates). Set these only after
+independently reconciling the source and archive across that entire interval.
+The receiver reads `nms-history.sqlite` from its existing private archive
+directory. The ERP must pin the same digest with `ORACLE_NMS_ARCHIVE_SHA256`.
+This opt-in serves only custom NMS graph date ranges covered by the archive.
+Requests outside coverage fail rather than falling back to D1 and reporting a
+partial graph. This setting does not switch NMS ingestion, rollups or current
+status to Oracle.
+
 ## Authenticated transport and durability
 
 All operations use `POST /history/v1` with an HTTPS URL configured on the server.

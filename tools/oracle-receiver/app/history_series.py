@@ -14,6 +14,48 @@ TABLE = "network_traffic_samples"
 FIELDS = {"router_id", "interface", "range", "from_date", "to_date", "now_ms", "minimum_through_id"}
 
 
+def read_nms_snapshot_graph(db, device_id, metric_key, entity_key, period, first=None, last=None, *, as_of):
+    """Query the ERP graph shape on an already verified read-only NMS snapshot.
+
+    The caller must establish archive coverage and authorize the device before
+    calling this function. This helper is used by offline archive verification.
+    """
+    match = "device_id=? AND metric_key=? AND (? IS NULL OR entity_key=?)"
+    values = (device_id, metric_key, entity_key, entity_key)
+    raw = "SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE " + match
+    hourly = ("SELECT bucket_at AS source_timestamp,avg_value AS metric_value,NULL AS metric_text "
+              "FROM nms_metric_hourly WHERE " + match)
+    daily = ("SELECT bucket_date AS source_timestamp,avg_value AS metric_value,NULL AS metric_text "
+             "FROM nms_metric_daily WHERE " + match)
+    raw_window = " AND source_timestamp>=datetime('now','-30 days')"
+    hour_window = " AND bucket_at>=datetime('now','-365 days') AND bucket_at<datetime('now','-30 days')"
+    day_window = " AND bucket_date<date('now','-365 days')"
+    if period == "custom":
+        if not all(isinstance(d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in (first, last)):
+            raise ValueError("Invalid NMS graph dates")
+        if datetime.date.fromisoformat(first) > datetime.date.fromisoformat(last):
+            raise ValueError("Invalid NMS graph range")
+        parts = [raw + raw_window + " AND source_timestamp>=? AND source_timestamp<datetime(?,'+1 day')",
+                 hourly + hour_window + " AND bucket_at>=? AND bucket_at<datetime(?,'+1 day')",
+                 daily + day_window + " AND bucket_date>=? AND bucket_date<=?"]
+        parameters = (*values, first, last) * 3
+    elif period in ("1y", "lifetime"):
+        parts = [raw + raw_window, hourly + hour_window]
+        if period == "lifetime":
+            parts.append(daily + day_window)
+        parameters = values * len(parts)
+    else:
+        durations = {"1h": "-1 hour", "24h": "-1 day", "7d": "-7 days", "30d": "-30 days"}
+        parts = [raw + " AND source_timestamp>=datetime('now',?)"]
+        parameters = (*values, durations.get(period, "-1 day"))
+    # Both snapshots must use the same time boundary even when validation
+    # straddles a bucket or date boundary.
+    sql = " UNION ALL ".join(parts).replace("'now'", "(SELECT at FROM graph_clock)")
+    cursor = db.execute("WITH graph_clock AS (SELECT ? AS at) " + sql + " ORDER BY source_timestamp LIMIT 2000",
+                        (as_of, *parameters))
+    return [dict(zip((column[0] for column in cursor.description), row)) for row in cursor]
+
+
 def read_series(store, request, state, common, fail, *, tail_sha256):
     def integer(value, minimum=0):
         return type(value) is int and minimum <= value <= 2**53 - 1

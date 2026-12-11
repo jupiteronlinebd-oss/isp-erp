@@ -115,12 +115,17 @@ def load_configuration(config_file):
     keys = {"version", "tenant_id", "source_db_id", "source_sha256", "archive_dir",
             "runtime_dir", "hmac_key_file", "ping_archive_sha256", "graph_archive_sha256",
             "initialize_empty_tail"}
-    if (not isinstance(config, dict) or set(config) != keys or type(config["version"]) is not int or config["version"] != 1
+    if (not isinstance(config, dict) or not keys <= set(config) <= keys | {"nms_archive"} or type(config["version"]) is not int or config["version"] != 1
             or not identity(config["tenant_id"]) or not identity(config["source_db_id"])
             or any(not pin(config[key]) for key in ("source_sha256", "ping_archive_sha256", "graph_archive_sha256"))
             or type(config["initialize_empty_tail"]) is not bool
             or any(not isinstance(config[key], str) for key in ("archive_dir", "runtime_dir", "hmac_key_file"))):
         fail(503, "history_configuration_invalid")
+    if "nms_archive" in config:
+        nms = config["nms_archive"]
+        if (not isinstance(nms, dict) or set(nms) != {"sha256", "covered_from", "covered_through"}
+                or not pin(nms["sha256"]) or not ordered_days(nms["covered_from"], nms["covered_through"])):
+            fail(503, "history_configuration_invalid")
     key_path = private_path(config["hmac_key_file"])
     if key_path.stat().st_size > 258:
         fail(503, "history_configuration_invalid")
@@ -128,6 +133,15 @@ def load_configuration(config_file):
     if not 32 <= len(key) <= 256:
         fail(503, "history_configuration_invalid")
     return config, key
+
+
+def ordered_days(first, last):
+    if not all(isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) for day in (first, last)):
+        return False
+    try:
+        return datetime.date.fromisoformat(first) <= datetime.date.fromisoformat(last)
+    except ValueError:
+        return False
 
 
 def verify_signature(key, raw, timestamp, nonce, signature, clock=time.time):
@@ -690,6 +704,8 @@ class HistoryStore:
                     response = self._ping_target_observations(request, state, tail_sha256)
                 elif operation == "traffic_series":
                     response = self._traffic_series(request, state, tail_sha256)
+                elif operation == "nms_archive_graph":
+                    response = self._nms_archive_graph(request)
                 elif operation in ("router_live", "ipam_probes", "ingest_status", "collection_evidence"):
                     response = self._live_readings(request, state, tail_sha256)
                 else:
@@ -730,7 +746,7 @@ class HistoryStore:
             self._live_module = module
         return module.read_live(self, request, state, COMMON, fail, tail_sha256=tail_sha256)
 
-    def _traffic_series(self, request, state, tail_sha256):
+    def _series_reader(self):
         # Resolve only the adjacent deployed code after authentication and state
         # validation. A request can never select Python modules or paths.
         module = getattr(self, "_series_module", None)
@@ -742,7 +758,39 @@ class HistoryStore:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self._series_module = module
-        return module.read_series(self, request, state, COMMON, fail, tail_sha256=tail_sha256)
+        return module
+
+    def _traffic_series(self, request, state, tail_sha256):
+        return self._series_reader().read_series(self, request, state, COMMON, fail, tail_sha256=tail_sha256)
+
+    def _nms_archive_graph(self, request):
+        fields = {"device_id", "metric_key", "entity_key", "from_date", "to_date", "archive_sha256"}
+        if set(request) != COMMON | fields or not integer(request["device_id"], 1):
+            fail(400, "invalid_history_request")
+        metric, entity = request["metric_key"], request["entity_key"]
+        if (not isinstance(metric, str) or not 1 <= len(metric) <= 80
+                or entity is not None and (not isinstance(entity, str) or not 1 <= len(entity) <= 120)
+                or not ordered_days(request["from_date"], request["to_date"]) or not pin(request["archive_sha256"])):
+            fail(400, "invalid_history_query")
+        archive = self.config.get("nms_archive")
+        if archive is None:
+            fail(503, "nms_archive_unavailable")
+        now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc)
+        if (not hmac.compare_digest(archive["sha256"], request["archive_sha256"])
+                or request["from_date"] < archive["covered_from"] or request["to_date"] > archive["covered_through"]
+                or request["to_date"] >= now.date().isoformat()):
+            fail(409, "nms_archive_coverage_unavailable")
+        path = private_path(str(self.archive_dir / "nms-history.sqlite"))
+        identities = {path: file_identity(path)}
+        if self.stage.file_hash(path) != archive["sha256"]:
+            fail(503, "nms_archive_mismatch")
+        same_file_identities(identities, "nms_archive_mismatch")
+        with closing(self.reconcile.open_snapshot(path)) as db:
+            self._limit_sqlite(db)
+            rows = self._series_reader().read_nms_snapshot_graph(
+                db, request["device_id"], metric, entity, "custom", request["from_date"], request["to_date"], as_of=now.isoformat())
+        same_file_identities(identities, "nms_archive_mismatch")
+        return request | {"success": True, "rows": rows}
 
     def _publisher_status(self, request, state):
         if set(request) != COMMON:
