@@ -656,6 +656,28 @@
  background-image:linear-gradient(#ffffff14,transparent 55%,#0f172a0a);
 }
 
+/* Center the observation under its switch. Larger switches need no larger clock. */
+:is([data-billing-reference-workspace],.ocm-page) .connection-list-control:has(.connection-pill){
+ --connection-pill-width:min(54px,var(--connection-switch-width,56px));
+ gap:3px;
+}
+:is([data-billing-reference-workspace],.ocm-page) .connection-list-control:has(.connection-pill) .connection-status-line{
+ container:roster-clock / inline-size;
+ gap:1px;padding:0;min-height:15px;line-height:1.2;border:0;font-family:Arial,sans-serif;
+}
+/* Keep the dot separate and measure the clock in the rendered font. A
+   fallback with wider digits must fit the same saved switch width. */
+@container roster-clock (width > 0px){
+ .connection-status-line>span:first-child{font-size:7px}
+ .connection-status-line>span:last-child{
+  flex:0 1 auto;min-width:0;display:flex;justify-content:center;
+  font-size:10px;letter-spacing:-.2px;
+  /* Older engines without CSS length division use the narrowest fit. */
+  transform:scaleX(.45);
+  transform:scaleX(min(1,calc((100cqi - 8px) / 12ch)));
+ }
+}
+
 @media screen and (max-width:520px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-quickbar .billing-reference-pills:has([data-client-status-tab]){
   flex-wrap:wrap!important;gap:3px!important;overflow:visible;

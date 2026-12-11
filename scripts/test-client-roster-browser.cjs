@@ -990,6 +990,7 @@ async function connectionStatusOnly(){
         assert.doesNotMatch(detail.otherText,/\bOffline\b|Last Seen|Never connected/,'No Offline/Last Seen copy appears elsewhere in the row');
         if(detail.pill){
           assert.ok(detail.line.top>=detail.pill.bottom,'Status appears below the pill');
+          assert.ok(detail.line.width<=Math.min(54,detail.pill.width)+.5 && detail.line.bottom-detail.line.top<detail.pill.bottom-detail.pill.top,'The clock stays smaller than the default switch');
           assert.ok(detail.control&&detail.line.left>=detail.control.left-1&&detail.line.right<=detail.control.right+1,'Status bounds stay inside its own control container');
           assert.ok(Math.abs((detail.line.left+detail.line.right-detail.pill.left-detail.pill.right)/2)<=2,'The independent timer stays centered under the switch');
           assert.ok(detail.glyphs.every(glyph=>glyph.left>=detail.line.left-1&&glyph.right<=detail.line.right+1),'Every status glyph stays inside its unchanged badge width');
@@ -1018,6 +1019,24 @@ async function connectionStatusOnly(){
         assert.ok(await rows.first().locator(`[data-roster-group="payment"] ${dateField}`).count()>0,'The designated payment-date field remains available');
       }
       await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      if(!compact&&!readonly){
+        const fits=await rows.nth(4).evaluate(row=>{
+          const line=row.querySelector('.connection-status-line'),pill=row.querySelector('.connection-pill');
+          const range=document.createRange();
+          range.selectNodeContents(line.lastElementChild);
+          const before=row.getAttribute('style');
+          try{
+            return [44,48,52,56,96].every(width=>{
+              row.style.setProperty('--connection-switch-width',width+'px');
+              const box=line.getBoundingClientRect(),button=pill.getBoundingClientRect(),ink=range.getBoundingClientRect();
+              return button.width===width && box.width<=Math.min(54,width)+.5 && box.width>0 &&
+                Math.abs(box.left+box.right-button.left-button.right)<=2 && range.getClientRects().length===1 &&
+                ink.left>=box.left-1 && ink.right<=box.right+1 && line.scrollWidth<=line.clientWidth+1;
+            });
+          }finally{if(before===null)row.removeAttribute('style');else row.setAttribute('style',before)}
+        });
+        assert.ok(fits,'The 125-day timer fits under compact, standard and large switches');
+      }
       // Saved field visibility continues to control the relocated status.
       if(!permission&&width===1440&&theme==='light'&&['customers','billing'].includes(name)){
         const columns=page.locator('.list-columns');
