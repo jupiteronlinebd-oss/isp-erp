@@ -32,9 +32,9 @@ await smsSource.evaluate();
 // Evaluate the actual canonical SQL declarations, not a permissive mock of
 // staff authorization. Keep provider and credential operations stubbed below.
 const vaultText=fs.readFileSync(path.resolve(root,'app/lib/sms-vault.server.ts'),'utf8');
-const guardSource=vaultText.match(/^const SCHEDULED_SMS_BASE_PERMISSION_SQL = [\s\S]*?^export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = [^\n]+;/m);
-assert.ok(guardSource,'Canonical SMS permission SQL must remain available to the fixture');
-const vaultGuard=new vm.SourceTextModule(guardSource[0],{context});
+const guardSource=vaultText.match(/^function scheduledSmsPermissionSql\([^\n]+\n[\s\S]*?^}\nconst SCHEDULED_SMS_BASE_PERMISSION_SQL = [\s\S]*?^export const SCHEDULED_SMS_ACTOR_PERMISSION_SQL = [^\n]+;/m);
+assert.ok(guardSource,'Canonical SMS permission SQL and its dependency must remain available to the fixture');
+const vaultGuard=new vm.SourceTextModule(stripTypeScriptTypes(guardSource[0],{mode:'strip'}),{context});
 await vaultGuard.link(()=>{throw Error('Unexpected SQL guard dependency');});
 await vaultGuard.evaluate();
 const mocks = {
