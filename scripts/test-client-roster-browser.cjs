@@ -1320,10 +1320,15 @@ async function main() {
         if(width>1000){
           const ledger=await first.evaluate(row=>['username','code'].map(key=>{
             const cell=row.querySelector('[data-ledger-key="'+key+'"]'),range=document.createRange();
-            range.selectNodeContents(cell);const r=range.getBoundingClientRect();
-            return {value:range.toString(),top:r.top,bottom:r.bottom,width:r.width};
+            // The ID line has its own text node. Measure that exact line
+            // separately from the permission-gated IP refresh below it.
+            range.selectNodeContents(cell.firstChild);const r=range.getBoundingClientRect();
+            const refresh=cell.querySelector('button.ledger-ip-refresh');
+            return {value:range.toString(),full:cell.textContent,refresh:refresh?.textContent??null,top:r.top,bottom:r.bottom,width:r.width};
           }));
           assert.deepEqual(ledger.map(f=>f.value),['demo1001','DEMO-1001']);
+          assert.deepEqual(ledger.map(f=>f.full),[denied?'demo1001':'demo1001IP ↻','DEMO-1001']);
+          assert.deepEqual(ledger.map(f=>f.refresh),[denied?null:'IP ↻',null]);
           assert.ok(ledger.every(f=>f.width>0)&&Math.min(...ledger.map(f=>f.bottom))>Math.max(...ledger.map(f=>f.top)),'Visible Billing ID and customer code share a ledger line');
         }
         await openRowDetails(first);await settleLayout(page);

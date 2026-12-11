@@ -78,14 +78,17 @@ const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
 const alertCalls = [];
+const {canWriteD1Telemetry}=new Function(stripTypeScriptTypes(readFileSync("app/lib/storage-governance.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {canWriteD1Telemetry};")();
+let storageBytes=449_000_000;
+const measurement=()=>({all:async()=>({results:[],meta:{size_after:storageBytes}})});
 const {collectionPermitted}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted};")();
 let collectionEnabled=true;
-const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", source)(
+const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", "canWriteD1Telemetry", source)(
   value => createHash("sha256").update(value).digest("hex"),
   (a, b) => a === b,
   readNmsIngestBody,
   async (_db, _deviceId, metrics, onus) => { alertCalls.push({metrics, onus}); },
-  collectionPermitted,
+  collectionPermitted, canWriteD1Telemetry,
 );
 let savedEvent;
 let failBatch = true;
@@ -93,6 +96,7 @@ let loseCommitResponse = false;
 let batchCalls = 0;
 const DB = {
   prepare(sql) {
+    if(sql==="SELECT 1")return measurement();
     return {
       bind(...params) {
         return {
@@ -134,9 +138,9 @@ const submit = (value = 5) => action({
 });
 const localWrites = [];
 const localAction = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts",
-  "collectionPermitted", "receiver", source.replace('await import("../lib/collector-telemetry.server")', "receiver"))(
+  "collectionPermitted", "canWriteD1Telemetry", "receiver", source.replace('await import("../lib/collector-telemetry.server")', "receiver"))(
   value => createHash("sha256").update(value).digest("hex"), (a,b) => a === b, readNmsIngestBody,
-  () => assert.fail("Legacy alert processing requires D1 observations"), collectionPermitted, {
+  () => assert.fail("Legacy alert processing requires D1 observations"), collectionPermitted, canWriteD1Telemetry, {
     async storeCollectorSample(_env,family,device,id,payload) {
       localWrites.push({family,device,id,payload});
       return {meta:{changes:1}};
@@ -157,6 +161,13 @@ assert.equal(localWrites[0].device,"agent:1:device:1");
 assert.equal(localWrites[0].payload.metrics[0].value,5);
 assert.equal(batchCalls,0,"Receiver mode must not commit a D1 sample batch");
 
+const aboveLimit=await submit();
+assert.equal(aboveLimit.status,503);
+assert.equal((await aboveLimit.json()).error,"D1 telemetry storage guard active");
+assert.equal(batchCalls,0,"Above the guard, no metric or receipt batch may be attempted");
+assert.equal(savedEvent,undefined);
+assert.equal(alertCalls.length,0);
+storageBytes=448_999_999;
 const rejected = await submit();
 assert.equal(rejected.status,503);
 assert.equal((await rejected.json()).receipt,undefined);
@@ -220,7 +231,7 @@ for(const [id,token] of [[1,tokenA],[2,tokenB]]){
  sqlite.prepare("INSERT INTO nms_agent_device_map(agent_id,device_id) VALUES(?,1)").run(id);
 }
 const actual = {
- prepare(sql){return {bind(...params){const stmt=sqlite.prepare(sql);return {
+ prepare(sql){if(sql==="SELECT 1")return measurement();return {bind(...params){const stmt=sqlite.prepare(sql);return {
   first:async()=>stmt.get(...params),all:async()=>({results:stmt.all(...params)}),
   execute:()=>({meta:{changes:Number(stmt.run(...params).changes)}}),
   run:async()=>({meta:{changes:Number(stmt.run(...params).changes)}}),
@@ -358,17 +369,17 @@ const telemetryToken="c".repeat(64),agentToken="josmt_"+"d".repeat(64);
 snapshotDb.prepare("INSERT INTO network_ingest_credentials(router_id,token_hash) VALUES(7,?)").run(hash(telemetryToken));
 let snapshotsEnabled=true;
 const snapshotWarnings=[],snapshotWrites=[];
-const snapshotStorage={prepare(sql){return {bind(...params){return {
+const snapshotStorage={prepare(sql){if(sql==="SELECT 1")return measurement();return {bind(...params){return {
  async first(){return snapshotDb.prepare(sql).get(...params)??null;},
  async run(){snapshotWrites.push(sql);return {meta:{changes:Number(snapshotDb.prepare(sql).run(...params).changes)}};}
 };}};}};
-const handleSnapshot=new Function("authenticateMikrotikAgentRequest","routerCollection","frozenIngressEnabled","console",
+const handleSnapshot=new Function("authenticateMikrotikAgentRequest","routerCollection","frozenIngressEnabled","console","canWriteD1Telemetry",
  stripTypeScriptTypes(workerSource.slice(hashStart,hashEnd)+workerSource.slice(ingestStart,ingestEnd))+"\nreturn handleNetworkIngest;"
 )(
  async request=>request.headers.get("Authorization")==="Bearer "+agentToken?{routerId:17}:null,
  async()=>({monitoring:snapshotsEnabled,discovery:true,graph:true,ping:true}),
  ()=>false,
- {warn:(message,details)=>snapshotWarnings.push({message,details})},
+ {warn:(message,details)=>snapshotWarnings.push({message,details})},canWriteD1Telemetry,
 );
 const snapshotBase={event_id:"meta-fixture-2026-12-02",event_type:"router_snapshot",timestamp:new Date().toISOString(),
  identity:"Oracle-CHR",board_name:"CHR",routeros_version:"7.20.4 (stable)",uptime:"2w3d04:05:06",cpu_load:2,free_memory:800000000,total_memory:1024000000};

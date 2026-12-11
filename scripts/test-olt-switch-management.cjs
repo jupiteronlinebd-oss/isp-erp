@@ -4,7 +4,7 @@ const {DatabaseSync}=require('node:sqlite');
 const ts=require('typescript');
 const Module=require('node:module'),path=require('node:path'),loadModule=Module._load;
 Module._load=function(name,parent,isMain){
- if(name.endsWith('.py?raw'))return fs.readFileSync(path.resolve(path.dirname(parent.filename),name.slice(0,-4)),'utf8');
+ if(name.endsWith('.py?raw')||name.endsWith('.ps1?raw'))return fs.readFileSync(path.resolve(path.dirname(parent.filename),name.slice(0,-4)),'utf8');
  return loadModule.call(this,name,parent,isMain);
 };
 require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,f);
