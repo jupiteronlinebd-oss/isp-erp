@@ -3056,14 +3056,14 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec(migration);fixture.exec(migration);
   fixture.exec(read("migrations/2026-12-11-scheduled-sms-reservation-age.sql"));
   const merchant=load("app/lib/payment-merchant-vault.server.ts",{crypto,TextEncoder,TextDecoder,btoa,atob});
-  let reservationClock=null;
-  const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,Date:class extends Date {
+  let reservationClock=null,dispatchFixture=null,dispatchCalls=0;
+  const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,Headers,URLSearchParams,btoa,Date:class extends Date {
     static now(){return reservationClock??Date.now();}
   },require(name){
     if(name==="./sms")return shared;
     if(name==="./payment-merchant-vault.server")return merchant;
     throw Error(name);
-  },fetch(){throw Error("Held SMS must not dispatch");}});
+  },fetch(...args){dispatchCalls++;if(!dispatchFixture)throw Error("Held SMS must not dispatch");return dispatchFixture(...args);}});
   let ambiguous=false,ambiguousRead=false,writes=0,beforeRun=()=>{};
   const DB={prepare(q){const stmt=fixture.prepare(q);return {async first(){return stmt.get()??null;},bind(...args){return {
     async first(){return stmt.get(...args)??null;},
@@ -3898,6 +3898,61 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await queue(strict,env,async()=>1),"not_eligible");
   assert.equal(state(strict),"held");
   console.log("PASS: dormant scheduled SMS owned receipt reconciliation, durable unique fingerprint, strict review, immutable CAS, OFF recording, unknown and replay protection; no dispatch.");
+  // Exercise the dormant dispatch integration against only a synthetic fetch.
+  // No actual provider, live credential, route or cron activation.
+  assert.equal(dispatchCalls,0);
+  const dispatchProvider="android_sim_gateway",dispatchKey="sms_vault:owner_standalone:"+dispatchProvider;
+  const dispatchEnvelope=await merchant.encryptMerchant({apiKey:"synthetic",senderId:"fixture"},env.SMS_VAULT_ROOT_KEY,
+    ["sms:"+dispatchProvider,0,null,"outbound","owner_standalone"]);
+  const dispatchValue=JSON.stringify(dispatchEnvelope);
+  fixture.prepare("INSERT INTO settings VALUES(?,?)").run(dispatchKey,dispatchValue);
+  const dispatchCtx={db:DB,tenantId:"owner_standalone",rootSecret:env.SMS_VAULT_ROOT_KEY,approvedEndpoints:{[dispatchProvider]:"https://relay.example.com/sms"}};
+  const dispatch=(claim,authorize=async()=>true,ctx=dispatchCtx)=>vault.dispatchReservedCustomSmsForWorker(env,claim,ctx,authorize);
+  const sent=await own(290);
+  dispatchFixture=async(url,init)=>{
+    assert.equal(url,"https://relay.example.com/sms");
+    assert.equal(init.headers.get("Idempotency-Key"),sent.id);
+    assert.equal(JSON.parse(init.body).to,input.phone);
+    assert.equal(JSON.parse(init.body).message,input.message);
+    assert.equal(await record(sent.claim,goodReceipt),"not_eligible");
+    assert.equal(await dispatch(sent.claim),"not_eligible");
+    return {ok:true,json:async()=>({accepted:true,message_id:"fixture-dispatch-290"})};
+  };
+  assert.equal(await dispatch({...sent.claim}),"not_eligible");
+  assert.equal(await dispatch(sent.claim,async()=>true,{...dispatchCtx,tenantId:"other"}),"not_eligible");
+  assert.equal(await dispatch(sent.claim),"accepted");
+  assert.equal(state(sent.id),"accepted");assert.equal(dispatchCalls,1);
+  assert.equal(await dispatch(sent.claim),"not_eligible");
+  for(const [id,change,restore] of [
+    [291,()=>fixture.exec("UPDATE settings SET value='0' WHERE key='sms_module_enabled'"),()=>fixture.exec("UPDATE settings SET value='1' WHERE key='sms_module_enabled'")],
+    [292,()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11"),()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11")],
+    [293,()=>fixture.prepare("UPDATE settings SET value=? WHERE key=?").run(dispatchValue+" ",dispatchKey),()=>fixture.prepare("UPDATE settings SET value=? WHERE key=?").run(dispatchValue,dispatchKey)],
+  ]){
+    const denied=await own(id);let authorizations=0;
+    assert.equal(await dispatch(denied.claim,async()=>{if(++authorizations===2)change();return true;}),"unknown_recorded");
+    restore();assert.equal(state(denied.id),"unknown");assert.equal(dispatchCalls,1);
+    assert.equal(await dispatch(denied.claim),"not_eligible");
+  }
+  const ambiguousDispatch=await own(294);
+  dispatchFixture=async()=>{throw Error("Synthetic transport uncertainty");};
+  assert.equal(await dispatch(ambiguousDispatch.claim),"unknown_recorded");
+  assert.equal(state(ambiguousDispatch.id),"unknown");assert.equal(dispatchCalls,2);
+  assert.equal(await dispatch(ambiguousDispatch.claim),"not_eligible");
+  assert.equal(await reserve(ambiguousDispatch.id),"not_eligible");
+  const changedDuringIo=await own(295);
+  dispatchFixture=async()=>{
+    env.PAYMENT_POLICY_TENANT_ID="other";
+    return {ok:true,json:async()=>({accepted:true,message_id:"fixture-dispatch-295"})};
+  };
+  assert.equal(await dispatch(changedDuringIo.claim),"not_eligible");
+  delete env.PAYMENT_POLICY_TENANT_ID;
+  assert.equal(state(changedDuringIo.id),"sending");assert.equal(dispatchCalls,3);
+  assert.equal(await dispatch(changedDuringIo.claim),"not_eligible");
+  assert.equal(await record(changedDuringIo.claim,goodReceipt),"not_eligible");
+  assert.equal(dispatchCalls,3);
+  dispatchFixture=null;
+  fixture.prepare("DELETE FROM settings WHERE key=?").run(dispatchKey);
+  console.log("PASS: dormant canonical scheduled SMS dispatch, final vault/consent/switch fence, single claim and no retry on uncertainty; synthetic fetch only.");
   // Restart recovery is quarantine only. No old or uncertain send can be
   // replayed, and no raw provider receipt or message is read by recovery.
   const aged=await own(280),recent=await own(281),legacy=await own(282),ambiguousAge=await own(283);

@@ -397,11 +397,11 @@ function matchesHeldSmsSnapshot(row:HeldSmsRow,expected:HeldSmsRow):boolean{
     row.authorized_at_ms===expected.authorized_at_ms&&row.encrypted_credentials===expected.encrypted_credentials&&
     row.encryption_iv===expected.encryption_iv&&row.stored_phone===expected.stored_phone&&row.staff_role===expected.staff_role;
 }
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number}):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string}):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
-  if((expectedStatus==="sending")!==Boolean(expectedReservation))return null;
+  if((expectedStatus==="sending")!==Boolean(expectedReservation)||gatewayFence&&!expectedReservation)return null;
   const readCurrent=async(listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>)=>{
     if(!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT q.*,s.role AS staff_role,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
@@ -409,6 +409,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
       ${expectedReservation?"AND q.reserved_at_ms=? AND q.provider_receipt_fingerprint IS NULL":""}
+      ${gatewayFence?"AND EXISTS(SELECT 1 FROM settings gateway WHERE gateway.key=? AND gateway.value=?)":""}
       -- Legacy/imported case aliases must not authorize a second reservation.
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=q.tenant_id AND other.request_id=q.request_id COLLATE NOCASE AND other.request_id<>q.request_id)
       AND c.archived_at IS NULL AND s.is_active=1
@@ -421,7 +422,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=q.request_id)
       AND ${scheduledSmsUnreservedChildSql("q.request_id")}
       AND (${listPolicy.condition}) LIMIT 2`)
-      .bind(tenant,requestId,expectedStatus,Date.now(),...(expectedReservation?[expectedReservation.reservedAtMs]:[]),...listPolicy.values).all<HeldSmsRow>();
+      .bind(tenant,requestId,expectedStatus,Date.now(),...(expectedReservation?[expectedReservation.reservedAtMs]:[]),...(gatewayFence?[gatewayFence.key,gatewayFence.value]:[]),...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
@@ -569,6 +570,61 @@ export async function reviewReservedCustomSmsForWorker(env:HeldSmsEnv,claim:Rese
   return candidate!==null&&reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root)&&isCurrentSmsReservation(owned.reservedAtMs);
 }
 
+// Single in-process dispatcher ownership. The persisted reservation remains
+// one-shot across workers/restarts; an ambiguous result is never requeued.
+const dispatchingSmsClaims=new WeakSet<ReservedSmsClaim>();
+/** Dormant server-only integration of the owned reservation with the canonical
+ * encrypted gateway adapter and receipt reconciler. No HTTP or cron caller.
+ * Only a trusted execution-time authorization callback and server-configured
+ * context are allowed. An explicit provider is required; no legacy fallback.
+ * The last SQL read checks the exact vault value together with recipient,
+ * permission, consent and switch. No await between its final local fence and
+ * fetch. A remote provider cannot participate in that database transaction:
+ * a concurrent revocation after the last read or in flight cannot recall I/O.
+ * Every outcome consumes the claim, including an ambiguous HTTP response.
+ */
+export async function dispatchReservedCustomSmsForWorker(env:HeldSmsEnv,claim:ReservedSmsClaim,ctx:SmsVaultContext,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<
+  "accepted"|"unknown_recorded"|"not_eligible"|"unknown"
+>{
+  const owned=reservedSmsClaims.get(claim);
+  if(!owned||dispatchingSmsClaims.has(claim)||!heldSmsBindingCurrent(env,owned.db,owned.root)||
+    ctx.db!==owned.db||ctx.tenantId!==owned.row.tenant_id||ctx.rootSecret!==owned.root)return "not_eligible";
+  dispatchingSmsClaims.add(claim);
+  let receipt:{provider:unknown;httpOk:unknown;body:unknown}|null=null;
+  try{
+    const provider=owned.provider;
+    if(provider!==undefined&&provider!=="telegram_bot"&&provider!=="viber"&&isCurrentSmsReservation(owned.reservedAtMs)){
+      const endpoint=ctx.approvedEndpoints?.[provider];
+      const pinned:SmsVaultContext={db:owned.db,tenantId:owned.row.tenant_id,rootSecret:ctx.rootSecret,approvedEndpoints:Object.freeze({[provider]:endpoint})};
+      const localFence=()=>reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root)&&
+        ctx.db===pinned.db&&ctx.tenantId===pinned.tenantId&&ctx.rootSecret===pinned.rootSecret&&
+        ctx.approvedEndpoints?.[provider]===endpoint&&isCurrentSmsReservation(owned.reservedAtMs);
+      const authorize=async(review:HeldSmsReview)=>localFence()&&review.provider===provider&&(await stillAuthorized(review))===true&&localFence();
+      const candidate=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned);
+      if(candidate&&localFence()){
+        const value=await readSmsVaultValue(pinned,provider);
+        if(value!==null&&localFence()){
+          const credentials=await openSmsGatewayCredentials(pinned,provider,parseSmsVaultEnvelope(value));
+          const request=makeSmsGatewayRequest(pinned,provider,credentials,candidate.review.phone,candidate.review.message);
+          if(provider==="android_sim_gateway"||provider==="whatsapp_qr_api")request.init.headers.set("Idempotency-Key",owned.row.request_id);
+          const finalReview=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,{key:smsVaultKey(pinned,provider),value});
+          if(finalReview&&localFence()){
+            const response=await fetch(request.url.href,request.init);
+            if(response.ok)receipt={provider,httpOk:true,body:await response.json()};
+          }
+        }
+      }
+    }
+  }catch{/* No retry or alternate provider after uncertain preparation or I/O. */}
+  try{return await recordOwnedCustomSmsReceipt(env,claim,receipt);}
+  finally{
+    // A binding change during I/O or reconciliation must never allow the
+    // same in-memory claim to submit again after the binding is restored.
+    reservedSmsClaims.delete(claim);
+    dispatchingSmsClaims.delete(claim);
+  }
+}
+
 /** Persist only a bounded provider-scoped fingerprint, not the raw response
  * or message ID. A repeated provider ID within an installation is ambiguous
  * (including across credentials); fail closed rather than accept it twice.
@@ -601,6 +657,12 @@ async function scheduledSmsReceiptFingerprint(provider:SmsGatewayProvider,value:
  * already attempted operation, not authorization for a new one.
  */
 export async function recordReservedCustomSmsReceipt(env:HeldSmsEnv,claim:ReservedSmsClaim,receipt:{provider:unknown;httpOk:unknown;body:unknown}|null):Promise<
+  "accepted"|"unknown_recorded"|"not_eligible"|"unknown"
+>{
+  if(dispatchingSmsClaims.has(claim))return "not_eligible";
+  return recordOwnedCustomSmsReceipt(env,claim,receipt);
+}
+async function recordOwnedCustomSmsReceipt(env:HeldSmsEnv,claim:ReservedSmsClaim,receipt:{provider:unknown;httpOk:unknown;body:unknown}|null):Promise<
   "accepted"|"unknown_recorded"|"not_eligible"|"unknown"
 >{
   const owned=reservedSmsClaims.get(claim);
