@@ -48,6 +48,13 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { findVerifiedSessionCustomers, loadClientConnectionHistory, loadClientNetworkObservations, parseSessionSearch } from "../lib/online-client-monitoring.server";
 import { getSmsConfig } from "../lib/sms";
 
+function currentDirectoryStatusLabel(value:unknown,t:(value:string)=>string,options:{value:string;label:string}[]){
+  const key=String(value??"");
+  const names:Record<string,string>={active:"Active",pending:"Pending",inactive:"Inactive",free:"Free",personal:"Personal",left:"Left",blocked:"Blocked",deactivated:"Deactivated",suspended:"Suspended",unclassified:"Unclassified"};
+  const configured=options.find(option=>String(option.value).trim().toLowerCase()===key);
+  return configured?.label||t(Object.hasOwn(names,key)?names[key]:"Unclassified");
+}
+
 const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"var(--jos-muted,#526777)"} as const;
 const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,padding:9,border:"1px solid var(--jos-line,#d4e0e7)",borderRadius:8,background:"var(--jos-paper,#fff)",color:"var(--jos-ink,#142440)",fontSize:12};
 
@@ -245,7 +252,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return {
     ledgerNetwork,allowedSort,preferenceOwner:String((env as {PAYMENT_POLICY_TENANT_ID?:string}).PAYMENT_POLICY_TENANT_ID||url.hostname)+":"+session.staffId,
     data,
-    listView,
+    listView:clientView?{...listView,items:listView.items.map(item=>item.id==="c22"?{...item,label:"Current Status",labelBn:"বর্তমান স্ট্যাটাস"}:item)}:listView,
     canFilterServer, canFilterConnection,canRevealSecret,canSearchMac,clientView,canUseStatusViews,canExportClients,
     networkSearchAvailable:verifiedSearch?.available!==false,
     canFilterAttention:filterPayments&&mayReadColumn("Expire Date"),
@@ -454,8 +461,8 @@ const { allowedSort, preferenceOwner, listView, data, search, status, clientView
     return `/customers?${params.toString()}`;
   };
   const exportDirectoryPage=()=>{
-    const headers=["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status"].map(t);
-    const rows=(data as any[]).map(c=>[c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,c.advance,c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status]);
+    const headers=["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen",clientView?"Current Status":"Billing Status"].map(t);
+    const rows=(data as any[]).map(c=>[c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,c.advance,c.last_payment,c.server_name,c.connection_status,c.last_online_at,clientView?currentDirectoryStatusLabel(c.directory_status,t,filterOptions.billingStatuses):c.billing_status]);
     // Legacy directory export columns remain compatible. Explicit views show
     // the saved billing status, not a second customer-status column.
     if(!clientView){headers.push(t("Client Status"));rows.forEach((row,i)=>row.push((data as any[])[i].status));}
@@ -710,7 +717,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, clientView
                     <td>{!sourceFieldVisible("c23")&&canShowPresence&&<span data-list-col="c20"><ConnectionDuration presentation="status" status={customer.connection_status} since={customer.connection_status==="online"?customer.online_since:customer.connection_status==="offline"?customer.offline_since:undefined} history={customer.connection_history} neverLabel={t("Never connected")}/></span>}</td>
                     <td>{/* BEGIN owner-freeze: client-list-observed-badge */}{/* Connection status is displayed once in the Internet control column. */}{/* END owner-freeze: client-list-observed-badge */}</td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
-                    <td><div><ConfiguredBillingStatus options={filterOptions.billingStatuses} value={customer.billing_status} customerId={Number(customer.id)} canEdit={canBulk&&listView.items.some(item=>item.id==="edit")}/>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:null}</div></td>
+                    <td><div>{clientView?<span className="customer-status">{currentDirectoryStatusLabel(customer.directory_status,t,filterOptions.billingStatuses)}</span>:<ConfiguredBillingStatus options={filterOptions.billingStatuses} value={customer.billing_status} customerId={Number(customer.id)} canEdit={canBulk&&listView.items.some(item=>item.id==="edit")}/>}{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:null}</div></td>
                     <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={canShowPresence?customer.connection_status:undefined} connectionHistory={canShowPresence?customer.connection_history:undefined} onlineSince={canShowPresence?customer.online_since:undefined} offlineSince={canShowPresence?customer.offline_since:undefined} statusVisible={canShowPresence} statusSourceColumns={["c19","c20"]} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
                     <td><ListActions rowDetails={referenceClient?<button type="button" className="ref-client-expand roster-details-item" aria-expanded={expandedCards.includes(customer.id)} aria-label={t("Card details")+" · "+customer.name} onClick={event=>{const menu=event.currentTarget.closest("details");if(menu)menu.open=false;setExpandedCards(ids=>ids.includes(customer.id)?ids.filter(id=>id!==customer.id):[...ids,customer.id]);}}>{expandedCards.includes(customer.id)?t("Hide details"):t("Details")}</button>:undefined} list="clients" mode="row" view={listView} row={customer} exclude={clientView==="all"||clientView==="left"?["receive","status","extend-date","grace-date","message","package-scheduler","status-scheduler"]:["receive","status"]} commands={{}}/></td>
                     </GroupedListCells>

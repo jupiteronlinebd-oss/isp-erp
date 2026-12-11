@@ -236,9 +236,13 @@ const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(
       assert.deepEqual(ids(data.data),expected,view);
       assert.equal(data.total,expected.length,view+' pagination count');
       assert.equal(data.clientView,view);
+      const expectedLabels={201:'active',202:'pending',203:'inactive',204:'free',205:'personal',206:'left',207:'left',208:'blocked',211:'unclassified'};
+      for(const row of data.data)assert.equal(row.directory_status,expectedLabels[row.id],view+' projected current status '+row.id);
+      assert.equal(data.listView.items.find(field=>field.id==='c22').label,'Current Status');
       assert.equal(data.canExportClients,true);
       assert.equal(data.stats.presence.total,(await customerPage.loader(args('/customers?client_view='+view))).total,view+' presence uses the same authorized status cohort');
     }
+    assert.ok((await list(null)).data.every(row=>!('directory_status' in row)),'Ordinary directory keeps its billing status projection');
     assert.deepEqual(ids((await list(null)).data),[201,202,203,204,205,208,211],'Default directory never adds either Left status');
     assert.equal((await list('all','&router=3')).total,0,'Aggregate cannot cross Branch or POP');
     assert.equal((await list('left')).canPay,false,'History cohort cannot receive payments from this rollup');
@@ -246,11 +250,12 @@ const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(
     assert.equal((await list('all')).canSync,false);
     assert.deepEqual(ids((await list('left','&limit=10')).data),[206,207]);
     const source=fs.readFileSync('app/routes/customers._index.tsx','utf8');
-    const exportSource=source.slice(source.indexOf('  const exportDirectoryPage='),source.indexOf('  const downloadExcel = '));
+    const badgeSource=source.slice(source.indexOf('function currentDirectoryStatusLabel'),source.indexOf('const filterLabel'));
+    const exportSource=badgeSource+source.slice(source.indexOf('  const exportDirectoryPage='),source.indexOf('  const downloadExcel = '));
     const leftExport=await list('left');
     let csv,downloads=0;
-    const runExporter=(allowed,data)=>vm.runInNewContext(stripTypeScriptTypes(exportSource,{mode:'strip'})+'\ndownloadCsv();',{
-      t:text=>text, clientView:'left',canExportClients:allowed,page:1,data,Blob,
+    const runExporter=(allowed,data,clientView='left')=>vm.runInNewContext(stripTypeScriptTypes(exportSource,{mode:'strip'})+'\ndownloadCsv();',{
+      t:text=>text, clientView,canExportClients:allowed,page:1,data,Blob,filterOptions:{billingStatuses:[]},
       URL:{createObjectURL:value=>{csv=value;return 'blob:fixture';},revokeObjectURL(){}},
       document:{createElement:()=>({click(){downloads++;}})}
     });
@@ -259,8 +264,15 @@ const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(
     runExporter(true,leftExport.data.map(row=>row.id===206?{...row,name:'=1+1'}:row));
     assert.equal(downloads,1);
     const exported=await csv.text();
+    assert.match(exported,/Current Status/);assert.doesNotMatch(exported,/Billing Status/);
+    assert.match(exported,/[^\n]*"VIEW-206"[^\n]*,"Left"(?:\r?\n|$)/);
+    assert.match(exported,/[^\n]*"VIEW-207"[^\n]*,"Left"(?:\r?\n|$)/);
     assert.match(exported,/VIEW-206/);assert.match(exported,/VIEW-207/);assert.match(exported,/'=1\+1/);
     assert.doesNotMatch(exported,/VIEW-209|VIEW-210|Client Status/,'Only the currently authorized page and billing status are exported');
+    runExporter(true,(await list('inactive')).data,'inactive');
+    assert.match(await csv.text(),/"VIEW-203"[^\n]*,"Inactive"(?:\r?\n|$)/);
+    runExporter(true,(await list('free')).data,'free');
+    assert.match(await csv.text(),/"VIEW-204"[^\n]*,"Free"(?:\r?\n|$)/);
     await assert.rejects(list('bad'),error=>error.status===400);
     principal=actor();
     assert.equal((await list('left')).canExportClients,false);

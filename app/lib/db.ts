@@ -9,7 +9,7 @@ import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
 import type { StaffSession } from "./auth.server";
-import {clientDirectoryViewSql,ORDINARY_CLIENT_DIRECTORY_SQL,type ClientDirectoryView} from "./client-status-directory";
+import {CLIENT_DIRECTORY_CURRENT_STATUS_SQL,clientDirectoryViewSql,ORDINARY_CLIENT_DIRECTORY_SQL,type ClientDirectoryView} from "./client-status-directory";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
 // Legacy trusted callers may omit a session. Request handlers must pass the
@@ -209,6 +209,7 @@ export async function getCustomersPaginated(
   const { results } = await db.prepare(`
     SELECT c.id, c.name, c.phone, c.email, c.address, ${includePhoto?"CASE WHEN length(trim(c.customer_photo_key))>0 THEN 1 ELSE 0 END AS has_profile_photo,":""} c.present_address, c.permanent_address,
       c.package_id,c.status,c.billing_status,c.client_type,c.client_profile,c.mikrotik_profile,c.connection_type,
+      ${filters.clientView?CLIENT_DIRECTORY_CURRENT_STATUS_SQL+" AS directory_status,":""}
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,

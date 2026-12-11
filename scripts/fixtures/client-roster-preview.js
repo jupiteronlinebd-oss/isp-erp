@@ -31,8 +31,9 @@ function fixtureRouteData(data,query){
  if(page==='customers'&&search.get('scenario')==='client-status-views'){
   const enabled=search.get('deny_status')!=='1',clientView=enabled?params.get('client_view'):null;
   // Browser fixture only; actual SQL/RBAC/CSV use test-staff-api-scope.
-  const left={...rows[0],id:999,billing_status:'left',status:'left',name:'Current Left Fixture'};
-  const current=clientView==='all'?[...rows,left]:clientView==='left'?[left]:rows;
+  const left={...rows[0],id:999,billing_status:'active',directory_status:'left',status:'left',name:'Current Left Fixture'};
+  const base=clientView?rows.map(row=>({...row,directory_status:'active'})):rows;
+  const current=clientView==='all'?[...base,left]:clientView==='left'?[left]:base;
   return {...data,data:current,total:current.length,clientView,canUseStatusViews:enabled,canExportClients:enabled,canBulk:false,canSync:false,canPay:false};
  }
  const wanted=new Set((params.get("ledger_info")||"").split(","));const fixtureValues={remoteAddress:"100.64.1.11",assignedIp:"192.0.2.11",callerMac:"02:00:00:00:00:11",olt:"Fixture OLT",pon:"PON-1",opticalRx:-19.25,opticalTx:2.15,downloadRate:18.5,uploadRate:2.25};
