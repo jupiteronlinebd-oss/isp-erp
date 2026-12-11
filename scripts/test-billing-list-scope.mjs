@@ -42,6 +42,8 @@ vm.runInContext(stripTypeScriptTypes(extraReader,{mode:'strip'}).replace('export
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
+const pendingReader=fs.readFileSync('app/lib/pending-collections.server.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(pendingReader,{mode:'strip'}).replace('export async function loadPendingCollections','async function loadPendingCollections')+'\nglobalThis.loadPendingCollections=loadPendingCollections;',context);
 const historyCalls=[];
 let historySamples=new Map();
 context.loadClientConnectionHistory=async(db,ids,scope)=>{
@@ -88,7 +90,7 @@ for (let id = 1; id <= 14; id++) {
   }
   sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
-    id === 14 ? 'inactive' : 'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
+    id === 14 ? 'expired' : 'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
     `${period}-28`, 1000 + id, id, 3000 + id, router, id === 6 ? '2026-01-01' : null, timestamp
   );
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
@@ -199,7 +201,7 @@ assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), nort
 sqlite.exec("SAVEPOINT ledger_sort_sample");
 try{
  const values=[1200,630,100,500,1500,20,900,75,700,1000,500,2200,10];
- for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
+ for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
  for(const dir of ["asc","desc"]){const q="?q=Fixture%20Grid%20Sort&sort=monthly&dir="+dir+"&limit=10&page=";const a=await call(q+"1"),b=await call(q+"2");assert.equal(a.total,values.length);assert.deepEqual([...a.rows,...b.rows].map(c=>c.monthly_bill),[...values].sort((x,y)=>dir==="asc"?x-y:y-x),"Numeric monthly bill order spans pages, with repeated values");}
 }finally{sqlite.exec("ROLLBACK TO ledger_sort_sample; RELEASE ledger_sort_sample")}
 const periodView=await call();
@@ -225,13 +227,19 @@ assert.deepEqual(sortedIds(oldPeriod.rows),[1]);assert.equal(oldPeriod.periodSum
 const noBills=await call('?period=2099-12');assert.equal(noBills.periodSummary.total_bills,0);assert.ok(noBills.rows.every(row=>row.period_payment_status==='no-invoice'));
 principal=actor(100,['billing.view','payments.view']);
 const withReceipt=await call();assert.equal(withReceipt.rows.find(row=>row.id===3).period_receipt_payment_id,3);
+assert.ok(periodView.rows.every(row=>!("pending_collection_count" in row)));
+assert.equal(withReceipt.rows.find(row=>row.id===1).pending_collection_count,1);
+assert.equal((await call('?period=2000-01')).rows.find(row=>row.id===1).pending_collection_count,0);
+sqlite.exec("UPDATE payments SET payment_status='rejected' WHERE id=101");
+assert.equal((await call()).rows.find(row=>row.id===1).pending_collection_count,0);
+sqlite.exec("UPDATE payments SET payment_status='pending' WHERE id=101");
 const originalDate=sqlite.prepare('SELECT payment_date FROM payments WHERE id=3').get().payment_date;
 sqlite.prepare("UPDATE payments SET payment_date='2099-01-02' WHERE id=3").run();
 assert.equal((await call()).periodSummary.collected,periodView.periodSummary.collected,'A payment received later remains attached to the selected invoice month');
 sqlite.prepare('UPDATE payments SET payment_date=? WHERE id=3').run(originalDate);
 const normalLayout=context.readListLayout;
 context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',permission:'finance.secret',resourcePermission:''}]});
-const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
+const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('pending_collection_count' in row)));assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
 context.readListLayout=normalLayout;principal=actor(100);
 const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
 sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
@@ -504,10 +512,11 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     throw Error('Unexpected action renderer dependency: '+name);
   },
 });
+const appearanceTokens=await import("../app/lib/erp-appearance.ts");
 const billingReferenceComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BillingReferenceListFrame.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
  exports:billingReferenceComponents,
- require(name){if(name==='react'||name==='react/jsx-runtime')return require(name);throw Error('Unexpected Billing frame dependency: '+name);}
+ require(name){if(name.endsWith('/erp-appearance'))return appearanceTokens;if(name==='react'||name==='react/jsx-runtime')return require(name);throw Error('Unexpected Billing frame dependency: '+name);}
 });
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
@@ -718,31 +727,51 @@ try {
 } finally { sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3"); }
 console.log('PASS ordinary Billing excludes both Left classifications, without changing financial records');
 
-// Each ordinary Billing Status filter reuses the real ledger loader and
-// existing staff scope; matching foreign customers remain inaccessible.
+// Cover legacy URLs, inconsistent account flags, debt and actual period cards.
 {
- const scopedIds=[1,3,9,12,13,14],saved=sqlite.prepare("SELECT id,billing_status FROM customers WHERE id IN (1,2,3,9,12,13,14)").all();
+ const scopedIds=[1,3,9,12,13,14],saved=sqlite.prepare("SELECT id,status,billing_status,client_type FROM customers WHERE id IN (1,2,3,9,12,13,14)").all();
  const set=sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=?");
  const values=["pending","active","free","personal","inactive","left"];
  try{
   principal=actor(100);
   scopedIds.forEach((id,i)=>set.run(values[i],id));
-  for(let i=0;i<5;i++){
-   const value=values[i];set.run(value,2);
-   const view=await call("?billing_status="+value+"&limit=all");
-   assert.deepEqual(sortedIds(view.rows),[scopedIds[i]],value+" Billing view remains scoped");
-   assert.equal(view.total,1,value+" Billing total matches the filtered rows");
-   for(const key of ["status","client_view","customer_status"]) {
-    assert.deepEqual(sortedIds((await call("?"+key+"="+value+"&limit=all")).rows),[scopedIds[i]],key+" matches the displayed status");
+  for(const value of values){
+   set.run(value,2);
+   const expected=value==="active"?[3]:[];
+   for(const key of ["billing_status","status","client_view","customer_status"]) {
+    const view=await call("?"+key+"="+value+"&limit=all");
+    assert.deepEqual(sortedIds(view.rows),expected,key+" applies eligibility before "+value);
+    assert.equal(view.total,expected.length);
+    assert.equal(view.periodSummary.total_clients,1);
    }
-   set.run(" "+value.toUpperCase()+" ",scopedIds[i]);
-   assert.deepEqual(sortedIds((await call("?billing_status="+value+"&limit=all")).rows),[scopedIds[i]],"Legacy spelling is normalized");
-   set.run(value,scopedIds[i]);
   }
-  assert.equal((await call("?billing_status=left")).rows.length,0,"Left must never reappear in ordinary Billing");
- }finally{for(const row of saved)set.run(row.billing_status,row.id);}
+  set.run(" EXPIRED ",1);set.run("Due",9);set.run(" ACTIVE ",3);
+  assert.deepEqual(sortedIds((await call("?limit=all")).rows),[1,3,9]);
+  assert.deepEqual(sortedIds((await call("?billing_status=expired")).rows),[1]);
+  assert.deepEqual(sortedIds((await call("?billing_status=due")).rows),[9]);
+  assert.deepEqual(sortedIds((await call("?payment_status=due")).rows),[1,9]);
+  for(const who of [actor(100),actor(1,['*'],'admin')]){
+   principal=who;
+   for(const value of [...values.filter(v=>v!=="active"),"unclassified","",null]){
+    set.run(value,1);
+    const view=await call("?q=client1&limit=all");
+    assert.ok(!view.rows.some(row=>row.id===1));
+   }
+   set.run("active",1);
+   for(const key of ["status","client_type"]){
+    const change=sqlite.prepare("UPDATE customers SET "+key+"=? WHERE id=1");
+    for(const value of key==="status"?["inactive","pending","free","left"]:["free","personal"]){
+     change.run(" "+value.toUpperCase()+" ");
+     assert.ok(!(await call("?limit=all")).rows.some(row=>row.id===1));
+    }
+    change.run(saved.find(row=>row.id===1)[key]);
+   }
+  }
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM invoices').get().n,previousInvoices);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n,previousPayments);
+ }finally{for(const row of saved)sqlite.prepare("UPDATE customers SET status=?,billing_status=?,client_type=? WHERE id=?").run(row.status,row.billing_status,row.client_type,row.id);}
 }
-console.log("PASS all five ordinary Billing Status views reuse scoped Billing loader; Left remains exclusive");
+console.log("PASS Billing membership, old bookmarks, payment filters, inactive accounts, cards and unchanged payment history");
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

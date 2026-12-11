@@ -170,6 +170,108 @@ async function checkMenus(page, name, label) {
   }
   if(name!=='billing'&&paidCount>0)assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
 }
+async function checkSavedSwitch(browser,origin){
+  const page=await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  try{
+    for(const name of ['customers','billing','monitoring'])for(const [size,width,theme] of [['small',360,'dark'],['large',360,'light'],['large',1440,'dark']]){
+      const label=[name,width,theme,size].join(' ');
+      await page.setViewportSize({width,height:900});
+      await page.goto(origin+'/?page='+name+'&theme='+theme+'&scenario=pending-entries&list_switch='+size);
+      await page.locator('table.client-roster-table tr[data-client-id="2"] .connection-pill').first().scrollIntoViewIfNeeded();
+      const track=page.locator('table.client-roster-table .connection-pill[data-connection-state="off"]').first();
+      await track.waitFor();await track.scrollIntoViewIfNeeded();await settleLayout(page);
+      await track.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{}))));
+      const result=await track.evaluate(el=>{
+        const box=el.getBoundingClientRect(),thumb=el.querySelector('.connection-pill-knob').getBoundingClientRect();
+        const label=el.querySelector('.connection-pill-label'),text=document.createRange();
+        text.selectNodeContents(label);
+        const ink=text.getBoundingClientRect(),cell=el.closest('td').getBoundingClientRect();
+        return [box.width,box.height,thumb.width,parseFloat(getComputedStyle(label).fontSize),
+          getComputedStyle(el).backgroundColor,getComputedStyle(label).color,text.getClientRects().length,
+          ink.left>thumb.right&&ink.right<box.right&&ink.top>=box.top&&ink.bottom<=box.bottom,
+          box.left>=cell.left-1&&box.right<=cell.right+1,document.documentElement.scrollWidth<=innerWidth+1];
+      });
+      assert.deepEqual(result,[...(size==='small'?[44,20,14,9]:[96,40,34,14]),'rgb(142, 40, 77)','rgb(255, 223, 238)',1,true,true,true],label);
+    }
+    console.log('PASS saved custom switch design and unbroken OFF label in all three lists');
+  }finally{await page.close()}
+}
+
+async function checkPendingEntries(browser,origin){
+  const page=await browser.newPage(),errors=[];
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  try{
+    for(const [width,theme,language] of [[1440,'light','en'],[360,'dark','bn']])for(const name of ['customers','billing','monitoring']){
+      const label=`${name}-${width}-${theme}-pending-entries`;
+      const url=`${origin}/?page=${name}&theme=${theme}&language=${language}&scenario=pending-entries`;
+      await page.setViewportSize({width,height:width===360?844:960});
+      await page.goto(url);
+      const table=page.locator('table.client-roster-table'),links=table.locator('a[data-menu-key="pending-bill-entries"]');
+      await table.locator('tbody>tr').first().waitFor();
+      await page.evaluate(()=>document.fonts.ready);
+      assert.equal(await links.count(),2,label+' only submitted entries get a pending link');
+      for(const [id,count,status] of [[2,2,'unpaid'],[3,1,'partial']]){
+        const row=table.locator(`tbody>tr[data-client-id="${id}"]`),link=row.locator('a.billing-entry-pending');
+        await link.evaluate(el=>el.scrollIntoView({block:'center',inline:'center',behavior:'instant'}));
+        await settleLayout(page);
+        assert.equal(await link.locator('.pending-count').innerText(),String(count),label);
+        assert.equal(await link.locator('span').innerText(),language==='bn'?'পেন্ডিং':'Pending',label);
+        assert.match(await link.getAttribute('aria-label'),language==='bn'?/বিল এন্ট্রি হয়েছে/:/Bill entered/,label);
+        assert.equal(await link.getAttribute('href'),`/billing/collections?period=custom&status=pending&filter_customer_id=${id}`+(name==='billing'?'&month=2026-11':''),label+' links to this customer and the same billing period');
+        assert.equal(await row.locator('.billing-status-button.'+status).count(),1,label+' a submission does not settle the bill');
+        const fits=await link.evaluate(el=>{
+          const cell=el.closest('td'),bounds=cell.getBoundingClientRect(),clock=el.querySelector('svg').getBoundingClientRect();
+          const button=cell.querySelector('.billing-status-button'),box=el.getBoundingClientRect();
+          const inside=node=>{
+            const b=node.getBoundingClientRect();
+            return b.left>=bounds.left-1&&b.right<=bounds.right+1&&b.top>=bounds.top-1&&b.bottom<=bounds.bottom+1&&
+              node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+          };
+          return clock.width>=12&&inside(el.querySelector('.pending-count'))&&inside(el.querySelector('span'))&&el.scrollWidth<=el.clientWidth+1&&box.bottom<=button.getBoundingClientRect().top+1&&
+            inside(el)&&inside(button)&&document.documentElement.scrollWidth<=innerWidth+1;
+        });
+        assert.ok(fits,label+' the clock link and payment button remain clickable inside their own cell');
+      }
+      await page.screenshot({path:path.join(output,label+'.png')});
+      const sync=page.locator('[data-selected-sync]'),requests=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url==='/api/mikrotik/sync-selected-clients'));
+      assert.equal(await sync.count(),0,label+' no toolbar changes when unselected');
+      for(const id of [2,3]){
+        const row=table.locator('tbody>tr[data-client-id="'+id+'"]'),box=row.locator('td.roster-select input');
+        if(!await box.isVisible()){
+          await row.locator('.list-row-tools summary').first().click();
+          await page.locator('.roster-details-item:visible').click();
+        }
+        await box.check();
+      }
+      await sync.waitFor();
+      assert.equal(await page.locator('.staff-list-tools [data-selected-sync]').count(),1,label+' one sync control in the top toolbar');
+      assert.equal(await page.locator('.list-menu [data-menu-key$="-sync"]').count(),0,label+' sync is not duplicated inside menus');
+      assert.match(await sync.innerText(),/\(2\)/);
+      assert.ok(await sync.evaluate(button=>{
+        const rect=button.getBoundingClientRect();
+        return rect.left>=0&&rect.right<=innerWidth+1&&rect.bottom<=document.querySelector('table.client-roster-table').getBoundingClientRect().top+1;
+      }),label+' selected sync fits above the table');
+      page.once('dialog',d=>d.dismiss());
+      await sync.click();
+      assert.deepEqual(await requests(),[],label+' cancellation does not sync');
+      const accept=d=>d.accept();
+      page.on('dialog',accept);
+      await sync.click();
+      await page.waitForFunction(()=>!document.querySelector('[data-selected-sync][aria-busy=true]'));
+      page.off('dialog',accept);
+      assert.deepEqual(await requests(),[{url:'/api/mikrotik/sync-selected-clients',method:'POST',body:{ids:[2,3]}}],label+' sends only the selected ids');
+      await page.goto(url+'&permissions=payments-denied');
+      await table.locator('tbody>tr[data-client-id="2"]').waitFor();
+      assert.equal(await links.count(),0,label+' a stale entry count is hidden without payments.view');
+      assert.deepEqual(errors,[],label);
+      console.log('PASS '+label);
+    }
+  }finally{await page.close();}
+}
 async function checkMonitoringDetails(page) {
   const table=page.locator('table.client-roster-table');
   assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
@@ -566,15 +668,16 @@ async function checkSavedCollection(page,name,label){
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
-// The approved desktop header uses 84% of the sidebar colour and 16% white.
-// Resolve the independent fixture colours in the same browser colour space.
-async function assertDesktopHeader(page,palette,sidebar){
-  const expected=await page.evaluate(base=>{
-    const swatch=document.createElement('span');
-    swatch.style.color='color-mix(in srgb, '+base+' 84%, white)';
-    document.body.append(swatch);const value=getComputedStyle(swatch).color;swatch.remove();return value;
-  },sidebar);
-  assert.equal(palette.header,expected,'Desktop header uses the approved lighter sidebar colour');
+// Check actual solid surfaces for both themes, including a published tenant sidebar.
+async function assertMatchingHeader(page,palette,expected){
+  const sidebar=await page.locator('.j-sidebar').evaluate(el=>{
+    const style=getComputedStyle(el);
+    return {color:style.backgroundColor,image:style.backgroundImage};
+  });
+  assert.equal(sidebar.color,expected,'Sidebar uses the selected theme shade');
+  assert.equal(sidebar.image,'none','Sidebar has no gradient overlay');
+  assert.equal(palette.headerImage,'none','Header has no gradient overlay');
+  assert.equal(palette.header,sidebar.color,'Header matches sidebar exactly');
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
@@ -1167,6 +1270,7 @@ async function main() {
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
         const measured = await metrics(page);
+        assert.equal(await page.locator('table.client-roster-table .billing-entry-pending').count(),0,'Ordinary rows do not show a pending entry');
         all.push({ name, width, theme, ...measured, errors, externalRequests });
         await page.screenshot({ path: path.join(output, label + '.png'), fullPage: true });
         assert.deepEqual(errors, [], 'Actual application render must not throw');
@@ -1223,8 +1327,9 @@ async function main() {
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
+        await assertMatchingHeader(page,palette,theme==='light'?'rgb(16, 35, 63)':'rgb(15, 23, 42)');
         if(theme==='light'){
-          assert.equal(palette.reference,'true');if(width<=850){assert.match(palette.headerImage,/0, 136, 204/);assert.match(palette.headerImage,/122, 35, 130/);}else await assertDesktopHeader(page,palette,'#13294b');assert.equal(palette.canvas,'rgb(243, 246, 250)');
+          assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(243, 246, 250)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);
         }
@@ -1295,6 +1400,8 @@ async function main() {
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+    await checkPendingEntries(browser,origin);
+    await checkSavedSwitch(browser,origin);
     startPhase('billing-stamped');
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.
@@ -1734,7 +1841,7 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        await assertDesktopHeader(page,palette,published==='default'?'#13294b':'#e2eee5');
+        await assertMatchingHeader(page,palette,published==='default'?'rgb(16, 35, 63)':'rgb(226, 238, 229)');
         if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(243, 246, 250)');assert.match(palette.active.background,/0, 136, 204/);assert.match(palette.active.background,/122, 35, 130/);}
         else{assert.equal(palette.reference,null);assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}

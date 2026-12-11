@@ -10,7 +10,8 @@ const limitSnapshot = `(SELECT coalesce(json_group_array(json_array(subject,can_
       JOIN staff_role_assignments a ON a.role_id=r.id WHERE a.staff_id=? AND r.is_active=1)
      OR subject IN (SELECT 'role:'||r.id FROM roles r WHERE r.role_key=? AND r.is_active=1)) ORDER BY subject))`;
 const cycleSql = `(SELECT coalesce((SELECT i.billing_period FROM invoices i WHERE i.customer_id=c.id
-  AND i.archived_at IS NULL AND length(i.billing_period)=7 AND i.issue_date<=date('now','+6 hours')
+  AND i.archived_at IS NULL AND lower(coalesce(i.status,'')) NOT IN ('cancelled','canceled')
+  AND length(i.billing_period)=7 AND substr(i.issue_date,1,10)<=date('now','+6 hours')
   ORDER BY i.issue_date DESC,i.id DESC LIMIT 1),strftime('%Y-%m',date('now','+6 hours',
   CASE WHEN cast(strftime('%d','now','+6 hours') AS INTEGER)<min(coalesce(nullif(c.billing_day,0),1),
     cast(strftime('%d','now','+6 hours','start of month','+1 month','-1 day') AS INTEGER))

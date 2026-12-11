@@ -283,3 +283,70 @@ for(const [name,change] of [
   const data=await view(f);assert.equal(data.invoices.length,200);assert.equal(data.customer.due,1855,'Customer total is not truncated to the history page');
 }
 console.log('PASS issued invoice editor: scoped history/options and totals; explicit month/create notification behavior; exact invoice+ledger CAS; unpaid/partial/verified-paid amendments; legacy-paid remarks; immutable payments/receipts/finance; racing scope/resource/role/wildcard-deny/revocation guards; optional atomic tariff/profile/queue and rollback.');
+
+function cancelFixture(){
+  const f=fixture();
+  f.sqlite.exec(`
+    ALTER TABLE invoices ADD COLUMN paid_amount REAL DEFAULT 0;
+    ALTER TABLE invoices ADD COLUMN due_amount REAL DEFAULT 0;
+    ALTER TABLE invoices ADD COLUMN advance_applied REAL DEFAULT 0;
+    ALTER TABLE invoices ADD COLUMN discount REAL DEFAULT 0;
+    ALTER TABLE payment_settlements ADD COLUMN invoice_id INTEGER;
+    CREATE TABLE invoice_tariff_settlements(invoice_id);
+    CREATE TABLE branch_pop_ledger_entries(invoice_id);
+    CREATE TABLE wallet_unused_returns(invoice_id);
+    CREATE TABLE activation_invoice_coverage(invoice_id);
+    CREATE TABLE activation_invoice_combined(invoice_id);
+    CREATE TABLE payment_checkout_attempts(invoice_id);
+    CREATE TABLE gateway_transactions(invoice_id);
+    CREATE TABLE client_pgw_payments(invoice_id);
+    CREATE TABLE unmatched_payments(assigned_invoice_id);
+    CREATE TABLE payment_reassignment_requests(source_invoice_id,target_invoice_id);
+    CREATE TABLE invoice_notification_queue(invoice_id,status);
+    INSERT INTO permissions VALUES(18,'billing.delete_invoice');
+    INSERT INTO role_permissions VALUES(10,18,1);`);
+  return f;
+}
+{
+  const f=cancelFixture(), profile=await view(f);
+  assert.deepEqual(profile.invoices.filter(i=>i.can_cancel).map(i=>i.id),[1]);
+  const body={...await editBody(f),reason:'Incorrect invoice'};
+  assert.equal((await invoke(f,request('DELETE',{...body,reason:'   '}))).status,400);
+  assert.equal((await invoke(f,request('DELETE',{...body,invoice_id:5,customer_id:2}))).status,404);
+  for (const id of [2,3,4]) assert.equal((await invoke(f,request('DELETE',{...await editBody(f,id),reason:'duplicate'}))).status,409);
+  const before=preserved(f),result=await invoke(f,request('DELETE',body));
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(row(f,'invoices',1).status,'cancelled');
+  assert.equal(row(f,'invoices',1).notes,'Original');
+  assert.equal(row(f,'invoices',1).amount,1000);
+  const after=await view(f),cancelled=after.invoices.find(i=>i.id===1);
+  assert.equal(cancelled.can_cancel,false);assert.equal(cancelled.due,0);assert.equal(cancelled.reserved_balance,0);
+  assert.equal(profile.customer.due-after.customer.due,1000);
+  assert.equal((await invoke(f,request('DELETE',body))).status,409);
+  assert.equal((await invoke(f,request('PATCH',{...await editBody(f),notes:'replace'}))).status,409);
+  assert.deepEqual(preserved(f),before);
+  const audit=f.sqlite.prepare("SELECT * FROM erp_audit_logs WHERE action='invoice.issued.cancel'").all();
+  assert.equal(audit.length,1);assert.equal(audit[0].actor_staff_id,100);assert.equal(JSON.parse(audit[0].after_json).reason,body.reason);
+}
+{
+  const f=cancelFixture(), body={...await editBody(f),reason:'Duplicate'};
+  f.sqlite.exec('DELETE FROM role_permissions WHERE permission_id=18');
+  assert.equal((await invoke(f,request('DELETE',body))).status,403);
+  assert.equal(row(f,'invoices',1).status,'unpaid');
+}
+for (const sql of [
+  "INSERT INTO payments(id,invoice_id,customer_id,amount,payment_status) VALUES(17,1,1,10,'pending')",
+  "UPDATE invoices SET advance_applied=20 WHERE id=1",
+  "INSERT INTO payment_checkout_attempts VALUES(1)",
+  "INSERT INTO invoice_notification_queue VALUES(1,'queued')",
+  'DELETE FROM role_permissions WHERE permission_id=18',
+  'DELETE FROM staff_branch_scopes WHERE staff_id=100',
+  "CREATE TRIGGER no_cancel_log BEFORE INSERT ON erp_audit_logs BEGIN SELECT RAISE(ABORT,'no audit'); END"
+]){
+  const f=cancelFixture(),body={...await editBody(f),reason:'Incorrect invoice'};
+  f.state.beforeBatch=db=>db.exec(sql);
+  const result=await invoke(f,request('DELETE',body));
+  assert.equal(result.status,sql.includes('no_cancel_log')?503:409,sql);
+  assert.equal(row(f,'invoices',1).status,'unpaid');assert.equal(count(f,'erp_audit_logs'),0);
+}
+console.log('PASS retained cancellation, exact scope, mandatory reason, linked payment/advance/checkout locks, concurrency, role revocation and transactional audit');

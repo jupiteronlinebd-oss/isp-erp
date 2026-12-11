@@ -33,10 +33,15 @@ function fixtureRouteData(data,query){
  const statusFixture=params.get("status_fixture")==="1"&&["customers","billing"].includes(page);
  const statusOptions=["pending","active","free","personal","inactive"].map(value=>({value,label:value[0].toUpperCase()+value.slice(1)}));
  const selectedBillingStatus=statusFixture?params.get("billing_status")||"":"";
- const projected=statusFixture?visible.map(r=>({...r,billing_status:statusOptions[(Number(r.id)-1)%statusOptions.length].value})).filter(r=>!selectedBillingStatus||r.billing_status===selectedBillingStatus):visible;
+ const projected=statusFixture?visible.map(r=>({...r,billing_status:statusOptions[(Number(r.id)-1)%statusOptions.length].value})).filter(r=>(page!=="billing"||r.billing_status==="active")&&(!selectedBillingStatus||r.billing_status===selectedBillingStatus)):visible;
  const statusData=statusFixture?(page==="customers"?{filters:{...data.filters,billingStatus:selectedBillingStatus},filterOptions:{...data.filterOptions,billingStatuses:statusOptions}}:{billings:statusOptions}):{};
+ const design=params.get("list_switch"),viewKey=page==="monitoring"?"actionView":"listView";
+ const savedButton=design==="small"||design==="large"?{[viewKey]:{...data[viewKey],connectionButton:{
+   size:"standard",style:"rounded",onColor:"#144e38",offColor:"#8e284d",onTextColor:"#eefcf0",offTextColor:"#ffdfee",
+   ...(design==="small"?{width:44,height:20,circleSize:14,fontSize:9}:{width:96,height:40,circleSize:34,fontSize:14})
+ }}}:{};
  const wanted=new Set((params.get("ledger_info")||"").split(","));const fixtureValues={remoteAddress:"100.64.1.11",assignedIp:"192.0.2.11",callerMac:"02:00:00:00:00:11",olt:"Fixture OLT",pon:"PON-1",opticalRx:-19.25,opticalTx:2.15,downloadRate:18.5,uploadRate:2.25};
- return {...data,...statusData,ledgerNetwork,[rowsKey]:projected.map(r=>({...r,ledgerNetworkValues:r.id===1?Object.fromEntries(ledgerNetwork.filter(k=>wanted.has(k)).map(k=>[k,fixtureValues[k]])):undefined})),...(page==='billing'?{f:{...data.f,payment,live,...(statusFixture?{billing:selectedBillingStatus}:{})},...(payment||live?{total:projected.length}:{})}:{}),...(statusFixture?{total:projected.length}:{}),...(size?{pageSize:Number(size)||100,limit:page==='customers'?size:Number(size)||100,showAll:size==='all'}:{})};
+ return {...data,...statusData,...savedButton,ledgerNetwork,[rowsKey]:projected.map(r=>({...r,ledgerNetworkValues:r.id===1?Object.fromEntries(ledgerNetwork.filter(k=>wanted.has(k)).map(k=>[k,fixtureValues[k]])):undefined})),...(page==='billing'?{f:{...data.f,payment,live,...(statusFixture?{billing:selectedBillingStatus}:{})},...(payment||live?{total:projected.length}:{})}:{}),...(statusFixture?{total:projected.length}:{}),...(size?{pageSize:Number(size)||100,limit:page==='customers'?size:Number(size)||100,showAll:size==='all'}:{})};
 }
 
 const routeLocation={pathname:routePath,search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
@@ -197,6 +202,8 @@ window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(u.pathname==="/api/mikrotik/sync-selected-clients"&&method==="POST")
+   return Response.json({success:true,synced:body.ids.length,online:body.ids.length,offline:0});
  if(search.get("scenario")==="all-columns"&&u.pathname==="/api/client-remote-ip"){
   if(method==="GET"&&options.headers?.["X-Requested-With"]==="JupiterERP"&&u.searchParams.get("list")==="clients"&&u.searchParams.get("customer_id")==="2")
    return Response.json({success:true,customer_id:2,ip:"100.64.1.12"});
@@ -358,6 +365,17 @@ const monitoring={ledgerFields:{presence:!readOnlyMonitoring},clients:monitoring
  canViewBillingStatus:canViewMonitoringBilling,canPay:!readOnlyMonitoring,canViewPayments:!readOnlyMonitoring,canEditPayment:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  canViewExpiry:canViewMonitoringBilling,canViewPaymentMetadata:canViewMonitoringBilling,
  availability:{sessions:true,usage:true,allocations:true}};
+if(search.get("scenario")==="pending-entries"){
+ // Keep the original paid, due and partial amounts. A submitted entry has not settled them.
+ for(const row of [...rows,...monitoringClients]){
+  row.pending_collection_count=row.id===2?2:row.id===3?1:0;
+  row.billing_status="active";
+ }
+ // Simulate a stale row after the user loses access to collection details.
+ if(search.get("permissions")==="payments-denied"){
+  for(const view of [clients,billing,monitoring])view.canViewPayments=false;
+ }
+}
 if(connectionStatusScenario){
  clients.total=6;clients.stats.active=6;
  clients.stats.presence={available:true,total:6,online:2,offline:3,unknown:1};

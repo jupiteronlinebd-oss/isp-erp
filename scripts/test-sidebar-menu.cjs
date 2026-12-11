@@ -129,6 +129,7 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
+assert.match(html,/href="\/customers"[^>]*>Client List<\/a><a[^>]*href="\/network\/online-clients"[^>]*>[^<]*<span[^>]*>[^<]*<\/span>Client Monitoring List<\/a>/);
 for(const path of ["/network/traffic-graphs","/network/packet-loss","/network/olt-dashboard","/network/ftth-gis","/network/devices","/support/noc","/network/collector/ubuntu","/network/collector"])
   assert.equal(hrefs.filter(h=>h===path).length,1,path);
 assert.equal((html.match(/data-network-section=/g)||[]).length,5,"Only five Network sidebar entries");
@@ -322,6 +323,32 @@ async function main() {
   const a = installation("isp-a"),
     b = installation("isp-b");
   const cfg = defaultUi();
+  const monitor="/network/online-clients";
+  const monitorSidebar=async(items,permissions,controls={})=>{
+    const config=defaultUi();
+    config.navigation.items=items;
+    const staff=await staffProjection(a.DB,{role:"staff",permissions},{revision:1,config},
+      path=>path.startsWith("/network")?"network.view":"customers.view",controls);
+    return renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[monitor+"?q=test"]},
+      React.createElement(PublishedMenu,{items:staff.navigation.items,lang:"en"})));
+  };
+  const grants=["network.view","customers.view"];
+  for(const items of [[],structuredClone(defaults)]){
+    const visible=await monitorSidebar(items,grants);
+    assert.equal((visible.match(/href="\/network\/online-clients"/g)||[]).length,1);
+    assert.equal((visible.match(/aria-current="page"/g)||[]).length,1);
+    assert.match(visible,/<details[^>]*open=""[^>]*><summary data-menu-key="nav0\.1">/);
+    for(const permissions of [["network.view"],["customers.view"],[]])
+      assert.ok(!(await monitorSidebar(items,permissions)).includes(monitor));
+    for(const key of ["nav0.4","nav0.4.graphs","nav0.4.3"])
+      assert.ok(!(await monitorSidebar(items,grants,{["menu."+key]:"locked"})).includes(monitor));
+  }
+  const savedMonitor=structuredClone(defaults);
+  const monitorNode=menuNodes(savedMonitor).find(n=>n.key==="nav0.4.3");
+  monitorNode.label.en="Custom monitor";
+  assert.ok((await monitorSidebar(savedMonitor,grants)).includes("Custom monitor"));
+  monitorNode.visible=false;
+  assert.ok(!(await monitorSidebar(savedMonitor,grants)).includes(monitor));
   const legacyNetwork=[item("nav0.4","network",[
     item("nav0.4.monitoring",null,[item("saved-graph","network-traffic-graphs"),item("saved-optical","network-olt-snmp-monitoring")]),
     item("nav0.4.devices",null,[item("saved-router","modules-mikrotik")]),

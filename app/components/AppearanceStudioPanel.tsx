@@ -3,6 +3,9 @@ import "./customer-connection-control.css";
 import {
   appearanceTokens,
   connectionButtonTokens,
+  connectionButtonDimensions,
+  CONNECTION_BUTTON_LIMITS,
+  lowConnectionContrast,
   DEFAULT_CONNECTION_BUTTON_DESIGN,
   type ConnectionButtonDesign,
   SHORTCUT_PLACEMENTS,
@@ -33,12 +36,106 @@ type Props = {
   t: (text: string) => string;
 };
 
+type ConnectionFieldsProps = {
+  value: ConnectionButtonDesign;
+  onChange: (value: ConnectionButtonDesign) => void;
+  t: (text: string) => string;
+  bn?: boolean;
+  disabled?: boolean;
+};
+
+export function ConnectionButtonFields({ value, onChange, t, bn, disabled }: ConnectionFieldsProps) {
+  const label = (en: string, bangla: string) => bn ? bangla : t(en);
+  const dims = connectionButtonDimensions(value);
+  const tokens = connectionButtonTokens(value);
+  const { width, height, circleSize, fontSize, ...preset } = value;
+  const custom = [width, height, circleSize, fontSize].some(n => n !== undefined);
+  function resize(key: keyof typeof CONNECTION_BUTTON_LIMITS, n: number) {
+    const next = { ...value, [key]: n };
+    // Keep the knob and both labels inside the track as the user shrinks it.
+    const { maxCircle } = connectionButtonDimensions(next);
+    if (next.circleSize !== undefined && next.circleSize > maxCircle) next.circleSize = maxCircle;
+    const { maxFont } = connectionButtonDimensions(next);
+    if (next.fontSize !== undefined && next.fontSize > maxFont) next.fontSize = maxFont;
+    onChange(next);
+  }
+  function autoText() {
+    const { onTextColor, offTextColor, ...automatic } = value;
+    onChange(automatic);
+  }
+  return (
+    <fieldset className="connection-design-fields" disabled={disabled}>
+      <legend>{label("Internet ON/OFF button", "ইন্টারনেট ON/OFF বাটন")}</legend>
+      <div className="connection-design-presets">
+        <label>{label("Button size", "বাটনের মাপ")}
+          <select data-connection-field="size" value={custom ? "custom" : value.size}
+            onChange={e => onChange({ ...preset, size: e.currentTarget.value as ConnectionButtonDesign["size"] })}>
+            {custom && <option value="custom" disabled>{label("Custom", "নিজস্ব মাপ")}</option>}
+            <option value="compact">{label("Compact", "ছোট")} (44 × 20)</option>
+            <option value="standard">{label("Standard", "সাধারণ")} (56 × 26)</option>
+            <option value="large">{label("Large", "বড়")} (70 × 32)</option>
+          </select>
+        </label>
+        <label>{label("Button design", "বাটনের ধরন")}
+          <select data-connection-field="style" value={value.style}
+            onChange={e => onChange({ ...value, style: e.currentTarget.value as ConnectionButtonDesign["style"] })}>
+            <option value="rounded">{label("Rounded", "গোলাকার")}</option>
+            <option value="square">{label("Square", "চৌকো")}</option>
+            <option value="tactile">{label("3D Tactile", "থ্রিডি")}</option>
+          </select>
+        </label>
+      </div>
+      <div className="connection-design-sizes">
+        {([
+          ["width", label("Width", "প্রস্থ"), CONNECTION_BUTTON_LIMITS.width[1]],
+          ["height", label("Height", "উচ্চতা"), CONNECTION_BUTTON_LIMITS.height[1]],
+          ["circleSize", label("Circle size", "বৃত্তের মাপ"), dims.maxCircle],
+          ["fontSize", label("Font size", "লেখার মাপ"), dims.maxFont],
+        ] as const).map(([key, name, max]) =>
+          <label key={key}>{name} <output>{dims[key]} px</output>
+            <input key={max} type="range" data-connection-field={key} aria-label={name} aria-valuetext={dims[key] + " px"}
+              min={CONNECTION_BUTTON_LIMITS[key][0]} max={max} step={1} value={dims[key]}
+              onChange={e => resize(key, e.currentTarget.valueAsNumber)}/>
+          </label>)}
+      </div>
+      <small>{label("Widen the button for larger text. A larger circle also needs more height.",
+        "বড় লেখার জন্য প্রস্থ বাড়ান। বৃত্ত বড় করতে উচ্চতাও বাড়ান।")}</small>
+      <div className="appearance-studio-theme connection-design-colors">
+        {([
+          ["onColor", label("ON background", "ON পটভূমি"), value.onColor],
+          ["onTextColor", label("ON text color", "ON লেখার রং"), tokens["--connection-switch-on-ink"]],
+          ["offColor", label("OFF background", "OFF পটভূমি"), value.offColor],
+          ["offTextColor", label("OFF text color", "OFF লেখার রং"), tokens["--connection-switch-off-ink"]],
+        ] as const).map(([key, name, color]) =>
+          <label key={key}>{name}
+            <input data-connection-field={key} type="color" aria-label={name} value={color}
+              onChange={e => onChange({ ...value, [key]: e.currentTarget.value })}/>
+            <span>{color.toUpperCase()}</span>
+          </label>)}
+      </div>
+      <div className="connection-design-preview" role="img" aria-label={label("ON/OFF preview", "ON/OFF নমুনা")}
+        style={{ ...tokens, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" } as CSSProperties}>
+        {(["on", "off"] as const).map(state =>
+          <span key={state} className="connection-list-control" aria-hidden="true">
+            <span className="connection-pill" data-connection-state={state} data-desired-state={state} style={{ cursor: "default" }}>
+              <span className="connection-pill-label" style={{ whiteSpace: "nowrap" }}>{state.toUpperCase()}</span>
+              <span className="connection-pill-knob"/>
+            </span>
+          </span>)}
+      </div>
+      {lowConnectionContrast(value) && <small role="status">{label("Low contrast. Try automatic text colors.", "লেখা অস্পষ্ট। স্বয়ংক্রিয় রং ব্যবহার করুন।")}</small>}
+      <div className="connection-design-actions">
+        <button type="button" onClick={autoText}>{label("Automatic text colors", "স্বয়ংক্রিয় লেখার রং")}</button>
+        <button type="button" onClick={() => onChange({ ...DEFAULT_CONNECTION_BUTTON_DESIGN })}>{label("Reset ON/OFF design", "ON/OFF রিসেট")}</button>
+      </div>
+    </fieldset>
+  );
+}
+
 export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
   const update = <K extends keyof AppearanceStudioConfig,>(key: K, value: AppearanceStudioConfig[K]) =>
     onChange({ ...config, [key]: value });
   const connectionButton = config.connectionButton ?? DEFAULT_CONNECTION_BUTTON_DESIGN;
-  const updateConnection = <K extends keyof ConnectionButtonDesign,>(key: K, value: ConnectionButtonDesign[K]) =>
-    update("connectionButton", { ...connectionButton, [key]: value });
 
   return (
     <div className="appearance-studio-grid">
@@ -107,37 +204,7 @@ export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
             </select>
           </label>
         </fieldset>
-        <fieldset>
-          <legend>{t("Internet ON/OFF button")}</legend>
-          <label>{t("Button size")}
-            <select value={connectionButton.size} onChange={e => updateConnection("size", e.currentTarget.value as ConnectionButtonDesign["size"])}>
-              <option value="compact">{t("Compact")} (44 × 20)</option>
-              <option value="standard">{t("Standard")} (56 × 26)</option>
-              <option value="large">{t("Large")} (70 × 32)</option>
-            </select>
-          </label>
-          <label>{t("Button design")}
-            <select value={connectionButton.style} onChange={e => updateConnection("style", e.currentTarget.value as ConnectionButtonDesign["style"])}>
-              <option value="rounded">{t("Rounded")}</option>
-              <option value="square">{t("Square")}</option>
-              <option value="tactile">{t("3D Tactile")}</option>
-            </select>
-          </label>
-          <div className="appearance-studio-theme">
-            {([["onColor", "ON color"], ["offColor", "OFF color"]] as const).map(([key, label]) =>
-              <label key={key}>{t(label)}<input type="color" value={connectionButton[key]} onChange={e => updateConnection(key, e.currentTarget.value)}/>
-                <span>{connectionButton[key].toUpperCase()}</span></label>)}
-          </div>
-          <div aria-label={t("ON/OFF appearance preview (no router command)")} style={{...connectionButtonTokens(connectionButton), display:"flex", gap:12, flexWrap:"wrap", alignItems:"center"} as CSSProperties}>
-            {(["on", "off"] as const).map(state =>
-              <span key={state} className="connection-list-control" aria-hidden="true">
-                <span className="connection-pill" data-connection-state={state} data-desired-state={state} style={{cursor:"default"}}>
-                  <span className="connection-pill-label">{state.toUpperCase()}</span><span className="connection-pill-knob"/>
-                </span>
-              </span>)}
-          </div>
-          <button type="button" onClick={() => update("connectionButton", {...DEFAULT_CONNECTION_BUTTON_DESIGN})}>{t("Reset ON/OFF design")}</button>
-        </fieldset>
+        <ConnectionButtonFields value={connectionButton} t={t} onChange={value => update("connectionButton", value)}/>
         <fieldset className="appearance-studio-placements">
           <legend>{t("Shortcut placement")}</legend>
           <p>{t("This studio is always available from Settings. Optional shortcuts appear only where enabled.")}</p>

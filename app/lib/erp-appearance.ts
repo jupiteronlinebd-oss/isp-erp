@@ -1,10 +1,24 @@
 export type Mode = "light" | "dark";
 export type Colors = { background?: string; text?: string; border?: string };
 export type Palette = Record<string, Colors>;
-export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[]; studio?: AppearanceStudioConfig; connectionButton?: ConnectionButtonDesign };
+export type Appearance = {
+  revision: string; light: Palette; dark: Palette; hiddenHelp?: string[];
+  studio?: AppearanceStudioConfig;
+  connectionButton?: ConnectionButtonDesign;
+  /** Storage only. Older readers expect exactly four keys in connectionButton. */
+  connectionButtonOverrides?: ConnectionButtonOverrides;
+};
 export const SHORTCUT_PLACEMENTS = ["pin_top_header", "pin_left_sidebar", "pin_dashboard_top_bar", "pin_dashboard_widget", "pin_floating_drawer"] as const;
 export type ShortcutPlacement = (typeof SHORTCUT_PLACEMENTS)[number];
-export type ConnectionButtonDesign = {
+type ConnectionButtonOverrides = {
+  width?: number;
+  height?: number;
+  circleSize?: number;
+  fontSize?: number;
+  onTextColor?: string;
+  offTextColor?: string;
+};
+export type ConnectionButtonDesign = ConnectionButtonOverrides & {
   size: "compact" | "standard" | "large";
   style: "rounded" | "square" | "tactile";
   onColor: string;
@@ -13,39 +27,73 @@ export type ConnectionButtonDesign = {
 export const DEFAULT_CONNECTION_BUTTON_DESIGN: ConnectionButtonDesign = {
   size: "standard", style: "rounded", onColor: "#047857", offColor: "#B53D4C",
 };
+const buttonFields = ["size", "style", "onColor", "offColor"];
+const overrideFields = ["width", "height", "circleSize", "fontSize", "onTextColor", "offTextColor"];
+export const CONNECTION_BUTTON_LIMITS = { width: [44, 96], height: [20, 40], circleSize: [14, 34], fontSize: [9, 14] } as const;
+export function connectionButtonDimensions(design: ConnectionButtonDesign) {
+  const [presetWidth, presetHeight, presetCircle] = {
+    compact: [44, 20, 14], standard: [56, 26, 20], large: [70, 32, 26],
+  }[design.size];
+  const width = design.width ?? presetWidth;
+  const height = design.height ?? presetHeight;
+  // Preserve a 3px vertical inset and at least 22px for OFF after borders and padding.
+  const maxCircle = Math.min(CONNECTION_BUTTON_LIMITS.circleSize[1], height - 6, width - 30);
+  const circleSize = design.circleSize ?? Math.min(presetCircle, maxCircle);
+  const maxFont = Math.min(CONNECTION_BUTTON_LIMITS.fontSize[1], Math.floor((width - circleSize - 8) / 2.4));
+  const fontSize = design.fontSize ?? Math.min(12, Math.round(height * 0.43), maxFont);
+  return { width, height, circleSize, fontSize, maxCircle, maxFont };
+}
 export function validConnectionButtonDesign(input: unknown): input is ConnectionButtonDesign {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   const d = input as ConnectionButtonDesign;
-  return Object.keys(d).length === 4 &&
-    ["size", "style", "onColor", "offColor"].every(key => Object.hasOwn(d, key)) &&
-    ["compact", "standard", "large"].includes(d.size) &&
-    ["rounded", "square", "tactile"].includes(d.style) &&
-    [d.onColor, d.offColor].every(color => typeof color === "string" && /^#[\da-f]{6}$/i.test(color));
+  if (!buttonFields.every(key => Object.hasOwn(d, key)) ||
+      !Object.keys(d).every(key => buttonFields.includes(key) || overrideFields.includes(key)) ||
+      !["compact", "standard", "large"].includes(d.size) ||
+      !["rounded", "square", "tactile"].includes(d.style)) return false;
+  for (const key of ["onColor", "offColor", "onTextColor", "offTextColor"] as const) {
+    const color = d[key];
+    if (Object.hasOwn(d, key) && (typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color))) return false;
+  }
+  for (const key of ["width", "height", "circleSize", "fontSize"] as const) {
+    const n = d[key], [min, max] = CONNECTION_BUTTON_LIMITS[key];
+    if (Object.hasOwn(d, key) && (typeof n !== "number" || !Number.isInteger(n) || n < min || n > max)) return false;
+  }
+  const { circleSize, maxCircle, fontSize, maxFont } = connectionButtonDimensions(d);
+  return circleSize <= maxCircle && fontSize <= maxFont;
 }
-function connectionLabelInk(color: string): string {
+function luminance(color: string): number {
   const channels = (color.slice(1).match(/../g) ?? []).map(channel => {
     const n = Number.parseInt(channel, 16) / 255;
     return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
   });
-  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 > 0.179 ? "#000000" : "#FFFFFF";
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+function connectionLabelInk(color: string): string {
+  return luminance(color) > 0.179 ? "#000000" : "#FFFFFF";
+}
+export function lowConnectionContrast(design: ConnectionButtonDesign): boolean {
+  return ([["onColor", "onTextColor"], ["offColor", "offTextColor"]] as const).some(([bg, fg]) => {
+    const custom = design[fg];
+    if (!custom) return false;
+    const a = luminance(design[bg]), b = luminance(custom);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 4.5;
+  });
 }
 /** Only presentation tokens; pending/observed states and commands are not configurable. */
 export function connectionButtonTokens(input?: ConnectionButtonDesign): Record<string, string> {
   const design = validConnectionButtonDesign(input) ? input : DEFAULT_CONNECTION_BUTTON_DESIGN;
-  const [width, height, knob, font] = {
-    compact: [44, 20, 14, 9], standard: [56, 26, 20, 11], large: [70, 32, 26, 12],
-  }[design.size];
+  const { width, height, circleSize, fontSize } = connectionButtonDimensions(design);
   return {
     "--connection-switch-width": width + "px",
     "--connection-switch-height": height + "px",
-    "--connection-switch-knob": knob + "px",
-    "--connection-switch-font": font + "px",
+    "--connection-switch-knob": circleSize + "px",
+    "--connection-switch-font": fontSize + "px",
     "--connection-switch-radius": design.style === "square" ? "4px" : "999px",
     "--connection-switch-shadow": design.style === "tactile" ? "inset 0 1px 2px #0003, 0 2px 3px #0004" : "none",
     "--connection-switch-on": design.onColor,
     "--connection-switch-off": design.offColor,
-    "--connection-switch-on-ink": connectionLabelInk(design.onColor),
-    "--connection-switch-off-ink": connectionLabelInk(design.offColor),
+    "--connection-switch-on-ink": design.onTextColor ?? connectionLabelInk(design.onColor),
+    "--connection-switch-off-ink": design.offTextColor ?? connectionLabelInk(design.offColor),
   };
 }
 export type AppearanceStudioConfig = {
@@ -97,11 +145,7 @@ const fontStacks: Record<AppearanceStudioConfig["fontStyle"], string> = {
 export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Record<string, string> {
   const c = validAppearanceStudio(config) ? config : DEFAULT_APPEARANCE_CONFIG;
   const dark = mode === "dark";
-  const primaryChannels = (c.primary.slice(1).match(/../g) ?? []).map(channel => {
-    const n = Number.parseInt(channel, 16) / 255;
-    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-  });
-  const primaryLuminance = primaryChannels[0] * 0.2126 + primaryChannels[1] * 0.7152 + primaryChannels[2] * 0.0722;
+  const primaryLuminance = luminance(c.primary);
   const darkSidebar = dark || c.sidebarTheme === "dark";
   return {
     ...connectionButtonTokens(c.connectionButton),
@@ -129,16 +173,24 @@ export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Re
 // Persist the switch preference beside, not inside, the legacy strict Studio
 // shape. Older releases can ignore this extension without losing other themes.
 export function hydrateConnectionAppearance(value: Appearance): Appearance {
-  const design = value.studio?.connectionButton ?? value.connectionButton;
-  if (!design) return value;
-  return { ...value, connectionButton: design, studio: { ...(value.studio ?? DEFAULT_APPEARANCE_CONFIG), connectionButton: design } };
+  const { connectionButtonOverrides, ...rest } = value;
+  const base = value.studio?.connectionButton ?? value.connectionButton;
+  if (!base) return rest;
+  const design = { ...base, ...connectionButtonOverrides };
+  return { ...rest, connectionButton: design, studio: { ...(value.studio ?? DEFAULT_APPEARANCE_CONFIG), connectionButton: design } };
 }
 export function storeConnectionAppearance(value: Appearance): Appearance {
-  const { studio, connectionButton: stored, ...rest } = value;
+  const { studio, connectionButton: stored, ...rest } = hydrateConnectionAppearance(value);
   const design = studio?.connectionButton ?? stored;
   const legacyStudio = studio ? { ...studio } : undefined;
   if (legacyStudio) delete legacyStudio.connectionButton;
-  return { ...rest, ...(legacyStudio ? { studio: legacyStudio } : {}), ...(design ? { connectionButton: design } : {}) };
+  const result: Appearance = { ...rest, ...(legacyStudio ? { studio: legacyStudio } : {}) };
+  if (design) {
+    const { size, style, onColor, offColor, ...overrides } = design;
+    result.connectionButton = { size, style, onColor, offColor };
+    if (Object.keys(overrides).length) result.connectionButtonOverrides = overrides;
+  }
+  return result;
 }
 
 export const emptyAppearance: Appearance = {
@@ -162,6 +214,13 @@ export function validAppearance(input: unknown): input is Appearance {
     return false;
   if (value.studio !== undefined && !validAppearanceStudio(value.studio)) return false;
   if (value.connectionButton !== undefined && !validConnectionButtonDesign(value.connectionButton)) return false;
+  if (Object.hasOwn(value, "connectionButtonOverrides")) {
+    const extra = value.connectionButtonOverrides;
+    if (!value.connectionButton || value.studio?.connectionButton ||
+        !extra || typeof extra !== "object" || Array.isArray(extra) ||
+        !Object.keys(extra).every(key => overrideFields.includes(key)) ||
+        !validConnectionButtonDesign({ ...value.connectionButton, ...extra })) return false;
+  }
   if(value.hiddenHelp!==undefined && (!Array.isArray(value.hiddenHelp) || value.hiddenHelp.length>500 ||
     value.hiddenHelp.some(k=>typeof k!=="string" || !/^[\w%./:#-]{1,360}$/.test(k)))) return false;
   return (["light", "dark"] as const).every((mode) => {

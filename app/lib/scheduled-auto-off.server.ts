@@ -1,5 +1,5 @@
 import { customerGraceSql } from "./customer-grace";
-import { addUtcCalendarDays, dhakaCalendarDate } from "./daily-billing-preflight";
+import { addUtcCalendarDays, dhakaCalendarDate, remainingBalance } from "./daily-billing-preflight";
 import { linkedCustomerRouter } from "./customer-connection.server";
 
 type Candidate = {id:number;username:string;router_id:number};
@@ -41,10 +41,9 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
   const grace=Number(settings.auto_off_grace_days);
   const graceDays=Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:7;
   const cutoff=addUtcCalendarDays(date,-graceDays);
-  const candidates=await db.prepare(`
-    SELECT c.id,trim(c.username) AS username,
-      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id
-    FROM customers c
+  // Reuse the exact eligibility test in the final write. A new expiry,
+  // payment or operator override can arrive while router mapping is read.
+  const eligible=`FROM customers c
     JOIN packages p ON p.id=c.package_id
     JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
       AND r.is_active=1 AND r.connection_mode='router_agent'
@@ -71,11 +70,10 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
         SELECT 1 FROM invoices i WHERE i.customer_id=c.id
           AND i.archived_at IS NULL AND i.status IN ('unpaid','overdue','partial')
           AND substr(coalesce(i.due_date,''),1,10)<?
-          AND i.amount>COALESCE((
-            SELECT SUM(pmt.amount) FROM payments pmt
-            WHERE pmt.invoice_id=i.id AND pmt.payment_status='completed'
-          ),0)
-      )
+          AND ${remainingBalance}>0
+      )`;
+  const candidates=await db.prepare(`
+    SELECT c.id,trim(c.username) AS username,r.id AS router_id ${eligible}
     ORDER BY c.expire_date,c.id LIMIT 200
   `).bind(date,cutoff,date).all<Candidate>();
   result.eligible=(candidates.results||[]).length;
@@ -87,13 +85,14 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
       const saved=await db.prepare(`
         INSERT OR IGNORE INTO customer_connection_control
           (customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id)
-        SELECT c.id,'off','pending',1,?,NULL FROM customers c WHERE c.id=? AND c.archived_at IS NULL
-          AND COALESCE(c.is_vip,0)=0 AND COALESCE(${customerGraceSql},'')<?
+        SELECT c.id,'off','pending',1,trim(c.username),NULL ${eligible}
+          AND c.id=? AND trim(c.username)=? AND r.id=?
+          AND EXISTS(SELECT 1 FROM settings WHERE key='auto_off_enabled' AND value='true')
         ON CONFLICT(customer_id) DO UPDATE SET version=version+1,requested_pppoe_username=excluded.requested_pppoe_username,
           sync_state='pending',retry_count=0,next_retry_at=NULL,last_error=NULL,requested_at=datetime('now')
         WHERE requested_by_staff_id IS NULL AND desired_state='off' AND sync_state='failed' AND requested_pppoe_username IS NULL
           AND last_error='Auto OFF cancelled: no longer eligible'
-      `).bind(customer.username,customer.id,date).run();
+      `).bind(date,cutoff,date,customer.id,customer.username,customer.router_id).run();
       if(Number(saved.meta?.changes)!==1){result.skipped++;continue;}
       // Use the same versioned Router Agent command as the manual ON/OFF switch.
       await enqueue(db,customer.router_id,customer.id);

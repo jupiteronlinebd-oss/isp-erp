@@ -2,7 +2,7 @@ import {networkMenu,menuAliases,menuNodes,type MenuAliases} from "./sidebar-menu
 import {sidebarTenant,menuState,readMenu,draftMenuWrite,revisionMenuWrite,revisionNavigation} from "./sidebar-store.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
-import {mikrotikMenuItems,networkSections} from "./ui-navigation";
+import {mikrotikMenuItems,networkSections,clientMonitoringLink,canVisitClientMonitoring} from "./ui-navigation";
 import {destinations,routeKey as pathKey,label,defaultMenu,defaultMenuAliases,defaultUi,capability,type StaffUi} from "./ui-catalog";
 import {safeBillReceiveDesign} from "./bill-receive-design";
 import {validateUi} from "./ui-contract";
@@ -53,6 +53,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    if(!key)return false;
    const path=destinations[key]?.path;
    if(!path||hiddenRoutes.has(path))return false;
+   if(path===clientMonitoringLink.to&&!canVisitClientMonitoring(staff.role,staff.permissions))return false;
    if(path==="/network/collector/ubuntu")return staff.role==="super_admin";
    if(path==="/network/vpn-nodes")return staff.role==="admin"||staff.role==="super_admin";
    if(staff.role==="admin"||staff.role==="super_admin")return true;

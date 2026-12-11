@@ -44,6 +44,7 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
    if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
+   if(id.endsWith("customer-updates"))return {publishCustomerUpdate(){}};
    if(id.endsWith("payment-referenced-months"))return metadataExports;
    if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
    if(id.endsWith("customer-branch-scope.server"))return {};
@@ -147,5 +148,66 @@ assert.ok(publicTaggedPayment,"Expected the fixture's exact authorized payment i
 assert.deepEqual(Array.from(publicTaggedPayment.referenced_months),["2026-10","2026-12"]);
 assert.equal(publicTaggedPayment.referenced_months_json,undefined,"Only sanitized tags are exposed");
 assert.match(renderToStaticMarkup(React.createElement(exports.default)),/Referenced months: 2026-10, 2026-12 · Not separate invoice payments/);
+db.exec(`
+ UPDATE payments SET approved_at='2026-11-15' WHERE id=1;
+ UPDATE payments SET customer_id=2,received_by=1,entry_by=1,advance_amount=0,payment_method='cash',
+     payment_date='2026-11-14',notes='Pending collection' WHERE id=2;
+`);
+const pendingQuery="period=custom&filter_customer_id=2&status=pending&month=2025-12";
+for(const query of ["filter_customer_id=", "filter_customer_id=0", "filter_customer_id=1&filter_customer_id=2",
+  "filter_customer_id=2&customer_id=1","month=2026-13","payment_id=2","filter_customer_id=2&payment_id=0"]){
+  await assert.rejects(ledger(query),error=>error.status===400,query);
+}
+assert.equal((await ledger(pendingQuery.replace("2025-12","2026-11"))).total,0,"Original invoice month rather than payment day");
+assert.equal((await ledger(pendingQuery.replace("id=2","id=1"))).total,0);
+assert.equal((await ledger(pendingQuery+"&payment_id=1")).total,0);
+data=await ledger("period=custom&filter_customer_id=2");
+assert.equal(data.total,2);
+assert.equal(data.summary.received,40);assert.equal(data.summary.discount,5);
+assert.equal(data.summary.pending_amount,5);assert.equal(data.summary.pending_transactions,1);
+assert.equal(data.due.due,55,"A pending payment cannot lower the approved balance");
+const both=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(both,/entry-approved/);assert.match(both,/payment-receipt\?payment_id=1/);
+assert.doesNotMatch(both,/payment-receipt\?payment_id=2/);
+data=await ledger(pendingQuery+"&payment_id=2");
+assert.equal(data.total,1);assert.equal(data.summary.received,0);
+assert.equal(data.canSelfApprove,true);
+const mine=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(mine,/Bill entered · Pending approval #2 · Created by Cashier · Received By Cashier/);
+assert.match(mine,/daily-approve-entry/);assert.doesNotMatch(mine,/daily-delete-entry/);
+assert.match(mine,/filter_customer_id=2&amp;month=2025-12&amp;payment_id=2/);
+for(const [name,value] of [["filter_customer_id",2],["month","2025-12"],["payment_id",2]]){
+ const hits=mine.match(new RegExp('name="'+name+'" value="'+value+'"','g'));
+ assert.ok(hits&&hits.length>=3,name+" retained by each filter form");
+}
+data.canSelfApprove=false;
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(exports.default)),/daily-approve-entry|daily-delete-entry/);
+data.staffId=2;
+const other=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(other,/daily-approve-entry/);assert.match(other,/daily-delete-entry/);
+db.exec(`
+ UPDATE payments SET payment_status='reversed',transaction_id='RECEIPT-ID',reference='BANK-REFERENCE' WHERE id=1;
+ INSERT INTO payment_change_history(id,payment_id,field_name,old_value,new_value,changed_by)
+ VALUES(1,1,'payment_status','completed','reversed',1);
+`);
+const reversalQuery="period=custom&filter_customer_id=2&status=reversed";
+data=await ledger(reversalQuery);
+assert.equal(data.total,1);assert.equal(data.payments[0].id,1);
+assert.equal(data.summary.received,0);assert.equal(data.summary.discount,0);
+assert.equal(data.payments[0].balance_due,100,"Reversed receipt no longer reduces invoice due");
+const reversed=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(reversed,/data-entry-state="reversed"/);
+assert.match(reversed,/৳0.00 <s[^>]*>৳40.00<\/s>/);
+assert.match(reversed,/৳0.00 <s[^>]*>৳5.00<\/s>/);
+assert.match(reversed,/RECEIPT-ID/);assert.match(reversed,/BANK-REFERENCE/);
+assert.match(reversed,/History/);
+assert.doesNotMatch(reversed,/Edit \/ history|data-collection-row-receive|payment-receipt\?|daily-approve-entry|daily-delete-entry/);
+db.exec("UPDATE invoices SET status='cancelled' WHERE id=502");
+data=await ledger(reversalQuery);
+assert.equal(data.total,1,"Retain reversed collections on cancelled invoices");
+assert.equal(data.payments[0].balance_due,null);assert.equal(data.due.due,0);
+assert.equal((await ledger(pendingQuery)).total,0);
+console.log("PASS retained reversed entries, zero net receipts and discounts, distinct reference, history only and cancelled invoice due.");
 db.close();
+console.log('PASS exact pending customer, payment and invoice period, approved receipts, split totals, independent and own review controls.');
 console.log('PASS actual Daily Collection GET forms: native local submit, historical daily/monthly/yearly periods and zone/staff filters retained, no empty customer_id, real loader round trips.');

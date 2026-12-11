@@ -11,11 +11,12 @@ db.exec(`
   CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id,amount,status,archived_at,paid_date);
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER NOT NULL,customer_id,amount,advance_amount REAL NOT NULL DEFAULT 0,discount_amount,payment_method,
     transaction_id UNIQUE,reference,notes,payment_status,payment_date,entry_by,received_by,entered_customer_code,payer_name,payer_phone,approved_by,approved_at);
-  CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
+  CREATE TABLE erp_audit_logs(actor_staff_id,action TEXT NOT NULL,module,entity_type,entity_id,after_json);
   CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name,status);
   CREATE TABLE finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by);
-  CREATE TABLE staff(id INTEGER PRIMARY KEY,name);
-  INSERT INTO staff VALUES(1,'Collector'),(2,'Approver');
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name,role,is_active);
+  CREATE TABLE payment_settlements(payment_id INTEGER PRIMARY KEY,status);
+  INSERT INTO staff VALUES(1,'Collector','admin',1),(2,'Approver','admin',1);
   INSERT INTO customers VALUES(1,'TEST',NULL);
   INSERT INTO invoices VALUES(1,1,525,'unpaid',NULL,NULL);
   INSERT INTO finance_accounts VALUES(1,'cash','active');
@@ -30,12 +31,14 @@ function statement(sql,args=[]){
   const query=db.prepare(sql);
   return {bind:(...values)=>statement(sql,values),first:()=>query.get(...args),all:()=>({results:query.all(...args)}),run:()=>({meta:query.run(...args)})};
 }
+let beforeBatch;
 const env={DB:{prepare:statement,batch:async statements=>{
+  if(beforeBatch){const change=beforeBatch;beforeBatch=undefined;change();}
   db.exec("BEGIN");
   try {const rows=statements.map(s=>s.run());db.exec("COMMIT");return rows;}
   catch(error){db.exec("ROLLBACK");throw error;}
 }}};
-let staffId, deniedPermission, actorRole="admin";
+let staffId, deniedPermission, deniedCustomer, actorRole="admin";
 const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8").replaceAll("export ","");
 const normalizeReferencedMonths=vm.runInNewContext(stripTypeScriptTypes(metadataSource)+"\nnormalizeReferencedMonths");
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
@@ -43,7 +46,7 @@ const STAFF_CUSTOMER_SCOPE_SQL=vm.runInNewContext(stripTypeScriptTypes(scopeSour
 function route(path){
   const source=readFileSync(path,"utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export async function","async function");
   const context=vm.createContext({Response,Request,crypto,Intl,Date,console,
-    normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:(_actor,permission)=>permission!==deniedPermission,getPaymentSettlementScope:()=>({allowed:true})});
+    normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:(_actor,permission)=>permission!==deniedPermission,getPaymentSettlementScope:(_db,customerId)=>({allowed:customerId!==deniedCustomer})});
   return vm.runInContext(stripTypeScriptTypes(source)+"\naction",context);
 }
 const receive=route("app/routes/api.payments.tsx"),approve=route("app/routes/api.payment-approvals.tsx");
@@ -53,7 +56,7 @@ async function post(action,actor,payload){
   return {status:response.status,...await response.json()};
 }
 const pay=(amount,extra={})=>post(receive,1,{linked_customer_id:1,invoice_id:1,customer_code:"TEST",amount,payment_method:"cash",...extra});
-const decide=(id,decision="approve")=>post(approve,2,{payment_ids:[id],decision});
+const decide=(id,decision="approve")=>post(approve,2,{payment_ids:[id],decision,...(decision==="reject"?{reason:"  Entered by mistake  "}:{})});
 const state=()=>db.prepare("SELECT status FROM invoices WHERE id=1").get().status;
 const cash=()=>db.prepare("SELECT COALESCE(SUM(amount),0) total FROM finance_ledger_entries").get().total;
 const split=p=>[p.applied,p.advance,p.due];
@@ -70,7 +73,22 @@ assert.equal(stale.status,409,"A new pending collection invalidates the confirme
 assert.match(stale.error,/Invoice balance changed/);
 assert.deepEqual(counts(),beforeStale,"Stale entry must not reserve a reference or append a payment, audit or ledger row");
 assert.equal((await pay(100,{expected_remaining_paisa:"0"})).status,409,"The optional snapshot is integer paisa, not a coercible string");
+actorRole="manager";
+for(const shape of [{payment_id:2},{payment_ids:[2]}]){
+  for(const reason of [undefined,"   ",42,"r".repeat(501)])
+    assert.equal((await post(approve,2,{...shape,decision:"reject",reason})).status,400);
+  for(const decision of ["approve","reject"])
+    assert.equal((await post(approve,1,{...shape,decision,reason:"Test"})).status,403,"Self-review forbidden");
+  deniedPermission="payments.approve";
+  assert.equal((await post(approve,2,{...shape,decision:"reject",reason:"Test"})).status,403);
+  deniedPermission=undefined;
+}
+actorRole="admin";
+assert.deepEqual(counts(),beforeStale,"Denied reviews cannot change pending entries or audit records");
 assert.equal((await decide(2,"reject")).success,true);assert.equal(cash(),300);
+assert.equal(db.prepare("SELECT payment_status FROM payments WHERE id=2").get().payment_status,"rejected");
+assert.equal(JSON.parse(db.prepare("SELECT after_json FROM erp_audit_logs WHERE action='payment.rejected' AND entity_id='2'").get().after_json).reason,"Entered by mistake");
+assert.equal((await decide(2,"reject")).status,409,"Cannot reject twice");
 assert.deepEqual(split(await pay(300)),[225,75,0]);
 assert.equal((await decide(3)).success,true);assert.equal(cash(),600);assert.equal(state(),"paid");
 assert.equal((await decide(3)).status,409);assert.equal(cash(),600);
@@ -210,3 +228,110 @@ assert.equal(receipt.payment.billing_period,"2026-11","Official invoice month re
 assert.deepEqual(receipt.payment.referenced_months,["2026-10","2026-12"]);
 assert.equal(receipt.payment.referenced_months_json,undefined);
 console.log("PASS partial, surplus, advance on fully paid bill, approval, rejection, replay and cash ledger reconciliation.");
+
+
+// Reproduce the installed Daily Collection guards only in this in-memory DB.
+db.exec("CREATE TABLE staff_role_assignments(staff_id,role_id); CREATE TABLE roles(id,role_key);");
+db.exec(readFileSync("scripts/fixtures/daily-collection-review.sql","utf8"));
+const createPending=(actor=1,receiver=actor)=>{
+  const result=db.prepare(`INSERT INTO payments
+    (invoice_id,customer_id,amount,advance_amount,discount_amount,payment_method,entry_by,received_by,payment_status)
+    VALUES(1,1,0,1.5,0,'cash',?,?,'pending')`).run(actor,receiver);
+  return result.lastInsertRowid;
+};
+const entry=id=>db.prepare("SELECT payment_status,approved_by,approved_at FROM payments WHERE id=?").get(id);
+const reviewLog=id=>JSON.parse(db.prepare("SELECT after_json FROM erp_audit_logs WHERE entity_id=? AND action='payment.completed'").get(String(id)).after_json);
+const clean=()=>assert.equal(db.prepare("SELECT COUNT(*) n FROM daily_collection_review_context").get().n,0,"review scope never leaks");
+const setRole=role=>{
+  actorRole=role;
+  db.prepare("UPDATE staff SET role=?,is_active=1 WHERE id=1").run(role);
+};
+const review=(fields,decision="approve")=>post(approve,1,{...fields,decision,reason:"Fixture reason"});
+for(const role of ["manager","staff","admin","super_admin"]){
+  setRole(role);
+  const mine=createPending(),other=createPending(2);
+  const before=counts(),initialCash=cash();
+  assert.throws(()=>db.prepare("UPDATE payments SET payment_status='completed',approved_by=1 WHERE id=?").run(mine),/receiver cannot approve/);
+  for(const shape of [{payment_id:mine},{payment_ids:[other,mine]}]){
+    assert.equal((await review(shape,"reject")).status,403,"Self-reject forbidden to "+role);
+    if(role==="staff"||role==="manager")assert.equal((await review(shape)).status,403);
+    deniedCustomer=1;
+    assert.equal((await review(shape)).status,403);
+    deniedCustomer=undefined;
+    deniedPermission="payments.approve";
+    assert.equal((await review(shape)).status,403);
+    deniedPermission=undefined;
+  }
+  assert.equal(entry(other).payment_status,"pending");assert.equal(entry(mine).payment_status,"pending");
+  assert.deepEqual(counts(),before);clean();
+  assert.equal((await review({payment_id:other})).success,true,"Permitted independent reviewer "+role);
+  assert.equal(reviewLog(other).selfApproval,false);
+  if(role==="admin"||role==="super_admin"){
+    assert.equal((await review({payment_id:mine})).success,true,role+" single own");
+    assert.equal((await review({payment_id:mine})).status,409);
+    assert.equal(entry(mine).approved_by,1);assert.ok(entry(mine).approved_at);clean();
+    const a=createPending(2),b=createPending();
+    assert.equal((await review({payment_ids:[a,b]})).success,true,role+" mixed bulk");
+    assert.equal((await review({payment_ids:[a,b]})).status,409);
+    assert.equal(cash(),initialCash+6);clean();
+    assert.equal(reviewLog(mine).selfApproval,true);
+    assert.equal(reviewLog(a).selfApproval,false);assert.equal(reviewLog(a).initiator,2);
+    assert.equal(reviewLog(a).approval_operation,reviewLog(b).approval_operation);
+    assert.equal(reviewLog(b).selfApproval,true);assert.equal(reviewLog(b).initiator,1);assert.equal(reviewLog(b).approver,1);
+  }
+}
+setRole("admin");
+for(const [creator,receiver] of [[2,1],[1,2],[1,null],[null,1]]){
+ const id=createPending(creator,receiver),other=createPending(2);
+ for(const shape of [{payment_id:id},{payment_ids:[other,id]}]){
+   assert.equal((await review(shape)).status,403);
+   assert.equal((await review(shape,"reject")).status,403);
+ }
+ assert.equal(entry(other).payment_status,"pending");assert.equal(entry(id).payment_status,"pending");clean();
+}
+const provider=createPending();
+db.prepare("INSERT INTO payment_settlements VALUES(?,'pending')").run(provider);
+assert.equal((await review({payment_id:provider})).status,403,"Self exception excludes settlement receipts");
+for(const change of [
+ id=>"UPDATE staff SET role='manager' WHERE id=1",
+ id=>"UPDATE staff SET is_active=0 WHERE id=1",
+ id=>"UPDATE payments SET advance_amount=10 WHERE id="+id,
+ id=>"UPDATE payments SET received_by=2 WHERE id="+id,
+ id=>"UPDATE finance_accounts SET status='inactive' WHERE id=1",
+ id=>"UPDATE payments SET payment_status='rejected' WHERE id="+id
+]){
+  setRole("admin");db.exec("UPDATE finance_accounts SET status='active'");
+  const p=createPending(),q=createPending(2),before=counts();
+  beforeBatch=()=>db.exec(change(p));
+  const attempt=await review({payment_ids:[p,q]});
+  assert.equal(attempt.status,409,change(p));
+  assert.equal(entry(q).payment_status,"pending");assert.equal(entry(p).approved_by,null);
+  assert.deepEqual(counts(),before);clean();
+}
+const failed=createPending(),beforeFailure=counts();
+db.exec("CREATE TRIGGER reject_posting BEFORE INSERT ON finance_ledger_entries BEGIN SELECT RAISE(ABORT,'fixture ledger failure'); END");
+assert.equal((await review({payment_id:failed})).status,500);
+assert.deepEqual(counts(),beforeFailure);assert.equal(entry(failed).payment_status,"pending");clean();
+db.exec("DROP TRIGGER reject_posting");
+const hundred=Array.from({length:100},()=>createPending());
+assert.equal((await review({payment_ids:hundred})).status,200);
+assert.equal((await review({payment_ids:hundred})).status,409);clean();
+console.log("PASS Daily Collection live trigger, independent approval, Admin and Super Admin single/mixed, role and receiver gates, rollback, replay and audit.");
+
+// A fresh approval after Receive Cancel must replace the stored open balance.
+// Use the same optional fields as the installed D1 reversal trigger.
+db.exec(`
+  ALTER TABLE invoices ADD COLUMN paid_amount REAL DEFAULT 0;
+  ALTER TABLE invoices ADD COLUMN due_amount REAL DEFAULT 0;
+  ALTER TABLE invoices ADD COLUMN advance_applied REAL DEFAULT 0;
+  ALTER TABLE payments ADD COLUMN applied_amount REAL;
+  INSERT INTO invoices(id,customer_id,amount,status,due_amount,advance_applied) VALUES(8,1,100.15,'unpaid',100.15,10);
+  INSERT INTO payments(id,invoice_id,customer_id,amount,discount_amount,payment_method,entry_by,received_by,payment_status)
+  VALUES (8001,8,1,20.05,0.10,'cash',1,1,'pending'),(8002,8,1,70,0,'cash',2,2,'pending');
+`);
+const storedInvoiceTotals=()=>({...db.prepare("SELECT paid_amount,due_amount,status FROM invoices WHERE id=8").get()});
+assert.equal((await review({payment_id:8001})).success,true);
+assert.deepEqual(storedInvoiceTotals(),{paid_amount:30.15,due_amount:70,status:"partial"});
+assert.equal((await review({payment_id:8002})).success,true);
+assert.deepEqual(storedInvoiceTotals(),{paid_amount:100.15,due_amount:0,status:"paid"});
+console.log("PASS stored invoice totals after approval, including previous credit, decimals and discount.");

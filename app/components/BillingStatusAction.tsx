@@ -23,6 +23,7 @@ export type BillingStatusActionProps = {
   canViewPayments?: boolean;
   compactActions?: boolean;
   canEditPayment?: boolean;
+  pendingCount?: number;
   receiptPaymentId?: number | null;
   style?: CSSProperties;
   onUpdated?: () => void;
@@ -31,7 +32,7 @@ export type BillingStatusActionProps = {
 const money = (value: number) => "৳" + value.toLocaleString("en-BD", { maximumFractionDigits: 2 });
 const collectionUrl = (customerId: number) => "/billing/collections?customer_id=" + encodeURIComponent(String(customerId));
 const ledgerKey = (props: BillingStatusActionProps) => JSON.stringify([props.customerId, props.period || null,
-  props.status, props.due ?? null, props.received ?? null, props.receiptPaymentId ?? null]);
+  props.status, props.due ?? null, props.received ?? null, props.receiptPaymentId ?? null, props.pendingCount ?? null]);
 
 type ApprovedReceiptData = { customer_id: number; billing_period: string | null; receipt_payment_id: number | null };
 export function ApprovedReceiptLink({ customerId, period }: { customerId: number; period?: string }) {
@@ -70,11 +71,19 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   useEffect(() => { setSubmittedFor(null); }, [currentLedger]);
   useEffect(() => { setOpenFor(null); setReceiptOpenFor(null); }, [identity, props.allowed, excluded]);
   useEffect(() => { if (props.status === "paid") setOpenFor(null); }, [props.status]);
-  if (excluded && props.status !== "paid") return null;
+  const pending = props.canViewPayments && Number.isSafeInteger(props.pendingCount) && Number(props.pendingCount) > 0;
+  const pendingLabel = bn ? `বিল এন্ট্রি হয়েছে · ${props.pendingCount}টি অনুমোদনের অপেক্ষায়` : `Bill entered · ${props.pendingCount} pending approval`;
+  const pendingLink = pending && <a className="billing-entry-pending" data-menu-key="pending-bill-entries"
+    href={`/billing/collections?period=custom&status=pending&filter_customer_id=${props.customerId}${props.period ? "&month=" + encodeURIComponent(props.period) : ""}`}
+    aria-label={`${pendingLabel} · ${props.customerName} · ${bn ? "দৈনিক বিল আদায়" : "Daily Bill Collection"}`} title={pendingLabel}>
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+    <strong className="pending-count">{props.pendingCount}</strong> <span>{bn ? "পেন্ডিং" : "Pending"}</span>
+  </a>;
+  if (excluded && props.status !== "paid") return pendingLink || null;
   const amount = typeof props.due === "number" && Number.isFinite(props.due) ? " " + money(Math.max(0, props.due)) : "";
   const label = props.status === "paid" ? "✓ " + t("Paid") : props.status === "partial"
     ? t("Partial") + amount : props.status === "no-invoice" ? (bn ? "ইনভয়েস নেই" : "No invoice") : t("Due") + amount;
-  const ledgerUrl = "/billing/collections?period=custom&q=" + encodeURIComponent(props.customerCode);
+  const ledgerUrl = "/billing/collections?period=custom&filter_customer_id=" + props.customerId;
   const hasReceipt = props.canViewPayments && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0;
   const actionLabel = props.status === "no-invoice" ? (bn ? "বিল আদায় খুলুন" : "Open Collection")
     : props.status === "partial" ? (bn ? "বাকি টাকা দিন" : "Pay Remaining") : (bn ? "এখন বিল দিন" : "Pay Now");
@@ -83,6 +92,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   const paidSummaryProps = {className:"billing-status-button paid", style:buttonStyle, "data-menu-key":"billing-status-paid", "aria-label":`${label}: ${props.customerName}`};
 
   return <div className="billing-status-action" data-menu-key="billing-status">
+    {pendingLink}
     {props.status === "paid" ? <ListActionDisclosure key={identity} className="billing-status-menu" panelClassName="billing-status-options"
       summaryProps={paidSummaryProps}
       summary={<><span>{props.compactActions?t("View"):label}</span><span aria-hidden="true">⌄</span></>}
@@ -101,7 +111,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
       onClick={() => setOpenFor(identity)}><span className="staff-ledger-pay-label" hidden aria-hidden="true">{t("Pay Now")}</span><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
-    {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
+    {submitted && !pending && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}
       onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); publishCustomerUpdate(props.customerId, "payment"); props.onUpdated?.(); }} />}
   </div>;
@@ -148,6 +158,8 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const [discount, setDiscount] = useState("");
   const [method, setMethod] = useState("cash");
   const [reference, setReference] = useState("");
+  const [cashReceipt,setCashReceipt] = useState("");
+  const [payer,setPayer] = useState<string|null>(null);
   const [notes, setNotes] = useState("");
   const [referencedMonths,setReferencedMonths]=useState<string[]>([]);
   const [previewNextDate,setPreviewNextDate]=useState(false);
@@ -180,6 +192,8 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const showAllocation = Boolean(selected) && Number.isFinite(requestedCash) && requestedCash > 0 && requestedCash <= 100000000 &&
     Number.isFinite(requestedDiscount) && requestedDiscount >= 0 && requestedDiscount <= invoiceDue &&
     Math.abs(requestedCash * 100 - cashCents) < 0.00001 && Math.abs(requestedDiscount * 100 - discountCents) < 0.00001;
+  const payableCents = selected && Number.isSafeInteger(discountCents) && requestedDiscount>=0 && requestedDiscount<=invoiceDue
+    ? dueCents-discountCents : null;
   const issuedCents = Math.round(Number(selected?.amount || 0) * 100);
   const remarkRequired = showAllocation && (cashCents !== issuedCents || discountCents > 0);
   const remarkHint = `quick-collect-remark-hint-${props.customerId}`;
@@ -221,7 +235,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     if (Math.abs(cash * 100 - Math.round(cash * 100)) > 0.00001 || Math.abs(reduction * 100 - Math.round(reduction * 100)) > 0.00001) {
       setError(bn ? "সর্বোচ্চ দুই ঘর দশমিক ব্যবহার করুন।" : "Use at most two decimal places."); return;
     }
-    const externalReference=method==="cash"?"":reference.trim();
+    const externalReference=(method==="cash" ? cashReceipt : reference).trim();
     if (externalReference && !/^[A-Za-z0-9._/-]{3,100}$/.test(externalReference)) {
       setError(bn ? "রেফারেন্সে ৩–১০০টি ইংরেজি অক্ষর, সংখ্যা অথবা . _ / - ব্যবহার করুন।" : "Reference must contain 3–100 letters, numbers or . _ / -."); return;
     }
@@ -236,7 +250,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
       const response = await fetch("/api/payments", {
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(referencedMonths.length?{referenced_months:referencedMonths}:{}), linked_customer_id: props.customerId, invoice_id: Number(selected.id),
-          customer_code: matchedCustomer.client_code, payer_name: matchedCustomer.name, payer_phone: matchedCustomer.phone || props.phone || "",
+          customer_code: matchedCustomer.client_code, payer_name: payer?.trim() || matchedCustomer.name, payer_phone: matchedCustomer.phone || props.phone || "",
           collection_entry_context: "web_row_receive_bill", expected_remaining_paisa: dueCents, amount: cash, discount_amount: reduction, payment_method: method, reference: externalReference, notes: notes.trim(),
           payment_date: paymentDate, received_by: receiver ? Number(receiver) : null })
       });
@@ -265,11 +279,11 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     onCancel={event => { if (posting.current) event.preventDefault(); else props.onClose(); }}
     onClose={() => { if (!posting.current) props.onClose(); }}>
     <div className="quick-collect-content" data-menu-key="quick-collect">
-      <header><div><small>{copy("subtitle",t("Billing"))}</small><h2 id={`quick-collect-title-${props.customerId}`}>{copy("title",bn?"বিল গ্রহণ":"Bill Receive")}</h2></div>
+      <header><div><small>{copy("subtitle","")}</small><h2 id={`quick-collect-title-${props.customerId}`}>{copy("title",bn?"বিল গ্রহণ":"Bill Receive")}</h2></div>
         <button type="button" className="quick-collect-close" disabled={saving} aria-label={t("Close")} onClick={props.onClose}>×</button></header>
       {!submission && matchedCustomer && ready && props.canViewPayments && props.status === "paid" && billMonth && <details className="quick-collect-history">
         <summary>{bn ? "রসিদ ও আদায়ের ইতিহাস" : "Receipt and payment history"}</summary>
-        <a href={"/billing/collections?period=custom&q=" + encodeURIComponent(matchedCustomer.client_code)}>{bn ? "আদায়ের ইতিহাস" : "Payment History"}</a>
+        <a href={"/billing/collections?period=custom&filter_customer_id=" + props.customerId}>{bn ? "আদায়ের ইতিহাস" : "Payment History"}</a>
         {props.period === billMonth && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0
           ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
           : showReceipt ? <ApprovedReceiptLink key={billMonth} customerId={props.customerId} period={billMonth} /> : <button type="button" onClick={() => setShowReceipt(true)}>{bn ? "অনুমোদিত রসিদ খুঁজুন" : "Find approved receipt"}</button>}
@@ -280,7 +294,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         <dl><div><dt>{t("Reference")}</dt><dd>{submission.receipt_id}</dd></div>
           {submission.applied !== undefined && <div><dt>{bn ? "বিলে জমা দেওয়া পরিমাণ" : "Submitted toward invoice"}</dt><dd>{money(submission.applied)}</dd></div>}
           {Number(submission.advance || 0) > 0 && <div><dt>{t("Advance")}</dt><dd>{money(Number(submission.advance))}</dd></div>}</dl>
-        <div className="quick-collect-footer"><a href={"/billing/collections?period=custom&q=" + encodeURIComponent(String(submission.receipt_id))}>{bn ? "আদায়ের তথ্য দেখুন" : "View Payment Entry"}</a>
+        <div className="quick-collect-footer"><a href={"/billing/collections?period=custom&filter_customer_id=" + props.customerId + "&q=" + encodeURIComponent(String(submission.receipt_id))}>{bn ? "আদায়ের তথ্য দেখুন" : "View Payment Entry"}</a>
           <button type="button" onClick={props.onClose}>{t("Done")}</button></div>
       </section> : <>
         {(!ready||!data?.canCreate||!invoices.length)&&<label className="quick-collect-month">{bn?"ইনভয়েসের মাস":"Invoice Month"}
@@ -314,14 +328,15 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 {fact(copy("clientCode",bn?"ক্লায়েন্ট কোড":"Client Code"),<span data-collection-client-code="">{props.customerCode || "—"}</span>)}
                 {fact(copy("mobile",bn?"মোবাইল নম্বর":"Mobile No."),matchedCustomer?.phone||props.phone||"—")}
                 {fact(copy("package",bn?"প্যাকেজ":"Package"),matchedCustomer?.package_name||"—")}
-                {fact(copy("receiveFrom",bn?"যার কাছ থেকে গ্রহণ":"Receive From"),matchedCustomer?.name||props.customerName||"—")}
+                {fact(copy("receiveFrom",bn?"যার কাছ থেকে গ্রহণ":"Receive From"),<input data-collection-payer="" maxLength={120}
+                  aria-label={copy("receiveFrom",bn?"যার কাছ থেকে গ্রহণ":"Receive From")} value={payer??matchedCustomer?.name??props.customerName}
+                  onChange={event=>setPayer(event.target.value)}/>)}
                 {fact(copy("monthlyBill",bn?"মাসিক বিল":"Monthly Bill"),matchedCustomer?.monthly_bill!=null?money(Number(matchedCustomer.monthly_bill)):"—")}
                 {fact(copy("dueAmount",bn?"বকেয়া":"Due Amount"),selected?money(invoiceDue):"—")}
                 {fact(copy("receivedBy",bn?"যিনি টাকা নিয়েছেন":"Received By"),data.canAssignReceiver?<select aria-label={copy("receivedBy",t("Received By"))} data-collection-receiver="" value={receiver} onChange={event=>setAssignedReceiver(event.target.value)}>
                   <option value={currentStaffId}>{data.entryByName || (bn?"বর্তমান ব্যবহারকারী":"Signed-in staff")}</option>
                   {scopedReceivers.map(member=><option key={member.id} value={member.id}>{member.name}</option>)}
                 </select>:<input aria-label={copy("receivedBy",t("Received By"))} readOnly value={data.entryByName || (bn?"বর্তমান ব্যবহারকারী":"Signed-in staff")} />)}
-              </div>
               <label className="quick-collect-method">
                 <span>{copy("method",t("Payment Method"))}</span>
                 <select data-collection-method="" value={method} onChange={event=>setMethod(event.target.value)}>{[
@@ -330,6 +345,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                   ["manual_send_money",t("Manual Send Money")],["other",t("Other")],
                 ].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
               </label>
+              </div>
               {selected&&<ReferencedMonthsField key={invoiceId} label={copy("billingMonth",bn?"বিলের মাস (শুধু উল্লেখের জন্য)":"Bill Month (reference only)")}
                 initialYear={Number(selected.billing_period?.slice(0,4))||Number(today.slice(0,4))||new Date().getFullYear()} months={referencedMonths} onChange={setReferencedMonths} bn={bn} available={data.referencedMonthsAvailable===true} />}
               <div className="quick-collect-month-print">
@@ -345,15 +361,19 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
             <div className="quick-collect-amount-table">
               <table><thead><tr><th scope="col">{bn?"বিবরণ":"Details"}</th><th scope="col">{bn?"পরিমাণ ও তথ্য":"Amount / Info"}</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">{copy("payableAmount",bn?"পরিশোধযোগ্য":"Payable Amount")}</th><td>{selected?money(invoiceDue):"—"}</td></tr>
-                  <tr><th scope="row">{copy("discount",bn?"ছাড়":"Discount")}</th><td>{data.canDiscount&&invoiceDue>0?<input aria-label={copy("discount",t("Discount"))} type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event=>setDiscount(event.target.value)} />:<span>{money(0)}</span>}</td></tr>
-                  <tr><th scope="row">{copy("amount",bn?"আদায়ের পরিমাণ":"Received Amount")}</th><td><input aria-label={copy("amount",bn?"আদায়ের পরিমাণ":"Received Amount")} data-collection-amount="" type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={event=>setAmount(event.target.value)} /></td></tr>
+                  <tr><th scope="row">{copy("payableAmount",bn?"পরিশোধযোগ্য":"Payable Amount")}</th><td data-collection-payable="">{payableCents===null?"—":money(payableCents/100)}</td></tr>
+                  <tr><th scope="row">{copy("discount",bn?"ছাড়":"Discount")}</th><td>{data.canDiscount&&invoiceDue>0?<input aria-label={copy("discount",t("Discount"))} type="number" min="0" max={invoiceDue} step="0.01" placeholder="0" value={discount} onChange={event=>setDiscount(event.target.value)} />:<span>{money(0)}</span>}</td></tr>
+                  <tr><th scope="row">{copy("amount",bn?"আদায়ের পরিমাণ":"Received Amount")}</th><td><input aria-label={copy("amount",bn?"আদায়ের পরিমাণ":"Received Amount")} data-collection-amount="" type="number" min="0.01" max="100000000" step="0.01" required value={amount} onFocus={event=>event.currentTarget.select()} onChange={event=>setAmount(event.target.value)} /></td></tr>
                   <tr><th scope="row">{copy("vat",bn?"VAT পরিমাণ":"VAT Amount")}</th><td><small>{bn?"এই আদায় লেজারে VAT হিসাব রাখা হয় না।":"VAT is not tracked in this collection ledger."}</small></td></tr>
                   <tr><th scope="row">{copy("totalReceived",bn?"মোট আদায়":"Total Received Amount")}</th><td>{showAllocation?money(cashCents/100):"—"}</td></tr>
-                  {method!=="cash"&&<tr><th scope="row">{copy("reference",bn?"রসিদ / লেনদেন নম্বর":"Receipt / Transaction No.")}</th><td><details className="quick-collect-reference"><summary>{bn?"রেফারেন্স (ঐচ্ছিক)":"Add reference (optional)"}</summary><input data-collection-reference="" aria-label={copy("reference",bn?"বাহ্যিক লেনদেনের রেফারেন্স":"External transaction reference")} value={reference} onChange={event=>setReference(event.target.value)} maxLength={100} minLength={3} /></details></td></tr>}
-                  <tr><th scope="row">{copy("balanceDue",bn?"বাকি বকেয়া":"Balance Due")}</th><td data-allocation="due">{showAllocation?money((dueCents-discountCents-appliedCents)/100):"—"}</td></tr>
+                  <tr><th scope="row">{copy("reference",bn?"রসিদ / লেনদেন নম্বর":"Receipt / Transaction No.")}</th><td>
+                    {method==="cash"
+                      ? <input data-collection-cash-receipt="" aria-label={bn?"নগদ রসিদ নম্বর":"Cash receipt number"} maxLength={100} minLength={3} placeholder={bn?"ঐচ্ছিক":"Optional"} value={cashReceipt} onChange={event=>setCashReceipt(event.target.value)}/>
+                      : <input data-collection-reference="" aria-label={copy("reference",bn?"বাহ্যিক লেনদেনের রেফারেন্স":"External transaction reference")} value={reference} onChange={event=>setReference(event.target.value)} placeholder={bn?"ঐচ্ছিক":"Optional"} maxLength={100} minLength={3}/>}
+                  </td></tr>
+                  <tr><th scope="row">{copy("balanceDue",bn?"বাকি বকেয়া":"Balance Due")}</th><td data-allocation="due">{payableCents!==null && (showAllocation || !requestedCash) ? money((payableCents-appliedCents)/100) : "—"}</td></tr>
                   <tr><th scope="row">{copy("remarks",bn?"মন্তব্য / নোট":"Remarks / Note")}{remarkRequired&&<small className="quick-collect-note-required"> · {bn?"আবশ্যক":"Required"}</small>}</th>
-                    <td className="quick-collect-note"><textarea aria-label={copy("remarks",bn?"মন্তব্য / নোট":"Remarks / Note")} ref={noteInput} rows={2} maxLength={500} value={notes} required={remarkRequired} aria-describedby={remarkRequired?remarkHint:undefined} onChange={event=>setNotes(event.target.value)} />
+                    <td className="quick-collect-note"><textarea aria-label={copy("remarks",bn?"মন্তব্য / নোট":"Remarks / Note")} ref={noteInput} rows={1} maxLength={500} value={notes} required={remarkRequired} aria-describedby={remarkRequired?remarkHint:undefined} onChange={event=>setNotes(event.target.value)} />
                     {remarkRequired&&<small id={remarkHint}>{copy("remarksHelp",bn?"বিলের মূল পরিমাণ থেকে পার্থক্য বা ছাড়ের কারণ লিখুন।":"Explain the difference from the issued bill or the reason for the discount.")}</small>}</td></tr>
                 </tbody></table>
             </div>
@@ -380,7 +400,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 </div>;
               })}
             </div>
-            <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় স্বতন্ত্র অনুমোদনের জন্য জমা হবে।" : "Collections and advances are submitted for independent approval."}</p>
+            <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় অনুমোদনের জন্য জমা হবে।" : "Collections and advances will be pending until approved."}</p>
           </fieldset>
           <footer className="quick-collect-footer quick-collect-sticky"><button type="button" className="quick-collect-secondary" disabled={saving} onClick={props.onClose}>{copy("cancel",t("Cancel"))}</button>
             <button type="submit" disabled={!selected || !amount || saving || uncertain || referencedMonthsUnavailable}>{saving ? t("Saving…") : copy("submit",bn?"আদায় জমা দিন":"Submit")}</button></footer>

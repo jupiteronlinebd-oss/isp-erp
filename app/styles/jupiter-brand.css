@@ -684,7 +684,22 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 @media screen {
  .j-shell[data-jupiter-brand][data-theme] { --brand-positive-bg:#d1fae5; --brand-positive-ink:#065f46; --brand-negative-bg:#ffe4e6; --brand-negative-ink:#9f1239; --brand-warning-bg:#fef3c7; --brand-warning-ink:#92400e; }
  .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-content,.jbd-dashboard) {background-color:var(--bg-app)!important}
- .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar,.j-sidebar .j-brand,.j-sidebar .j-nav,.j-sidebar .j-side-foot,.j-staff-dock) {background:linear-gradient(175deg,var(--bg-sidebar),var(--nav-end))!important;color:var(--color-sidebar-text)!important}
+ /* The rail, logo, menu, footer and header share the selected sidebar shade at every width. */
+ .j-shell[data-jupiter-brand] {
+   --staff-rail-color:var(--bg-sidebar);
+   --staff-rail-ink:var(--color-sidebar-text);
+ }
+ .j-shell[data-jupiter-brand="tenant"] {
+   --staff-rail-color:var(--erp-sidebar,var(--bg-sidebar));
+   --staff-rail-ink:var(--erp-sidebarText,var(--color-sidebar-text));
+ }
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] > .j-sidebar,
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] > .j-sidebar > :is(.j-brand,.j-nav,.j-mobile-logout,.j-side-foot),
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] > .j-main > .j-topbar {
+   background:var(--staff-rail-color)!important;
+   color:var(--staff-rail-ink)!important;
+ }
+ .j-shell[data-jupiter-brand="default"][data-theme] .j-staff-dock {background:linear-gradient(175deg,var(--bg-sidebar),var(--nav-end))!important;color:var(--color-sidebar-text)!important}
  .j-shell[data-jupiter-brand="default"][data-theme] .j-sidebar :is(.j-nav a,.j-nav summary,.j-nav-label,.j-brand-name,.j-brand-sub) {color:var(--color-sidebar-text)!important}
  .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar .j-nav a.active,.j-sidebar a[aria-current="page"],.j-staff-dock a.active) {background:var(--brand-gradient)!important;color:#fff!important;border-radius:12px}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {position:sticky!important;top:0;z-index:95}
@@ -701,7 +716,6 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-shell[data-jupiter-brand] :is(.jbd-kpis,.bl-stats,.nt-summary-grid,.cw-stats) {display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
 }
 @media screen and (max-width:850px){
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] .j-main>.j-topbar {background:var(--brand-gradient)!important;color:white}
  .j-shell[data-jupiter-brand][data-theme] .j-staff-dock {display:flex!important;position:fixed;inset:auto 0 0;z-index:91;align-items:center;justify-content:space-evenly;padding:4px 3px calc(4px + env(safe-area-inset-bottom));border-top:1px solid var(--surface-border)}
  .j-shell[data-jupiter-brand][data-theme] .j-staff-dock :is(a,button) {flex:1;display:grid;place-items:center;align-content:center;gap:1px;min-width:0;min-height:44px;padding:2px;border:0;background:transparent;color:inherit;text-decoration:none;font-family:inherit;font-weight:600;line-height:1.15}
  .j-staff-dock small {font-size:10px;line-height:1.2}
@@ -734,7 +748,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 
 @media screen and (min-width:851px) {
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme]:not([data-theme="dark"]) .j-main>.j-topbar {background:var(--staff-divider,var(--bg-surface))!important;color:var(--text-main);border-bottom:1px solid var(--surface-border)}
+ .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme]:not([data-theme="dark"]) .j-main>.j-topbar {border-bottom:1px solid var(--surface-border)}
 }
 @media screen {
  .j-shell[data-jupiter-brand][data-theme] .bl-page>.bl-stats .bl-stat[data-status] {border:1px solid var(--surface-border);border-radius:12px;background:var(--bg-surface)}
@@ -816,3 +830,20 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar>.j-mobile-logout{flex:0 0 auto!important;padding:6px 8px calc(6px + env(safe-area-inset-bottom))!important}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-mobile-logout button{min-height:40px!important;padding:6px 10px!important;border-radius:7px!important;font-size:13px!important}
 }
+
+/* List design overrides are scoped to the selected list and preview. */
+.list-switch-editor{padding:clamp(10px,2vw,20px);margin-block:12px;border:1px solid var(--jos-line);border-radius:12px;background:var(--jos-paper)}
+.list-switch-editor h2{margin:0;font-size:17px}
+.list-switch-editor p{margin:5px 0 15px;color:var(--jos-muted)}
+.list-switch-editor fieldset{min-inline-size:0;margin:0;padding:0;border:none}
+.list-switch-editor :is(.connection-design-sizes,.connection-design-colors,.connection-design-presets){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:12px;margin:14px 0}
+.list-switch-editor :is(label,select,input){min-width:0;max-width:100%;box-sizing:border-box}
+.list-switch-editor label{display:grid;align-content:start;gap:6px;font-weight:600}
+.list-switch-editor label :is(output,span){font-variant-numeric:tabular-nums;font-size:12px;color:var(--jos-muted)}
+.list-switch-editor input[type=range]{width:100%;margin:0;accent-color:var(--jos-action,#0088cc)}
+.list-switch-editor input[type=color]{width:100%;height:34px;cursor:pointer}
+.list-switch-editor :is(select,button){background:var(--jos-paper);color:var(--jos-ink);border:1px solid var(--jos-line);padding:8px;border-radius:7px}
+.list-switch-editor button:not(:disabled){cursor:pointer}
+.list-switch-editor button:disabled{opacity:.65}
+.list-switch-editor .connection-design-preview{background:var(--jos-canvas,#eff4f9);border:1px solid var(--jos-line);border-radius:10px;padding:16px}
+.list-switch-editor .connection-design-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}

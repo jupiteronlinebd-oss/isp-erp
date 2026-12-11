@@ -178,10 +178,15 @@ for(const mutation of ["UPDATE invoices SET status='paid'","UPDATE customers SET
 console.log('PASS: role and staff grace limits, calendar boundary, hours, cycle count, append-only audit and debt recheck');
 
 // The real auto-OFF candidate may become VIP after read; the final INSERT must recheck.
-for(const protect of ['vip','grace','none']){
+for(const protect of ['vip','grace','extension','settled','paid-with-discount','disabled','none']){
  const f=fixture(),when=new Date(day(0)+'T18:05:00Z'),autoDate=new Date(when.getTime()+6*3600000).toISOString().slice(0,10);let queued=0;
  f.sql.exec("INSERT INTO settings(key,value) VALUES('auto_off_enabled','true'),('auto_off_time_dhaka','00:05'),('auto_off_grace_days','0')");
- if(protect!=='none')f.state.beforeRun=(query,sql)=>{if(query.includes('INSERT OR IGNORE INTO customer_connection_control')){f.state.beforeRun=null;if(protect==='vip')sql.exec('UPDATE customers SET is_vip=1 WHERE id=1');else sql.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(grace.graceKey(1),autoDate);}};
+ if(protect!=='none')f.state.beforeRun=(query,sql)=>{if(query.includes('INSERT OR IGNORE INTO customer_connection_control')){f.state.beforeRun=null;if(protect==='vip')sql.exec('UPDATE customers SET is_vip=1 WHERE id=1');
+   else if(protect==='extension')sql.prepare('UPDATE customers SET expire_date=? WHERE id=1').run(day(8));
+   else if(protect==='settled')sql.exec("UPDATE invoices SET status='paid'");
+   else if(protect==='paid-with-discount')sql.exec('UPDATE payments SET discount_amount=500');
+   else if(protect==='disabled')sql.exec("UPDATE customers SET status='inactive'");
+   else sql.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(grace.graceKey(1),autoDate);}};
  const result=await autoOff.runScheduledAutoOff(f.db,when,async()=>{queued++;});assert.equal(result.eligible,1);assert.equal(queued,protect==='none'?1:0);assert.equal(result.queued,protect==='none'?1:0);assert.equal(f.sql.prepare('SELECT count(*) n FROM customer_connection_control').get().n,protect==='none'?1:0);
 }
 // Execute the actual command-delivery block with SQLite; unrelated telemetry is outside this fixture.
@@ -240,3 +245,63 @@ for(const outcome of ['conflict','null','foreign','reject']){
  const unmounted=ui().mount();await unmounted.flush();unmounted.edit('vip',true);await unmounted.flush();unmounted.submit();unmounted.unmount();unmounted.respond({...fixtureRecord,version:'c'.repeat(64)});assert.equal(unmounted.published.length,0);
 }
 console.log('PASS: actual lazy fetcher dialog, selected-customer form, redaction, duplicate-submit guard, verified-only invalidation, null/conflict/uncertain outcomes and reload');
+
+// A timed deadline is not a blank date. Only the explicit clear option removes it.
+{
+ const f=fixture(),money=financial(f),policy=await ns('app/lib/staff-grace.server.ts');
+ const exact=policy.graceDeadline(day(0),now,{maxCount:null,maxDays:null,used:0});
+ assert.equal(exact.ends,Date.parse(day(1)+'T00:00:00+06:00'));
+ const timed=await save(f,{graceUntil:{unit:'hours',quantity:2}}),stored=timed.data.values.graceUntil;
+ const form=async unit=>{
+  const params=new URLSearchParams({graceUnit:unit,date:'',previous:stored,version:timed.data.version});
+  return route.action(input(f,req('POST',params.toString(),{'Content-Type':'application/x-www-form-urlencoded'}),1,'grace'));
+ };
+ assert.equal((await form('date')).status,200);
+ assert.equal((await view(f)).data.values.graceUntil,stored);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM staff_grace_grants').get().n,1);
+ assert.equal((await form('clear')).status,200);
+ assert.equal((await view(f)).data.values.graceUntil,null);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM staff_grace_deadlines').get().n,0);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM staff_grace_grants').get().n,2);
+ assert.equal(financial(f),money);
+}
+{
+ const f=fixture();
+ f.sql.prepare("UPDATE invoices SET issue_date=?,billing_period='2026-02'").run(day(0)+' 09:00:00');
+ f.sql.prepare("INSERT INTO invoices(id,customer_id,amount,status,issue_date,billing_period) VALUES(2,1,500,'cancelled',?,'2026-03')").run(day(0)+' 10:00:00');
+ assert.equal((await save(f,{graceUntil:day(1)})).status,200);
+ assert.equal(f.sql.prepare('SELECT cycle FROM staff_grace_grants').get().cycle,'2026-02');
+}
+for (const change of ["UPDATE roles SET is_active=0",
+ "INSERT INTO permissions VALUES(9,'*');INSERT INTO role_permissions VALUES(10,9,1);INSERT INTO hrm_staff_permission_overrides VALUES(100,3,0)"]){
+ const f=fixture();f.state.beforeBatch=sql=>sql.exec(change);
+ assert.equal((await save(f,{expiry:day(1)})).status,409);
+ assert.equal(row(f).expire_date,'2001-01-01');
+}
+{
+ const f=ui().mount();await f.flush();
+ const field=find(f,node=>node.props?.onDuration);field.props.onDuration('hours',2);
+ await f.flush();f.submit();await f.flush();
+ assert.deepEqual(f.posts[0].body.changes,{graceUntil:{unit:'hours',quantity:2}});
+ f.respond({success:false,error:'Record changed.'});await f.flush();
+ find(f,node=>node.props?.['data-menu-key']==='reload-billing-settings').props.onClick();await f.flush();
+ f.edit('expiry',day(3));await f.flush();f.submit();await f.flush();
+ assert.deepEqual(f.posts[1].body.changes,{expiry:day(3)});
+}
+{
+ const bulk=await ns('app/routes/api.customers-bulk.tsx'),f=fixture(),money=financial(f);
+ f.sql.exec("CREATE TABLE customer_bulk_audit(actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count)");
+ const ids=[1];
+ for(let index=3;index<=101;index++){
+   f.sql.prepare("INSERT INTO customers(id,package_id,mikrotik_router_id,expire_date) VALUES(?,1,10,?)").run(index,index===3?day(5):null);
+   ids.push(index);
+ }
+ const extend=async targets=>bulk.action(input(f,req('POST',{action:'extend-expiry',days:2,ids:targets})));
+ assert.equal((await extend([1,2])).status,403);assert.equal(row(f).expire_date,'2001-01-01');
+ assert.equal((await extend(ids)).status,200);assert.equal(row(f).expire_date,day(2));
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM customers WHERE expire_date=?').get(day(2)).n,99);
+ assert.equal(f.sql.prepare('SELECT expire_date FROM customers WHERE id=3').get().expire_date,day(7));
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM customer_bulk_audit').get().n,1);
+ assert.equal(financial(f),money);
+}
+console.log('PASS: Dhaka bulk extension for 100 customers, timed grace preservation and removal, exact deadline, same-day cycle, stale duration and authorization races.');

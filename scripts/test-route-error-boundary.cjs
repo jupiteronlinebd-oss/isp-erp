@@ -179,6 +179,8 @@ let shellPath = '/billing/list', shellData;
 const localSearch = React.createElement('form', {method:'get',action:'/billing/list','aria-label':'Local billing search'},
   React.createElement('input',{name:'q',defaultValue:'local query'}),React.createElement('button',{type:'submit'},'Search billing'));
 const shell = {};
+const navigation=require('../app/lib/ui-navigation.ts');
+const shellNavigation={...navigation,navGroups:[]};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
     if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
@@ -190,7 +192,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
-    if(name==='./lib/ui-navigation')return {navGroups:[]};
+    if(name==='./lib/ui-navigation')return shellNavigation;
     if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
     if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
@@ -226,6 +228,18 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
   }
 }
+shellPath='/billing/list';
+shellNavigation.navGroups=navigation.navGroups;
+for(const [permissions,hidden,expected] of [
+  [['network.view','customers.view'],false,true],[['network.view','customers.list'],false,true],
+  [['network.view'],false,false],[['customers.view'],false,false],[['*'],true,false],
+]){
+  shellData={...shellData,sessionRole:'staff',sessionPermissions:permissions,hiddenMenuPaths:hidden?['/network/online-clients']:[]};
+  const html=renderShell();
+  const sidebar=html.match(/<nav class="j-nav"[^>]*>[\s\S]*?<\/nav>/)[0];
+  assert.equal((sidebar.match(/href="\/network\/online-clients"/g)||[]).length,Number(expected));
+}
+shellNavigation.navGroups=[];
 shellPath='/network/collector/ubuntu';
 for(const [role,allowed] of [['super_admin',true],['admin',false]]){
   shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};

@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
+import { publishCustomerUpdate } from "../lib/customer-updates";
 import { useUiLanguage } from "../lib/use-ui-language";
 
-type Payment = {id:number;invoice_id:number;customer_id:number;amount:number;payment_method:string;transaction_id:string|null;reference:string|null;payment_date:string;received_by:number|null;customer_name:string|null;invoice_number:string|null};
+type Payment = {id:number;can_review:boolean;can_reject:boolean;invoice_id:number;customer_id:number;amount:number;payment_method:string;transaction_id:string|null;reference:string|null;payment_date:string;received_by:number|null;customer_name:string|null;invoice_number:string|null};
 type Transfer = {id:number;request_number:string;from_account:string;to_account:string;amount:number;currency:string;reference:string|null;reason:string;requested_by:number;created_at:string};
 type ApiResult<T> = {success:boolean;data?:T;error?:string;message?:string};
 
 export default function PaymentApprovalsPage(){
- const {t}=useUiLanguage();
+ const {t, language}=useUiLanguage();
  const [payments,setPayments]=useState<Payment[]>([]);
  const [transfers,setTransfers]=useState<Transfer[]>([]);
  const [loading,setLoading]=useState(true);
@@ -32,13 +33,24 @@ export default function PaymentApprovalsPage(){
  }
  useEffect(()=>{void load();},[]);
  async function decide(kind:"payment"|"transfer",id:number,decision:"approve"|"reject"){
+  const payment=kind==="payment"?payments.find(row=>row.id===id):null;
+  if(kind==="payment"&&(!payment?.can_review||(decision==="reject"&&!payment.can_reject)))return;
+  if(payment&&!payment.can_reject&&!window.confirm((language==="bn"?"নিজের বিল এন্ট্রি অনুমোদন করবেন? অনুমোদন অডিট লগে থাকবে।":"Approve your own entry? The audit log will record this self-approval.")+" · #"+id+" · "+money(payment.amount)))return;
+  let reason="";
+  if(payment&&decision==="reject"){
+   const answer=window.prompt((language==="bn"?"বিল এন্ট্রি বাতিলের কারণ লিখুন":"Enter the reason for rejecting this payment")+" · "+payment.customer_name+" · "+money(payment.amount));
+   if(answer===null)return;
+   reason=answer.trim();
+   if(!reason||reason.length>500){setError(language==="bn"?"১ থেকে ৫০০ অক্ষরের মধ্যে কারণ লিখুন।":"Enter a rejection reason of 1 to 500 characters.");return;}
+  }
   const key=kind+":"+id;setBusy(key);setError("");setNotice("");
   try{
    const url=kind==="payment"?"/api/payments/approvals":"/api/payment-transfers/approvals";
-   const payload=kind==="payment"?{payment_id:id,decision}:{request_id:id,decision};
+   const payload=kind==="payment"?{payment_id:id,decision,reason}:{request_id:id,decision};
    const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
    const j=await r.json() as any;
    if(!r.ok||!j.success) throw new Error(j.error||"Decision could not be saved");
+   if(payment)publishCustomerUpdate(Number(payment.customer_id),"payment");
    setNotice(j.message||"Decision saved");await load();
   }catch(e){setError(e instanceof Error?e.message:"Decision failed");}
   finally{setBusy("");}
@@ -48,7 +60,7 @@ export default function PaymentApprovalsPage(){
  const btn=(bg:string):React.CSSProperties=>({border:0,borderRadius:7,padding:"8px 12px",background:bg,color:"#fff",fontWeight:700,cursor:"pointer",fontSize:12});
  return <main style={{maxWidth:1200,margin:"0 auto",color:"#1e293b"}}>
   <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:18}}>
-   <div><div style={{fontSize:12,color:"#64748b"}}>{t("Finance / Controls")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>Payment & Transfer Approvals</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Review pending entries. The person who submitted a payment or transfer cannot approve it.")}</p></div>
+   <div><div style={{fontSize:12,color:"#64748b"}}>{t("Finance / Controls")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>Payment & Transfer Approvals</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{language==="bn"?"শুধু অ্যাডমিন ও সুপার অ্যাডমিন নিজের বিল এন্ট্রি অনুমোদন করতে পারেন। এন্ট্রি বাতিল ও ট্রান্সফার অনুমোদনের জন্য অন্য অনুমোদনকারী লাগবে।":"Only Admin and Super Admin may approve a bill they entered and received. Rejections and transfers require another reviewer."}</p></div>
    <button onClick={()=>void load()} disabled={loading||!!busy} style={btn("#334155")}>↻ Refresh</button>
   </header>
   {notice&&<p role="status" style={{background:"#ecfdf5",color:"#047857",padding:11,borderRadius:8}}>{notice}</p>}
@@ -62,7 +74,7 @@ export default function PaymentApprovalsPage(){
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{p.customer_name||("Customer #"+p.customer_id)}</td>
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{p.payment_method}<div style={{color:"#64748b"}}>{p.reference||p.transaction_id||"—"}</div></td>
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700}}>{money(p.amount)}</td>
-     <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}><button disabled={!!busy} onClick={()=>void decide("payment",p.id,"approve")} style={btn("#15803d")}>{busy==="payment:"+p.id?"…":"Approve"}</button> <button disabled={!!busy} onClick={()=>void decide("payment",p.id,"reject")} style={btn("#b91c1c")}>{t("Reject")}</button></td>
+     <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}>{!p.can_review?<small>{language==="bn"?"অন্য অনুমোদনকারীর অপেক্ষায়":"Needs another approver"}</small>:<><button disabled={!!busy} onClick={()=>void decide("payment",p.id,"approve")} style={btn("#15803d")}>{busy==="payment:"+p.id?"…":"Approve"}</button> {p.can_reject&&<button disabled={!!busy} onClick={()=>void decide("payment",p.id,"reject")} style={btn("#b91c1c")}>{t("Reject")}</button>}</>}</td>
     </tr>)}</tbody></table></div>}
   </section>}
   {transferAccess&&<section style={panel}>

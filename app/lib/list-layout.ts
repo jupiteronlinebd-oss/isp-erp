@@ -9,7 +9,7 @@ export type ListItem = ActionAppearance & {
   id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
-export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1; billingRosterVersion?:1; billingPublicationInherited?:true; clientRosterVersion?:1};
+export type ListLayout = {connectionButton?: import("./erp-appearance").ConnectionButtonDesign | null; revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1; billingRosterVersion?:1; billingPublicationInherited?:true; clientRosterVersion?:1};
 export const rosterActionIds = ["profile","extend-date","message","package-scheduler","status-scheduler","history","laser","edit"] as const;
 export const billingRosterColumnOrder:readonly number[]=[2,1,0,5,6,3,4,7,8,9,14,16,10,11,12,13,15,17,18,19];
 const clientRosterColumnOrder:readonly number[]=[2,1,0,5,6,3,4,7,8,12,15,11,13,14,16,17,21,18,9,10,23,22,20,19,24];

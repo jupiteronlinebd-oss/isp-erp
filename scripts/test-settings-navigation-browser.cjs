@@ -3,6 +3,78 @@ const fs = require("node:fs");
 const { buildSync } = require("esbuild");
 const { chromium } = require("playwright");
 
+// Real list editor and React Router submission. The server tests exercise D1 persistence.
+async function checkSwitchSettings(browser) {
+  const bundle=buildSync({
+    stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+      import {createRoot} from "react-dom/client";
+      import {createBrowserRouter,RouterProvider} from "react-router";
+      import ListLayoutSettings from "./app/routes/settings-list-layout";
+      import {initialItems} from "./app/lib/list-layout";
+      const read=list=>JSON.parse(localStorage.getItem(list))||{revision:0,items:initialItems(list)};
+      const router=createBrowserRouter([{id:"root",loader:()=>({appearance:null}),children:[{
+        path:"/settings/list-layout/:list",Component:ListLayoutSettings,
+        loader:({params:{list}})=>({list,layout:read(list),fields:[],permissions:[]}),
+        action:async({params:{list},request})=>{
+          const data=await request.json();
+          if(request.method!=="POST"||data.revision!==read(list).revision||!data.items.length)return {error:"Invalid submission"};
+          data.revision++;localStorage.setItem(list,JSON.stringify(data));
+          return {revision:data.revision,error:""};
+        }
+      }]}]);
+      createRoot(document.getElementById("app")).render(<div className="j-shell" data-theme={window.mode}><div className="j-content"><RouterProvider router={router}/></div></div>);
+    `},bundle:true,write:false,platform:"browser",jsx:"automatic",loader:{".css":"empty"},define:{"process.env.NODE_ENV":'"production"'}
+  }).outputFiles[0].text;
+  const css=["styles/theme-tokens","styles/reference-workspaces","styles/jupiter-brand","components/customer-connection-control"].map(x=>fs.readFileSync("app/"+x+".css","utf8")).join("\n");
+  const page=await browser.newPage();
+  await page.route("**/*",r=>r.fulfill({contentType:"text/html",body:'<div id="app"></div>'}));
+  const button=name=>page.getByRole("button",{name,exact:true}), field=k=>page.locator('[data-connection-field="'+k+'"]');
+  async function open(list,width,mode){
+    await page.setViewportSize({width,height:850});
+    await page.goto("https://fixture.invalid/settings/list-layout/"+list);
+    await page.evaluate(theme=>{window.mode=theme;localStorage.setItem("jupiter-ui-language","en")},mode);
+    await page.addStyleTag({content:css});await page.addScriptTag({content:bundle});
+    await button("ON/OFF").click();
+  }
+  const designs={
+    clients:{width:96,height:40,circleSize:34,fontSize:14,onColor:"#0f3a4a",offColor:"#822440",onTextColor:"#c4ffef",offTextColor:"#ffebf4"},
+    billing:{width:61,height:28,circleSize:18,fontSize:10,onColor:"#d8f8cb",offColor:"#f5c0b2",onTextColor:"#102a19",offTextColor:"#450d0d"}
+  };
+  for(const [list,width,theme] of [["clients",360,"dark"],["billing",1440,"light"]]){
+    await open(list,width,theme);
+    assert.equal(await field("width").inputValue(),"56");
+    await field("size").selectOption("compact");assert.equal(await field("width").inputValue(),"44");
+    for(const [key,value] of Object.entries(designs[list]))await field(key).evaluate((el,v)=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,String(v));
+      el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));
+    },value);
+    if(list==="clients"){
+      // Re-expanding the permitted range must not leave the old clamped values in React.
+      for(const key of ["width","height"])await field(key).press("Home");
+      for(const key of ["width","height","circleSize","fontSize"])await field(key).press("End");
+    }
+    await button("Columns").click();await button("ON/OFF").click();await button("Save").click();
+    await page.getByText("Saved",{exact:true}).waitFor();
+  }
+  for(const [list,width,theme] of [["clients",1440,"light"],["billing",390,"dark"]]){
+    await open(list,width,theme);
+    for(const [key,value] of Object.entries(designs[list]))assert.equal(await field(key).inputValue(),String(value));
+    const preview=await page.locator(".connection-design-preview .connection-pill").evaluateAll(nodes=>nodes.map(el=>{
+      const label=el.querySelector(".connection-pill-label"),range=document.createRange();
+      range.selectNodeContents(label);
+      return [el.offsetWidth,el.offsetHeight,el.querySelector(".connection-pill-knob").offsetWidth,parseFloat(getComputedStyle(label).fontSize),range.getClientRects().length];
+    }));
+    const {width:w,height,circleSize,fontSize}=designs[list];
+    assert.deepEqual(preview,Array(2).fill([w,height,circleSize,fontSize,1]));
+  }
+  await button("Use Appearance Studio settings").click();await button("Save").click();
+  await page.getByText("Saved",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("billing")).connectionButton),null);
+  await open("clients",412,"dark");assert.equal(await field("width").inputValue(),"96");
+  await page.close();
+  console.log("PASS actual Client/Billing Settings ON/OFF editing, previews, submission, reload, isolation and inheritance.");
+}
+
 async function run() {
   const bundle = buildSync({
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -97,11 +169,21 @@ async function run() {
       assert.equal(await ping.getAttribute("aria-current"),"page");
       assert.equal(await network.locator('a[aria-current="page"]').count(),1);
       assert.equal(await page.locator('[data-network-workspace="nav0.4.ping"] a[href="/network/packet-loss"]').getAttribute("aria-current"),"page");
+      const clients=page.locator('details:has(> summary[data-menu-key="nav0.1"])');
+      await clients.locator(':scope > summary').click();
+      const monitor=clients.locator('a[href="/network/online-clients"]');
+      assert.equal(await monitor.evaluate(node=>node.lastChild.textContent),lang==="bn"?"গ্রাহক মনিটরিং তালিকা":"Client Monitoring List");
+      await monitor.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/online-clients");
+      assert.equal(await monitor.getAttribute("aria-current"),"page");
+      assert.equal(await page.locator(".j-nav a[aria-current=page]").count(),1);
+      assert.equal(await page.locator('[data-network-workspace="nav0.4.graphs"] a[href="/network/online-clients"]').getAttribute("aria-current"),"page");
       const links=await page.locator(".j-nav a").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href")));
       assert.equal(links.length,new Set(links).size);
       await page.close();
       console.log("PASS Settings, keyboard, search appearance and unique network navigation",width,lang,mode);
     }
+    await checkSwitchSettings(browser);
     const guide=await browser.newPage({viewport:{width:1040,height:760}});
     await guide.route("**/*",route=>route.request().url().endsWith("/api/nms")?route.fulfill({json:{success:true,ticket:"a".repeat(64),sha:"b".repeat(64),tenant:"fixture-isp",expires:Date.now()+600000}}):route.fulfill({contentType:"text/html",body:'<div id="app"></div>'}));
     await guide.goto("https://fixture.invalid");await guide.evaluate(()=>{window.fixture={guide:true};localStorage.setItem("jupiter-ui-language","en")});

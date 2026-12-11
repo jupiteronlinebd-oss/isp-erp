@@ -106,10 +106,12 @@ async function projection(a:Awaited<ReturnType<typeof authorized>>,row:Row,acces
 }
 function permissionSql(permission:string){
  const key=permission.replaceAll("'","''");
- return `EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN ('${key}','*') AND (
+ return `NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides denied JOIN permissions p ON p.id=denied.permission_id
+   WHERE denied.staff_id=actor.id AND p.permission_key='${key}' AND denied.allowed=0)
+  AND EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN ('${key}','*') AND (
   EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=actor.id AND ov.permission_id=perm.id AND ov.allowed=1)
   OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides ov WHERE ov.staff_id=actor.id AND ov.permission_id=perm.id)
-   AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles role ON role.id=sa.role_id
+   AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles role ON role.id=sa.role_id AND role.is_active=1
     JOIN role_permissions rp ON rp.role_id=role.id AND rp.permission_id=perm.id AND rp.allowed=1 WHERE sa.staff_id=actor.id))))`;
 }
 function actorGuard(actor:StaffSession,authorizationStartedAt:number,permissions:string[]){
@@ -144,7 +146,11 @@ export async function action(input:ActionFunctionArgs){
    if(a.mode==="settings")return failure("Use the customer billing settings dialog",400,a.id);
    version=String(form.get("version")||"");previous=String(form.get("previous")??"");
    const unit=String(form.get("graceUnit")||"date");
-   changes={[a.mode==="expiry"?"expiry":"graceUntil"]:a.mode==="grace"&&unit!=="date"?{unit,quantity:Number(form.get("quantity"))}:String(form.get("date")??"")};
+   const date=String(form.get("date")??"");
+   // A timed grant has no calendar input value. A blank, untouched form
+   // must keep it unless the operator explicitly chooses Clear grace.
+   changes=a.mode==="expiry"?{expiry:date}:{graceUntil:unit==="clear"?null:
+    unit==="date"?(!date&&previous.includes("T")?previous:date):{unit,quantity:Number(form.get("quantity"))}};
   }else return failure("JSON or form data required",415,a.id);
   const requested=Object.keys(changes);
   if(!requested.length||requested.some(key=>!keys.includes(key as CustomerBillingField)))return failure("Choose supported billing settings",400,a.id);

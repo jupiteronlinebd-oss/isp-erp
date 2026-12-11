@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { connectionButtonTokens, type ConnectionButtonDesign } from "../lib/erp-appearance";
+
+// Omit overrides entirely when this list follows the shared appearance.
+export function listConnectionStyle(view?:{connectionButton?:ConnectionButtonDesign|null}){
+ return view?.connectionButton ? connectionButtonTokens(view.connectionButton) as CSSProperties : undefined;
+}
 
 /** All four independent data routes use this single Billing visual root. */
 export type BillingReferenceWorkspace = "billing" | "clients" | "monitoring" | "left";

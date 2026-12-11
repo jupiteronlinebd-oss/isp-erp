@@ -7,8 +7,46 @@
  --billing-reference-action-radius:7px;
  --billing-reference-action-gap:6px;
  --billing-reference-pill-radius:20px;
- --billing-reference-header-ink:var(--color-text-main,var(--jos-ink,#1e293b));
- --billing-reference-header-paper:color-mix(in srgb,var(--color-primary,#0088cc) 8%,var(--ref-white,#fff));
+}
+/* Keep the same header contrast on every staff list, including older tables
+   with page-specific !important fills. Payment forms and print stay separate. */
+@layer staff-list-headings {
+ @media screen {
+  :is(.j-shell[data-jupiter-brand],.monitor-shell) {
+   --billing-reference-header-paper:#1e293b;
+   --billing-reference-header-ink:#fff;
+   --staff-column-rule:#435065;
+   --staff-column-edge:#26b9d1;
+  }
+  :is(.j-shell[data-jupiter-brand],.monitor-shell)[data-theme="dark"] {
+   --billing-reference-header-paper:#86d2e5;
+   --billing-reference-header-ink:#0a2236;
+   --staff-column-rule:#60adbf;
+   --staff-column-edge:#2ca1bc;
+  }
+  :is(.j-shell[data-jupiter-brand],.monitor-shell) table:not(.quick-collect-dialog *, .jos-invoice *, .pg-page *) > thead {
+   &, & > tr, & > tr > :is(th,td) {
+    background:var(--billing-reference-header-paper)!important;
+    color:var(--billing-reference-header-ink)!important;
+   }
+   & > tr > :is(th,td) {
+    font-weight:750!important;
+    border-inline-end-color:var(--staff-column-rule)!important;
+    border-bottom-color:var(--staff-column-edge)!important;
+   }
+   & :is(th,td)::before, & :is(th,td) :is(a,button,summary,span,strong,b,small) {
+    color:var(--billing-reference-header-ink)!important;
+    font-weight:750!important;
+   }
+   & :is(.staff-sort,.roster-sort,th > a,th > button) {
+    background:transparent!important;
+   }
+   & :is(th[aria-sort] .staff-sort,button:hover,button:focus-visible,a:focus-visible) {
+    outline:1px solid currentColor;
+    outline-offset:-2px;
+   }
+  }
+ }
 }
 /* Preserve Billing's existing 8px phone/tablet and 20px desktop quick-filter corners.
  * Apply the same responsive token to every master-list subscriber at every width. */
@@ -409,7 +447,7 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>:is(thead,tbody)>tr>:is(th,td){box-sizing:border-box;border:0!important;border-inline-end:1px solid var(--roster-rule)!important;border-bottom:1px solid var(--roster-rule)!important;align-self:stretch;align-content:center;vertical-align:middle}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr{border:0!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>thead>tr>th{background:color-mix(in srgb,var(--color-primary) 7%,var(--ref-white))!important;font-weight:650}
-.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-master="billing"] :is(.client-roster-table,.left-card-table)>thead>tr>th{color:var(--billing-reference-header-ink)!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-billing-reference-master="billing"] :is(.client-roster-table,.left-card-table)>thead>tr>th{color:var(--billing-reference-header-ink,var(--color-text-main,var(--jos-ink,#1e293b)))!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(.client-roster-table,.ocm-compact-scroll table)>tbody>tr:is(:hover,:focus-within)>td{background:color-mix(in srgb,var(--color-primary) 3%,var(--ref-white))}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table,.ocm-page table) .billing-status-button{min-height:24px!important;max-width:100%;padding:1px 5px!important;font-size:10px!important}
 }
@@ -423,14 +461,14 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table)>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){min-height:48px}
 .j-shell[data-jupiter-brand] .ocm-page .client-roster-table tr[data-ref-expanded=false] :is(.ocm-optical,.ocm-details,.ocm-copy,.ocm-traffic-meta){display:none!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>td{height:48px!important;padding-block:2px!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]:has(.billing-entry-pending)>td{height:auto!important;min-height:48px}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control]>div{zoom:1}
 }
 
 /* Keep the sidebar and its divider together while the staff workspace scrolls.
    The sidebar retains its own rail width, collapsed state and Appearance colors. */
 @media screen and (min-width:1101px) and (min-device-width:761px){
- .j-shell[data-jupiter-brand]{--staff-divider:color-mix(in srgb,var(--staff-rail-color,var(--erp-sidebar,#13294b)) 84%,white);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px}
- .j-shell[data-jupiter-brand="default"]{--staff-rail-color:#13294b}
+ .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar{
   position:sticky!important;inset-block-start:0;align-self:flex-start;flex-shrink:0;
   height:100vh;height:100dvh;max-height:100dvh;min-height:0!important;margin:0;
@@ -439,7 +477,7 @@
  }
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main{margin-inline:0;min-width:0}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-content{--staff-page-inset:clamp(10px,1vw,16px);padding-inline:var(--staff-page-inset)!important;padding-block:var(--staff-page-inset)!important;box-sizing:border-box}
- .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0;background:var(--staff-divider)!important;color:var(--erp-sidebarText,#fff);border-block-end:1px solid var(--staff-divider-line)!important;box-sizing:border-box;box-shadow:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0;border-block-end:1px solid var(--staff-divider-line)!important;box-sizing:border-box;box-shadow:none!important}
  /* Both desktop header boxes end on the same pixel, including their one-pixel rule. */
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>:is(.j-sidebar,.j-main)>:is(.j-brand,.j-topbar){
    box-sizing:border-box!important;height:var(--staff-desktop-head-height)!important;min-height:var(--staff-desktop-head-height)!important;max-height:var(--staff-desktop-head-height)!important;
@@ -498,8 +536,6 @@
 }
 @media screen and (min-width:1000px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]{min-width:var(--staff-grid-min,0px)!important}
- /* Include the two table border pixels so Actions stays inside the Staff Grid row. */
- .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true]>:is(thead,tbody)>tr:has(>[data-staff-col]):not([data-ref-expanded=true]){width:calc(100% + 2px)!important;min-width:calc(100% + 2px)!important}
  /* Keep the established sort glyph space after resetting inherited card padding. */
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] #billing-list-table[data-personal-grid=true] thead th:has(.staff-sort){padding-inline:5px 22px!important}
  /* Preserve the Staff Grid final Actions track; do not apply the phone-card named area. */
@@ -600,5 +636,46 @@
   width:auto;
   max-width:none;
   box-sizing:border-box;
+ }
+}
+
+/* Keep physical ON/OFF labels clear of the thumb under dense table typography. */
+:is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill{
+ min-width:max(44px,var(--connection-switch-width,56px))!important;
+ border-radius:var(--connection-switch-radius,999px)!important;
+ white-space:nowrap!important;
+ box-shadow:var(--connection-switch-shadow,none);
+}
+:is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill .connection-pill-label{
+ white-space:nowrap!important;word-break:normal!important;overflow-wrap:normal!important;
+ font:800 var(--connection-switch-font,11px)/1 Arial,sans-serif!important;
+ letter-spacing:0!important;text-indent:0;
+}
+:is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill:not([data-connection-state="pending"]){
+ border-color:rgba(15,23,42,.18);
+ background-image:linear-gradient(#ffffff14,transparent 55%,#0f172a0a);
+}
+
+@media screen and (max-width:520px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-quickbar .billing-reference-pills:has([data-client-status-tab]){
+  flex-wrap:wrap!important;gap:3px!important;overflow:visible;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-pills:has([data-client-status-tab])>a{
+  flex:1 0 auto;white-space:nowrap;padding-inline:2px!important
+ }
+}
+
+/* The automatic dark-theme ink selector must yield to saved button colors. */
+@layer staff-switch-colors {
+ :is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill-label{
+  color:inherit!important;-webkit-text-fill-color:currentColor!important
+ }
+ :is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill[data-connection-state="off"]{
+  color:var(--connection-switch-off-ink,#fff)!important;
+  background-color:var(--connection-switch-off,#b53d4c)!important;
+ }
+ :is([data-billing-reference-workspace],.ocm-page,.connection-design-preview) .connection-list-control .connection-pill[data-connection-state="on"]{
+  color:var(--connection-switch-on-ink,#fff)!important;
+  background-color:var(--connection-switch-on,#047857)!important;
  }
 }

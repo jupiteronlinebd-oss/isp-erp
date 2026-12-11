@@ -236,6 +236,7 @@ for(const [permissions,readable,collectable] of [
  principal=actor(100,'staff',permissions);queries=[];const result=await call();
  assert.equal(result.canViewBillingStatus,readable,permissions.join(','));assert.equal(result.canPay,collectable,permissions.join(','));
  assert.equal(result.canViewPayments,permissions.includes('payments.view'));
+ assert.ok(result.clients.every(c=>c.pending_collection_count===(result.canViewPayments?1:undefined)),'Authorized pending shortcut only, including partial payments');
  assert.equal(result.canViewExpiry,readable);
  assert.equal(result.canViewPaymentMetadata,readable&&permissions.includes('payments.view'));
  assert.equal(financeQueries().length,readable?1:0,'No financial query without read permission');

@@ -255,6 +255,46 @@ function CustomerRowDialogAction({kind,customerId,customerName,href,label,face,s
     {kind!=="message"&&<footer><Link to={href}>{t(kind==="history"?"Payment History":"Open full page")} ↗</Link></footer>}
   </dialog>,trigger.current?.closest(".j-shell")||document.body)}</>;
 }
+// The same permission-filtered command moves up to the table toolbar on selection.
+export function SelectedSync({list,view,ids,disabled=false,onUpdated}:{
+  list:ListName|"monitoring";view:ListView;ids:readonly number[];disabled?:boolean;onUpdated:()=>void;
+}){
+  const {t,language}=useUiLanguage();
+  const [busy,setBusy]=useState(false);
+  const inFlight=useRef(false);
+  const item=view.items.find(i=>i.id==="sync"&&i.enabled);
+  if(!item||!ids.length)return null;
+  const label=item.label==="Sync Selected PPPoE Status"
+    ? (language==="bn"?"নির্বাচিত সিঙ্ক":"Selected Sync")
+    : language==="bn"&&item.labelBn?item.labelBn:t(item.label);
+  async function sync(){
+    if(disabled||inFlight.current||!ids.length||ids.length>100)return;
+    const prompt=t("Read and sync live PPPoE status for {count} selected customers from MikroTik? Router configuration will not change.");
+    if(!window.confirm(prompt.replace("{count}",String(ids.length))))return;
+    inFlight.current=true;
+    setBusy(true);
+    try{
+      const response=await fetch("/api/mikrotik/sync-selected-clients",{
+        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})
+      });
+      const result=await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;errors?:Array<{router?:string;error?:string}>};
+      if(!response.ok||!result.success)throw Error(result.error||result.message||t("MikroTik status sync failed"));
+      const messages=[
+        result.message||t("{count} client statuses synced").replace("{count}",String(result.synced||0)),
+        t("Online")+": "+(result.online||0)+" · "+t("Offline")+": "+(result.offline||0)+" · "+t("Unmapped")+": "+(result.unmapped||0)
+      ];
+      for(const error of result.errors||[])messages.push((error.router||t("Router"))+": "+(error.error||t("MikroTik status sync failed")));
+      window.alert(messages.join("\n"));
+      onUpdated();
+    }catch(error){
+      window.alert(error instanceof Error?error.message:t("MikroTik status sync failed"));
+    }finally{inFlight.current=false;setBusy(false);}
+  }
+  return <button type="button" data-menu-key={list+"-sync"} data-selected-sync="" style={paint(item)}
+    disabled={disabled||busy||ids.length>100} aria-busy={busy} aria-label={label+" ("+ids.length+")"}
+    title={t(item.label)} onClick={sync}>{busy?t("Refreshing…"):actionFace(item,label)} ({ids.length})</button>;
+}
+
 export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod,returnTo,rowDetails}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string;returnTo?:"clients"|"billing"|"monitoring";rowDetails?:ReactNode}) {
   const {t,language}=useUiLanguage();
   const [showMore,setShowMore]=useState(false);
@@ -272,7 +312,7 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
       const defaultLabels:Record<string,string>={"Extend Date":"Extend Expire Date","Received Bill History":"Money Receipt","Edit":"Edit Client"};
       const label=t(mode==="row"&&referenceRow?defaultLabels[i.label]||i.label:i.label);
       const face=mode==="row"&&referenceRow?rowActionFace(i,label):actionFace(i,label);
-      if(mode==="row"&&i.id==="extend-date")return <CustomerBillingSettings key={i.id} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} allowed variant="menu" from={returnTo||list} label={label} focusField="expiry" triggerProps={{"data-roster-action":"extend-date","data-menu-key":list+"-extend-date",style:paint(i)}}>{face}</CustomerBillingSettings>;
+      if(mode==="row"&&i.id==="extend-date")return <CustomerBillingSettings key={i.id} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} allowed variant="menu" from={returnTo||list} label={label} focusField="expiry" triggerProps={{"data-roster-action":"extend-date","data-menu-key":list+"-extend-date",title:language==="bn"?"মেয়াদ ও গ্রেস পিরিয়ড":"Extend expiry / Grace period",style:paint(i)}}>{face}</CustomerBillingSettings>;
       if(mode==="row"&&["profile","message","history"].includes(i.id))return <CustomerRowDialogAction key={i.id} kind={i.id as "profile"|"message"|"history"} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} menuKey={list+"-"+i.id} href={href} label={label} face={face} style={paint(i)}/>;
       if(mode==="row"&&i.id==="laser")return <ClientNetworkDetails key={i.id} customerId={Number(row?.id||row?.customer_id)} allowed label={face} modal triggerProps={{"data-roster-action":"laser","data-menu-key":list+"-laser",style:paint(i)}}/>;
       return <Link key={i.id} data-menu-key={list+"-"+i.id} data-roster-action={mode==="row"?i.id:undefined} style={paint(i)} title={i.display==="icon"?label:undefined} to={href}>{face}</Link>;

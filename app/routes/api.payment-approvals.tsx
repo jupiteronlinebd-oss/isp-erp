@@ -2,21 +2,127 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import {getPaymentSettlementScope,PaymentSettlementEngine,SettlementError} from "../lib/payment-settlement.server";
 
+type PaymentIdentity = { entry_by: number | null; received_by: number | null };
+type PendingPayment = PaymentIdentity & {
+  id: number; invoice_id: number; customer_id: number; amount: number; advance_amount: number;
+  discount_amount: number; payment_method: string; payment_status: string; transaction_id: string | null;
+  settlement: number;
+};
+const isOwn = (p: PaymentIdentity, id: number) => p.entry_by === id || p.received_by === id;
+const canApproveOwn = (p: PaymentIdentity, actor: {role:string; staffId:number}) =>
+  (actor.role === "admin" || actor.role === "super_admin") &&
+  p.entry_by === actor.staffId && p.received_by === actor.staffId;
+
+// The database exception covers an exact set of ordinary pending entries in
+// this D1 transaction. Standard independent reviews never open a review context.
+function reviewStatements(db:D1Database, rows:PendingPayment[], actor:{staffId:number;role:string},
+  decision:"completed"|"rejected", bulk:boolean, reason:string, accounts:Map<string,number>, ownIds:number[], balances:boolean) {
+  const reviewer=actor.staffId, count=rows.length, operation=crypto.randomUUID();
+  const contextIds=JSON.stringify(ownIds);
+  const expected=JSON.stringify(rows.map(p=>({
+    ...p, account:accounts.get(p.payment_method.toLowerCase())??null,
+    audit:{
+      decision, batch:bulk, selected_count:count, reason:reason||null, approval_operation:operation,
+      finance_account_id:accounts.get(p.payment_method.toLowerCase())??null,
+      selfApproval:isOwn(p,reviewer), initiator:p.entry_by, received_by:p.received_by, approver:reviewer
+    }
+  })));
+  const statements:D1PreparedStatement[]=[];
+  if(ownIds.length) {
+    statements.push(db.prepare(`INSERT INTO daily_collection_review_context(singleton,reviewer_id,payment_ids)
+      SELECT 1,id,? FROM staff WHERE id=? AND is_active=1 AND role IN ('admin','super_admin')`)
+      .bind(contextIds,reviewer));
+  }
+  const financial=decision==="completed"?`
+    AND EXISTS (SELECT 1 FROM invoices i JOIN customers c ON c.id=i.customer_id
+      WHERE i.id=p.invoice_id AND i.customer_id=p.customer_id AND c.archived_at IS NULL
+        AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue','paid'))
+    AND EXISTS (SELECT 1 FROM finance_accounts a WHERE a.id=json_extract(e.value,'$.account')
+      AND a.account_name=p.payment_method COLLATE NOCASE AND a.status='active')
+    AND NOT EXISTS (SELECT 1 FROM finance_ledger_entries old WHERE old.reference_type='payment'
+      AND old.reference_id=CAST(p.id AS TEXT) AND old.entry_type='customer_payment')`:"";
+  // Recheck the active role and every selected identity and amount under the
+  // write lock. A stale entry makes the whole selection ineligible.
+  statements.push(db.prepare(`WITH eligible AS MATERIALIZED (
+      SELECT p.id FROM payments p JOIN json_each(?) e ON p.id=json_extract(e.value,'$.id')
+      JOIN staff s ON s.id=? AND s.is_active=1 AND s.role=?
+      WHERE p.payment_status='pending' AND p.approved_by IS NULL AND p.approved_at IS NULL
+        AND p.customer_id IS json_extract(e.value,'$.customer_id')
+        AND p.invoice_id IS json_extract(e.value,'$.invoice_id')
+        AND p.transaction_id IS json_extract(e.value,'$.transaction_id')
+        AND p.entry_by IS json_extract(e.value,'$.entry_by')
+        AND p.received_by IS json_extract(e.value,'$.received_by')
+        AND p.amount IS json_extract(e.value,'$.amount')
+        AND COALESCE(p.advance_amount,0) IS json_extract(e.value,'$.advance_amount')
+        AND COALESCE(p.discount_amount,0) IS json_extract(e.value,'$.discount_amount')
+        AND p.payment_method IS json_extract(e.value,'$.payment_method')
+        AND ((p.entry_by IS NOT s.id AND p.received_by IS NOT s.id)
+          OR (s.role IN ('admin','super_admin') AND p.entry_by=s.id AND p.received_by=s.id
+              AND p.id IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM payment_settlements ps WHERE ps.payment_id=p.id)))
+        AND NOT EXISTS (SELECT 1 FROM payment_reference_registry r JOIN unmatched_payments u
+          ON lower(trim(u.transaction_reference))=r.normalized_reference
+          WHERE r.source_type='payment' AND r.source_id=p.transaction_id AND u.status='assigned_pending'
+            AND u.assigned_customer_id=p.customer_id AND u.assigned_invoice_id=p.invoice_id)
+        ${financial})
+    UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now')
+    WHERE id IN (SELECT id FROM eligible) AND (SELECT COUNT(*) FROM eligible)=?`)
+    .bind(expected,reviewer,actor.role,contextIds,decision,reviewer,count));
+  // erp_audit_logs.action is NOT NULL. Any missed transition aborts the whole
+  // batch. Only rows with a receipt from this operation can update the books.
+  statements.push(db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+    SELECT ?,CASE WHEN changes()=? THEN ? ELSE NULL END,'payments','payment',
+      CAST(json_extract(e.value,'$.id') AS TEXT),json_extract(e.value,'$.audit') FROM json_each(?) e`)
+    .bind(reviewer,count,"payment."+decision,expected));
+  if(decision==="completed"){
+    const approved=`FROM json_each(?) e JOIN payments p ON p.id=json_extract(e.value,'$.id')
+      WHERE p.payment_status='completed' AND p.approved_by=? AND EXISTS(
+        SELECT 1 FROM erp_audit_logs l WHERE l.actor_staff_id=p.approved_by AND l.action='payment.completed'
+        AND l.module='payments' AND l.entity_type='payment' AND l.entity_id=CAST(p.id AS TEXT)
+        AND json_extract(l.after_json,'$.approval_operation')=?)`;
+    // Match Daily Collection reversals on installations with stored balances.
+    // Sum invoice allocations in paisa. Surplus cash stays outside this invoice.
+    const allocation=balances?"COALESCE(applied_amount,amount)":"amount";
+    const applied=`(${balances?"ROUND(COALESCE(invoices.advance_applied,0)*100)+":""}
+      (SELECT COALESCE(SUM(ROUND((${allocation}+COALESCE(discount_amount,0))*100)),0)
+       FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed'))`;
+    statements.push(db.prepare(`WITH totals AS MATERIALIZED (
+        SELECT id,${applied} AS settled FROM invoices WHERE id IN (SELECT p.invoice_id ${approved})
+      ) UPDATE invoices SET
+        ${balances?"paid_amount=totals.settled/100.0,due_amount=MAX(0,ROUND(invoices.amount*100)-totals.settled)/100.0,":""}
+        status=CASE WHEN totals.settled>=ROUND(invoices.amount*100) THEN 'paid'
+          WHEN totals.settled>0 THEN 'partial' ELSE 'unpaid' END,
+        paid_date=CASE WHEN totals.settled>=ROUND(invoices.amount*100) THEN COALESCE(invoices.paid_date,datetime('now')) ELSE NULL END
+      FROM totals WHERE totals.id=invoices.id`).bind(expected,reviewer,operation));
+    statements.push(db.prepare(`INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,
+        reference_type,reference_id,description,created_by)
+      SELECT json_extract(e.value,'$.account'),'in',p.amount+COALESCE(p.advance_amount,0),'BDT',
+        'customer_payment','payment',CAST(p.id AS TEXT),'Approved customer payment via '||p.payment_method,p.approved_by
+      ${approved}`).bind(expected,reviewer,operation));
+  }
+  if(ownIds.length)statements.push(db.prepare(`DELETE FROM daily_collection_review_context
+    WHERE singleton=1 AND reviewer_id=? AND payment_ids=?`).bind(reviewer,contextIds));
+  return statements;
+}
+
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const session=await getStaffSession(env,request);
   if(!session || !hasPermission(session,"payments.approve") || !hasPermission(session,"payment.approve_settlement")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
   const {results}=await env.DB.prepare(
-    "SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.entry_by,p.received_by,"+
+    "SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.entry_by,p.received_by,EXISTS(SELECT 1 FROM payment_settlements s WHERE s.payment_id=p.id) AS settlement,"+
     "c.name AS customer_name,i.invoice_number FROM payments p "+
     "LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id "+
     "WHERE p.payment_status='pending' ORDER BY p.payment_date ASC,p.id ASC LIMIT 100"
-  ).all();
+  ).all<PendingPayment>();
   // Historical approval endpoint remains active, but must not leak other branches.
   const scoped=[];
   for(const p of results){
     const scope=await getPaymentSettlementScope(env.DB,Number(p.customer_id),session);
-    if(scope.allowed)scoped.push(p);
+    if(scope.allowed){
+      const own=isOwn(p,session.staffId);
+      scoped.push({...p,can_review:!own||(!p.settlement&&canApproveOwn(p,session)),can_reject:!own});
+    }
   }
   return Response.json({success:true,data:scoped},{headers:{"Cache-Control":"no-store"}});
 }
@@ -32,6 +138,9 @@ export async function action({context,request}:ActionFunctionArgs) {
   try { body=await request.json(); } catch { return Response.json({success:false,error:"Malformed JSON"},{status:400}); }
   if(!body || typeof body!=="object" || Array.isArray(body)) return Response.json({success:false,error:"Invalid request body"},{status:400});
   const input=body as Record<string,unknown>;
+  const reason=typeof input.reason==="string"?input.reason.trim():"";
+  if(input.decision==="reject"&&(!reason||reason.length>500))
+    return Response.json({success:false,error:"A rejection reason of 1 to 500 characters is required."},{status:400});
   const rawIds=Array.isArray(input.payment_ids)?input.payment_ids:null;
   // Route assigned unmatched receipts through the canonical engine. Keep
   // ordinary legacy bulk approval atomic; do not partially approve a mixed batch.
@@ -51,81 +160,53 @@ export async function action({context,request}:ActionFunctionArgs) {
     }
   }
 
-  if(rawIds){
-    const ids=rawIds.map(Number);
-    if(ids.length<1||ids.length>100||ids.some((id)=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)
-      return Response.json({success:false,error:"Select between 1 and 100 unique valid payments"},{status:400});
-    const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
-    if(!decision)return Response.json({success:false,error:"Valid decision is required"},{status:400});
-    const placeholders=ids.map(()=>"?").join(",");
-    const rows=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,(amount+advance_amount) AS amount,discount_amount,payment_method,payment_status FROM payments WHERE id IN ("+placeholders+")").bind(...ids).all<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;amount:number;discount_amount:number;payment_method:string;payment_status:string}>();
-    if(rows.results.length!==ids.length||rows.results.some(p=>p.payment_status!=="pending"))
-      return Response.json({success:false,error:"One or more selected payments are no longer pending. Refresh and select again."},{status:409});
-    // Fail the entire batch before any write if even one payment is outside scope.
-    for(const p of rows.results){
-      if(!(await getPaymentSettlementScope(env.DB,p.customer_id,session)).allowed)
+  const ids=candidateIds;
+  const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
+  if(!decision||ids.length<1||ids.length>100||ids.some(id=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)
+    return Response.json({success:false,error:"Select between 1 and 100 unique valid payments and a decision."},{status:400});
+  try{
+    const {results:rows}=await env.DB.prepare(`SELECT id,invoice_id,customer_id,entry_by,received_by,
+      amount,COALESCE(advance_amount,0) AS advance_amount,COALESCE(discount_amount,0) AS discount_amount,
+      payment_method,payment_status,transaction_id,
+      EXISTS(SELECT 1 FROM payment_settlements ps WHERE ps.payment_id=payments.id) AS settlement
+      FROM payments WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<PendingPayment>();
+    if(rows.length!==ids.length)
+      return Response.json({success:false,error:"Payment unavailable"},{status:rawIds?409:404});
+    for(const customerId of new Set(rows.map(p=>p.customer_id))){
+      if(!(await getPaymentSettlementScope(env.DB,customerId,session)).allowed)
         return Response.json({success:false,error:"Payment outside assigned Branch / POP"},{status:403});
     }
-    if(rows.results.some(p=>p.entry_by!==null&&Number(p.entry_by)===session.staffId))
-      return Response.json({success:false,error:"You cannot approve or reject a payment you entered"},{status:403});
-    try {
-      const accountIds=new Map<string,number>();
-      if(decision==="completed"){
-        for(const method of [...new Set(rows.results.map(p=>p.payment_method.toLowerCase()))]){
-          const account=await env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(method).first<{id:number}>();
-          if(!account)return Response.json({success:false,error:"Create an active Finance Account for payment method: "+method},{status:409});
-          accountIds.set(method,account.id);
-        }
-      }
-      const invoiceIds=[...new Set(rows.results.map(p=>p.invoice_id))];
-      const statements:any[]=[];
-      statements.push(env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id IN ("+placeholders+") AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (SELECT COUNT(*) FROM payments WHERE id IN ("+placeholders+") AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?))=?")
-        .bind(decision,session.staffId,...ids,session.staffId,...ids,session.staffId,ids.length));
-      if(decision==="completed") for(const invoiceId of invoiceIds) statements.push(env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE invoice_id=? AND id IN ("+placeholders+") AND payment_status='completed' AND approved_by=?)").bind(invoiceId,invoiceId,invoiceId,invoiceId,invoiceId,...ids,session.staffId));
-      for(const p of rows.results){
-        if(decision==="completed") statements.push(env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries WHERE reference_type='payment' AND reference_id=? AND entry_type='customer_payment')").bind(accountIds.get(p.payment_method.toLowerCase()),p.amount,String(p.id),"Approved customer payment via "+p.payment_method,session.staffId,p.id,session.staffId,String(p.id)));
-        statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status=? AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM erp_audit_logs WHERE actor_staff_id=? AND action=? AND module='payments' AND entity_type='payment' AND entity_id=?)").bind(session.staffId,"payment."+decision,"payments","payment",String(p.id),JSON.stringify({decision,batch:true,selected_count:ids.length,reason:typeof input.reason==="string"?input.reason.slice(0,500):null}),p.id,decision,session.staffId,session.staffId,"payment."+decision,String(p.id)));
-      }
-      const results=await env.DB.batch(statements);
-      if(Number(results[0]?.meta?.changes||0)!==ids.length)
-        return Response.json({success:false,error:"Selected payments changed before approval; no batch changes were committed. Refresh and retry."},{status:409});
-      return Response.json({success:true,message:ids.length+" selected payment(s) "+(decision==="completed"?"approved":"rejected")},{headers:{"Cache-Control":"no-store"}});
-    } catch {
-      return Response.json({success:false,error:"Bulk payment decision could not be fully recorded. Contact an administrator before retrying."},{status:500});
-    }
-  }
-  const paymentId=Number(input.payment_id);
-  const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
-  const reason=typeof input.reason==="string"?input.reason.trim().slice(0,500):"";
-  if(!Number.isSafeInteger(paymentId)||paymentId<=0||!decision) return Response.json({success:false,error:"Valid payment_id and decision are required"},{status:400});
-  const payment=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,payment_status,(amount+advance_amount) AS amount,discount_amount,payment_method FROM payments WHERE id=?")
-    .bind(paymentId).first<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;payment_status:string;amount:number;discount_amount:number;payment_method:string}>();
-  if(!payment) return Response.json({success:false,error:"Payment not found"},{status:404});
-  if(!(await getPaymentSettlementScope(env.DB,payment.customer_id,session)).allowed)
-    return Response.json({success:false,error:"Payment outside assigned Branch / POP"},{status:403});
-  if(payment.payment_status!=="pending") return Response.json({success:false,error:"Payment is no longer pending"},{status:409});
-  if(payment.entry_by!==null && Number(payment.entry_by)===session.staffId) return Response.json({success:false,error:"You cannot approve or reject a payment you entered"},{status:403});
-  try {
-    let financeAccountId:number|null=null;
+    if(rows.some(p=>p.payment_status!=="pending"))
+      return Response.json({success:false,error:"One or more selected payments are no longer pending. Refresh and select again."},{status:409});
+    const own=rows.filter(p=>isOwn(p,session.staffId));
+    if(own.length&&(decision!=="completed"||own.some(p=>p.settlement||!canApproveOwn(p,session))))
+      return Response.json({success:false,error:"Another approver must review this collection."},{status:403});
+    const accounts=new Map<string,number>();
     if(decision==="completed"){
-      const account=await env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(payment.payment_method).first<{id:number}>();
-      if(!account)return Response.json({success:false,error:"Create an active Finance Account with the same name as the payment method before approving (e.g. cash, bank, bkash, nagad)"},{status:409});
-      financeAccountId=account.id;
+      for(const method of new Set(rows.map(p=>p.payment_method.toLowerCase()))){
+        const account=await env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'")
+          .bind(method).first<{id:number}>();
+        if(!account)return Response.json({success:false,error:"Create an active Finance Account for payment method: "+method},{status:409});
+        accounts.set(method,account.id);
+      }
     }
-    const statements=[
-      env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?)")
-        .bind(decision,session.staffId,paymentId,session.staffId),
-      ...(decision==="completed"?[env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END, paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by=?)")
-        .bind(payment.invoice_id,payment.invoice_id,payment.invoice_id,payment.invoice_id,paymentId,session.staffId)]:[]),
-      ...(decision==="completed"&&financeAccountId!==null?[env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries WHERE reference_type='payment' AND reference_id=? AND entry_type='customer_payment')")
-        .bind(financeAccountId,payment.amount,String(paymentId),"Approved customer payment via "+payment.payment_method,session.staffId,paymentId,session.staffId,String(paymentId))]:[]),
-      env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status=? AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM erp_audit_logs WHERE actor_staff_id=? AND action=? AND module='payments' AND entity_type='payment' AND entity_id=?)")
-        .bind(session.staffId,"payment."+decision,"payments","payment",String(paymentId),JSON.stringify({decision,reason,finance_account_id:financeAccountId}),paymentId,decision,session.staffId,session.staffId,"payment."+decision,String(paymentId))
-    ];
+    let balances=false;
+    if(decision==="completed"){
+      const [invoiceInfo,paymentInfo]=await Promise.all([
+        env.DB.prepare("PRAGMA table_info(invoices)").all<{name:string}>(),
+        env.DB.prepare("PRAGMA table_info(payments)").all<{name:string}>()
+      ]);
+      balances=["paid_amount","due_amount","advance_applied"].every(name=>invoiceInfo.results.some(c=>c.name===name)) &&
+        paymentInfo.results.some(c=>c.name==="applied_amount");
+    }
+    const statements=reviewStatements(env.DB,rows,session,decision,!!rawIds,reason.slice(0,500),accounts,own.map(p=>p.id),balances);
     const results=await env.DB.batch(statements);
-    if(Number(results[0]?.meta?.changes||0)!==1) return Response.json({success:false,error:"Payment was already processed; refresh and try again"},{status:409});
-    return Response.json({success:true,message:decision==="completed"?"Payment approved":"Payment rejected"},{headers:{"Cache-Control":"no-store"}});
-  } catch {
-    return Response.json({success:false,error:"Payment decision could not be saved"},{status:500});
+    if(Number(results[own.length?1:0]?.meta?.changes)!==ids.length)
+      return Response.json({success:false,error:"Selected payments changed. Refresh and retry."},{status:409});
+    return Response.json({success:true,message:(rawIds?ids.length+" selected payment(s) ":"Payment ")+(decision==="completed"?"approved":"rejected")},{headers:{"Cache-Control":"no-store"}});
+  }catch(error){
+    if(/NOT NULL constraint failed: erp_audit_logs\.action|outside assigned Branch|cannot approve or reject their own payment/i.test(String(error)))
+      return Response.json({success:false,error:"Payment details or review access changed. No changes were committed. Refresh and retry."},{status:409});
+    return Response.json({success:false,error:"Payment decision could not be saved. Check the ledger before retrying."},{status:500});
   }
 }

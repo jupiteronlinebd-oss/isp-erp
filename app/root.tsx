@@ -11,7 +11,7 @@ import {imageUrl,routeKey,loginIdentity,defaultUi,defaultMenu,destinations,iconT
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
-import {navGroups} from "./lib/ui-navigation";
+import {canVisitClientMonitoring,clientMonitoringLink,navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
@@ -256,6 +256,7 @@ export default function App() {
   const menuTokens = rootData && "menuTokens" in rootData ? rootData.menuTokens : undefined;
   const menuToken = (path:string) => menuTokens?.[path] ?? menuTokens?.[path.split(/[?#]/)[0]];
   const menuVisible = (href:string) => {
+    if(href===clientMonitoringLink.to&&!canVisitClientMonitoring(rootData?.sessionRole,rootData?.sessionPermissions??[]))return false;
     const hidden = rootData && "hiddenMenuPaths" in rootData ? rootData.hiddenMenuPaths : undefined;
     return !hidden?.includes(href) && !hidden?.includes(href.split(/[?#]/)[0]);
   };
@@ -395,6 +396,7 @@ export default function App() {
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
   const hasDirectorySearch = ["/customers", "/customers/left", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  const monitoringVisible=hardwareVisible(clientMonitoringLink.to);
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
@@ -455,13 +457,13 @@ export default function App() {
                   </div>
                 </details>
               ) : item.label === "Network" ? (
-          <NetworkManagementNav key={item.to} allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}/>
+          <NetworkManagementNav key={item.to} allowed={path=>hardwareVisible(path)&&(path!==clientMonitoringLink.to||!hardwareVisible("/customers"))} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}/>
               ) : item.children ? (
                 <details
                   key={item.to}
                   className="j-nav-parent"
                   open={item.label === "Clients"
-                    ? location.pathname.startsWith("/customers") || location.pathname === "/modules/client-portal-manage"
+                    ? location.pathname.startsWith("/customers") || location.pathname === "/modules/client-portal-manage" || (monitoringVisible&&location.pathname===clientMonitoringLink.to)
                     : item.label === "Billing"
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
@@ -469,7 +471,9 @@ export default function App() {
                         : item.to==="/support"?location.pathname.startsWith("/support"):undefined}
                 >
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.filter(child=>{
+                  <div className="j-subnav">
+                    {item.label==="Clients"&&monitoringVisible&&<NavLink to={clientMonitoringLink.to} data-menu-key={clientMonitoringLink.key}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
+                    {item.children.filter(child=>{
                       if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
                       if(child.to==="/network/collector"||child.to==="/network/collector/ubuntu")return hardwareVisible(child.to);

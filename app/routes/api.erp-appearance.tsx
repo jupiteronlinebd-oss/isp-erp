@@ -24,7 +24,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!hasPermission(actor, "settings.appearance.manage"))
     return reply({ error: "Appearance permission required." }, 403);
   const body = await request.json().catch(() => null);
-  if (!validAppearance(body)) return reply({ error: "Invalid appearance settings." }, 400);
+  if (!validAppearance(body) || Object.hasOwn(body, "connectionButtonOverrides"))
+    return reply({ error: "Invalid appearance settings." }, 400);
   // Older palette-only and full-Studio writers must not discard the switch preference.
   let studio = body.studio;
   let connectionButton = studio?.connectionButton ?? body.connectionButton;
@@ -37,7 +38,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
         if (!validAppearance(current) || current.revision !== body.revision)
           return reply({ error: "Another administrator saved changes. Reload the page." }, 409);
         if (!studio) studio = current.studio;
-        connectionButton ??= current.studio?.connectionButton ?? current.connectionButton;
+        connectionButton ??= hydrateConnectionAppearance(current).connectionButton;
       } catch {
         return reply({ error: "Stored appearance settings are invalid." }, 409);
       }

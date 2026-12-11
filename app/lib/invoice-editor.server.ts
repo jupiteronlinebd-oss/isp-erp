@@ -30,7 +30,7 @@ function moneyValue(value: unknown): number | null {
 }
 
 /** A roster field grant remains an authorization boundary in a deep-linked editor. */
-async function sourceAccess(db: D1Database, actor: StaffSession) {
+export async function sourceAccess(db: D1Database, actor: StaffSession) {
   const before = await readListPolicyGuard(db), permissions = new Set(["customers.view", "billing.view"]);
   let allowed = [...permissions].every(permission => hasPermission(actor, permission));
   for (const list of ["clients", "billing"] as const) {
@@ -103,8 +103,8 @@ async function publicInvoice(invoice: InvoiceRow) {
     billing_period: invoice.billing_period || String(invoice.issue_date || "").slice(0, 7) || null,
     completed_amount: state.completed / 100, completed_discount: state.discount / 100,
     pending_amount: state.pending / 100, pending_discount: state.pendingDiscount / 100,
-    due: state.legacyPaid ? 0 : Math.max(0, state.issued - state.settled) / 100,
-    reserved_balance: Math.max(0, state.issued - state.reserved) / 100,
+    due: invoice.status === "cancelled" || state.legacyPaid ? 0 : Math.max(0, state.issued - state.settled) / 100,
+    reserved_balance: invoice.status === "cancelled" ? 0 : Math.max(0, state.issued - state.reserved) / 100,
     minimum_amount: state.reserved / 100, financial_editable: state.financialEditable, edit_restriction: state.restriction,
     edit_snapshot: await editSnapshot(invoice)
   };
@@ -165,10 +165,11 @@ export async function profileInvoices(db: D1Database, actor: StaffSession, rawId
   if (!customer) throw new InvoiceEditorError("Customer unavailable in your assigned Branch/POP.", 404);
   const canEdit = hasPermission(actor, "billing.update_invoice");
   const [rows, packages, network, due] = await Promise.all([invoiceRows(db, actor, customerId), packageOptions(db, actor, customer), canEdit ? packageContext(db, actor, customerId) : Promise.resolve(null), scopedInvoiceDue(db, actor, customerId)]);
+  const cancellable = await cancellableIds(db,actor,customerId,rows);
   const { router_id: _routerId, ...publicCustomer } = customer;
   return { success: true, customer_id: customerId,
     customer: { ...publicCustomer, customer_snapshot: network?.snapshot || null, due },
-    invoices: await Promise.all(rows.map(publicInvoice)),
+    invoices: await Promise.all(rows.map(async row => ({...await publicInvoice(row),can_cancel:cancellable.has(Number(row.id))}))),
     packages: packages.map(pkg => ({ id: pkg.id, name: pkg.name, price: Number(pkg.price), can_update_current: Boolean(network?.allowed && network.packages.some(target => target.id === pkg.id)) })),
     canCreate: hasPermission(actor, "billing.create_invoice") && String(customer.status || "").trim().toLowerCase() === "active", canEdit,
     canUpdateCurrentPackage: Boolean(canEdit && network?.allowed),
@@ -179,7 +180,7 @@ export async function profileInvoices(db: D1Database, actor: StaffSession, rawId
 
 /** Current role/overrides, account revocation and scope are checked by the same
  * SQLite statement as the mutation, including a change after preflight. */
-function actorGuard(actor: StaffSession, authorizationStartedAt: number, permissions: string[]) {
+export function actorGuard(actor: StaffSession, authorizationStartedAt: number, permissions: string[]) {
   return { sql: `EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staff_account_controls account ON account.staff_id=actor.id
     WHERE actor.id=? AND actor.is_active=1 AND COALESCE(account.login_enabled,1)=1 AND COALESCE(account.revoked_after_ms,0)<?
     AND (actor.role IN ('admin','super_admin') OR NOT EXISTS(SELECT 1 FROM json_each(?) required WHERE
@@ -236,6 +237,7 @@ export async function editIssuedInvoice(db: D1Database, actor: StaffSession, inp
   if (!customer) throw new InvoiceEditorError("Customer unavailable in your assigned Branch/POP.", 404);
   const old = (await invoiceRows(db, actor, customerId, invoiceId))[0];
   if (!old) throw new InvoiceEditorError("Issued invoice not found for the selected customer.", 404);
+  if (old.status === "cancelled") throw new InvoiceEditorError("Cancelled bills are read-only.", 409);
   if (await editSnapshot(old) !== input.expected_snapshot) throw new InvoiceEditorError("The bill or its payments changed. Reload and review the latest balance.", 409);
   const financial = financialState(old), financialChange = cents(old.amount) !== cents(amount) || Number(old.package_id || 0) !== Number(packageId || 0);
   if (financialChange && !financial.financialEditable) throw new InvoiceEditorError(financial.restriction!, 409);
@@ -307,4 +309,68 @@ export async function editIssuedInvoice(db: D1Database, actor: StaffSession, inp
     current_package_updated: serviceChange, router_sync: serviceChange ? "queued" : "unchanged",
     ...(serviceChange ? { current_package: { id: target!.id, name: target!.name, monthly_bill: target!.price }, router_message: "Current package and tariff saved. Router profile synchronization is queued; the existing Internet ON/OFF setting is preserved." } : {}),
     message: "Issued bill updated. Existing payment and receipt records are unchanged." };
+}
+
+// Cancelling a generated bill is a retained status change. Do not unpick
+// allocations, activation coverage, provider activity or delivery in flight.
+const cancellableInvoice = `
+  i.archived_at IS NULL AND i.status IN ('unpaid','overdue') AND i.paid_date IS NULL
+  AND COALESCE(i.paid_amount,0)=0 AND COALESCE(i.advance_applied,0)=0 AND COALESCE(i.discount,0)=0
+  AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.invoice_id=i.id
+    AND lower(COALESCE(p.payment_status,'')) NOT IN ('rejected','failed','reversed'))
+  AND NOT EXISTS(SELECT 1 FROM payment_settlements WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM invoice_tariff_settlements WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM branch_pop_ledger_entries WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM wallet_unused_returns WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM activation_invoice_coverage WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM activation_invoice_combined WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM gateway_transactions WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM client_pgw_payments WHERE invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM unmatched_payments WHERE assigned_invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM payment_reassignment_requests WHERE source_invoice_id=i.id OR target_invoice_id=i.id)
+  AND NOT EXISTS(SELECT 1 FROM invoice_notification_queue WHERE invoice_id=i.id AND status NOT IN ('sent','failed','cancelled'))`;
+
+async function cancellableIds(db: D1Database, actor: StaffSession, customerId: number, rows: InvoiceRow[]) {
+  const ids = rows.filter(row => row.ledger_json === "[]" && ["unpaid","overdue"].includes(String(row.status))).map(row => row.id);
+  if (!ids.length || !hasPermission(actor, "billing.delete_invoice")) return new Set<number>();
+  try {
+    const result = await db.prepare(`SELECT i.id FROM invoices i JOIN customers c ON c.id=i.customer_id
+      WHERE i.id IN (SELECT value FROM json_each(?)) AND c.id=? AND c.archived_at IS NULL
+      AND (?=1 OR ${STAFF_CUSTOMER_SCOPE_SQL}) AND ${cancellableInvoice}`)
+      .bind(JSON.stringify(ids), customerId, admin(actor) ? 1 : 0, actor.staffId).all<{id:number}>();
+    return new Set(result.results.map(row => row.id));
+  } catch {
+    // Partial installations can still read existing invoices, never cancel them.
+    return new Set<number>();
+  }
+}
+
+export async function cancelIssuedInvoice(db: D1Database, actor: StaffSession, input: Record<string, unknown>, authorizationStartedAt: number) {
+  if (!hasPermission(actor,"billing.delete_invoice")) throw new InvoiceEditorError("Invoice cancellation permission required.",403);
+  const customerId = positiveId(input.customer_id), invoiceId = positiveId(input.invoice_id);
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+  if (!customerId || !invoiceId || !reason || reason.length > 500)
+    throw new InvoiceEditorError("Choose a client and issued invoice and give a cancellation reason of up to 500 characters.");
+  const access = await sourceAccess(db,actor);
+  if (!access.allowed) throw new InvoiceEditorError("Invoice field or action permission required.",403);
+  const old = (await invoiceRows(db,actor,customerId,invoiceId))[0];
+  if (!old) throw new InvoiceEditorError("Invoice unavailable for this client or Branch/POP.",404);
+  if (old.ledger_json !== "[]" || !["unpaid","overdue"].includes(String(old.status)) || input.expected_snapshot !== await editSnapshot(old))
+    throw new InvoiceEditorError("Only an unchanged, unpaid bill without pending collections can be cancelled. Reload the bill.",409);
+  const current = actorGuard(actor,authorizationStartedAt,[...access.permissions,"billing.delete_invoice"]);
+  const audit = JSON.stringify({ customer_id:customerId, invoice_id:invoiceId, invoice_number:old.invoice_number,
+    amount:old.amount, previous_status:old.status, status:"cancelled", reason });
+  const saved = await db.batch([
+    db.prepare(`UPDATE invoices AS i SET status='cancelled',due_amount=0
+      WHERE ${invoiceColumns.map(col => "i."+col+" IS ?").join(" AND ")}
+        AND ${cancellableInvoice} AND ${access.condition}
+        AND EXISTS(SELECT 1 FROM customers c WHERE c.id=i.customer_id AND c.archived_at IS NULL AND ${current.sql})`)
+      .bind(...invoiceColumns.map(col => old[col] ?? null),...access.values,...current.values),
+    db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+      SELECT ?,'invoice.issued.cancel','billing','invoice',?,? WHERE changes()=1`)
+      .bind(actor.staffId,String(invoiceId),audit)
+  ]);
+  if (Number(saved[0].meta?.changes)!==1) throw new InvoiceEditorError("A linked transaction, notification or permission change prevented cancellation. Reload to review.",409);
+  return {success:true,customer_id:customerId,invoice_id:invoiceId,status:"cancelled"};
 }
