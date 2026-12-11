@@ -400,6 +400,35 @@ class ReceiverTests(unittest.TestCase):
                     finally:
                         conn.close()
 
+    def test_session_page_publication_rejects_partial_and_conflicting_generations(self):
+        expires=int(receiver.datetime.now(receiver.timezone.utc).timestamp()*1000)+100000
+        manifest={"router":4,"generation":"11111111-1111-1111-1111-111111111111","expected":2,"expires_at":expires}
+        def send(body):
+            return self.post({**manifest,**body},path="/session-pages")
+        def read(offset, token="reader"):
+            conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+            try:
+                conn.request("GET","/session-pages?router=4&generation="+manifest["generation"]+"&offset="+str(offset),
+                             headers={"Authorization":"Bearer "+token})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+        one={"name":"one","session_id":"s1","uptime_seconds":5}
+        two={"name":"two","session_id":"s2","uptime_seconds":10}
+        with patch.dict(os.environ,{"COLLECTOR_QUERY_TOKEN":"reader"}):
+            self.assertEqual(send({"op":"page","offset":1,"rows":[two]})[0],409)
+            self.assertEqual(send({"op":"page","offset":0,"rows":[one]})[0],200)
+            self.assertTrue(send({"op":"page","offset":0,"rows":[one]})[1]["duplicate"])
+            self.assertEqual(send({"op":"page","offset":0,"rows":[two]})[0],409)
+            self.assertEqual(send({"op":"publish"})[0],409)
+            self.assertEqual(read(0)[0],404)
+            self.assertEqual(send({"op":"page","offset":1,"rows":[two]})[0],200)
+            self.assertEqual(send({"op":"publish"})[0],200)
+            self.assertEqual(send({"op":"publish"})[0],200)
+            self.assertEqual(read(1),(200,{"rows":[two],"next_offset":2,"total":2}))
+            self.assertEqual(read(0,receiver.TOKEN)[0],401)
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

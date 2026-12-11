@@ -229,9 +229,17 @@ until remaining telemetry producers and consumers are migrated and verified.
 Receiver mode sends the agent's bounded PPPoE summary to the collector and
 uses the durable receiver rollup instead of the scheduled D1 NMS rollup.
 The summary is display-only and is checked against the currently enrolled
-agent credential fingerprint before presentation. Published session pages
-remain in D1 because authenticated command execution and snapshot fencing
-still consume them.
+agent credential fingerprint before presentation.
+
+For staged session-page validation, enable `COLLECTOR_SESSION_PAGE_MIRROR=1`
+at a new generation boundary. The receiver durably stores the normalized
+pages under the router and generation. Its authenticated read endpoint
+exposes only complete published generations until expiry. Conflicting
+replays and partial manifests are rejected. The Router Agent receives an
+acknowledgment after both paths accept a page or publish the generation.
+D1 still holds session pages for the command and snapshot fences during
+this validation mode. Receiver mirroring does not implement standby
+replication or promote a different receiver origin.
 
 Collector config-sync reports the node's role and current selection for
 same-POP read-only SNMP failover. The selection returns to an eligible

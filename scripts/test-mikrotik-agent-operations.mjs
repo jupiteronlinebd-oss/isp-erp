@@ -32,6 +32,8 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
  "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema
 });
 const receiverCards=[];
+const receiverPages=[];
+let failReceiverPage=false;
 let failReceiverCard=false;
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,
@@ -40,6 +42,9 @@ const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  "../../app/lib/collector-telemetry.server":{storeCollectorSample:async(_env,family,source,id,payload)=>{
    if(failReceiverCard)throw Error("receiver unavailable");
    receiverCards.push(native({family,source,id,payload}));
+ },mirrorCollectorSessionPage:async(_env,router,generation,expected,expires,page)=>{
+   if(failReceiverPage)throw Error("receiver unavailable");
+   receiverPages.push(native({router,generation,expected,expires,page}));
  }},
 });
 const agent=load("workers/lib/mikrotik-agent.ts",{
@@ -727,6 +732,21 @@ assert.equal(localSummary.family,"pppoe_summary");
 assert.equal(localSummary.payload.total_pppoe,8);
 assert.equal(localSummary.payload.active_pppoe,3);
 assert.equal(localSummary.payload.agent_key_fingerprint,createHash("sha256").update(hash).digest("hex"));
+env.COLLECTOR_SESSION_PAGE_MIRROR="1";
+const mirrored=await begin("sessions",{sessions:1});
+const mirrorRow={name:"receiver-session-user",session_id:"mirrored-1",session_uptime:"1m"};
+failReceiverPage=true;
+assert.equal((await page("sessions",mirrored,0,[mirrorRow])).status,503);
+assert.equal(sql.prepare("SELECT next_offset FROM mikrotik_agent_sync_batches WHERE generation=?").get(mirrored).next_offset,0);
+failReceiverPage=false;
+assert.equal((await page("sessions",mirrored,0,[mirrorRow])).status,200);
+assert.equal((await commit("sessions",mirrored)).status,200);
+assert.equal(receiverPages.length,2);
+assert.equal(receiverPages[0].page.offset,0);
+assert.equal(receiverPages[0].page.rows[0].session_id,"mirrored-1");
+assert.equal(receiverPages[1].page,undefined);
+assert.equal(receiverPages[1].generation,mirrored);
+delete env.COLLECTOR_SESSION_PAGE_MIRROR;
 delete env.COLLECTOR_TELEMETRY_MODE;
 
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");

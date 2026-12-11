@@ -2,6 +2,7 @@ import { installationTenant } from "./installation-identity.server";
 
 export type CollectorTelemetryEnv = Parameters<typeof installationTenant>[0] & {
   COLLECTOR_TELEMETRY_MODE?: string;
+  COLLECTOR_SESSION_PAGE_MIRROR?: string;
   COLLECTOR_TELEMETRY_TENANT?: string;
   COLLECTOR_TELEMETRY_ORIGIN?: string;
   COLLECTOR_TELEMETRY_WRITE_TOKEN?: string;
@@ -124,6 +125,16 @@ export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:nu
   const data=await response.json<{rows:{device_id:number;[key:string]:unknown}[]}>();
   if(!Array.isArray(data.rows))throw Error("Invalid collector alert response");
   return data.rows;
+}
+
+export async function mirrorCollectorSessionPage(env:CollectorTelemetryEnv,router:number,generation:string,
+  expected:number,expiresAt:number,page?:{offset:number;rows:Record<string,unknown>[]}){
+  const {url,authorization}=await destination(env,"POST");
+  url.pathname="/session-pages";
+  const result=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+    headers:{Authorization:authorization,"Content-Type":"application/json"},
+    body:JSON.stringify({op:page?"page":"publish",router,generation,expected,expires_at:expiresAt,...page})});
+  if(!result.ok||(await result.json<{ack?:boolean}>()).ack!==true)throw Error("Receiver session snapshot unavailable");
 }
 
 export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card"|"pppoe_summary",ids:number[]) {

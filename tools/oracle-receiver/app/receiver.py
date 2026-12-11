@@ -178,6 +178,19 @@ def connect_telemetry():
       sampled_at TEXT NOT NULL,PRIMARY KEY(router_id,session_id)
     ) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS local_pppoe_mac_lookup ON local_pppoe_macs(mac,sampled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS receiver_session_batches (
+        router INTEGER NOT NULL,generation TEXT NOT NULL,expected INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,published INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(router,generation)
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS receiver_session_pages (
+        router INTEGER NOT NULL,generation TEXT NOT NULL,page_offset INTEGER NOT NULL,payload TEXT NOT NULL,
+        row_count INTEGER NOT NULL,
+        PRIMARY KEY(router,generation,page_offset),
+        FOREIGN KEY(router,generation) REFERENCES receiver_session_batches(router,generation) ON DELETE CASCADE
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS receiver_session_batch_expiry ON receiver_session_batches(expires_at)")
+    db.execute("PRAGMA foreign_keys=ON")
     return db
 
 
@@ -197,6 +210,7 @@ def telemetry_pressure(db, incoming_bytes=0):
 
 
 def rotate_telemetry(db, now, incoming_bytes=0):
+    db.execute("DELETE FROM receiver_session_batches WHERE expires_at<=?",(int(now.timestamp()*1000),))
     policy = db.execute("SELECT retention_days FROM telemetry_policy WHERE id=1").fetchone()
     days = policy[0] if policy else TELEMETRY_RETENTION_DAYS
     cutoff = (now - timedelta(days=days)).isoformat()
@@ -883,6 +897,69 @@ def poll_cef(root):
         tick.wait(5)
 
 
+def session_page_action(data):
+    if not isinstance(data,dict):
+        raise ValueError()
+    op=data.get("op")
+    router,generation,expected,expires=(data.get(key) for key in ("router","generation","expected","expires_at"))
+    keys={"op","router","generation","expected","expires_at"}
+    if op=="page":
+        keys|={"offset","rows"}
+    now=int(datetime.now(timezone.utc).timestamp()*1000)
+    if (set(data)!=keys or op not in ("page","publish") or type(router) is not int or not 0<router<2**53
+        or not isinstance(generation,str) or not re.fullmatch("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",generation)
+        or type(expected) is not int or not 0<=expected<=50000 or type(expires) is not int
+        or not now<expires<=now+125000):
+        raise ValueError()
+    with closing(connect_telemetry()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM receiver_session_batches WHERE expires_at<?",(now,))
+        db.execute("INSERT OR IGNORE INTO receiver_session_batches VALUES(?,?,?,?,0)",(router,generation,expected,expires))
+        saved=db.execute("SELECT expected,expires_at,published FROM receiver_session_batches WHERE router=? AND generation=?",
+                         (router,generation)).fetchone()
+        if saved[:2]!=(expected,expires):
+            raise EventConflict("Session manifest changed")
+        if op=="page":
+            rows,offset=data.get("rows"),data.get("offset")
+            if type(offset) is not int or not isinstance(rows,list) or not 1<=len(rows)<=200 or not 0<=offset<=expected-len(rows):
+                raise ValueError()
+            for row in rows:
+                if (not isinstance(row,dict) or set(row)!={"name","session_id","uptime_seconds"}
+                    or not isinstance(row["name"],str) or not 1<=len(row["name"])<=255
+                    or not isinstance(row["session_id"],str) or not re.fullmatch(r"[A-Za-z0-9:._-]{1,128}",row["session_id"])
+                    or type(row["uptime_seconds"]) is not int or row["uptime_seconds"]<0):
+                    raise ValueError()
+            payload=canonical_event(rows)
+            size=len(payload.encode())
+            if size>=48000:
+                raise ValueError()
+            prior=db.execute("SELECT payload FROM receiver_session_pages WHERE router=? AND generation=? AND page_offset=?",
+                             (router,generation,offset)).fetchone()
+            if prior:
+                if prior[0]!=payload:
+                    raise EventConflict("Session page changed")
+                return {"duplicate":True}
+            if saved[2]:
+                raise EventConflict("Session manifest already published")
+            next_offset,pages,bytes_used=db.execute("""SELECT coalesce(sum(row_count),0),count(*),coalesce(sum(length(CAST(payload AS BLOB))),0)
+                FROM receiver_session_pages WHERE router=? AND generation=?""",(router,generation)).fetchone()
+            if pages>=1024 or bytes_used+size>16*1024*1024:
+                raise EventConflict("Session manifest exceeds capacity")
+            if offset!=next_offset:
+                raise EventConflict("Session page out of sequence")
+            if telemetry_pressure(db,size):
+                raise sqlite3.OperationalError("Receiver session storage limit reached")
+            db.execute("INSERT INTO receiver_session_pages VALUES(?,?,?,?,?)",(router,generation,offset,payload,len(rows)))
+        elif not saved[2]:
+            count,distinct=db.execute("""SELECT count(*),count(DISTINCT json_extract(j.value,'$.session_id'))
+               FROM receiver_session_pages p,json_each(p.payload) j WHERE p.router=? AND p.generation=?""",
+               (router,generation)).fetchone()
+            if count!=expected or distinct!=expected:
+                raise EventConflict("Incomplete or nonunique session manifest")
+            db.execute("UPDATE receiver_session_batches SET published=1 WHERE router=? AND generation=?",(router,generation))
+    return {"duplicate":False}
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -1251,8 +1328,41 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def published_session_page(self, query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=3)
+            if set(params)!={"router","generation","offset"} or any(len(v)!=1 for v in params.values()):
+                raise ValueError()
+            router,offset=int(params["router"][0]),int(params["offset"][0])
+            generation=params["generation"][0]
+            if not 0<router<2**53 or not 0<=offset<=50000:
+                raise ValueError()
+            now=int(datetime.now(timezone.utc).timestamp()*1000)
+            with closing(connect_telemetry()) as db:
+                published=db.execute("""SELECT expected FROM receiver_session_batches
+                     WHERE router=? AND generation=? AND published=1 AND expires_at>?""",(router,generation,now)).fetchone()
+                if not published:
+                    return self.reply(404,{"error":"snapshot_unavailable"})
+                page=db.execute("SELECT payload,row_count FROM receiver_session_pages WHERE router=? AND generation=? AND page_offset=?",
+                                (router,generation,offset)).fetchone()
+            if page:
+                return self.reply(200,{"rows":json.loads(page[0]),"next_offset":offset+page[1],"total":published[0]})
+            if offset==published[0]:
+                return self.reply(200,{"rows":[],"next_offset":offset,"total":published[0]})
+            return self.reply(404,{"error":"page_unavailable"})
+        except (ValueError,TypeError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def do_GET(self):
         route = self.path.partition("?")
+        if route[0] == "/session-pages":
+            return self.published_session_page(route[2])
         if route[0] == "/device-snapshots":
             return self.device_snapshots(route[2])
         if route[0] == "/onu-matches":
@@ -1278,7 +1388,31 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(404, {"error": "not_found"})
 
+    def session_pages(self):
+        auth=self.headers.get("Authorization","").encode()
+        if not hmac.compare_digest(auth,("Bearer "+TOKEN).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                raise ValueError()
+            size=int(self.headers.get("Content-Length","0"))
+            if not 1<=size<=50000:
+                raise ValueError()
+            raw=self.rfile.read(size)
+            if len(raw)!=size:
+                raise ValueError()
+            result=session_page_action(parse_event(raw))
+            return self.reply(200,{"ack":True,**result})
+        except EventConflict:
+            return self.reply(409,{"error":"session_manifest_conflict"})
+        except (ValueError,TypeError,RecursionError):
+            return self.reply(400,{"error":"invalid_session_page"})
+        except (OSError,sqlite3.Error):
+            return self.reply(503,{"error":"session_storage_unavailable"})
+
     def do_POST(self):
+        if self.path == "/session-pages":
+            return self.session_pages()
         if self.path == "/nms-webhook-delivery":
             return self.webhook_delivery()
         if self.path == "/retention":

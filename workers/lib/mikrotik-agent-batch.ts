@@ -123,6 +123,15 @@ const activeRows=`SELECT j.value->>'name' name,lower(trim(j.value->>'name')) use
  WHERE b.tenant_id=? AND b.router_id=? AND b.stream='sessions' AND b.published_at_ms>=?
  AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=b.router_id AND t.is_active=1 AND (t.token_hash=b.published_token_hash OR t.pending_token_hash=b.published_token_hash))`;
 
+async function mirrorSessions(env:Env,batch:Batch,router:number,page?:{offset:number;rows:Record<string,unknown>[]}){
+ if(batch.stream!=="sessions"||env.COLLECTOR_TELEMETRY_MODE!=="receiver-v1"||env.COLLECTOR_SESSION_PAGE_MIRROR!=="1")return true;
+ try{
+  const {mirrorCollectorSessionPage}=await import("../../app/lib/collector-telemetry.server");
+  await mirrorCollectorSessionPage(env,router,batch.generation,batch.row_total,batch.expires_at_ms,page);
+  return true;
+ }catch{return false;}
+}
+
 export async function handleMikrotikAgentBatch(env:Env,router:number,token:string,value:unknown,requestBytes:number,parseUptime:(value:string)=>number|null):Promise<AgentBatchResult>{
  if(requestBytes>=48000)return reject(413,"Sync batch request must be smaller than 48000 UTF-8 bytes.");
  if(!object(value)||value.version!==1||!(["inventory","sessions"] as unknown[]).includes(value.stream)||!(["begin","page","commit"] as unknown[]).includes(value.phase))return reject(400,"Invalid sync batch envelope.");
@@ -174,10 +183,15 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   if(bytes>=48000)return reject(413,"Normalized sync page must be smaller than 48000 UTF-8 bytes.");
   const previous=await db.prepare("SELECT payload_hash,row_count FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND generation=? AND page_offset=?")
    .bind(scope.tenant,router,stream,batch.generation,value.offset).first<{payload_hash:string;row_count:number}>();
-  if(previous)return previous.payload_hash===hash&&previous.row_count===rows.length?{receipt:receipt(batch,"page")}:reject(409,"Conflicting sync page replay.");
+  if(previous){
+   if(previous.payload_hash!==hash||previous.row_count!==rows.length)return reject(409,"Conflicting sync page replay.");
+   if(!await mirrorSessions(env,batch,router,{offset:value.offset,rows}))return reject(503,"Receiver session page unavailable.");
+   return {receipt:receipt(batch,"page")};
+  }
   if(batch.completed_at_ms!==null||value.offset!==batch.next_offset||batch.next_offset+rows.length>batch.row_total||batch.page_count>=maximumPages||batch.byte_total+bytes>maximumBytes)return reject(409,"Sync page is out of sequence or exceeds its bounded manifest.");
   const received=JSON.parse(batch.received_json) as Record<string,number>,expected=JSON.parse(batch.expected_json) as Record<string,number>;
   for(const row of rows){const key=stream==="sessions"?"sessions":String(row.kind);received[key]++;if(received[key]>expected[key])return reject(409,"Sync page exceeds a declared family count.");}
+  if(!await mirrorSessions(env,batch,router,{offset:value.offset,rows}))return reject(503,"Receiver session page unavailable.");
   const [added,advanced]=await db.batch([
    db.prepare(`INSERT INTO mikrotik_agent_sync_pages(tenant_id,router_id,stream,generation,page_offset,payload_json,payload_hash,row_count,byte_count)
     SELECT b.tenant_id,b.router_id,b.stream,b.generation,?,?,?,?,? FROM mikrotik_agent_sync_batches b WHERE b.tenant_id=? AND b.router_id=? AND b.stream=? AND b.generation=?
@@ -192,6 +206,8 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   return {receipt:{...receipt(batch,"page"),next_offset:batch.next_offset+rows.length}};
  }
  if(batch.completed_at_ms!==null){
+  if(!await mirrorSessions(env,batch,router))return reject(503,"Receiver session publication unavailable.");
+
   if(env.COLLECTOR_TELEMETRY_MODE&&!await publishReceiverCard(env,scope,now))return reject(503,"Collector card storage unavailable. Retry the commit.");
   return {receipt:receipt(batch,"commit"),sessionCommitted:false};
  } // Lost receipt retries never claim another command.
@@ -253,6 +269,8 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
  AND EXISTS(${fence})`).bind(scope.tenant,scope.router,stream,batch.generation,...args));
  const [committed]=await db.batch(statements);
  if(Number(committed.meta.changes)!==1)return reject(409,"Incomplete, duplicate, superseded or unauthorized sync snapshot.");
+ if(!await mirrorSessions(env,batch,scope.router))return reject(503,"Receiver session publication unavailable.");
+
  if(env.COLLECTOR_TELEMETRY_MODE&&!await publishReceiverCard(env,scope,now))return reject(503,"Collector card storage unavailable. Retry the commit.");
  return {receipt:{...receipt(batch,"commit"),complete:true},sessionCommitted:stream==="sessions"};
 }
