@@ -311,7 +311,7 @@ export async function revealSmsGatewayCredentials(
 // Enforce the same two base permissions as the existing individual/bulk
 // SMS endpoint in every SQL admission/read/transition. List-specific
 // message grants and the final provider-time recheck are still required.
-type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string};
+type HeldSmsEnv=Parameters<typeof allowsLegacySmsInstallation>[0]&{DB:D1Database;SMS_VAULT_ROOT_KEY?:string;SMS_VAULT_LIVE_ENABLED?:string};
 // Bind every dormant operation to its original isolated installation. An async
 // authorization callback, lookup or receipt must not redirect work to another DB
 // or make a changed vault/tenant policy appear to authorize the original row.
@@ -576,7 +576,8 @@ const dispatchingSmsClaims=new WeakSet<ReservedSmsClaim>();
 /** Dormant server-only integration of the owned reservation with the canonical
  * encrypted gateway adapter and receipt reconciler. No HTTP or cron caller.
  * Only a trusted execution-time authorization callback and server-configured
- * context are allowed. An explicit provider is required; no legacy fallback.
+ * context are allowed. Require the same explicit deployment opt-in as the
+ * interactive encrypted gateway; no legacy fallback or implicit activation.
  * The last SQL read checks the exact vault value together with recipient,
  * permission, consent and switch. No await between its final local fence and
  * fetch. A remote provider cannot participate in that database transaction:
@@ -587,7 +588,7 @@ export async function dispatchReservedCustomSmsForWorker(env:HeldSmsEnv,claim:Re
   "accepted"|"unknown_recorded"|"not_eligible"|"unknown"
 >{
   const owned=reservedSmsClaims.get(claim);
-  if(!owned||dispatchingSmsClaims.has(claim)||!heldSmsBindingCurrent(env,owned.db,owned.root)||
+  if(env.SMS_VAULT_LIVE_ENABLED!=="1"||!owned||dispatchingSmsClaims.has(claim)||!heldSmsBindingCurrent(env,owned.db,owned.root)||
     ctx.db!==owned.db||ctx.tenantId!==owned.row.tenant_id||ctx.rootSecret!==owned.root)return "not_eligible";
   dispatchingSmsClaims.add(claim);
   let receipt:{provider:unknown;httpOk:unknown;body:unknown}|null=null;
@@ -596,7 +597,7 @@ export async function dispatchReservedCustomSmsForWorker(env:HeldSmsEnv,claim:Re
     if(provider!==undefined&&provider!=="telegram_bot"&&provider!=="viber"&&isCurrentSmsReservation(owned.reservedAtMs)){
       const endpoint=ctx.approvedEndpoints?.[provider];
       const pinned:SmsVaultContext={db:owned.db,tenantId:owned.row.tenant_id,rootSecret:ctx.rootSecret,approvedEndpoints:Object.freeze({[provider]:endpoint})};
-      const localFence=()=>reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root)&&
+      const localFence=()=>env.SMS_VAULT_LIVE_ENABLED==="1"&&reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root)&&
         ctx.db===pinned.db&&ctx.tenantId===pinned.tenantId&&ctx.rootSecret===pinned.rootSecret&&
         ctx.approvedEndpoints?.[provider]===endpoint&&isCurrentSmsReservation(owned.reservedAtMs);
       const authorize=async(review:HeldSmsReview)=>localFence()&&review.provider===provider&&(await stillAuthorized(review))===true&&localFence();

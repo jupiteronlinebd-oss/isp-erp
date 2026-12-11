@@ -3918,6 +3918,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(await dispatch(sent.claim),"not_eligible");
     return {ok:true,json:async()=>({accepted:true,message_id:"fixture-dispatch-290"})};
   };
+  // The worker must not bypass the deployment opt-in used by interactive
+  // encrypted sends. An initially disabled gate does not consume the claim.
+  const gateWrites=writes;
+  for(const disabled of [undefined,"0","true",1,true]){
+    env.SMS_VAULT_LIVE_ENABLED=disabled;
+    let reviewed=false;
+    assert.equal(await dispatch(sent.claim,async()=>{reviewed=true;return true;}),"not_eligible");
+    assert.equal(reviewed,false);assert.equal(state(sent.id),"sending");
+    assert.equal(dispatchCalls,0);assert.equal(writes,gateWrites);
+  }
+  env.SMS_VAULT_LIVE_ENABLED="1"; // synthetic fixture only
   assert.equal(await dispatch({...sent.claim}),"not_eligible");
   assert.equal(await dispatch(sent.claim,async()=>true,{...dispatchCtx,tenantId:"other"}),"not_eligible");
   assert.equal(await dispatch(sent.claim),"accepted");
@@ -3927,6 +3938,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     [291,()=>fixture.exec("UPDATE settings SET value='0' WHERE key='sms_module_enabled'"),()=>fixture.exec("UPDATE settings SET value='1' WHERE key='sms_module_enabled'")],
     [292,()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11"),()=>fixture.exec("UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11")],
     [293,()=>fixture.prepare("UPDATE settings SET value=? WHERE key=?").run(dispatchValue+" ",dispatchKey),()=>fixture.prepare("UPDATE settings SET value=? WHERE key=?").run(dispatchValue,dispatchKey)],
+    [296,()=>{env.SMS_VAULT_LIVE_ENABLED="0";},()=>{env.SMS_VAULT_LIVE_ENABLED="1";}],
   ]){
     const denied=await own(id);let authorizations=0;
     assert.equal(await dispatch(denied.claim,async()=>{if(++authorizations===2)change();return true;}),"unknown_recorded");
@@ -3951,6 +3963,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await record(changedDuringIo.claim,goodReceipt),"not_eligible");
   assert.equal(dispatchCalls,3);
   dispatchFixture=null;
+  delete env.SMS_VAULT_LIVE_ENABLED;
   fixture.prepare("DELETE FROM settings WHERE key=?").run(dispatchKey);
   console.log("PASS: dormant canonical scheduled SMS dispatch, final vault/consent/switch fence, single claim and no retry on uncertainty; synthetic fetch only.");
   // Restart recovery is quarantine only. No old or uncertain send can be
