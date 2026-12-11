@@ -44,7 +44,7 @@ Management commands keep the existing nominal 20-second polling cadence. Managed
 
 The existing Oracle read-only connection test still reports its own test-only status. Production ingest flows through the separately authorized telemetry registrations. A successful API connection, a healthy VPS or a default-enabled profile alone does not produce an ingest timestamp.
 
-Apply the release to an isolated ERP first. Configure the existing staff D1 session and passkey support for its HTTPS origin. Sign in with a platform Super Admin account and enroll a passkey in My Profile. Open **Network → Ubuntu Collector**, select an active POP, enter a unique node name and choose **Create enrollment token**. Confirm the passkey. The page displays a checksum-pinned command for this installation and a separate single-use token valid for ten minutes. Run the command once in the Ubuntu provider console. Enter the token at the hidden prompt. The installation can also run from a verified local checkout:
+Apply the release to an isolated ERP first. Configure the existing staff D1 session and passkey support for its HTTPS origin. Sign in with a platform Super Admin account and enroll a passkey in My Profile. Open **Network → Ubuntu Collector**, select an active POP, enter a unique node name and choose **Create enrollment token**. Confirm the passkey. The page displays a checksum-pinned command for this installation and a separate single-use token valid for fifteen minutes. Run the command once in the Ubuntu provider console. Enter the token at the hidden prompt. The installation can also run from a verified local checkout:
 
 ```bash
 sudo python3 -I scripts/mikrotik/collector-node.py --install "$ERP_ORIGIN" "$NODE_ID"

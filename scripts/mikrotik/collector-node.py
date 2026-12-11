@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import shutil
@@ -421,7 +422,7 @@ def run_claim(job, policy, state, submit):
     def report_health():
         while not stopped.wait(60):
             try:
-                submit({"op": "heartbeat", "metrics": host_health(), "version": agent_version()})
+                submit({"op": "heartbeat", "metrics": host_metrics(), "version": agent_version()})
             except (OSError, ValueError, http.client.HTTPException):
                 continue
 
@@ -448,6 +449,17 @@ def forward_release_events(state, submit):
             atomic(cursor,str(seq).encode(),0o600)
 
 
+def host_metrics():
+    metrics = host_health()
+    try:
+        release = platform.freedesktop_os_release()
+    except (AttributeError, OSError):
+        release = {}
+    metrics["platform"] = {"name": release.get("NAME", platform.system()),
+                           "version": release.get("VERSION_ID", platform.release())}
+    return metrics
+
+
 def agent_version():
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
@@ -468,7 +480,7 @@ def cycle(cfg,state):
         else:
             submit(saved)
             receipt.unlink()
-    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health(),"version":agent_version()}).get("job")
+    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_metrics(),"version":agent_version()}).get("job")
     if not job:
         return
     if job["expires_ms"]<=int(time.time()*1000):

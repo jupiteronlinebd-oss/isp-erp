@@ -205,6 +205,7 @@ async function adminAction(
     .bind(count, tenant, staff.staffId, credential.credential_id);
   const id = crypto.randomUUID(),
     secret = ["enroll", "vault-download"].includes(a.op) ? token() : "";
+  const enrollmentExpiresAt=now+15*60_000;
   const write =
     a.op === "vault-download"
       ? db
@@ -229,7 +230,7 @@ async function adminAction(
         AND collector_hosts.pop_id=excluded.pop_id AND collector_hosts.enrollment_until<=?
       RETURNING id`,
               )
-              .bind(tenant, id, a.target, await digestHex(secret), now + 600000, staff.staffId, a.pop, now)
+              .bind(tenant, id, a.target, await digestHex(secret), enrollmentExpiresAt, staff.staffId, a.pop, now)
           : a.op === "revoke"
             ? db
                 .prepare(
@@ -289,6 +290,7 @@ async function adminAction(
     return reply({
       id: (outcome[2].results[0] as { id: string }).id,
       enrollment: secret,
+      enrollment_expires_at: enrollmentExpiresAt,
       installer_sha256: await digestHex(agentSource),
     });
   if (a.op === "vault-download") return reply({ download: secret });
@@ -441,7 +443,7 @@ export async function hostAdmin(request: Request, env: Env) {
   const [nodes, jobs, pops, devices, releases] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
-        "SELECT id,name,pop_id,enabled,token_hash IS NOT NULL AS enrolled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now',?) THEN metrics END AS metrics,last_seen_at>=datetime('now',?) AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
+        "SELECT id,name,pop_id,enabled,token_hash IS NOT NULL AS enrolled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,json_extract(metrics,'$.platform.name') AS os_name,json_extract(metrics,'$.platform.version') AS os_version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now',?) THEN metrics END AS metrics,enabled=1 AND token_hash IS NOT NULL AND last_seen_at>=datetime('now',?) AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
       )
       .bind("-" + control.offline_after_seconds + " seconds", "-" + control.offline_after_seconds + " seconds", tenant),
     db
@@ -606,8 +608,13 @@ export function hostInstaller() {
   });
 }
 function nodeMetrics(metrics:unknown,version:unknown){
-  const sensors=readMetrics(metrics);
-  return typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{...sensors,agent_version:version}:sensors;
+  const fields=metrics&&typeof metrics==="object"&&!Array.isArray(metrics)?metrics:{};
+  const {platform,...measurements}=fields as {platform?:{name?:unknown;version?:unknown}};
+  const sensors=readMetrics(measurements);
+  const identity=platform&&typeof platform.name==="string"&&/^[a-zA-Z0-9 ._-]{1,48}$/.test(platform.name)&&
+    typeof platform.version==="string"&&/^[a-zA-Z0-9 ._-]{1,48}$/.test(platform.version)
+    ?{name:platform.name,version:platform.version}:null;
+  return {...sensors,...(identity?{platform:identity}:{}),...(typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{agent_version:version}:{})};
 }
 export async function hostMachine(request: Request, env: Env) {
   const tenant = await installationTenant(env),

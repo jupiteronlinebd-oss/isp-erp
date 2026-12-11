@@ -153,11 +153,14 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await confirm(enroll, challenge)).status, 403);
   uv = true;
   assert.equal((await confirm({ ...enroll, pop: 2 }, challenge)).status, 409);
+  const issuedAfter = Date.now();
   const issued = await confirm(enroll, challenge);
   assert.equal(issued.status, 200, await issued.clone().text());
   assert.equal((await confirm(enroll, challenge)).status, 409);
-  const { id, enrollment: expired } = await issued.json(),
+  const { id, enrollment: expired, enrollment_expires_at: expiry } = await issued.json(),
     key = "3".repeat(64);
+  assert.ok(expiry >= issuedAfter + 15 * 60000 && expiry <= Date.now() + 15 * 60000);
+  assert.equal(sql.prepare("SELECT enrollment_until FROM collector_hosts WHERE id=?").get(id).enrollment_until, expiry);
   assert.equal((await confirm(enroll, await begin(enroll))).status, 409);
   sql.prepare("UPDATE collector_hosts SET enrollment_until=? WHERE id=?").run(Date.now() - 1000, id);
   const reissue = await confirm(enroll, await begin(enroll));
@@ -186,7 +189,9 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await admin({ ...ping, op: "restart", target: "chr", phase: "challenge" })).status, 409);
   assert.equal((await confirm(ping, await begin(ping))).status, 200);
   sql.exec("UPDATE collector_hosts SET last_seen_at=datetime('now','-5 minutes')");
-  assert.equal((await machine({ op: "heartbeat", metrics: { cpu_percent: 12.5 } })).status, 200);
+  assert.equal((await machine({ op: "heartbeat", metrics: { cpu_percent: 12.5, platform: { name: "Ubuntu", version: "24.04" } } })).status, 200);
+  assert.deepEqual(JSON.parse(sql.prepare("SELECT metrics FROM collector_hosts").get().metrics).platform,
+    {name:"Ubuntu",version:"24.04"});
   assert.equal(
     JSON.parse(sql.prepare("SELECT metrics FROM collector_hosts").get().metrics).cpu_percent,
     12.5,
