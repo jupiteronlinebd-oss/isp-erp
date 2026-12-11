@@ -421,7 +421,7 @@ async function currentScheduledSmsListGrants(db:D1Database,row:HeldSmsRow):Promi
   }
   return [...keys];
 }
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string},verifyListGrants=false):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string},verifyListGrants=false):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>;listGrants:readonly string[]}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
@@ -480,7 +480,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
-    return {row,review,listPolicy};
+    return {row,review,listPolicy,listGrants};
   }catch{return null;}
 }
 
@@ -498,9 +498,11 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
   const to=from==="held"?"queued":"sending";
   const root=env.SMS_VAULT_ROOT_KEY;
   const db=env.DB;
-  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from);
+  // Reuse the final dispatcher’s canonical list-grant resolver before
+  // admission/reservation, not only immediately before provider I/O.
+  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from,undefined,undefined,true);
   if(!candidate)return "not_eligible";
-  const {row,listPolicy}=candidate;
+  const {row,listPolicy,listGrants}=candidate;
   if(!heldSmsBindingCurrent(env,db,root))return "not_eligible";
   try{
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
@@ -520,6 +522,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
         WHERE s.id=scheduled_custom_sms.staff_id AND s.is_active=1 AND s.role=?
         AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
+        ${listGrants.map(()=>`AND (s.role IN ('admin','super_admin') OR ${scheduledSmsPermissionSql("?")})`).join(" ")}
         AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<scheduled_custom_sms.authorized_at_ms)
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
@@ -527,7 +530,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
       AND ${scheduledSmsUnreservedChildSql("scheduled_custom_sms.request_id")}
       AND (${listPolicy.condition})`)
       .bind(to,reservedAtMs,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
-        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id,...listPolicy.values).run();
+        row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,...listGrants,row.request_id,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     if(result.meta.changes!==1)return "not_eligible";
     if(reservedAtMs!==null&&captureReservation)captureReservation(row,candidate.review,reservedAtMs);

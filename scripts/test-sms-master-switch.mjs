@@ -3954,8 +3954,18 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     const key="staff_list_layout_v1:"+list;
     const items=listModel.initialItems(list).map(item=>item.id==="message"?{...item,permission:"fixture.message.send"}:item);
     assert.ok(listModel.validListItems(list,items,new Set()));
-    fixture.prepare("INSERT INTO settings VALUES(?,?)").run(key,JSON.stringify({revision:1,items}));
+    // Reserve before publication changes so the existing final-dispatch
+    // regression still exercises a previously valid in-flight claim.
     const denied=await own(id);let calls=0;
+    const deniedDue=await seedDue(id+10),deniedQueued=await prepareQueued(id+20);
+    fixture.prepare("INSERT INTO settings VALUES(?,?)").run(key,JSON.stringify({revision:1,items}));
+    let admissionReviewed=false;
+    const authorizeAdmission=async()=>{admissionReviewed=true;return true;};
+    assert.equal(await queue(deniedDue,env,authorizeAdmission),"not_eligible");
+    assert.equal(await reserve(deniedQueued,env,authorizeAdmission),"not_eligible");
+    assert.equal(admissionReviewed,false);
+    assert.equal(state(deniedDue),"held");
+    assert.equal(state(deniedQueued),"queued");
     assert.equal(await dispatch(denied.claim,async()=>{calls++;return true;}),"unknown_recorded");
     assert.equal(calls,0);assert.equal(state(denied.id),"unknown");assert.equal(dispatchCalls,1);
     fixture.prepare("DELETE FROM settings WHERE key=?").run(key);
@@ -3963,6 +3973,21 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const listKey="staff_list_layout_v1:billing";
   fixture.prepare("INSERT INTO settings VALUES(?,?)").run(listKey,JSON.stringify({revision:1,items:listModel.initialItems("billing").map(item=>item.id==="message"?{...item,permission:"fixture.message.send"}:item)}));
   fixture.exec("INSERT INTO role_permissions VALUES(81,4,1)");
+  // Revoke the published grant after successful review but immediately
+  // before each atomic transition. Neither callback nor policy snapshot
+  // alone may authorize a write after the current staff grant is revoked.
+  const raceDue=await seedDue(330),raceQueued=await prepareQueued(331);
+  for(const [id,transition,expected] of [[raceDue,queue,"held"],[raceQueued,reserve,"queued"]]){
+    beforeRun=()=>fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
+    assert.equal(await transition(id),"not_eligible");
+    assert.equal(state(id),expected);
+    beforeRun=()=>{};
+    fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
+  }
+  assert.equal(await queue(raceDue),"queued");
+  assert.equal(await reserve(raceQueued),"reserved");
+  assert.equal(dispatchCalls,1);
+  console.log("PASS: scheduled queue/reservation enforce current published list grants in atomic SQL; synthetic fixture only.");
   const revokedList=await own(299);let listChecks=0;
   assert.equal(await dispatch(revokedList.claim,async()=>{
     if(++listChecks===2)fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
