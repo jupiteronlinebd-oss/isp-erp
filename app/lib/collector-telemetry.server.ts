@@ -51,6 +51,22 @@ export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
 }
 
+export type CollectorUsageRow = { date: string; upload_bytes: number; download_bytes: number; total_bytes: number };
+
+export async function readCollectorUsage(env: CollectorTelemetryEnv, customer: number, days: number) {
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/pppoe-usage";
+  url.search=new URLSearchParams({customer:String(customer),days:String(days)}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector usage unavailable");
+  const data=await response.json<{rows?:CollectorUsageRow[]}>();
+  if(!Array.isArray(data.rows)||data.rows.length>days||data.rows.some(row=>!row||!/^\d{4}-\d{2}-\d{2}$/.test(row.date)||
+    ![row.upload_bytes,row.download_bytes,row.total_bytes].every(v=>Number.isSafeInteger(v)&&v>=0))){
+    throw Error("Invalid collector usage response");
+  }
+  return data.rows;
+}
+
 export async function readDisParticipants(env: CollectorTelemetryEnv, start:string, end:string) {
   const {url,authorization}=await destination(env,"GET");
   url.pathname="/dis-participants";
@@ -125,7 +141,7 @@ export async function collectorRetention(env: CollectorTelemetryEnv, request: Re
 }
 
 // Caller verifies the installation operator session before forwarding a query.
-export async function readCollectorTelemetry(env: CollectorTelemetryEnv, params: URLSearchParams) {
+export async function readCollectorTelemetry(env: CollectorTelemetryEnv, params: URLSearchParams, source?: string) {
   const family = params.get("telemetry") ?? "";
   const format = params.get("format") ?? "json";
   const limit = params.get("limit") ?? "100";
@@ -135,7 +151,9 @@ export async function readCollectorTelemetry(env: CollectorTelemetryEnv, params:
   }
   try {
     const { url, authorization } = await destination(env, "GET");
-    url.search = new URLSearchParams({ family, format, limit }).toString();
+    const query = new URLSearchParams({ family, format, limit });
+    if (source) query.set("source", source);
+    url.search = query.toString();
     const response = await fetch(url, {
       redirect: "error",
       signal: AbortSignal.timeout(8000),

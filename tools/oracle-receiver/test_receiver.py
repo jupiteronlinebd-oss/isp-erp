@@ -166,6 +166,39 @@ class ReceiverTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_pppoe_usage_resets_and_btrc_lookup_use_receiver_data(self):
+        now = receiver.datetime.now(receiver.timezone.utc)
+        earlier = now - receiver.timedelta(minutes=3)
+        router = "router-accounting:1"
+        for index, (upload,download) in enumerate([(100,200),(130,290),(5,10),(25,55)]):
+            at = earlier + receiver.timedelta(seconds=10*index)
+            payload = {"event_type":"pppoe_usage_sample","source_timestamp":at.isoformat(),
+                       "records":[{"customer_id":42,"session_id":"s1","upload_bytes_total":upload,
+                                   "download_bytes_total":download,"sampled_at":at.isoformat()}]}
+            event = {"family":"pppoe","source":router,"event_id":f"usage-{index}","payload":payload}
+            self.assertEqual(self.post(event,path="/telemetry")[0],200)
+            self.assertTrue(self.post(event,path="/telemetry")[1]["duplicate"])
+        totals = receiver.pppoe_usage(42,2,now)
+        self.assertEqual(sum(row["upload_bytes"] for row in totals),55)
+        self.assertEqual(sum(row["download_bytes"] for row in totals),145)
+        self.assertEqual(receiver.pppoe_usage(43,2,now),[])
+
+        def session(id_,customer):
+            return {"family":"pppoe","source":router,"event_id":id_,"payload":{
+                "event_type":"pppoe_session","source_timestamp":now.isoformat(),
+                "records":[{"customer_id":customer,"session_id":id_,
+                            "remote_ip":"192.0.2.9","started_at":earlier.isoformat()}]}}
+        self.assertEqual(self.post(session("s1",42),path="/telemetry")[0],200)
+        dns = {"family":"btrc","source":router,"event_id":"dns-1","payload":{
+            "event_type":"dns_activity_batch","source_timestamp":now.isoformat(),
+            "records":[{"client_ip":"192.0.2.9","queried_at":earlier.isoformat(),"customer_id":None}]}}
+        self.assertEqual(self.post(dns,path="/telemetry")[0],200)
+        row = receiver.query_telemetry("btrc",10)[0]
+        self.assertEqual(json.loads(row[3])["records"][0]["session_match"],{"session_id":"s1","customer_id":42})
+        self.assertEqual(self.post(session("s2",43),path="/telemetry")[0],200)
+        row = receiver.query_telemetry("btrc",10)[0]
+        self.assertNotIn("session_match",json.loads(row[3])["records"][0])
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

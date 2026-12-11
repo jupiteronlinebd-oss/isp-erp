@@ -139,8 +139,15 @@ PPPoE participation and join it to ERP subscriber metadata. The receiver
 keeps session facts for 90 days independently of raw sample FIFO eviction.
 The index covers accounting events accepted after this receiver update.
 Pre-existing raw accounting events and D1 sessions are not backfilled
-automatically. Existing saved DIS reports remain available. Customer usage
-totals and session correlation still depend on legacy D1 session data.
+automatically. Existing saved DIS reports remain available. Staged daily PPPoE usage in the customer profile and bandwidth API uses
+retained receiver counters, reported by Bangladesh calendar date. The
+first retained counter establishes a baseline and is not counted as usage.
+BTRC flow, DNS and NAT exports enrich unknown subscribers only when the
+receiver can uniquely correlate their router, IP and observation time.
+Agent-only IP snapshots provide point-in-time evidence. The Switch detail
+page reads retained port snapshots by its authorized device and provides
+CSV/JSON exports. Live customer charts and legacy session-history views
+still read their prior sources.
 
 On a receiver sharing a host with the WireGuard syslog spool, include
 `compose.cef.yaml` alongside `compose.yaml`. Set

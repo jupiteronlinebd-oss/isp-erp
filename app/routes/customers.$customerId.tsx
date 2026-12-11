@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import {useRef} from "react";
 import {featureEnabled} from "../lib/enterprise-controls.server";
 import { BillReceiveButton } from "../components/BillReceiveButton";
@@ -33,7 +34,7 @@ function freshCustomerObservation(value: unknown): boolean {
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
- const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ const env=context.cloudflare.env as Env & CollectorTelemetryEnv & { NID_ENCRYPTION_KEY?: string };
  // Authenticate before querying any private customer data, including optional history.
  const staff=await getStaffSession(env as AuthEnv,request);
  if(!staff) throw new Response("Authentication required",{status:401});
@@ -135,9 +136,9 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  canViewInvoices?invoiceCustomerDue(db,staff,id).catch(error=>{console.error("Customer invoice balance unavailable",error);return null;}):Promise.resolve(null),
  canViewPayments?safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? AND (? IS NULL OR date(created_at)>=?) AND (? IS NULL OR date(created_at)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
- safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
  safeRows("legacySessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
- safeRows("agentUsage",db.prepare(`WITH ordered AS (
+ env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("agentUsage",db.prepare(`WITH ordered AS (
   SELECT id,router_id,session_id,date(sampled_at) AS usage_date,sampled_at,remote_ip,
     download_bytes_total,upload_bytes_total,download_bytes_delta,upload_bytes_delta,
     LAG(sampled_at) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS previous_sampled_at,
@@ -211,9 +212,15 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
   monitoringSources.lastUsageSample=sample?.last_sample||null;
  }catch(error){console.error("Customer Monitoring usage freshness diagnostic unavailable",error);}
  // Merge legacy billing telemetry with Router Agent records by date/session; Router Agent values win only when they represent the same period.
+ const collectorUsage=env.COLLECTOR_TELEMETRY_MODE
+   ? await safeRows("collectorUsage",import("../lib/collector-telemetry.server")
+       .then(({readCollectorUsage})=>readCollectorUsage(env,id,90))
+       .then(rows=>({results:rows.filter(row=>(!usageFrom||row.date>=usageFrom)&&(!usageTo||row.date<=usageTo))})))
+   : [];
  const usageByDate=new Map<string,any>();
  for(const row of legacyUsage) usageByDate.set(String(row.date),row);
  for(const row of agentUsage) usageByDate.set(String(row.date),row);
+ for(const row of collectorUsage) usageByDate.set(String(row.date),row);
  const usage=[...usageByDate.values()].sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date))).slice(0,500);
  const liveTrafficSamples=await safeRows("liveTrafficSamples",db.prepare(`WITH recent AS (
  SELECT id,router_id,session_id,sampled_at,download_bytes_total,upload_bytes_total

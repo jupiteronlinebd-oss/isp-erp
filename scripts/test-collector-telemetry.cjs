@@ -60,6 +60,22 @@ const realFetch = global.fetch;
   global.fetch = async () => Response.json({ ack: true, event_id: "different", duplicate: false });
   await assert.rejects(storeRouterTelemetry(env, "ping", 5, "event-01", {}), /receipt mismatch/);
   assert.equal((await readCollectorTelemetry(env, query)).status, 503);
+  global.fetch = async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer " + env.COLLECTOR_TELEMETRY_READ_TOKEN);
+    if (url.pathname === "/pppoe-usage") {
+      assert.deepEqual(Object.fromEntries(url.searchParams), {customer:"11",days:"7"});
+      return Response.json({rows:[{date:"2026-12-11",upload_bytes:5,download_bytes:10,total_bytes:15}]});
+    }
+    assert.equal(url.searchParams.get("family"),"switch");
+    assert.equal(url.searchParams.get("source"),"device:11");
+    return Response.json({family:"switch",rows:[]});
+  };
+  const totals = await mod.exports.readCollectorUsage(env,11,7);
+  assert.equal(totals[0].total_bytes,15);
+  const switchReply = await readCollectorTelemetry(env,new URLSearchParams("telemetry=switch&format=json&download=1"),"device:11");
+  assert.equal(switchReply.headers.get("Content-Disposition"),'attachment; filename="collector-switch.json"');
+  assert.deepEqual(await switchReply.json(),{family:"switch",rows:[]});
+
   const monthlySource = fs.readFileSync("workers/lib/btrc-dis-monthly.ts", "utf8");
   const monthlyCompiled = ts.transpileModule(monthlySource, {
     compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS},

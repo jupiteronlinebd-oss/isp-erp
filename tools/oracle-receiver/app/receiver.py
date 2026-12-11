@@ -1,5 +1,6 @@
 import csv
 import io
+import ipaddress
 import os
 import json
 import hmac
@@ -124,6 +125,12 @@ def connect_telemetry():
     db.execute("""CREATE TABLE IF NOT EXISTS cef_import_cursor (
         name TEXT PRIMARY KEY, device INTEGER NOT NULL, inode INTEGER NOT NULL, offset INTEGER NOT NULL
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pppoe_ip_facts (
+        router_id INTEGER NOT NULL, session_id TEXT NOT NULL, customer_id INTEGER NOT NULL,
+        remote_ip TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+        PRIMARY KEY(router_id,session_id,customer_id,remote_ip,first_seen)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS pppoe_ip_lookup ON pppoe_ip_facts(router_id,remote_ip,last_seen)")
     return db
 
 
@@ -207,6 +214,20 @@ def record_pppoe_sessions(db, source, payload):
               observed_until=max(pppoe_session_facts.observed_until,excluded.observed_until)
             WHERE pppoe_session_facts.customer_id=excluded.customer_id""",
                    (int(router), session, customer, start, end))
+        # A snapshot can establish presence at sampling time. Never guess that
+        # an IP reported by the agent covered the session's entire history.
+        remote = row.get("remoteIp" if is_agent else "remote_ip")
+        try:
+            remote = str(ipaddress.ip_address(remote))
+        except ValueError:
+            continue
+        # Agent observations are intentionally point-in-time. Explicit session
+        # records can describe a full observed address binding.
+        first = end if is_agent else start
+        db.execute("""INSERT INTO pppoe_ip_facts VALUES (?,?,?,?,?,?)
+            ON CONFLICT(router_id,session_id,customer_id,remote_ip,first_seen) DO UPDATE
+              SET last_seen=max(last_seen,excluded.last_seen)""",
+                   (int(router),session,customer,remote,first,end))
 
 
 def store_telemetry(event):
@@ -249,6 +270,7 @@ def store_telemetry(event):
                 record_pppoe_sessions(db, event["source"], event["payload"])
                 cutoff = (now - timedelta(days=90)).isoformat(timespec="milliseconds")
                 db.execute("DELETE FROM pppoe_session_facts WHERE observed_until < ?", (cutoff,))
+                db.execute("DELETE FROM pppoe_ip_facts WHERE last_seen < ?", (cutoff,))
     return False
 
 
@@ -263,11 +285,14 @@ def query_telemetry(family, limit, source=None, event_id=None):
         if event_id is not None:
             condition += " AND event_id=?"
             args.append(event_id)
+        order = "json_extract(payload,'$.source_timestamp') DESC," if family == "switch" and source is not None else ""
         cursor = db.execute("SELECT received_at,source,event_id,payload FROM telemetry WHERE " +
-                            condition + " ORDER BY received_at DESC,rowid DESC LIMIT ?", (*args, limit))
+                            condition + " ORDER BY " + order + "received_at DESC,rowid DESC LIMIT ?", (*args, limit))
         rows = []
         remaining = MAX_EXPORT_PAYLOAD
         for row in cursor:
+            if family == "btrc" and row[1].startswith("router-accounting:"):
+                row = (*row[:3], correlate_accounting(db,row[1],row[3]))
             remaining -= sum(len(value.encode()) for value in row)
             if remaining < 0:
                 break
@@ -277,6 +302,86 @@ def query_telemetry(family, limit, source=None, event_id=None):
 
 def csv_safe(value):
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
+
+
+def pppoe_usage(customer, days, now=None):
+    now = now or datetime.now(timezone.utc)
+    bd_day = (now + timedelta(hours=6)).date()
+    cutoff = (bd_day - timedelta(days=days - 1)).isoformat()
+    with closing(connect_telemetry()) as db:
+        rows = db.execute("""
+            WITH counters AS (
+              SELECT CAST(substr(source,instr(source,':')+1) AS INTEGER) AS router,
+                coalesce(json_extract(r.value,'$.sessionId'),json_extract(r.value,'$.session_id')) AS session,
+                julianday(coalesce(json_extract(r.value,'$.sampled_at'),json_extract(t.payload,'$.source_timestamp'))) AS stamp,
+                coalesce(json_extract(r.value,'$.upload'),json_extract(r.value,'$.upload_bytes_total')) AS up,
+                coalesce(json_extract(r.value,'$.download'),json_extract(r.value,'$.download_bytes_total')) AS down,
+                t.rowid AS order_id
+              FROM telemetry t, json_each(t.payload,'$.records') r
+              WHERE t.family='pppoe'
+                AND ((source GLOB 'agent-router:*' AND json_extract(t.payload,'$.event_type')='agent_accounting_snapshot'
+                       AND json_extract(t.payload,'$.usage_enabled')=1)
+                     OR (source GLOB 'router-accounting:*' AND json_extract(t.payload,'$.event_type')='pppoe_usage_sample'))
+                AND coalesce(json_extract(r.value,'$.customer.id'),json_extract(r.value,'$.customer_id'))=?
+            ), dedup AS (
+              SELECT *,row_number() OVER(PARTITION BY router,session,stamp ORDER BY order_id DESC) AS duplicate
+              FROM counters WHERE router>0 AND session IS NOT NULL AND stamp IS NOT NULL
+               AND typeof(up)='integer' AND typeof(down)='integer' AND up>=0 AND down>=0
+            )
+            SELECT date(stamp,'+6 hours'),up,down,
+                lag(up) OVER session_time,lag(down) OVER session_time
+            FROM dedup WHERE duplicate=1
+            WINDOW session_time AS (PARTITION BY router,session ORDER BY stamp)
+            ORDER BY stamp
+        """, (customer,))
+        totals = {}
+        for day, up, down, previous_up, previous_down in rows:
+            if day is None or previous_up is None or not cutoff <= day <= bd_day.isoformat():
+                continue
+            daily = totals.setdefault(day, {"date":day,"upload_bytes":0,"download_bytes":0})
+            # The first retained counter establishes the baseline. A genuine
+            # reset contributes the bytes measured since the reset.
+            daily["upload_bytes"] += up - previous_up if up >= previous_up else up
+            daily["download_bytes"] += down - previous_down if down >= previous_down else down
+    return [{**row,"total_bytes":row["upload_bytes"]+row["download_bytes"]} for row in totals.values()]
+
+
+def pppoe_ip_match(db, router, remote, at):
+    matches = db.execute("""SELECT DISTINCT session_id,customer_id FROM pppoe_ip_facts
+      WHERE router_id=? AND remote_ip=? AND first_seen<=? AND last_seen>=? LIMIT 2""",
+                         (router,remote,at,at)).fetchall()
+    if len(matches) != 1:
+        return None
+    return {"session_id":matches[0][0],"customer_id":matches[0][1]}
+
+
+def correlate_accounting(db, source, raw_payload):
+    prefix, _, router = source.partition(":")
+    if prefix != "router-accounting" or not router.isascii() or not router.isdecimal() or len(router) > 15:
+        return raw_payload
+    payload = json.loads(raw_payload)
+    fields = {
+        "flow_batch": ("source_ip","first_seen_at"),
+        "nat_mapping_batch": ("private_ip","mapping_started_at"),
+        "dns_activity_batch": ("client_ip","queried_at"),
+    }.get(payload.get("event_type"))
+    records = payload.get("records")
+    if fields is None or not isinstance(records,list):
+        return raw_payload
+    for record in records:
+        if not isinstance(record,dict) or record.get("customer_id") is not None:
+            continue
+        at = session_timestamp(record.get(fields[1]))
+        if not at:
+            continue
+        try:
+            ip = str(ipaddress.ip_address(record.get(fields[0])))
+        except ValueError:
+            continue
+        match = pppoe_ip_match(db,int(router),ip,at)
+        if match:
+            record["session_match"] = match
+    return canonical_event(payload)
 
 
 def import_cef(root, now=None, limit=100):
@@ -457,7 +562,38 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503, {"error": "storage_unavailable"})
 
+    def pppoe_query(self, path, query):
+        token = os.environ.get("COLLECTOR_QUERY_TOKEN", "")
+        authorization = self.headers.get("Authorization", "").encode()
+        if not token or token == TOKEN or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            params = parse_qs(query, strict_parsing=True, max_num_fields=3)
+            if any(len(value) != 1 for value in params.values()):
+                raise ValueError()
+            if path == "/pppoe-usage" and set(params) == {"customer", "days"}:
+                customer, days = (int(params[key][0]) for key in ("customer","days"))
+                if not 0 < customer < 2 ** 53 or not 1 <= days <= 90:
+                    raise ValueError()
+                return self.reply(200, {"rows":pppoe_usage(customer,days)})
+            if path == "/pppoe-session" and set(params) == {"router", "ip", "at"}:
+                router = int(params["router"][0])
+                remote = str(ipaddress.ip_address(params["ip"][0]))
+                at = session_timestamp(params["at"][0])
+                if not 0 < router < 2 ** 53 or not at:
+                    raise ValueError()
+                with closing(connect_telemetry()) as db:
+                    return self.reply(200, {"match":pppoe_ip_match(db,router,remote,at)})
+            raise ValueError()
+        except (ValueError, TypeError):
+            return self.reply(400, {"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503, {"error":"storage_unavailable"})
+
     def do_GET(self):
+        route = self.path.partition("?")
+        if route[0] in {"/pppoe-usage","/pppoe-session"}:
+            return self.pppoe_query(route[0],route[2])
         if self.path.startswith("/dis-participants?"):
             return self.dis_participants(urlsplit(self.path).query)
         if self.path == "/retention":
