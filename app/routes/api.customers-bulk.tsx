@@ -93,11 +93,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
     summary = "Customer package changed to " + pkg.name + " and monthly bill set to " + Number(pkg.price||0);
   } else {
     if(!hasPermission(session,"customers.expiry.extend"))return Response.json({success:false,message:"Extension permission required"},{status:403});
-    const scoped=session.role!=="admin"&&session.role!=="super_admin";
-    const eligible="SELECT count(*) FROM customers c WHERE c.archived_at IS NULL AND c.id IN ("+placeholders+")"+(scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:"");
+    // A roster page may contain 100 customers. Bind the validated ID set as
+    // JSON to keep the all-or-nothing scope check under D1's parameter limit.
+    const targets=JSON.stringify(ids);
+    const eligible=`SELECT count(*) FROM customers c WHERE c.archived_at IS NULL AND c.id IN (SELECT value FROM json_each(?))
+      AND ((?=1 AND NOT EXISTS(SELECT 1 FROM staff_branch_scopes WHERE staff_id=?)) OR ${STAFF_CUSTOMER_SCOPE_SQL})`;
     const days = Number(input.days);
     if (!Number.isSafeInteger(days) || days < 1 || days > 365) return Response.json({ success: false, message: "Extension must be between 1 and 365 days" }, { status: 400 });
-    update = db.prepare("UPDATE customers SET expire_date=date(CASE WHEN date(expire_date) IS NULL OR date(expire_date) < date('now') THEN date('now') ELSE date(expire_date) END, '+' || ? || ' days'), updated_at=datetime('now') WHERE id IN (" + placeholders + ") AND ("+eligible+")=?").bind(days, ...ids,...ids,...(scoped?[session.staffId]:[]),ids.length);
+    update = db.prepare(`UPDATE customers SET
+      expire_date=date(max(COALESCE(date(substr(expire_date,1,10)),''),date('now','+6 hours')), '+' || ? || ' days'),
+      updated_at=datetime('now') WHERE id IN (SELECT value FROM json_each(?)) AND (${eligible})=?`)
+      .bind(days,targets,targets,["admin","super_admin"].includes(session.role)?1:0,session.staffId,session.staffId,ids.length);
     summary = "Billing expiry extended by " + days + " day(s)";
   }
 

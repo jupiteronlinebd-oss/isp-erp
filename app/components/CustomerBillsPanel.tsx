@@ -12,7 +12,7 @@ type ProfileInvoice = {
   issue_date?: string | null; due_date?: string | null; completed_amount: number;
   completed_discount: number; pending_amount: number; pending_discount: number;
   due: number; reserved_balance: number; edit_snapshot: string;
-  financial_editable: boolean; edit_restriction?: string | null;
+  can_cancel?: boolean; financial_editable: boolean; edit_restriction?: string | null;
 };
 type ProfilePackage = { id: number; name: string; price: number; speed_mbps?: number | null; can_update_current?: boolean };
 type InvoiceProfile = {
@@ -36,6 +36,7 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
   const [profile, setProfile] = useState<InvoiceProfile | null>(null), [error, setError] = useState("");
   const [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
   const [query, setQuery] = useState(initialQuery), [status, setStatus] = useState(initialStatus);
+  const [cancelling, setCancelling] = useState<ProfileInvoice | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null), [notice, setNotice] = useState("");
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(compact ? 5 : 10);
   useEffect(() => {
@@ -54,7 +55,7 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
   useEffect(() => subscribeCustomerUpdates(update => {
     if (update.customerId === customerId) setRevision(value => value + 1);
   }), [customerId]);
-  useEffect(() => { setEditor(null); setProfile(null); setNotice(""); setPage(1); }, [customerId]);
+  useEffect(() => { setEditor(null); setCancelling(null); setProfile(null); setNotice(""); setPage(1); }, [customerId]);
   useEffect(() => { setQuery(initialQuery); setStatus(initialStatus); }, [customerId, initialQuery, initialStatus]);
   useEffect(() => setPage(1), [query, status, from, to, pageSize]);
   const rows = (profile?.invoices || []).filter(row => {
@@ -74,7 +75,7 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
     {error && <div role="alert" className="cb-error">{error}<button type="button" onClick={() => setRevision(value => value + 1)}>{t("Retry")}</button></div>}
     {loading && !ready && <p role="status">{t("Loading…")}</p>}
     {ready && <>
-      <div className="cb-totals"><div><small>{bn ? "মোট বিল" : "Total Billed"}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.amount), 0))}</strong></div>
+      <div className="cb-totals"><div><small>{bn ? "মোট বিল" : "Total Billed"}</small><strong>{money(rows.reduce((sum, row) => sum + (row.status === "cancelled" ? 0 : amountOf(row.amount)), 0))}</strong></div>
         <div><small>{bn ? "পরিশোধ ও ছাড়" : "Paid & Discounts"}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.completed_amount) + amountOf(row.completed_discount), 0))}</strong></div>
         <div><small>{t("Due")}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.due), 0))}</strong></div></div>
       <div className="cb-toolbar"><UnifiedSearchBar aria-label={bn ? "বিল খুঁজুন" : "Search generated bills"} placeholder={bn ? "বিল নম্বর, মাস, প্যাকেজ, মন্তব্য…" : "Invoice, month, package, remarks…"} value={query} onQuery={value => setQuery(value)} />
@@ -88,12 +89,19 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
           <td data-label={t("Amount")}><strong>{money(row.amount)}</strong><small className={`cb-state is-${row.status}`}>{t(row.status === "paid" ? "Paid" : row.status === "partial" ? "Partial" : row.status === "unpaid" ? "Due" : row.status)}</small></td>
           <td data-label={t("Due")}><strong>{money(row.due)}</strong>{amountOf(row.pending_amount) + amountOf(row.pending_discount) > 0 && <small>{bn ? "অনুমোদনের অপেক্ষায়" : "Pending"}: {money(amountOf(row.pending_amount) + amountOf(row.pending_discount))}</small>}</td>
           <td data-label={t("Remarks")}><span className="cb-remarks" title={row.notes || undefined}>{row.notes || "—"}</span></td>
-          <td data-label={t("Action")}>{profile.canEdit && <button type="button" data-menu-key="profile-edit-generated-bill" onClick={() => setEditor({ invoice: { ...row }, customer: { ...profile.customer } })}>{t("Edit")} ↗</button>}</td>
+          <td data-label={t("Action")}><div className="cb-invoice-actions">{profile.canEdit && row.status!=="cancelled" && <button type="button" data-menu-key="profile-edit-generated-bill" onClick={() => setEditor({ invoice: { ...row }, customer: { ...profile.customer } })}>{t("Edit")} ↗</button>}
+            {row.can_cancel && <button type="button" className="cb-cancel-bill" data-menu-key="profile-cancel-issued-bill"
+              aria-label={(bn?"বিল বাতিল":"Cancel bill")+" "+row.invoice_number} onClick={()=>setCancelling({...row})}>{bn?"বাতিল":"Cancel bill"}</button>}
+          </div></td>
         </tr>)}{!visible.length && <tr><td colSpan={7}>{bn ? "এই ফিল্টারে কোনো বিল নেই।" : "No bills match these filters."}</td></tr>}</tbody></table>
       <footer className="cb-pagination"><label>{t("Show")} <select aria-label={bn ? "প্রতি পাতায় বিল" : "Bills per page"} value={pageSize} onChange={event => setPageSize(Number(event.target.value))}>{[5, 10, 25, 50].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <span>{rows.length ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, rows.length)} / {rows.length}</span>
         <button type="button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)} aria-label={t("Previous")}>‹</button><span>{currentPage} / {pages}</span><button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)} aria-label={t("Next")}>›</button></footer>
       <Link className="cb-history-link" to={`/customers/${customerId}?tab=payments`}>{bn ? "আদায়ের ইতিহাস ও রসিদ" : "Payment History & Receipts"} ↗</Link>
+      {cancelling && <CancelBillDialog customerId={customerId} invoice={cancelling} name={profile.customer.name||profile.customer.client_code||""}
+        onClose={()=>setCancelling(null)} onSaved={()=>{
+          setCancelling(null); setNotice(bn?"বিল বাতিল হয়েছে।":"Bill cancelled."); publishCustomerUpdate(customerId,"invoice");
+        }} />}
       {editor && <BillEditor key={`${customerId}:${editor.invoice?.id || "new"}`} customerId={customerId} data={profile} editor={editor} onClose={() => setEditor(null)} onSaved={(message, packageUpdated) => {
         setEditor(null); setNotice(message); publishCustomerUpdate(customerId, packageUpdated ? "package" : "invoice");
       }} />}
@@ -173,4 +181,52 @@ function BillEditor({ customerId, data, editor, onClose, onSaved }: {
       <footer><button type="button" disabled={busy} onClick={onClose}>{t("Cancel")}</button><button type="submit" className="cb-primary" disabled={busy || stale}>{busy ? t("Saving…") : t(invoice ? "Save Changes" : "Generate Bill")}</button></footer>
     </form>
   </dialog>, anchor.current?.closest(".j-shell") || document.querySelector(".j-shell") || document.body)}</>;
+}
+
+function CancelBillDialog({customerId, invoice, name, onClose, onSaved}:{
+  customerId:number; invoice:ProfileInvoice; name:string; onClose:()=>void; onSaved:()=>void
+}) {
+  const bn = useUiLanguage().language === "bn";
+  const dialog = useRef<HTMLDialogElement>(null), lock = useRef(false);
+  const [reason,setReason]=useState(""), [busy,setBusy]=useState(false), [error,setError]=useState("");
+  const title = bn ? "তৈরি করা বিল বাতিল করুন" : "Cancel issued bill";
+  useEffect(() => {
+    const focused = document.activeElement as HTMLElement | null;
+    dialog.current?.showModal();
+    return () => { if (focused?.isConnected) focused.focus({preventScroll:true}); };
+  },[]);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (lock.current || !reason.trim()) return;
+    lock.current=true; setBusy(true);
+    try {
+      const response=await fetch("/api/invoices", {method:"DELETE",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({customer_id:customerId,invoice_id:invoice.id,reason:reason.trim(),expected_snapshot:invoice.edit_snapshot})});
+      const data=await response.json() as {success:boolean;customer_id:number;invoice_id:number;status:string;message?:string};
+      if (!response.ok && data.message) { setError(data.message); return; }
+      if (!response.ok || !data.success || data.status!=="cancelled" || data.customer_id!==customerId || data.invoice_id!==invoice.id)
+        throw new Error("Unconfirmed response");
+      onSaved();
+    } catch {
+      setError(bn ? "ফলাফল নিশ্চিত হয়নি। বিলের তালিকা রিফ্রেশ করে দেখুন।" : "Cancellation could not be confirmed. Refresh the bill list to check its status.");
+    } finally { setBusy(false); }
+  }
+  return createPortal(<dialog ref={dialog} className="customer-bill-dialog" aria-label={title} data-roster-dialog="cancel-bill"
+    onCancel={event=>{event.preventDefault();if(!busy)onClose();}}>
+    <form onSubmit={submit}>
+      <header><div><h2>{title}</h2><p>{name} · {invoice.invoice_number}</p></div></header>
+      <div className="cb-editor-body">
+        <strong>{monthOf(invoice)} · {money(invoice.amount)}</strong>
+        <p>{bn ? "বকেয়া থেকে এই বিল বাদ যাবে। বাতিলের রেকর্ড থাকবে এবং একই মাসের বিল আবার তৈরি হবে না।" :
+          "This removes the bill from the balance due. Its history stays visible and the same month cannot be issued again."}</p>
+        <label className="cb-remarks-field">{bn ? "বাতিলের কারণ" : "Reason for cancellation"}
+          <textarea required maxLength={500} rows={3} disabled={busy||!!error} value={reason} onChange={event=>setReason(event.target.value)} />
+        </label>
+        {error && <p className="cb-error" role="alert">{error}</p>}
+      </div>
+      <footer><button type="button" disabled={busy} onClick={onClose}>{error ? (bn?"বন্ধ করুন":"Close") : (bn?"বিল রাখুন":"Keep bill")}</button>
+        {!error && <button className="cb-confirm-cancel" type="submit" disabled={busy||!reason.trim()}>{busy ? (bn?"অপেক্ষা করুন…":"Saving…") : (bn?"বাতিল নিশ্চিত করুন":"Confirm cancellation")}</button>}
+      </footer>
+    </form>
+  </dialog>,document.querySelector(".j-shell") || document.body);
 }

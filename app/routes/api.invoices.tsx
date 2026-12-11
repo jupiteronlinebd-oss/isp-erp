@@ -5,7 +5,7 @@ import { sendInvoiceEmail } from "../lib/email";
 import {captureFields,fieldWrites} from "../lib/ui-fields.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { editIssuedInvoice, invoiceCreationGuard, invoiceEditorFailure, invoicePeriod, profileInvoices } from "../lib/invoice-editor.server";
+import { cancelIssuedInvoice, editIssuedInvoice, invoiceCreationGuard, invoiceEditorFailure, invoicePeriod, profileInvoices } from "../lib/invoice-editor.server";
 
 /**
  * Permission-checked invoice list/create API.
@@ -30,15 +30,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 export async function action({ context, request }: ActionFunctionArgs) {
   const authorizationStartedAt = Date.now();
-  if (request.method !== "POST" && request.method !== "PATCH") {
+  if (request.method !== "POST" && request.method !== "PATCH" && request.method !== "DELETE") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
   if (!isSameOrigin(request)) return Response.json({ success: false, message: "Invalid request origin" }, { status: 403 });
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
-  const permission = request.method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
-  if (!hasPermission(session, permission)) return Response.json({ success: false, message: request.method === "PATCH" ? "Invoice update permission required" : "Invoice creation permission required" }, { status: 403 });
+  const permission = request.method === "DELETE" ? "billing.delete_invoice" : request.method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
+  if (!hasPermission(session, permission)) return Response.json({ success: false, message: request.method === "DELETE" ? "Invoice cancellation permission required" : request.method === "PATCH" ? "Invoice update permission required" : "Invoice creation permission required" }, { status: 403 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }
@@ -54,6 +54,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const input = body as Record<string, unknown>;
+  if (request.method === "DELETE") {
+    try { return Response.json(await cancelIssuedInvoice(env.DB, session, input, authorizationStartedAt), { headers: { "Cache-Control": "no-store" } }); }
+    catch (error) { return invoiceEditorFailure(error); }
+  }
   if (request.method === "PATCH") {
     try { return Response.json(await editIssuedInvoice(env.DB, session, input, authorizationStartedAt), { headers: { "Cache-Control": "no-store" } }); }
     catch (error) { return invoiceEditorFailure(error); }

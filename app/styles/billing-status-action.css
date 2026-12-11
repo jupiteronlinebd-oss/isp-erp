@@ -149,3 +149,82 @@
 .quick-collect-month-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;max-height:176px;overflow:auto}
 .quick-collect-content .quick-collect-month-list label{display:flex;align-items:center;gap:6px;min-height:44px;margin:0}
 .quick-collect-content .quick-collect-month-list input[type=checkbox]{width:18px;min-height:18px;accent-color:var(--receive-purple)}
+
+/* Remain visible across reloads and to authorized colleagues. */
+.j-shell .j-content a.billing-entry-pending{
+ display:inline-flex!important;align-items:center;justify-content:center;gap:2px;flex-shrink:0;
+ box-sizing:border-box;padding:3px 2px;min-height:23px;max-width:100%;white-space:normal;text-align:center;
+ font-size:11px!important;font-weight:700;line-height:1.2;
+ border:1px solid #dfa536;border-radius:6px;color:#703806!important;background:#fff2cc!important;
+ text-decoration:none;cursor:pointer;font-variant-numeric:tabular-nums
+}
+.j-shell .j-content a.billing-entry-pending>svg{flex:none;width:11px}
+.j-shell .j-content a.billing-entry-pending:is(:hover,:focus-visible){text-decoration:underline;outline:2px solid #b77915;outline-offset:1px}
+.j-shell .j-content .billing-status-action:has(.billing-entry-pending){display:flex!important;flex-direction:column;align-items:center;gap:3px;overflow:visible!important}
+.j-shell[data-theme=dark] .j-content a.billing-entry-pending{color:#ffe0a0!important;background:#503812!important;border-color:#a77d3c}
+
+/* One Bill Receive dialog for all collection entry points. Keep published
+   appearance tokens, and give the default ledger the same navy heading. */
+.quick-collect-dialog{
+ --receive-heading:var(--receive-purple);
+ --receive-wash:#eaf0f3;--receive-card-line:var(--bill-receive-border-light,#d2dde2);
+ --receive-line:#8496a1;--receive-muted:#495f70;--receive-ink:var(--bill-receive-ink-light,#304456);
+ width:min(726px,calc(100vw - 24px));border-radius:5px;box-shadow:0 10px 35px #10243447
+}
+.quick-collect-dialog::backdrop{background:#10293840;backdrop-filter:none}
+.quick-collect-content{padding:0 18px}
+.quick-collect-content>header{position:relative;justify-content:center;text-align:center;border:0;border-radius:0;margin:0 -18px 12px;padding:8px 48px;min-height:43px}
+.quick-collect-content>header small:empty{display:none}
+.quick-collect-content>header button.quick-collect-close{position:absolute;inset-inline-end:4px;min-height:36px}
+.j-shell:not([data-theme=dark]) .quick-collect-content :is(header,.quick-collect-amount-table thead th){background:var(--bill-receive-accent-light,#213f55)}
+.quick-collect-content .quick-collect-customer.quick-collect-extra{padding:0 0 0 6px;border:0;border-inline-start:3px solid var(--receive-cyan);background:transparent;border-radius:0;gap:6px}
+.quick-collect-facts{gap:7px 20px}
+.quick-collect-content .quick-collect-method,.quick-collect-facts .quick-collect-fact{
+ display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.04fr);align-items:center;gap:5px;min-width:0;margin:0
+}
+.quick-collect-content .quick-collect-method>span{font-size:10px;font-weight:700;color:var(--receive-muted);text-transform:uppercase}
+.quick-collect-fact>div:not(:has(:is(input,select))){border:1px solid var(--receive-card-line);background:var(--receive-wash);border-radius:3px;padding:6px 8px;line-height:17px}
+.quick-collect-content .quick-collect-amount-table table :is(th,td){text-align:center;vertical-align:middle;padding:3px 6px;height:32px;font-variant-numeric:tabular-nums}
+.quick-collect-amount-table thead th+th{border-inline-start:1px solid #ffffff80}
+.quick-collect-amount-table tbody th{font-weight:500}
+.quick-collect-amount-table tr:nth-child(even){background:transparent}
+.quick-collect-amount-table tbody tr:has([data-collection-payable],[data-allocation=due]),.quick-collect-amount-table tbody tr:nth-child(5){background:var(--receive-wash);font-weight:700}
+.quick-collect-content .quick-collect-amount-table td :is(input,textarea){text-align:center;font-variant-numeric:tabular-nums;border-radius:3px}
+.quick-collect-content .quick-collect-note small{font-size:11px;line-height:1.2}
+.quick-collect-content .quick-collect-customer :is(input,select){border-radius:3px}
+.quick-collect-content .quick-collect-sticky{justify-content:space-between}
+.quick-collect-content .quick-collect-sticky button{width:32%;min-width:105px;border-radius:24px}
+.quick-collect-content .quick-collect-sticky button.quick-collect-secondary{border-color:#d22b46;color:var(--receive-error)}
+.quick-collect-content .quick-collect-allocation{background:transparent;padding:3px 0;border:none}
+.quick-collect-content .quick-collect-allocation dl{grid-template-columns:repeat(2,minmax(0,1fr));margin:0 0 3px;gap:5px}
+.quick-collect-content .quick-collect-allocation dl>div{display:flex;justify-content:center;align-items:center;gap:6px;flex-wrap:wrap}
+.quick-collect-content .quick-collect-allocation dd{margin:0;font-size:12px}
+.quick-collect-content .quick-collect-allocation small{font-size:11px;line-height:1.25;display:block;text-align:center}
+.quick-collect-approval{text-align:center}
+@media(min-width:720px){
+ .quick-collect-content .quick-collect-facts :is(input,select),.quick-collect-content .quick-collect-amount-table td :is(input,textarea){font-size:12px;min-height:30px;padding:4px 7px}
+ .quick-collect-content .quick-collect-extra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}
+ .quick-collect-facts{grid-column:1/-1}
+ .quick-collect-month-references{grid-template-columns:minmax(0,1fr) minmax(0,1.04fr);align-items:center;align-content:start;border:0;margin:0;padding:0;gap:3px 5px;font-size:11px}
+ .quick-collect-month-references>strong{font-size:10px;color:var(--receive-muted);text-transform:uppercase}
+ .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-month-references>small{font-size:10.5px;line-height:1.2}
+ .quick-collect-reference-picker summary{min-height:30px;line-height:1.35;border:1px solid var(--receive-line);padding:6px;border-radius:3px}
+ .quick-collect-month-print{align-content:center;justify-content:flex-start;font-size:11px;line-height:1.35;gap:4px 10px}
+ .quick-collect-month-print a,.quick-collect-invoice-period summary{font-size:11px;min-height:0;line-height:1.35;padding:2px 0}
+ .quick-collect-content .quick-collect-sticky button{min-height:34px}
+ .quick-collect-preview-option small{font-size:10.5px}
+}
+@media(max-width:719px){
+ .quick-collect-content{padding:0 11px}
+ .quick-collect-content>header{margin-inline:-11px}
+ .quick-collect-facts{gap:5px 8px}
+ .quick-collect-content .quick-collect-method,.quick-collect-facts .quick-collect-fact{grid-template-columns:minmax(0,1fr);align-content:start;gap:2px}
+ .quick-collect-content .quick-collect-method{grid-column:1/-1}
+ .quick-collect-fact>div:not(:has(:is(input,select))){padding:5px 6px}
+ .quick-collect-content .quick-collect-facts :is(input,select){min-height:44px;font-size:16px}
+ .quick-collect-content .quick-collect-amount-table td :is(input,textarea){min-height:42px;font-size:16px}
+ .quick-collect-month-references{margin:0;font-size:12px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+ .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-content .quick-collect-sticky button{width:46%}
+}

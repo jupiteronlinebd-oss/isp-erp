@@ -423,6 +423,7 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content :is(#customer-list-table,#billing-list-table)>tbody>tr[data-ref-expanded=false]:has(>[data-roster-order=default]){min-height:48px}
 .j-shell[data-jupiter-brand] .ocm-page .client-roster-table tr[data-ref-expanded=false] :is(.ocm-optical,.ocm-details,.ocm-copy,.ocm-traffic-meta){display:none!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>td{height:48px!important;padding-block:2px!important}
+.j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]:has(.billing-entry-pending)>td{height:auto!important;min-height:48px}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .ocm-page .client-roster-table tr[data-ref-expanded=false]>[data-roster-group=control]>div{zoom:1}
 }
 

@@ -2,13 +2,37 @@ import {Link,NavLink, useLocation} from "react-router";
 import {canonicalRoute,isRetiredSidebarRoute} from "../lib/sidebar-menu";
 import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
-import {networkSections} from "../lib/ui-navigation";
+import {clientMonitoringLink,networkSections} from "../lib/ui-navigation";
 type Lang="en"|"bn";
 const shadows={none:"none",soft:"0 2px 8px #14273d15",medium:"0 5px 16px #14273d24",deep:"0 10px 30px #14273d35"};
 export function paintStyle(p:UiPaint){return {background:p.fill==="inherit"?undefined:p.fill==="solid"?p.color:"linear-gradient("+p.angle+"deg,"+p.color+","+p.gradientEnd+")",borderColor:p.border,borderRadius:p.radius,boxShadow:shadows[p.shadow]};}
 export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
  const palette=(theme.presets.find(p=>p.key===theme.activePreset)||theme.presets[0])[mode];
  return Object.fromEntries([...Object.entries(palette).map(([k,v])=>["--erp-"+k,v]),["--erp-font",theme.typography.fontFamily],...(["body","heading","cardNumber","table"] as const).flatMap(k=>[["--erp-"+k+"-size",theme.typography[k].size+"px"],["--erp-"+k+"-weight",String(theme.typography[k].weight)]])]) as React.CSSProperties;
+}
+// Move only the visible sidebar entry. Its saved identity, permissions and
+// original Network workspace tab all come from the same projected node.
+function clientSidebar(items:UiNavItem[]){
+ let clients:UiNavItem|undefined,monitoring:UiNavItem|undefined;
+ function find(nodes:UiNavItem[]){
+   for(const n of nodes){
+     if(!n.visible)continue;
+     if(n.routeKey==="customers")clients=n;
+     if(n.key==="nav0.4.graphs")monitoring=n.children.find(child=>child.visible&&child.routeKey===routeKey(clientMonitoringLink.to));
+     find(n.children);
+   }
+ }
+ find(items);
+ if(!clients||!monitoring)return items;
+ const entry=monitoring;
+ function place(nodes:UiNavItem[]):UiNavItem[]{
+   return nodes.filter(n=>n!==entry).map(n=>{
+     if(!n.children.length&&n!==clients)return n;
+     const children=place(n.children);
+     return {...n,children:n===clients?[entry,...children]:children};
+   });
+ }
+ return place(items);
 }
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  const location=useLocation();
@@ -52,7 +76,7 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
    </div>
  </details>];
  }
- return <>{items.flatMap(render)}</>;
+ return <>{clientSidebar(items).flatMap(render)}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){
  const page=routeKey(path);

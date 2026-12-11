@@ -170,6 +170,78 @@ async function checkMenus(page, name, label) {
   }
   if(name!=='billing'&&paidCount>0)assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
 }
+async function checkPendingEntries(browser,origin){
+  const page=await browser.newPage(),errors=[];
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  try{
+    for(const [width,theme,language] of [[1440,'light','en'],[360,'dark','bn']])for(const name of ['customers','billing','monitoring']){
+      const label=`${name}-${width}-${theme}-pending-entries`;
+      const url=`${origin}/?page=${name}&theme=${theme}&language=${language}&scenario=pending-entries`;
+      await page.setViewportSize({width,height:width===360?844:960});
+      await page.goto(url);
+      const table=page.locator('table.client-roster-table'),links=table.locator('a[data-menu-key="pending-bill-entries"]');
+      await table.locator('tbody>tr').first().waitFor();
+      await page.evaluate(()=>document.fonts.ready);
+      assert.equal(await links.count(),2,label+' only submitted entries get a pending link');
+      for(const [id,count,status] of [[2,2,'unpaid'],[3,1,'partial']]){
+        const row=table.locator(`tbody>tr[data-client-id="${id}"]`),link=row.locator('a.billing-entry-pending');
+        await link.evaluate(el=>el.scrollIntoView({block:'center',inline:'center',behavior:'instant'}));
+        await settleLayout(page);
+        assert.equal(await link.innerText(),count+(language==='bn'?' পেন্ডিং':' Pending'),label);
+        assert.match(await link.getAttribute('aria-label'),language==='bn'?/বিল এন্ট্রি হয়েছে/:/Bill entered/,label);
+        assert.equal(await link.getAttribute('href'),`/billing/collections?period=custom&status=pending&filter_customer_id=${id}`+(name==='billing'?'&month=2026-11':''),label+' links to this customer and the same billing period');
+        assert.equal(await row.locator('.billing-status-button.'+status).count(),1,label+' a submission does not settle the bill');
+        const fits=await link.evaluate(el=>{
+          const cell=el.closest('td'),bounds=cell.getBoundingClientRect(),clock=el.querySelector('svg').getBoundingClientRect();
+          const button=cell.querySelector('.billing-status-button'),box=el.getBoundingClientRect();
+          const inside=node=>{
+            const b=node.getBoundingClientRect();
+            return b.left>=bounds.left-1&&b.right<=bounds.right+1&&b.top>=bounds.top-1&&b.bottom<=bounds.bottom+1&&
+              node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+          };
+          return clock.width>=8&&el.scrollWidth<=el.clientWidth+1&&box.bottom<=button.getBoundingClientRect().top+1&&
+            inside(el)&&inside(button)&&document.documentElement.scrollWidth<=innerWidth+1;
+        });
+        assert.ok(fits,label+' the clock link and payment button remain clickable inside their own cell');
+      }
+      await page.screenshot({path:path.join(output,label+'.png')});
+      const sync=page.locator('[data-selected-sync]'),requests=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url==='/api/mikrotik/sync-selected-clients'));
+      assert.equal(await sync.count(),0,label+' no toolbar changes when unselected');
+      for(const id of [2,3]){
+        const row=table.locator('tbody>tr[data-client-id="'+id+'"]'),box=row.locator('td.roster-select input');
+        if(!await box.isVisible()){
+          await row.locator('.list-row-tools summary').first().click();
+          await page.locator('.roster-details-item:visible').click();
+        }
+        await box.check();
+      }
+      await sync.waitFor();
+      assert.equal(await page.locator('.staff-list-tools [data-selected-sync]').count(),1,label+' one sync control in the top toolbar');
+      assert.equal(await page.locator('.list-menu [data-menu-key$="-sync"]').count(),0,label+' sync is not duplicated inside menus');
+      assert.match(await sync.innerText(),/\(2\)/);
+      assert.ok(await sync.evaluate(button=>{
+        const rect=button.getBoundingClientRect();
+        return rect.left>=0&&rect.right<=innerWidth+1&&rect.bottom<=document.querySelector('table.client-roster-table').getBoundingClientRect().top+1;
+      }),label+' selected sync fits above the table');
+      page.once('dialog',d=>d.dismiss());
+      await sync.click();
+      assert.deepEqual(await requests(),[],label+' cancellation does not sync');
+      const accept=d=>d.accept();
+      page.on('dialog',accept);
+      await sync.click();
+      await page.waitForFunction(()=>!document.querySelector('[data-selected-sync][aria-busy=true]'));
+      page.off('dialog',accept);
+      assert.deepEqual(await requests(),[{url:'/api/mikrotik/sync-selected-clients',method:'POST',body:{ids:[2,3]}}],label+' sends only the selected ids');
+      await page.goto(url+'&permissions=payments-denied');
+      await table.locator('tbody>tr[data-client-id="2"]').waitFor();
+      assert.equal(await links.count(),0,label+' a stale entry count is hidden without payments.view');
+      assert.deepEqual(errors,[],label);
+      console.log('PASS '+label);
+    }
+  }finally{await page.close();}
+}
 async function checkMonitoringDetails(page) {
   const table=page.locator('table.client-roster-table');
   assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
@@ -1167,6 +1239,7 @@ async function main() {
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
         const measured = await metrics(page);
+        assert.equal(await page.locator('table.client-roster-table .billing-entry-pending').count(),0,'Ordinary rows do not show a pending entry');
         all.push({ name, width, theme, ...measured, errors, externalRequests });
         await page.screenshot({ path: path.join(output, label + '.png'), fullPage: true });
         assert.deepEqual(errors, [], 'Actual application render must not throw');
@@ -1295,6 +1368,7 @@ async function main() {
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+    await checkPendingEntries(browser,origin);
     startPhase('billing-stamped');
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.

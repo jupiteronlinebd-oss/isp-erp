@@ -197,6 +197,8 @@ window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(u.pathname==="/api/mikrotik/sync-selected-clients"&&method==="POST")
+   return Response.json({success:true,synced:body.ids.length,online:body.ids.length,offline:0});
  if(search.get("scenario")==="all-columns"&&u.pathname==="/api/client-remote-ip"){
   if(method==="GET"&&options.headers?.["X-Requested-With"]==="JupiterERP"&&u.searchParams.get("list")==="clients"&&u.searchParams.get("customer_id")==="2")
    return Response.json({success:true,customer_id:2,ip:"100.64.1.12"});
@@ -358,6 +360,17 @@ const monitoring={ledgerFields:{presence:!readOnlyMonitoring},clients:monitoring
  canViewBillingStatus:canViewMonitoringBilling,canPay:!readOnlyMonitoring,canViewPayments:!readOnlyMonitoring,canEditPayment:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  canViewExpiry:canViewMonitoringBilling,canViewPaymentMetadata:canViewMonitoringBilling,
  availability:{sessions:true,usage:true,allocations:true}};
+if(search.get("scenario")==="pending-entries"){
+ // Keep the original paid, due and partial amounts. A submitted entry has not settled them.
+ for(const row of [...rows,...monitoringClients]){
+  row.pending_collection_count=row.id===2?2:row.id===3?1:0;
+  row.billing_status="active";
+ }
+ // Simulate a stale row after the user loses access to collection details.
+ if(search.get("permissions")==="payments-denied"){
+  for(const view of [clients,billing,monitoring])view.canViewPayments=false;
+ }
+}
 if(connectionStatusScenario){
  clients.total=6;clients.stats.active=6;
  clients.stats.presence={available:true,total:6,online:2,offline:3,unknown:1};

@@ -19,6 +19,10 @@ import { getLatestNidBackDocument } from "../lib/customer-documents.server";
 import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
 import { loadClientConnectionHistory, loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { invoiceCustomerDue } from "../lib/invoice-editor.server";
+import { receiptCancellationOptions } from "../lib/receive-cancel.server";
+import { ReceiveCancel } from "../components/ReceiveCancel";
+import { requirePrint } from "../lib/ui-settings.server";
+import { getPaymentSettlementScope } from "../lib/payment-settlement.server";
 
 // A retained PPPoE session is only historical until a fresh authenticated
 // Router Agent observation confirms it. Never turn stale session/device rows
@@ -134,7 +138,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  };
  const [invoiceBalance,payments,tickets,legacyUsage,legacySessions,agentUsage,agentSessions,audit,messages,devices,deviceHistory]=await Promise.all([
  canViewInvoices?invoiceCustomerDue(db,staff,id).catch(error=>{console.error("Customer invoice balance unavailable",error);return null;}):Promise.resolve(null),
- canViewPayments?safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
+ canViewPayments?safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,p.approved_at,p.notes,p.discount_amount,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? AND (? IS NULL OR date(created_at)>=?) AND (? IS NULL OR date(created_at)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
  env.COLLECTOR_TELEMETRY_MODE?Promise.resolve([]):safeRows("legacySessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,usageFrom,usageFrom,usageTo,usageTo).all()),
@@ -178,6 +182,11 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
  // Current ledger totals also refresh when an issued bill is edited in another tab.
  // A missing or restricted ledger is unknown, never a fabricated zero balance.
  customer.balance=invoiceBalance;
+ const historySelected=canViewPayments&&url.searchParams.get("tab")==="payments";
+ const [cancelOptions,canPrintReceipt]=historySelected?await Promise.all([
+   invoiceBalance==null?Promise.resolve({}):receiptCancellationOptions(env as AuthEnv,staff,id,from,to,payments).catch(()=>({})),
+   Promise.all([requirePrint(db,staff,"receipt"),getPaymentSettlementScope(db,id,staff)]).then(([,scope])=>scope.allowed).catch(()=>false)
+ ]):[{},false] as const;
  // Read-only source diagnostics: router heartbeat, session verification and
  // accounting are independent signals. Do not invent client connectivity from
  // a healthy router or enable disabled collectors without admin consent.
@@ -268,7 +277,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
    .bind(id).first<any>().catch(() => null);
  const customData:Record<string,string>=JSON.parse(customer.custom_form_data||"{}");
  const extraRows=Object.keys(customData).length?(await readEntryLayout(db)).fields.filter(f=>f.kind!=="standard" && customData[f.id]!==undefined).map(f=>[f.label,customData[f.id]] as [string,string]):[];
- return {showTimeline:await featureEnabled(env as AuthEnv,"client_timeline"),canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {cancelOptions:cancelOptions as Record<string,string>,canPrintReceipt,showTimeline:await featureEnabled(env as AuthEnv,"client_timeline"),canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>v==null||v===""?"—":"৳"+Number(v).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -354,9 +363,9 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
 }
 
 export default function CustomerProfile(){
-   const { t } = useUiLanguage();
+   const { t, language } = useUiLanguage(), bn=language==="bn";
 const timelineDialog=useRef<HTMLDialogElement>(null);
-const {showTimeline,canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canInternet}=useLoaderData<typeof loader>();
+const {cancelOptions,canPrintReceipt,showTimeline,canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
@@ -389,7 +398,31 @@ const {showTimeline,canReceivePayment,canViewInvoices,canViewPayments,extraRows,
  const info=(items:any)=><Info items={items}/>;
  const section=(name:string,body:any)=><section style={{marginBottom:18}}><h2 className="cp-bar">{t(name)}</h2>{body}</section>;
  const invoiceStatusFilter=params.get("invoice_status")||"all";
- const paymentRows=payments.map((p:any)=>({id:p.id,cells:[date(p.payment_date),date(p.created_at),money(p.amount),p.payment_method,p.transaction_id||p.reference,p.invoice_id,p.entry_by_name||t("Not recorded"),p.received_by_name||t("Not recorded"),p.approved_by_name||t("Not recorded"),p.payment_status]}));
+ const paymentRows=active==="payments"&&canViewPayments?payments.map((p:any)=>{
+   const reversed=p.payment_status==="reversed", approved=p.payment_status==="completed"&&p.approved_at;
+   const amount=(value:number)=>reversed?<><strong>{money(0)}</strong> <del>{money(value)}</del></>:money(value);
+   const snapshot=cancelOptions[p.id];
+   const status=reversed?<strong>{bn?"বাতিল":"Reversed"}</strong>
+     :approved?<strong style={{color:"var(--jos-success,#168151)"}}>✓ {bn?"অনুমোদিত":"Approved"}</strong>
+     :p.payment_status==="pending"?<strong style={{color:"var(--jos-due,#8b500e)"}}>{bn?"বিল এন্ট্রি হয়েছে · পেন্ডিং":"Bill entered · Pending"}</strong>
+     :p.payment_status;
+   return {id:p.id,cells:[
+     <>{date(p.payment_date)}<br/><small>{t("Entry Time")} {date(p.created_at)}</small></>,
+     p.received_by_name||t("Not recorded"),
+     <div style={{maxWidth:180,whiteSpace:"normal",overflowWrap:"anywhere"}}>{p.payment_method} · {t("Invoice")} #{p.invoice_id}<br/>
+       <small>{p.reference||p.transaction_id}{p.reference&&p.transaction_id&&<><br/>{p.transaction_id}</>}</small></div>,
+     p.entry_by_name||t("Not recorded"),p.approved_by_name||t("Not recorded"),
+     <div style={{maxWidth:190,whiteSpace:"normal",overflowWrap:"anywhere"}}>{p.notes||"—"}</div>,
+     amount(p.discount_amount),amount(p.amount),amount(Number(p.amount)+Number(p.discount_amount)),
+     status,
+     <div style={{display:"flex",alignItems:"center",gap:8}}>
+       {canPrintReceipt&&approved&&<a data-menu-key="profile-receipt-print" href={"/billing/payment-receipt?payment_id="+p.id} target="_blank" rel="noopener noreferrer">{t("Receipt")}</a>}
+       {snapshot&&approved&&<ReceiveCancel key={snapshot} customerId={Number(c.id)} customerName={String(c.name||"")}
+         invoiceId={Number(p.invoice_id)} paymentId={Number(p.id)} amount={Number(p.amount)} discount={Number(p.discount_amount)} snapshot={snapshot}/>}
+       {reversed&&<span aria-label={bn?"বাতিল":"Reversed"}>✕</span>}
+     </div>
+   ]};
+ }):[];
  const events=showTimeline?[
   {stamp:c.created_at,title:"Customer created",detail:c.name},
   ...audit.filter((a:any)=>a.action!=="customer_created").map((a:any)=>({stamp:a.created_at,title:"Profile activity",detail:a.action})),
@@ -558,7 +591,14 @@ const {showTimeline,canReceivePayment,canViewInvoices,canViewPayments,extraRows,
  {["remarks","sales"].includes(active)&&<small>{t("Historical records are not yet available for this tab; dates will apply when its data source is connected.")}</small>}
  </form>}
  {active==="invoices"&&(canViewInvoices?<><BillReceiveButton id={Number(c.id)} paid={false} allowed={canReceivePayment} customerName={String(c.name||"")} customerCode={String(c.client_code||"")} phone={String(c.mobile_number||c.phone||"")} label={t("Receive Bill")} /><CustomerBillsPanel customerId={Number(c.id)} from={from} to={to} initialQuery={params.get("invoice_q")||""} initialStatus={invoiceStatusFilter}/></>:<p role="alert">{t("Billing view permission required")}</p>)}
- {active==="payments"&&canViewPayments&&section("Received Bill History",<Table headers={["Payment Date","Entry Time","Amount","Method","Transaction ID","Invoice ID","Entry By","Received By","Approved By","Status"]} rows={paymentRows}/>)}
+ {active==="payments"&&canViewPayments&&section("Received Bill History",<>
+   <div style={{display:"flex",alignItems:"center",flexWrap:"wrap",gap:12,marginBlock:10}}>
+     {canReceivePayment&&<BillReceiveButton id={Number(c.id)} paid={false} allowed customerName={String(c.name||"")}
+       customerCode={String(c.client_code||"")} phone={String(c.mobile_number||c.phone||"")} label={t("Receive Bill")} />}
+     {canViewInvoices&&c.balance!=null&&<strong>{t("Balance Due")} {money(c.balance)}</strong>}
+   </div>
+   <Table headers={["Payment Date","Received By","Payment Info","Entry By","Approved By","Remarks","Discount","Received","Total","Status","Action"]} rows={paymentRows}/>
+ </>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Recorded Traffic Usage",usageSummary)}{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}</>}
  {active==="monitoring"&&<>

@@ -61,7 +61,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const url=settingsPath(props.customerId,props.from||"clients");
  // Exit the native modal before returning focus to any element outside it.
  const dismiss=()=>{dialog.current?.close();props.onClose();};
- const load=()=>{setRecord(null);setError("");setNotice("");setNeedsReload(false);initialized.current=null;void read.load(url).catch(()=>{if(mounted.current){setError(bn?"তথ্য লোড হয়নি। আবার লোড করুন।":"Settings could not be loaded. Reload to try again.");setNeedsReload(true);}});};
+ const load=()=>{setRecord(null);setDuration(null);setError("");setNotice("");setNeedsReload(false);initialized.current=null;void read.load(url).catch(()=>{if(mounted.current){setError(bn?"তথ্য লোড হয়নি। আবার লোড করুন।":"Settings could not be loaded. Reload to try again.");setNeedsReload(true);}});};
  useEffect(()=>{mounted.current=true;dialog.current?.showModal();load();return()=>{mounted.current=false;dialog.current?.close();};},[props.customerId,url]);
  useEffect(()=>{
   const data=read.data;
@@ -69,7 +69,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   if(data.success!==true){setError(data.error);setNeedsReload(true);return;}
   if(data.customer_id!==props.customerId){setError("The returned settings belong to a different customer. Reload.");setNeedsReload(true);return;}
   if(initialized.current===data.version)return;
-  initialized.current=data.version;setRecord(data);setValues({...data.values});setError("");
+  initialized.current=data.version;setRecord(data);setDuration(null);setValues({...data.values});setError("");
   requestAnimationFrame(()=>firstField.current?.focus());
  },[read.data,read.state,props.customerId]);
  useEffect(()=>{
@@ -79,10 +79,10 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   if(!data||data===previousWrite.current){setError("Save outcome is unknown. Reload before trying again.");setNeedsReload(true);return;}
   if(data.success!==true){setError(data.error);setNeedsReload(true);return;}
   if(data.customer_id!==props.customerId||!data.version){setError("Save could not be verified for this customer. Reload before trying again.");setNeedsReload(true);return;}
-  initialized.current=data.version;setRecord(data);setValues({...data.values});setError("");setNotice(bn?"মেয়াদ, গ্রেস ও VIP সেটিংস সংরক্ষিত হয়েছে।":"Customer billing settings saved.");
+  initialized.current=data.version;setRecord(data);setDuration(null);setValues({...data.values});setError("");setNotice(bn?"মেয়াদ, গ্রেস ও VIP সেটিংস সংরক্ষিত হয়েছে।":"Customer billing settings saved.");
   publishCustomerUpdate(props.customerId,"billing-settings");props.onSaved?.(data);dismiss();
  },[write.data,write.state,completedRequest,props.customerId]);
- const change=(field:CustomerBillingField,value:string|boolean)=>{setValues(previous=>({...previous,[field]:value}));setNotice("");};
+ const change=(field:CustomerBillingField,value:string|boolean|null)=>{setValues(previous=>({...previous,[field]:value}));setNotice("");};
  const changes:CustomerBillingValues={};
  if(record)for(const key of fieldKeys){if(record.editable[key]&&values[key]!==record.values[key])Object.assign(changes,{[key]:values[key]});}
  const changed=Object.keys(changes).length>0||!!duration;
@@ -111,7 +111,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const visible=(key:CustomerBillingField)=>record&&Object.prototype.hasOwnProperty.call(record.values,key);
  return <dialog ref={dialog} className="cbs-dialog" aria-labelledby={`cbs-heading-${props.customerId}`} onCancel={event=>{event.preventDefault();if(!posting.current)dismiss();}}>
   <form className="cbs-content" onSubmit={submit} noValidate data-customer-billing-dialog={props.customerId}>
-   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{bn?"মেয়াদ ও বিলিং মন্তব্যের তথ্য":"Expiry Date & Billing Remarks Info"}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={dismiss} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
+   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{bn?"মেয়াদ, গ্রেস ও বিলিং মন্তব্য":"Expiry, Grace & Billing Remarks"}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={dismiss} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
    {!record&&!error&&<p role="status">{bn?"নির্বাচিত গ্রাহকের তথ্য লোড হচ্ছে…":"Loading the selected customer…"}</p>}
    {record&&<>
     <div className="cbs-identity"><label>{bn?"ক্লায়েন্ট কোড":"Client Code"}<input readOnly value={record.customer.client_code||"—"} aria-label="Client code"/></label><label>{bn?"PPPoE / ব্যবহারকারী ID":"PPPoE / User ID"}<input readOnly value={record.customer.username||"—"} aria-label="PPPoE username"/></label></div>
@@ -119,10 +119,10 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
     <fieldset disabled={saving||needsReload}>
      {visible("remarks")&&<label>{bn?"মন্তব্য / নোট":"Remarks / Note"}<textarea name="remarks" value={values.remarks||""} onChange={event=>change("remarks",event.target.value)} readOnly={!record.editable.remarks} maxLength={Math.max(2000,record.values.remarks?.length||0)} rows={3} data-billing-setting="remarks"/></label>}
      <div className="cbs-grid">
-      {visible("expiry")&&<label>{bn?"মেয়াদ শেষের তারিখ":"Expiry date"}<input ref={props.focusField!=="grace"&&props.focusField!=="vip"?firstField:undefined} name="expiry" type="date" value={values.expiry||""} min={record.expiryMin} onChange={event=>change("expiry",event.target.value)} readOnly={!record.editable.expiry} data-billing-setting="expiry"/><small>{bn?"শুধু পরের তারিখে মেয়াদ বাড়ানো যাবে।":"Choose a later date to extend expiry."}</small></label>}
-      {visible("graceUntil")&&record.editable.graceUntil&&<GracePeriodInput bn={bn} today={record.today} date={record.values.graceUntil||""} allowance={record.graceAllowance}
-        name="graceUntil" focusRef={props.focusField==="grace"?firstField:undefined} onDate={value=>change("graceUntil",value)}
-        onDuration={(unit,quantity)=>{setDuration(unit?{unit,quantity}:null);change("graceUntil",record.values.graceUntil||"");}}/>}
+      {visible("expiry")&&<label>{bn?"মেয়াদ শেষের তারিখ":"Expiry date"}<input ref={props.focusField!=="grace"&&props.focusField!=="vip"?firstField:undefined} name="expiry" type="date" value={values.expiry||""} min={record.expiryMin} onChange={event=>change("expiry",event.target.value)} readOnly={!record.editable.expiry} data-billing-setting="expiry"/><small>{bn?"মেয়াদ বাড়ালে বিল বা আদায় বদলায় না।":"Extending expiry leaves bills and payments unchanged."}</small></label>}
+      {visible("graceUntil")&&record.editable.graceUntil&&<GracePeriodInput key={record.version} bn={bn} today={record.today} date={record.values.graceUntil||""} allowance={record.graceAllowance}
+        name="graceUntil" focusRef={props.focusField==="grace"?firstField:undefined} onDate={value=>change("graceUntil",value||null)}
+        onDuration={(unit,quantity)=>{setDuration(unit?{unit,quantity}:null);change("graceUntil",record.values.graceUntil??null);}}/>}
      </div>
      {visible("isVip")&&<label className="cbs-vip-option"><input ref={props.focusField==="vip"?firstField:undefined} name="isVip" type="checkbox" checked={values.isVip===true} disabled={!record.editable.isVip||saving||needsReload} onChange={event=>change("isVip",event.target.checked)} data-billing-setting="vip"/><span><strong>{bn?"VIP ক্লায়েন্ট":"VIP Client"}</strong><small>{bn?"বিল, বকেয়া ও আদায় চলবে। বকেয়া বা মেয়াদের কারণে স্বয়ংক্রিয়ভাবে ইন্টারনেট বন্ধ হবে না। ম্যানুয়াল ON/OFF কাজ করবে।":"Bills, dues and collections continue. VIP prevents automatic due/expiry disconnection; manual Internet ON/OFF still works."}</small></span></label>}
     </fieldset>

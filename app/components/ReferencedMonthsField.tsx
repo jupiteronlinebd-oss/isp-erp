@@ -36,6 +36,6 @@ export function ReferencedMonthsField({label, initialYear, months, onChange, bn,
         ? <p role="alert">{bn?"উল্লেখিত মাস এখন সংরক্ষণ করা যাচ্ছে না। আবার চেষ্টা করুন অথবা নির্বাচিত মাসগুলো সরান।":"Referenced months are unavailable. Try again or remove the selected references before submitting."}</p>
         : <small aria-live="polite">{bn?"মাসের উল্লেখ সংরক্ষণ এখনো চালু হয়নি। নির্বাচিত ইনভয়েসের টাকা স্বাভাবিকভাবে জমা দিতে পারবেন।":"Saving reference months is not enabled yet. You can still collect this invoice."}</small>}
     </>}
-    <small>{bn?"শুধু উল্লেখের জন্য; অন্য মাসের ইনভয়েস পরিশোধ হবে না।":"Reference tags only. Other months' invoices are not paid."}</small>
+    <small>{bn?"শুধু রসিদে ছাপা হবে। অন্য মাসের বিল পরিশোধ হবে না।":"Printed on the money receipt only. Other months' invoices are not paid."}</small>
   </div>;
 }

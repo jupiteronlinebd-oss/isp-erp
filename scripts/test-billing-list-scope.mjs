@@ -42,6 +42,8 @@ vm.runInContext(stripTypeScriptTypes(extraReader,{mode:'strip'}).replace('export
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
+const pendingReader=fs.readFileSync('app/lib/pending-collections.server.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(pendingReader,{mode:'strip'}).replace('export async function loadPendingCollections','async function loadPendingCollections')+'\nglobalThis.loadPendingCollections=loadPendingCollections;',context);
 const historyCalls=[];
 let historySamples=new Map();
 context.loadClientConnectionHistory=async(db,ids,scope)=>{
@@ -225,13 +227,19 @@ assert.deepEqual(sortedIds(oldPeriod.rows),[1]);assert.equal(oldPeriod.periodSum
 const noBills=await call('?period=2099-12');assert.equal(noBills.periodSummary.total_bills,0);assert.ok(noBills.rows.every(row=>row.period_payment_status==='no-invoice'));
 principal=actor(100,['billing.view','payments.view']);
 const withReceipt=await call();assert.equal(withReceipt.rows.find(row=>row.id===3).period_receipt_payment_id,3);
+assert.ok(periodView.rows.every(row=>!("pending_collection_count" in row)));
+assert.equal(withReceipt.rows.find(row=>row.id===1).pending_collection_count,1);
+assert.equal((await call('?period=2000-01')).rows.find(row=>row.id===1).pending_collection_count,0);
+sqlite.exec("UPDATE payments SET payment_status='rejected' WHERE id=101");
+assert.equal((await call()).rows.find(row=>row.id===1).pending_collection_count,0);
+sqlite.exec("UPDATE payments SET payment_status='pending' WHERE id=101");
 const originalDate=sqlite.prepare('SELECT payment_date FROM payments WHERE id=3').get().payment_date;
 sqlite.prepare("UPDATE payments SET payment_date='2099-01-02' WHERE id=3").run();
 assert.equal((await call()).periodSummary.collected,periodView.periodSummary.collected,'A payment received later remains attached to the selected invoice month');
 sqlite.prepare('UPDATE payments SET payment_date=? WHERE id=3').run(originalDate);
 const normalLayout=context.readListLayout;
 context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',permission:'finance.secret',resourcePermission:''}]});
-const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
+const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('pending_collection_count' in row)));assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
 context.readListLayout=normalLayout;principal=actor(100);
 const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
 sqlite.prepare("INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);

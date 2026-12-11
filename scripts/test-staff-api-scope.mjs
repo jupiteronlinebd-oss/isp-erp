@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,13,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(pending-collections.server|ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,14,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -201,6 +201,21 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
     if(report==='packages')assert.equal(result.rows.reduce((sum,row)=>sum+row.Customers,0),expected.length,'Package totals scope');
   }
 }
+// A pending badge must come from the same client, invoice and branch as its row.
+sqlite.exec("SAVEPOINT pending_directory");
+try{
+ sqlite.exec(`INSERT INTO payments(id,invoice_id,customer_id,amount,payment_status)
+   VALUES(1001,1,1,30,'pending'),(1002,1,1,35,'pending'),(1003,3,3,1,'pending'),
+    (1004,7,7,1,'rejected'),(1005,3,1,1,'pending')`);
+ for(const [id,counts] of [[100,{1:2,7:0,9:0}],[200,{3:1}],[900,{}]]){
+   principal=actor(id);
+   const list=await customerPage.loader(args('/customers?limit=50'));
+   assert.deepEqual(Object.fromEntries(list.data.map(row=>[row.id,row.pending_collection_count])),counts);
+ }
+ principal=actor(100,'manager',permissions.filter(p=>p!=='payments.view'));
+ const restricted=await customerPage.loader(args('/customers?limit=50'));
+ assert.ok(restricted.data.every(row=>!('pending_collection_count' in row)));
+}finally{sqlite.exec("ROLLBACK TO pending_directory; RELEASE pending_directory");}
 principal=actor();
 // All ordinary Billing Status views use the existing scoped Client loader.
 // Test matching foreign customers, other statuses and the exclusive Left view.

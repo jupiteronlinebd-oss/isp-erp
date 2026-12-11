@@ -10,11 +10,17 @@ export const mikrotikDestinations = [
 export const mikrotikMenuItems=mikrotikDestinations.filter(link=>"catalogIndex" in link);
 
 type NetworkLink = {key:string;to:string;label:string;bn:string};
+export const clientMonitoringLink:NetworkLink={key:"nav0.4.3",to:"/network/online-clients",label:"Client Monitoring List",bn:"গ্রাহক মনিটরিং তালিকা"};
+// The Worker requires network.view and the page loader also checks client access.
+export function canVisitClientMonitoring(role:string|null|undefined,permissions:readonly string[]){
+  return Boolean(role)&&(permissions.includes("*")||permissions.includes("network.view")&&
+    (role==="admin"||role==="super_admin"||permissions.includes("customers.view")||permissions.includes("customers.list")));
+}
 export const networkSections:{key:string;label:string;bn:string;items:NetworkLink[]}[]=[
   {key:"nav0.4.graphs",label:"Graphs",bn:"গ্রাফ",items:[
     {key:"nav0.4.1.0",to:"/network/traffic-graphs",label:"Traffic graphs",bn:"ট্রাফিক গ্রাফ"},
     {key:"nav0.4.1",to:"/network/traffic-analytics",label:"Traffic analytics",bn:"ট্রাফিক বিশ্লেষণ"},
-    {key:"nav0.4.3",to:"/network/online-clients",label:"Online clients & ONUs",bn:"অনলাইন গ্রাহক ও ONU"}
+    clientMonitoringLink
   ]},
   {key:"nav0.4.ping",label:"Ping",bn:"পিং",items:[
     {key:"nav0.4.4.2",to:"/network/packet-loss",label:"Packet loss & ping targets",bn:"প্যাকেট লস ও পিং টার্গেট"}

@@ -97,6 +97,15 @@ async function run() {
       assert.equal(await ping.getAttribute("aria-current"),"page");
       assert.equal(await network.locator('a[aria-current="page"]').count(),1);
       assert.equal(await page.locator('[data-network-workspace="nav0.4.ping"] a[href="/network/packet-loss"]').getAttribute("aria-current"),"page");
+      const clients=page.locator('details:has(> summary[data-menu-key="nav0.1"])');
+      await clients.locator(':scope > summary').click();
+      const monitor=clients.locator('a[href="/network/online-clients"]');
+      assert.equal(await monitor.evaluate(node=>node.lastChild.textContent),lang==="bn"?"গ্রাহক মনিটরিং তালিকা":"Client Monitoring List");
+      await monitor.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/online-clients");
+      assert.equal(await monitor.getAttribute("aria-current"),"page");
+      assert.equal(await page.locator(".j-nav a[aria-current=page]").count(),1);
+      assert.equal(await page.locator('[data-network-workspace="nav0.4.graphs"] a[href="/network/online-clients"]').getAttribute("aria-current"),"page");
       const links=await page.locator(".j-nav a").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href")));
       assert.equal(links.length,new Set(links).size);
       await page.close();
