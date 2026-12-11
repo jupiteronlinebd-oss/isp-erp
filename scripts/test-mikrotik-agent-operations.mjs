@@ -33,6 +33,7 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
 });
 const receiverCards=[];
 const receiverKickLookups=[];
+let receiverKickUptime=null;
 const receiverPages=[];
 const receiverMembership=[];
 let failReceiverPage=false;
@@ -53,9 +54,9 @@ const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  }},
 });
 const agent=load("workers/lib/mikrotik-agent.ts",{
- "../../app/lib/collector-telemetry.server":{verifyCollectorSessionIdentity:async(_env,router,generation,username,session)=>{
+ "../../app/lib/collector-telemetry.server":{readCollectorSessionUptime:async(_env,router,generation,username,session)=>{
   receiverKickLookups.push({router,generation,username,session});
-  return false;
+  return receiverKickUptime;
  }},
  "./mikrotik-agent-batch":batchProtocol,
  "../../app/lib/turbo-boost.server":{turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}},
@@ -650,9 +651,15 @@ assert.equal(receiverKickLookups.length,1);
 assert.equal(receiverKickLookups[0].router,5);
 assert.equal(receiverKickLookups[0].username,"batch-kick");
 assert.equal(receiverKickLookups[0].session,"BATCH-KICK");
+receiverKickUptime=75;
+const delivered=await captureOne(sessionFor("00:01:15"));
+assert.equal(receiverKickLookups.at(-1).generation,delivered.body.sync_batch.generation);
+receiverKickUptime=null;
+receiverPages.length=0;
+receiverCards.length=0;
+receiverMembership.length=0;
 delete env.COLLECTOR_SESSION_PAGE_MIRROR;
 delete env.COLLECTOR_TELEMETRY_MODE;
-const delivered=await captureOne(sessionFor("00:01:15"));
 const exact=delivered.body.commands.find(c=>c.id===kicked.body.command_id);assert.ok(exact);assert.equal(exact.session_uptime_seconds,75);
 assert.equal(proofFor().incarnation,originalIncarnation,"continuous same session retains incarnation while fresh capture supplies dispatch uptime");
 assert.equal((await ack({...receipt(exact),session_uptime_seconds:60})).body.accepted,0,"stale captured uptime cannot produce a verified receipt");

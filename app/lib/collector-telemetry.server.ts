@@ -149,14 +149,14 @@ export async function countCollectorOnlineAccounts(env: CollectorTelemetryEnv, r
   return online;
 }
 
-export async function verifyCollectorSessionIdentity(env:CollectorTelemetryEnv,router:number,generation:string,username:string,sessionId:string){
+export async function readCollectorSessionUptime(env:CollectorTelemetryEnv,router:number,generation:string,username:string,sessionId:string){
   const {url,authorization}=await destination(env,"GET");
   url.pathname="/session-identity";
   url.search=new URLSearchParams({router:String(router),generation,username,session_id:sessionId}).toString();
   const result=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
   if(!result.ok)throw Error("Receiver session evidence unavailable");
   const {match}=await result.json<{match?:{session_id:string;uptime_seconds:number}|null}>();
-  return match?.session_id===sessionId&&Number.isSafeInteger(match.uptime_seconds)&&match.uptime_seconds>=3;
+  return match?.session_id===sessionId&&Number.isSafeInteger(match.uptime_seconds)&&match.uptime_seconds>=3 ? match.uptime_seconds : null;
 }
 
 export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card"|"pppoe_summary",ids:number[]) {
