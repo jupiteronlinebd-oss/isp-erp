@@ -260,9 +260,16 @@ class TestStage(unittest.TestCase):
         return stage_reviewed_history(self.a,self.b,self.c,tables,**opts)
     def test_actual_schema_and_rows(self):
         hashes=list(map(file_hash,(self.a,self.b))); r=self.stage(); self.assertEqual(hashes,list(map(file_hash,(self.a,self.b))))
+        self.assertEqual(r['nms_graph_parity_checks'],4)
         self.assertEqual(r['projected_parent_counts'],{'network_devices':1,'nms_agent_registrations':1});self.assertEqual(len(r['tables'][SW]['source_trigger_names']),2)
         self.assertFalse(r['production_ready']);self.assertFalse(r['writer_sealed']);self.assertEqual(r['archive_sha256'],file_hash(self.c))
         with closing(open_snapshot(self.c)) as db:
+            for as_of, expected in (('2026-01-01 12:00:00','2026-01-01'),
+                                    ('2026-06-01 00:00:00','2026-01-01 00:00:00'),
+                                    ('2027-02-01 00:00:00','2026-01-01')):
+                rows = read_nms_snapshot_graph(db,1,'optical','অ','lifetime',as_of=as_of)
+                self.assertEqual(rows,[{'source_timestamp':expected,'metric_value':-21.5,'metric_text':None}])
+            self.assertEqual(read_nms_snapshot_graph(db,2,'optical','অ','lifetime',as_of='2026-06-01'),[])
             self.assertEqual(db.execute('SELECT rowid,rx_bytes,tx_bytes FROM '+SW).fetchone(),(44,9007199254740993,None))
             self.assertEqual(db.execute("SELECT seq FROM sqlite_sequence WHERE name=?",(RAW,)).fetchone(),(15,))
             self.assertEqual(db.execute('SELECT metric_value,metric_text,agent_id FROM '+RAW+' ORDER BY id').fetchall(),[(-21.5,None,9),(0.0,'',None)])

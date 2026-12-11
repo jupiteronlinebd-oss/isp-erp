@@ -6,6 +6,7 @@ and explicit allowlists. EXPLAIN compiles statements, including FK/trigger effec
 it does not execute them. Reports contain schema names and counts only.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import pathlib
@@ -348,6 +349,48 @@ def compare_history_union(source, staged, archive, tables, *, expected_hashes, k
             'archive_scope_verified':False,'live_final_delta_verified':False,'production_ready':False,'pruning_authorized':False}
 
 
+def read_nms_snapshot_graph(db, device_id, metric_key, entity_key, period, first=None, last=None, *, as_of):
+    """Query the ERP graph shape on an already verified read-only NMS snapshot.
+
+    The caller must establish archive coverage and authorize the device before
+    calling this function. This helper is used by offline archive verification.
+    """
+    match = "device_id=? AND metric_key=? AND (? IS NULL OR entity_key=?)"
+    values = (device_id, metric_key, entity_key, entity_key)
+    raw = "SELECT source_timestamp,metric_value,metric_text FROM nms_metric_samples WHERE " + match
+    hourly = ("SELECT bucket_at AS source_timestamp,avg_value AS metric_value,NULL AS metric_text "
+              "FROM nms_metric_hourly WHERE " + match)
+    daily = ("SELECT bucket_date AS source_timestamp,avg_value AS metric_value,NULL AS metric_text "
+             "FROM nms_metric_daily WHERE " + match)
+    raw_window = " AND source_timestamp>=datetime('now','-30 days')"
+    hour_window = " AND bucket_at>=datetime('now','-365 days') AND bucket_at<datetime('now','-30 days')"
+    day_window = " AND bucket_date<date('now','-365 days')"
+    if period == "custom":
+        if not all(isinstance(d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in (first, last)):
+            raise ValueError("Invalid NMS graph dates")
+        if datetime.date.fromisoformat(first) > datetime.date.fromisoformat(last):
+            raise ValueError("Invalid NMS graph range")
+        parts = [raw + raw_window + " AND source_timestamp>=? AND source_timestamp<datetime(?,'+1 day')",
+                 hourly + hour_window + " AND bucket_at>=? AND bucket_at<datetime(?,'+1 day')",
+                 daily + day_window + " AND bucket_date>=? AND bucket_date<=?"]
+        parameters = (*values, first, last) * 3
+    elif period in ("1y", "lifetime"):
+        parts = [raw + raw_window, hourly + hour_window]
+        if period == "lifetime":
+            parts.append(daily + day_window)
+        parameters = values * len(parts)
+    else:
+        durations = {"1h": "-1 hour", "24h": "-1 day", "7d": "-7 days", "30d": "-30 days"}
+        parts = [raw + " AND source_timestamp>=datetime('now',?)"]
+        parameters = (*values, durations.get(period, "-1 day"))
+    # Both snapshots must use the same time boundary even when validation
+    # straddles a bucket or date boundary.
+    sql = " UNION ALL ".join(parts).replace("'now'", "(SELECT at FROM graph_clock)")
+    cursor = db.execute("WITH graph_clock AS (SELECT ? AS at) " + sql + " ORDER BY source_timestamp LIMIT 2000",
+                        (as_of, *parameters))
+    return [dict(zip((column[0] for column in cursor.description), row)) for row in cursor]
+
+
 def stage_reviewed_history(source, staged, output, tables, *, expected_source_sha256,
                            expected_staged_sha256, expected_schema_sha256, kind):
     """Build a new private offline Oracle archive, never a live writer or seal.
@@ -465,10 +508,20 @@ def stage_reviewed_history(source, staged, output, tables, *, expected_source_sh
             raise ValueError('Source/staged/archive parity or staged provenance failed')
         if parity['extra_archive_tables_requiring_independent_review'] != sorted(parent_keys):
             raise ValueError('Unexpected archive parent inventory')
+        graph_checks = 0
         with closing(open_snapshot(dest)) as check:
             for parent, values in parent_keys.items():
                 if {r[0] for r in check.execute('SELECT id FROM '+quote(parent))} != values or signature(check,parent) != [('id','INTEGER',0,1,0)]:
                     raise ValueError('Projected parent parity failed')
+            if {'nms_metric_samples','nms_metric_hourly','nms_metric_daily'} <= set(tables):
+                with closing(open_snapshot(source)) as original:
+                    series = original.execute('SELECT device_id,metric_key,entity_key FROM nms_metric_samples ORDER BY id DESC LIMIT 1').fetchone()
+                    if series is not None:
+                        as_of = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                        for window in (('24h',), ('1y',), ('lifetime',), ('custom','0001-01-01','9999-12-30')):
+                            if read_nms_snapshot_graph(original,*series,*window,as_of=as_of) != read_nms_snapshot_graph(check,*series,*window,as_of=as_of):
+                                raise ValueError('NMS graph archive parity failed')
+                            graph_checks += 1
         verify_inputs()
         if file_hash(dest)!=archive_pin:
             raise ValueError('Archive changed after verification')
@@ -479,6 +532,7 @@ def stage_reviewed_history(source, staged, output, tables, *, expected_source_sh
         finally: os.close(fd)
         return {'archive_sha256':archive_pin,'archive_bytes':output.stat().st_size,'tables':report,
                 'parity':parity,'projected_parent_counts':{p:len(v) for p,v in parent_keys.items()},
+                'nms_graph_parity_checks':graph_checks,
                 'production_ready':False,'pruning_authorized':False,'writer_sealed':False}
 
 
