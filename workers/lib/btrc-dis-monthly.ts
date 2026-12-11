@@ -1,7 +1,6 @@
 type BtrcDisStatement = {
   bind(...values: unknown[]): BtrcDisStatement;
   all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
-  run(): Promise<unknown>;
 };
 type BtrcDisDb = { prepare(sql: string): BtrcDisStatement };
 
@@ -75,12 +74,15 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
   const sessionCount = rows.reduce((sum, row) => sum + row._session_count, 0);
   const publicRows = rows.map(({ _session_count, ...row }) => row);
   const status = "generated";
-  await db.prepare(`
-    INSERT OR IGNORE INTO btrc_dis_monthly_reports
+  const inserted = await db.prepare(`
+    INSERT INTO btrc_dis_monthly_reports
       (report_month,period_start_utc,period_end_utc,subscriber_count,session_count,source,report_json,status)
     VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(report_month) DO NOTHING
+    RETURNING report_month
   `).bind(month, start, end, publicRows.length, sessionCount, "network_pppoe_sessions",
-    JSON.stringify({ headers: DIS_HEADERS, rows: publicRows }), status).run();
+    JSON.stringify({ headers: DIS_HEADERS, rows: publicRows }), status).all<{ report_month: string }>();
+  if (!inserted.results?.length) return { created: false, reason: "already_exists", month };
   return { created: true, month, subscriberCount: publicRows.length, sessionCount, status };
 }
 
