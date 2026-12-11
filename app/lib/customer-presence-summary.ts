@@ -4,6 +4,7 @@
  * received in the last five minutes. Unobserved/stale clients remain unknown.
  */
 import type { StaffSession } from "./auth.server";
+import {clientDirectoryViewSql,type ClientDirectoryView} from "./client-status-directory";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
 export type CustomerPresenceCounts = {
@@ -14,10 +15,10 @@ export type CustomerPresenceCounts = {
   available: boolean;
 };
 
-export async function getCustomerPresenceCounts(db: D1Database, session?: StaffSession | null, excludeLeft = false): Promise<CustomerPresenceCounts> {
+export async function getCustomerPresenceCounts(db: D1Database, session?: StaffSession | null, excludeLeft = false, clientView?:ClientDirectoryView): Promise<CustomerPresenceCounts> {
   try {
     const unrestricted = session === undefined || session?.role === "admin" || session?.role === "super_admin";
-    const scope = (unrestricted ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL) + (excludeLeft ? " AND lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'" : "");
+    const scope = (unrestricted ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL) + (clientView ? " AND "+clientDirectoryViewSql(clientView) : excludeLeft ? " AND lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'" : "");
     const row = await db.prepare(`
       SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN cs.connection_status='online'

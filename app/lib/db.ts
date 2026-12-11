@@ -9,6 +9,7 @@ import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
 import type { StaffSession } from "./auth.server";
+import {clientDirectoryViewSql,ORDINARY_CLIENT_DIRECTORY_SQL,type ClientDirectoryView} from "./client-status-directory";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
 // Legacy trusted callers may omit a session. Request handlers must pass the
@@ -51,6 +52,7 @@ export type CustomerDirectoryFilters = {
   verifiedSessionIds?: number[];
   /** Ordinary staff roster only; historical/accounting callers retain their existing scope. */
   excludeLeft?: boolean;
+  clientView?:ClientDirectoryView;
 };
 
 /** Shared read-only directory mapping. A name is never a router identifier;
@@ -86,7 +88,8 @@ export async function getCustomersPaginated(
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
-  if (filters.excludeLeft) conditions.push("lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'");
+  if(filters.clientView) conditions.push(clientDirectoryViewSql(filters.clientView));
+  else if(filters.excludeLeft) conditions.push(ORDINARY_CLIENT_DIRECTORY_SQL);
   const searchParams: (string | number)[] = [];
   const scope = customerReadScope(session);
   conditions.push(scope.sql);
