@@ -12,7 +12,8 @@ require.extensions[".ts"] = (m,f) => m._compile(ts.transpileModule(readFileSync(
 }).outputText,f);
 const {firstBill,billQuoteKey,billableCustomer} = require("../app/lib/activation-invoice-plan.ts");
 const {openingBillFor,activationReviewSettings,reactivateBill} = require("../app/lib/activation-billing-review.server.ts");
-const {activationInvoiceStatements,assertActivationWrite} = require("../app/lib/activation-invoice-writer.server.ts");
+const {activationInvoiceStatements,assertActivationWrite,firstInvoiceWithActivation} = require("../app/lib/activation-invoice-writer.server.ts");
+const {planPendingInactivePppoe} = require("../app/lib/client-restriction-policy.ts");
 const {runScheduledMonthlyBilling,generateMonthlyInvoices} = require("../app/lib/monthly-billing.server.ts");
 if(before)require.extensions[".ts"]=before;else delete require.extensions[".ts"];
 const sql = new DatabaseSync(":memory:");
@@ -117,5 +118,46 @@ const form=(settings,plan)=>new Map([["first_bill_choice",plan.firstChoice],["fi
   assert.equal((await invoke(bulk,{action:"set-status",ids:[2],status:"active"})).status,200,"Pending billing still cannot issue an invoice");
   assert.equal(invoiceCount(2),0);
   assert.equal(sql.prepare("SELECT count(*) n FROM customer_bulk_audit").get().n,2);
+  // Pending/Inactive become billable only in the same reviewed Active save.
+  sql.exec("UPDATE monthly_billing_settings SET enabled=1 WHERE id=1");
+  for(const [id,status,billingStatus,packageId,monthly] of [[10,"active","pending",1,500],[11,"inactive","active",2,900]]){
+    sql.prepare("INSERT INTO customers(id,status,billing_status,client_type,monthly_bill,billing_day,package_id,branch_id) VALUES(?,?,?,?,?,1,?,10)")
+      .run(id,status,billingStatus,"regular",monthly,packageId);
+    const before={status,billing_status:billingStatus,client_type:"regular",billing_day:1};
+    const after={...before,status:"active",billing_status:"active"};
+    const activeSettings={...settings,today:"2026-12-11"};
+    const quote=firstBill(activeSettings.today,1,monthly*100,"full");
+    assert.equal(openingBillFor(activeSettings,form(activeSettings,quote),before,monthly),undefined);
+    assert.equal(invoiceCount(id),0);
+    const opening=await reactivateBill(db,id,activeSettings,form(activeSettings,quote),after,monthly);
+    assert.equal(opening.opening.plan.poisha,monthly*100);
+    const mutate=()=>db.prepare("UPDATE customers SET status='active',billing_status='active' WHERE id=? AND status=? AND billing_status=?").bind(id,status,billingStatus);
+    // A changed package/rate must reject the invoice AND roll back activation.
+    await assert.rejects(firstInvoiceWithActivation(db,mutate(),{id,package_id:packageId,monthly_bill:monthly+1},opening.opening.plan,10,{sms:false,email:false}),/coverage/);
+    assert.deepEqual({...sql.prepare("SELECT status,billing_status FROM customers WHERE id=?").get(id)},{status,billing_status:billingStatus});
+    assert.equal(invoiceCount(id),0);
+    await firstInvoiceWithActivation(db,mutate(),{id,package_id:packageId,monthly_bill:monthly},opening.opening.plan,10,{sms:false,email:false});
+    assert.deepEqual({...sql.prepare("SELECT package_id,amount FROM invoices WHERE customer_id=?").get(id)},{package_id:packageId,amount:monthly});
+    await assert.rejects(firstInvoiceWithActivation(db,mutate(),{id,package_id:packageId,monthly_bill:monthly},opening.opening.plan,10,{sms:false,email:false}),/coverage/);
+    assert.equal(invoiceCount(id),1);
+  }
+  // The restriction policy is a dormant plan. It never authorizes a router write.
+  const restricted={status:"active",billingStatus:"Pending",tenantId:"tenant-a",routerId:12,mode:"block_profile",
+    packageProfile:"Home 20M",blockProfile:"Restricted",evidence:{tenantId:"tenant-a",routerId:12,profile:"Restricted",restrictionVerified:true}};
+  for(const [status,billingStatus] of [["active","Pending"],["active"," INACTIVE "],["inactive","active"],["pending","active"]]){
+    const x={...restricted,status,billingStatus};
+    assert.deepEqual(planPendingInactivePppoe(x),{kind:"restricted",mode:"block_profile",ensureSecret:true,disabled:false,profile:"Restricted"});
+    assert.deepEqual(planPendingInactivePppoe({...x,mode:"disable_secret",evidence:null}),{kind:"restricted",mode:"disable_secret",ensureSecret:true,disabled:true});
+  }
+  for(const status of ["active","free","personal","left"])
+    assert.deepEqual(planPendingInactivePppoe({...restricted,billingStatus:status}),{kind:"inherit"});
+  assert.deepEqual(planPendingInactivePppoe({...restricted,status:"left"}),{kind:"inherit"});
+  assert.deepEqual(planPendingInactivePppoe({...restricted,status:"blocked"}),{kind:"inherit"});
+  for(const patch of [{mode:"allow"},{mode:null},{tenantId:""},{routerId:0},{routerId:1.5},{blockProfile:""},
+    {blockProfile:"Home 20M",evidence:{...restricted.evidence,profile:"Home 20M"}},{blockProfile:" Restricted "},{blockProfile:"Bad\nProfile"},{packageProfile:null},
+    {evidence:null},{evidence:{...restricted.evidence,tenantId:"tenant-b"}},{evidence:{...restricted.evidence,routerId:13}},
+    {evidence:{...restricted.evidence,profile:"Other"}},{evidence:{...restricted.evidence,restrictionVerified:false}}])
+    assert.equal(planPendingInactivePppoe({...restricted,...patch}).kind,"hold");
+  console.log("PASS: Pending/Inactive activation amount and duplicate/rollback assertions; dormant restriction plan requires verified scoped block profile.");
   console.log("PASS: month-end combined opening bill, stale/paused quote, duplicate rollback, verified reactivation and legacy guard, automatic eligibility, idempotency, historical invoice preservation");
 })().finally(()=>sql.close()).catch(e=>{console.error(e);process.exitCode=1;});
