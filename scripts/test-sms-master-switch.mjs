@@ -3959,6 +3959,11 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     const denied=await own(id);let calls=0;
     const deniedDue=await seedDue(id+10),deniedQueued=await prepareQueued(id+20);
     fixture.prepare("INSERT INTO settings VALUES(?,?)").run(key,JSON.stringify({revision:1,items}));
+    // An affirmative external callback cannot admit a new held request when
+    // either published list denies the current staff member.
+    const freshAdmission=make(id+40);
+    assert.equal(await admit({requestId:freshAdmission}),"conflict");
+    assert.equal(state(freshAdmission),undefined);
     let admissionReviewed=false;
     const authorizeAdmission=async()=>{admissionReviewed=true;return true;};
     assert.equal(await inspect(env,authorizeAdmission,deniedDue),null);
@@ -3978,6 +3983,27 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   // Revoke the published grant after successful review but immediately
   // before each atomic transition. Neither callback nor policy snapshot
   // alone may authorize a write after the current staff grant is revoked.
+  const freshRace=make(340);
+  const freshRoleRace=make(341);
+  let admissionChecks=0;
+  assert.equal(await admit({requestId:freshRace},env,async()=>{
+    if(++admissionChecks===2)fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
+    return true;
+  }),"conflict");
+  assert.equal(admissionChecks,2);
+  assert.equal(state(freshRace),undefined);
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
+  beforeRun=()=>fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
+  assert.equal(await admit({requestId:freshRace}),"conflict");
+  assert.equal(state(freshRace),undefined);
+  beforeRun=()=>fixture.exec("UPDATE staff SET role='admin' WHERE id=7");
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
+  assert.equal(await admit({requestId:freshRoleRace}),"conflict");
+  assert.equal(state(freshRoleRace),undefined);
+  beforeRun=()=>{};
+  fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
+  assert.equal(await admit({requestId:freshRace}),"held");
+  assert.equal(state(freshRace),"held");
   const raceDue=await seedDue(330),raceQueued=await prepareQueued(331);
   const reviewClaim=await own(332);
   const revokeDuringReview=async()=>{fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");return true;};

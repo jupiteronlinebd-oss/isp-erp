@@ -359,6 +359,14 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
     // that is still published when the held row is written.
     const listPolicy=await readListPolicyGuard(db);
     if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized())!==true||!heldSmsBindingCurrent(env,db,root))return "unavailable";
+    // Resolve list grants from current database identity, not the caller.
+    // Bind both role and grant keys into the same insert as the policy snapshot.
+    const actor=await db.prepare("SELECT role FROM staff WHERE id=?").bind(staffId).first<{role:string}>();
+    if(!heldSmsBindingCurrent(env,db,root))return "unavailable";
+    if(!actor||typeof actor.role!=="string"||!actor.role.trim())return "conflict";
+    const listGrants=await currentScheduledSmsListGrants(db,{staff_id:staffId,staff_role:actor.role});
+    if(!heldSmsBindingCurrent(env,db,root))return "unavailable";
+    if(listGrants===null)return "conflict";
     // Domain-separate from gateway credentials. Authenticate immutable row
     // metadata with the existing AES-256-GCM/HKDF codec; no plaintext in logs.
     const scope=["sms:scheduled_payload",0,null,"held",JSON.stringify([tenant,requestId,customerId,staffId,dueAtMs,now])];
@@ -370,9 +378,10 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       WHERE c.id=? AND c.archived_at IS NULL AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
       AND EXISTS(SELECT 1 FROM customer_notification_consent consent WHERE consent.customer_id=c.id AND consent.sms_opt_in=1)
       AND EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
-        WHERE s.id=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?
+        WHERE s.id=? AND s.role=? AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<?
         AND ${SCHEDULED_SMS_ACTOR_PERMISSION_SQL}
-        AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))
+        AND (s.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL})
+        ${listGrants.map(()=>`AND (s.role IN ('admin','super_admin') OR ${scheduledSmsPermissionSql("?")})`).join(" ")})
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=? COLLATE NOCASE)
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category IN ('sms','sms-bulk')
@@ -381,7 +390,7 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND staff_id=? AND authorized_at_ms>=?)<30
       AND (SELECT COUNT(*) FROM scheduled_custom_sms WHERE tenant_id=? AND status IN ('held','queued','sending'))<500
       AND (${listPolicy.condition})`)
-      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,now,staffId,tenant,requestId,requestId,requestId,tenant,staffId,now-60000,tenant,...listPolicy.values).run();
+      .bind(tenant,requestId,staffId,dueAtMs,now,envelope.encrypted_credentials,envelope.encryption_iv,customerId,storedPhone,staffId,actor.role,now,staffId,...listGrants,tenant,requestId,requestId,requestId,tenant,staffId,now-60000,tenant,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unavailable";
     return receipt.meta.changes===1?"held":"conflict";
   }catch{return "unavailable";}
@@ -402,7 +411,7 @@ function matchesHeldSmsSnapshot(row:HeldSmsRow,expected:HeldSmsRow):boolean{
 // list helpers. The surrounding read checks the actor's active account,
 // customer scope, consent and switch. No session impersonation or caller-
 // supplied grants: these keys are read from the current published layouts.
-async function currentScheduledSmsListGrants(db:D1Database,row:HeldSmsRow):Promise<string[]|null>{
+async function currentScheduledSmsListGrants(db:D1Database,row:Pick<HeldSmsRow,"staff_id"|"staff_role">):Promise<string[]|null>{
   const {currentStaffPermissions,hasPermission}=await import("./auth.server");
   const {readListLayout,listActionGranted}=await import("./list-layout.server");
   const {mergeTable,tableSettings}=await import("./ui-table.server");
