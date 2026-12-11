@@ -3191,7 +3191,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     return id;
   };
   const queue=(id,policy=env,authorize=async()=>true)=>vault.queueDueHeldCustomSms(policy,id,authorize);
-  const state=id=>fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE request_id=?").get(id).status;
+  // A scheduled request ID is unique only within its tenant, not across tenants.
+  const state=(id,tenant="owner_standalone")=>fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").get(tenant,id).status;
   const ready=await seedDue(100);
   assert.equal(await queue(ready,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
   assert.equal(await queue(ready,env,async()=>false),"not_eligible");
@@ -3827,6 +3828,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   setAge(first.id,staleTime); // accepted remains terminal
   insertDiscovery("other",aged.id,1000,"sending");
   fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE tenant_id='other' AND request_id=?").run(staleTime,aged.id);
+  assert.equal(state(aged.id),"sending");
+  assert.equal(state(aged.id,"other"),"sending");
   const recover=(limit=25,policy=env)=>vault.quarantineStaleScheduledSmsReservations(policy,limit);
   const recoveryWrites=writes;
   assert.equal((await recover(26)).status,"unavailable");
@@ -3840,7 +3843,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(await record(aged.claim,goodReceipt),"not_eligible");
   assert.equal(state(recent.id),"sending");assert.equal(state(legacy.id),"sending");
   assert.equal(state(first.id),"accepted");
-  assert.equal(fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE tenant_id='other' AND request_id=?").get(aged.id).status,"sending");
+  assert.equal(state(aged.id,"other"),"sending");
   ambiguous=true;
   assert.equal((await recover(1)).status,"unknown");ambiguous=false;
   assert.equal(state(ambiguousAge.id),"unknown");
