@@ -20,12 +20,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
      return db?[readD1BindingBytes(db).then(bytes=>({name,bytes}))]:[];
    })),
  ]);
- return {report,accountUsage,databases,bindings:{d1:Boolean(env.DB),kv:Boolean(env.CACHE),r2_documents:Boolean(env.CUSTOMER_DOCUMENTS),r2_backups:Boolean(env.BACKUPS)}};
+ return {report,accountUsage,databases,d1GuardBytes:D1_STORAGE_GUARD_BYTES,bindings:{d1:Boolean(env.DB),kv:Boolean(env.CACHE),r2_documents:Boolean(env.CUSTOMER_DOCUMENTS),r2_backups:Boolean(env.BACKUPS)}};
 }
 
 export default function StorageGovernance(){
  const {t}=useUiLanguage();
- const {report,accountUsage,databases,bindings}=useLoaderData<typeof loader>();
+ const {report,accountUsage,databases,d1GuardBytes,bindings}=useLoaderData<typeof loader>();
  const line:React.CSSProperties={padding:"12px 0",borderBottom:"1px solid #e2e8f0",display:"flex",flexWrap:"wrap",justifyContent:"space-between",gap:12};
  const friendly=(v:number|null)=>v===null?t("Not reported"):new Intl.NumberFormat("en-US").format(v)+" "+t("bytes");
  return <main style={{maxWidth:960,margin:"0 auto",padding:"16px 12px",display:"grid",gap:16}}>
@@ -49,7 +49,7 @@ export default function StorageGovernance(){
   <section style={{background:"var(--erp-surface,#fff)",border:"1px solid var(--erp-border,#cbd5e1)",borderRadius:12,padding:17}} data-section-key="storage-capacity-guards">
    <h2 style={{fontSize:17,margin:"0 0 12px"}}>{t("D1 binding capacity")}</h2>
    {databases.map(db=><div key={db.name} style={line}><strong>{db.name}</strong>
-    <span>{friendly(db.bytes)} / {friendly(D1_STORAGE_GUARD_BYTES)}</span></div>)}
+    <span>{friendly(db.bytes)} / {friendly(d1GuardBytes)}</span></div>)}
    <p>{t("At 449 MB, guarded telemetry writers stop accepting new D1 samples. This leaves room for business writes. The provider still controls the database size limit.")}</p>
    <h2 style={{fontSize:17,margin:"16px 0 8px"}}>{t("Cloudflare account quotas")}</h2>
    {accountUsage?<>
