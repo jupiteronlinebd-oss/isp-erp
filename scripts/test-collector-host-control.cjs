@@ -206,9 +206,22 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine({ ...ack, ok: false })).status, 409);
+  const sync = { op: "config-sync" };
+  assert.equal((await machine(sync, enrollment)).status, 401);
+  const activeConfig = await (await machine(sync)).json();
+  assert.equal(activeConfig.collection_enabled, true);
+  assert.equal(activeConfig.heartbeat_interval_seconds, 30);
+  const configPolicy = mocks["./collector-policy.server"];
+  sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(configPolicy.collectorControlKey,
+    JSON.stringify({ ...configPolicy.collectorControlDefaults(), enabled: false, offline_after_seconds: 60 }));
+  const pausedConfig = await (await machine(sync)).json();
+  assert.equal(pausedConfig.collection_enabled, false);
+  assert.equal(pausedConfig.heartbeat_interval_seconds, 20);
+  sql.prepare("DELETE FROM settings WHERE key=?").run(configPolicy.collectorControlKey);
   const revoke = { op: "revoke", node: id, target: "host" };
   assert.equal((await confirm(revoke, await begin(revoke))).status, 200);
   assert.equal((await machine({ op: "identify" })).status, 401);
+  assert.equal((await machine(sync)).status, 401);
   boundTenant = "owner_standalone";
   sql
     .prepare("INSERT INTO staff_auth_session_records VALUES(?,1,?,NULL,?)")

@@ -676,6 +676,17 @@ export async function hostMachine(request: Request, env: Env) {
     return reply({ accepted: true });
   }
   if (b.op === "identify") return reply({ active: true });
+  if (b.op === "config-sync") {
+    const control = await readCollectorControl(db);
+    const active = await db.prepare(
+      "SELECT 1 AS active FROM collector_hosts WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1",
+    ).bind(tenant, b.node, digest).first<{active: number}>();
+    if (!active) return fail(401, "Invalid node credential");
+    return reply({
+      collection_enabled: control.enabled && control.valid,
+      heartbeat_interval_seconds: Math.min(30, Math.floor(control.offline_after_seconds / 3)),
+    });
+  }
   if (b.op === "heartbeat") {
     await db
       .prepare(

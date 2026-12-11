@@ -46,6 +46,7 @@ using System.Net;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 sealed class Collector : ServiceBase {
     private Timer heartbeat;
@@ -65,28 +66,54 @@ sealed class Collector : ServiceBase {
         try {
             string[] options = File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "host.conf"));
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            var request = (HttpWebRequest)WebRequest.Create(options[0]);
-            request.Method = "POST";
-            request.AllowAutoRedirect = false;
-            request.Timeout = 10000;
-            request.ReadWriteTimeout = 10000;
-            request.ContentType = "application/json";
-            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + options[2];
-            byte[] body = Encoding.UTF8.GetBytes(
-                "{\"op\":\"heartbeat\",\"node\":\"" + options[1] +
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 2048 };
+            string configJson = Post(options, "{\"op\":\"config-sync\",\"node\":\"" + options[1] + "\"}");
+            var config = serializer.Deserialize<CollectorConfig>(configJson);
+            if (config != null && config.heartbeat_interval_seconds >= 20 && config.heartbeat_interval_seconds <= 30) {
+                int milliseconds = config.heartbeat_interval_seconds * 1000;
+                Timer timer = heartbeat;
+                if (timer != null) {
+                    try { timer.Change(milliseconds, milliseconds); }
+                    catch (ObjectDisposedException) { return; }
+                }
+            }
+            Post(options, "{\"op\":\"heartbeat\",\"node\":\"" + options[1] +
                 "\",\"metrics\":{\"platform\":{\"name\":\"Windows\",\"version\":\"" +
                 Environment.OSVersion.Version.ToString() + "\"}}}");
-            request.ContentLength = body.Length;
-            using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
-            using (var response = (HttpWebResponse)request.GetResponse()) {}
         } catch (WebException) {
             // Retry on the next heartbeat. ERP determines Online from authenticated receipts.
+        } catch (ArgumentException) {
+            // Retry if ERP returned a response that did not match the protocol.
         } finally {
             Interlocked.Exchange(ref running, 0);
         }
     }
+    private sealed class CollectorConfig {
+        public CollectorConfig() {}
+        public int heartbeat_interval_seconds { get; set; }
+    }
+
+    private static string Post(string[] options, string json) {
+        var request = (HttpWebRequest)WebRequest.Create(options[0]);
+        request.Method = "POST";
+        request.AllowAutoRedirect = false;
+        request.Timeout = 10000;
+        request.ReadWriteTimeout = 10000;
+        request.ContentType = "application/json";
+        request.Headers[HttpRequestHeader.Authorization] = "Bearer " + options[2];
+        byte[] body = Encoding.UTF8.GetBytes(json);
+        request.ContentLength = body.Length;
+        using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+        using (var response = (HttpWebResponse)request.GetResponse())
+        using (var reader = new StreamReader(response.GetResponseStream())) {
+            char[] buffer = new char[2049];
+            int count = reader.ReadBlock(buffer, 0, buffer.Length);
+            if (count == buffer.Length) throw new ArgumentException("ERP response exceeds the limit.");
+            return new string(buffer, 0, count);
+        }
+    }
 }
-'@ -ReferencedAssemblies 'System.dll','System.ServiceProcess.dll' -OutputAssembly $exe -OutputType ConsoleApplication
+'@ -ReferencedAssemblies 'System.dll','System.ServiceProcess.dll','System.Web.Extensions.dll' -OutputAssembly $exe -OutputType ConsoleApplication
 
     [IO.File]::WriteAllLines((Join-Path $directory 'host.conf'), [string[]]@($endpoint, $NodeId.ToString(), $key))
     New-Service -Name $service -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
