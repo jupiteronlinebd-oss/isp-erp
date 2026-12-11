@@ -1,3 +1,6 @@
+import { activationReviewSettings, openingBillFor } from "./activation-billing-review.server";
+import { activationInvoiceStatements } from "./activation-invoice-writer.server";
+import { billableCustomer } from "./activation-invoice-plan";
 import {customerPackageQuote} from "./customer-package-price.server";
 import type {AppliedNetwork} from "./package-network";
 import {ipType,ipv4,type IpObservation} from "./ipam";
@@ -6,6 +9,7 @@ import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
 import type { StaffSession } from "./auth.server";
+import {CLIENT_DIRECTORY_CURRENT_STATUS_SQL,clientDirectoryViewSql,ORDINARY_CLIENT_DIRECTORY_SQL,type ClientDirectoryView} from "./client-status-directory";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
 // Legacy trusted callers may omit a session. Request handlers must pass the
@@ -48,6 +52,7 @@ export type CustomerDirectoryFilters = {
   verifiedSessionIds?: number[];
   /** Ordinary staff roster only; historical/accounting callers retain their existing scope. */
   excludeLeft?: boolean;
+  clientView?:ClientDirectoryView;
 };
 
 /** Shared read-only directory mapping. A name is never a router identifier;
@@ -83,7 +88,8 @@ export async function getCustomersPaginated(
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
-  if (filters.excludeLeft) conditions.push("lower(trim(COALESCE(c.status,'')))<>'left' AND lower(trim(COALESCE(c.billing_status,'')))<>'left'");
+  if(filters.clientView) conditions.push(clientDirectoryViewSql(filters.clientView));
+  else if(filters.excludeLeft) conditions.push(ORDINARY_CLIENT_DIRECTORY_SQL);
   const searchParams: (string | number)[] = [];
   const scope = customerReadScope(session);
   conditions.push(scope.sql);
@@ -203,6 +209,7 @@ export async function getCustomersPaginated(
   const { results } = await db.prepare(`
     SELECT c.id, c.name, c.phone, c.email, c.address, ${includePhoto?"CASE WHEN length(trim(c.customer_photo_key))>0 THEN 1 ELSE 0 END AS has_profile_photo,":""} c.present_address, c.permanent_address,
       c.package_id,c.status,c.billing_status,c.client_type,c.client_profile,c.mikrotik_profile,c.connection_type,
+      ${filters.clientView?CLIENT_DIRECTORY_CURRENT_STATUS_SQL+" AS directory_status,":""}
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
@@ -219,7 +226,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "") {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "", firstBillInput?:{get(name:string):unknown}) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -327,13 +334,28 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
       SELECT CAST(last_insert_rowid() AS TEXT),?,? WHERE changes()=1`).bind(binding.pppoe_server,binding.ip_pool);
     extensions=[profile,...extensions];
   }
+  let activationRequestMark:D1PreparedStatement|undefined;
+  const billable=billableCustomer("active",value("billing_status",30)||"pending",monthlyBill,value("client_type",60));
+  if(billable){
+    if(!firstBillInput)throw new CustomerFieldError("","Review the first bill in Client Add before saving.");
+    const settings=await activationReviewSettings(db);
+    let opening;
+    try{opening=openingBillFor(settings,firstBillInput,{...input,status:"active",billing_day:billingDay},monthlyBill);}
+    catch(e){throw new CustomerFieldError("",(e as Error).message);}
+    if(!opening)throw new CustomerFieldError("","Review the first bill again.");
+    const requestId=firstBillInput.get("first_bill_request_id");
+    if(typeof requestId!=="string"||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId))
+      throw new CustomerFieldError("","Reload Client Add to start a new first bill review.");
+    activationRequestMark=db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
+    extensions=[...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},opening.plan,opening.dueDay,{sms:false,email:false},null,true,requestId)];
+  }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined
     ? `VALUES (${placeholders})`
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const extraWrites=banglaEntry?[banglaEntry,...extensions]:extensions;
+  const extraWrites=[...(activationRequestMark?[activationRequestMark]:[]),...(banglaEntry?[banglaEntry]:[]),...extensions];
   const result=extraWrites.length?(await db.batch([statement,...extraWrites]))[0]:await statement.run();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");

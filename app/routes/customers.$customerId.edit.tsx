@@ -1,3 +1,7 @@
+import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
+import { activationReviewSettings, reactivateBill } from "../lib/activation-billing-review.server";
+import { activationInvoiceStatements, assertActivationWrite, combinedActivationCoverageKnown, latestActivationCoverage } from "../lib/activation-invoice-writer.server";
+import { billableCustomer, billingDayFromExpiry } from "../lib/activation-invoice-plan";
 import {configuredProtocols,choicesSql,optionValue,invalidConfiguration} from "../lib/configuration-options";
 import {customerPackageQuote} from "../lib/customer-package-price.server";
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
@@ -137,7 +141,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   // A blank Edit input is not proof that the saved identity number is absent.
   delete customer.nid_number;
   delete customer.nid_number_ciphertext;
-  return { hasSavedNid,proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const recoveryParam=new URL(request.url).searchParams.get("recover");
+  const firstBillSettings=await activationReviewSettings(db);
+  const wasBillable=billableCustomer(customer.status,customer.billing_status,customer.monthly_bill,customer.client_type);
+  const prior=firstBillSettings.ready&&!wasBillable?await latestActivationCoverage(db,id):null;
+  const unverifiedCoverage=firstBillSettings.ready&&!wasBillable&&!await combinedActivationCoverageKnown(db,id);
+  return { recoveryParam,firstBillSettings,wasBillable,coveredThrough:prior?.end_date??null,unverifiedCoverage,hasSavedNid,proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -254,7 +263,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const unchangedEmployees=(key:"connected_by"|"assigned_to",names:string[])=>parity&&JSON.stringify([...selectedStaffNames(current[key])].sort())===JSON.stringify([...names].sort());
   input.connected_by = unchangedEmployees("connected_by",connectedNames)?String(current.connected_by??""):connectedNames.join("; ");
   input.assigned_to = unchangedEmployees("assigned_to",assignedNames)?String(current.assigned_to??""):assignedNames.join("; ");
-  if (!input.billing_day && !parity) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
+  // A missing or hidden field is not an instruction to clear its stored value.
+  if(!visible("expire_date")||!form.has("expire_date")) input.expire_date=String(current.expire_date??"").trim();
+  if(!visible("billing_day")||!form.has("billing_day")) input.billing_day=String(current.billing_day??"").trim();
+  else if(!input.billing_day) input.billing_day=String(billingDayFromExpiry(input.expire_date)??"");
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
   if (form.get("same_as_present") === "1" && visible("permanent_address")) input.permanent_address = input.present_address;
   const rawLatitude = visible("location")?String(form.get("latitude") ?? "").trim():"";
@@ -349,6 +361,29 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   } else {
     monthlyBill = manualMonthlyBill;
   }
+
+  const wasBillable=billableCustomer(current.status,current.billing_status,current.monthly_bill,current.client_type);
+  const isBillable=billableCustomer(input.status,input.billing_status,monthlyBill,input.client_type);
+  const restoringLeft=current.status==="left"&&input.status==="active";
+  if(current.status==="left"&&input.status!=="left"&&!restoringLeft)return {error:"Use Left Clients → Recover to restore a Left customer."};
+  const recoveryId=Number(form.get("recover_left_id"));
+  if(restoringLeft&&(!Number.isSafeInteger(recoveryId)||recoveryId<1))return {error:"Open Left Clients → Recover first."};
+  let activation:Awaited<ReturnType<typeof reactivateBill>>|undefined;
+  if(!wasBillable&&isBillable){
+    if(!hasPermission(editorSession,"billing.view"))return {error:"Billing permission is required to review activation."};
+    try{activation=await reactivateBill(db,id,await activationReviewSettings(db),form,input,monthlyBill);}
+    catch(e){return {error:(e as Error).message};}
+  }
+  if(restoringLeft&&!await db.prepare("SELECT 1 FROM customer_left_history WHERE customer_id=? AND recovery_status='nonrecovered' AND id=?").bind(id,recoveryId).first())
+    return {error:"A pending Left recovery record is required."};
+  const checkTransition=Boolean(activation||restoringLeft);
+  const scoped=!await headquarters(db,editorSession);
+  const transitionGuard=checkTransition?` AND c.archived_at IS NULL AND c.status IS ? AND c.billing_status IS ? AND c.monthly_bill IS ?
+    AND c.client_type IS ? AND c.package_id IS ? AND c.updated_at IS ? ${scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:""}
+    ${restoringLeft?"AND EXISTS (SELECT 1 FROM customer_left_history h WHERE h.customer_id=c.id AND h.recovery_status='nonrecovered' AND h.id=?)":""}
+    ${activation?"AND (SELECT t.invoice_id FROM activation_invoice_coverage t WHERE t.customer_id=c.id ORDER BY t.end_date DESC LIMIT 1) IS ? AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND i.archived_at IS NULL AND lower(coalesce(i.status,''))<>'cancelled' AND NOT EXISTS (SELECT 1 FROM activation_invoice_coverage t WHERE t.invoice_id=i.id))":""}`:"";
+  const transitionValues=checkTransition?[current.status,current.billing_status,current.monthly_bill,current.client_type,current.package_id,current.updated_at,
+    ...(scoped?[editorSession.staffId]:[]),...(restoringLeft?[recoveryId]:[]),...(activation?[activation.prior?.invoice_id??null]:[])]:[];
 
 // BEGIN owner-freeze: customer-zone-validation
   const boxId = input.box_id ? Number(input.box_id) : null;
@@ -561,8 +596,11 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   try {
     await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=?${transitionGuard}`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...transitionValues),
+    ...(checkTransition?assertActivationWrite(db):[]),
+    ...(activation?.prior?[db.prepare("DELETE FROM activation_invoice_review_stop WHERE customer_id=?").bind(id)]:[]),
+    ...(activation?.opening?activationInvoiceStatements(db,{id,package_id:packageId,monthly_bill:monthlyBill},activation.opening.plan,activation.opening.dueDay,{sms:false,email:false},activation.prior?.invoice_id??null,true,null,false):[]),
     ...(binding&&(changes.pppoe_server||changes.ip_pool)?[db.prepare(`INSERT INTO customer_network_profiles(customer_id,pppoe_server,ip_pool)
       VALUES(?,?,?) ON CONFLICT(customer_id) DO UPDATE SET pppoe_server=excluded.pppoe_server,
       ip_pool=excluded.ip_pool,updated_at=CURRENT_TIMESTAMP`).bind(String(id),binding.pppoe_server,binding.ip_pool)]:[]),
@@ -576,7 +614,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       .bind(id,JSON.stringify({...nextLocation,actor_staff_id:editorSession.staffId}))]:[]),
 // END owner-freeze: customer-zone-commit
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
-    ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered'").bind(editorSession?.staffId ?? null,id)] : []),
+    ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered' AND id=?").bind(editorSession.staffId,id,recoveryId)] : []),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
     ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : []),
     // Preserve previous R2 files and their private references before switching current document.
@@ -803,7 +841,7 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {hasSavedNid,proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {recoveryParam,firstBillSettings,wasBillable,coveredThrough,unverifiedCoverage,hasSavedNid,proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
@@ -954,6 +992,7 @@ export default function EditCustomerPage() {
     <Form className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result&&"error" in result&&result.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="intent" value="entry-parity"/>
+      {recoveryParam&&c.status==="left"&&<><input type="hidden" name="recover_left_id" value={recoveryParam}/><p role="status">{t("Change Customer Status to Active below and review billing before saving this recovery.")}</p></>}
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="published_revision" value={publishedRevision}/>
       {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}
@@ -961,7 +1000,7 @@ export default function EditCustomerPage() {
       <input type="hidden" name="server_name" value={c.server_name??""}/>
       {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections} values={publishedValues}/>
-      <details className="client-consent-details"><summary>{t("Existing client controls")}</summary><Section title={t("Existing client controls")} tone="service">
+      <details className="client-consent-details" open={Boolean(recoveryParam)||undefined}><summary>{t("Existing client controls")}</summary><Section title={t("Existing client controls")} tone="service">
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
         <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
@@ -973,6 +1012,8 @@ export default function EditCustomerPage() {
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
       </Section></details>
+      <FirstBillActivationReview settings={firstBillSettings} coveredThrough={coveredThrough} unverifiedCoverage={unverifiedCoverage} wasBillable={wasBillable}
+        initial={{status:String(c.status??""),billingStatus:String(c.billing_status??""),billingDay:String(c.billing_day??""),expireDate:String(c.expire_date??""),bill:monthlyBill,clientType:String(c.client_type??"")}}/>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>

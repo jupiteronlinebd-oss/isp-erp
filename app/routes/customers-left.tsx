@@ -96,16 +96,14 @@ export async function action({context,request}:ActionFunctionArgs){
  if(intent==="recover"){
   const historyId=Number(form.get("history_id")||0);
   if(!Number.isSafeInteger(historyId)||historyId<1)return Response.json({error:"Invalid left-client record."},{status:400});
-  const row=await db.prepare("SELECT customer_id FROM customer_left_history WHERE id=? AND recovery_status='nonrecovered'").bind(historyId).first<any>();
+  const scoped=session.role!=="admin"&&session.role!=="super_admin";
+  const row=await db.prepare(`SELECT c.id AS customer_id FROM customer_left_history h
+    JOIN customers c ON c.id=h.customer_id
+    WHERE h.id=? AND h.recovery_status='nonrecovered' AND c.archived_at IS NULL AND c.status='left'
+    ${scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:""}`).bind(historyId,...(scoped?[session.staffId]:[])).first<{customer_id:number}>();
   if(!row)return Response.json({error:"This record is already recovered or unavailable."},{status:409});
-  const customerId=Number(row.customer_id);
-  await db.batch([
-   db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE id=? AND recovery_status='nonrecovered'").bind(session.staffId,historyId),
-   db.prepare("UPDATE customers SET status='active',updated_at=datetime('now') WHERE id=? AND status='left'").bind(customerId),
-   db.prepare("INSERT INTO customer_audit_logs(customer_id,actor_staff_id,action,changes_json) VALUES(?,?,?,?)").bind(customerId,session.staffId,"client_recovered",JSON.stringify({history_id:historyId,recovered_by_staff_id:session.staffId})),
-   db.prepare("INSERT INTO customer_bulk_audit(actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES(?,?,?,?,?,?,1)").bind(session.staffId,session.name,session.email,"set-status","Left client recovered",JSON.stringify([customerId]))
-  ]);
-  return Response.redirect(new URL(request.url).toString(),303);
+  // Recovery is explicit. Do not change the customer or history before the review is saved.
+  return new Response(null,{status:303,headers:{Location:"/customers/"+row.customer_id+"/edit?recover="+historyId}});
  }
  return Response.json({error:"Unsupported action."},{status:400});
 }

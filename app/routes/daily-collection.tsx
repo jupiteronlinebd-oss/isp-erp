@@ -1,3 +1,4 @@
+import { manualInvoicesDisabled } from "../lib/billing-eligibility";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import "../styles/bill-receive.css";
 import { readReferencedMonths } from "../lib/payment-referenced-months";
@@ -19,7 +20,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
  const canApprove=hasPermission(session,"payments.approve");
  const canCreate=hasPermission(session,"payments.create");
- const canCreateInvoice=hasPermission(session,"billing.view")&&hasPermission(session,"billing.create_invoice");
+ const canCreateInvoice=!manualInvoicesDisabled()&&hasPermission(session,"billing.view")&&hasPermission(session,"billing.create_invoice");
  const canAssignReceiver=hasPermission(session,"payments.assign_receiver");
  const canBackdate=hasPermission(session,"payments.date.backdate");
  const canDiscount=hasPermission(session,"payments.discount.apply");

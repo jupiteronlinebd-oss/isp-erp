@@ -109,7 +109,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(binding)Object.assign(input,binding);
     const invalid=await invalidConfiguration(env.DB,input);
     if(invalid)return Response.json({success:false,message:"Select an active configured option.",field:invalid},{status:400});
-    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding);
+    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding,"",{get:name=>input[name]});
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }

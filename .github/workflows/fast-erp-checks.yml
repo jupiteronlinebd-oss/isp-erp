@@ -139,6 +139,10 @@ jobs:
         run: python scripts/test-manual-invoice-inactive.py
       - name: Client billing dates, scheduler and additive migration
         run: python scripts/test-client-billing-date-modes.py
+      - name: Pending/inactive billing activation, restriction plan and recurring coverage
+        run: |
+          node scripts/test-billing-proration.mjs
+          node scripts/test-client-billing-lifecycle.cjs
       - name: List expiry, grace and VIP settings with automatic-off protection
         run: node --experimental-vm-modules scripts/test-customer-billing-settings.mjs
       - name: Issued bill edits, allocation preservation and current-package synchronization

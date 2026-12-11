@@ -3,11 +3,11 @@ export const BILLING_STATUSES = ["pending","left", "free", "personal", "inactive
 export type BillingStatus = (typeof BILLING_STATUSES)[number];
 
 export const BILLING_STATUS_DETAILS: Record<BillingStatus, {label:string; labelBn:string; descriptionBn:string; color:string}> = {
-  pending: {label:"Pending",labelBn:"অপেক্ষমাণ",descriptionBn:"বিলিং প্রক্রিয়াধীন।",color:"amber"},
+  pending: {label:"Pending",labelBn:"অপেক্ষমাণ",descriptionBn:"সক্রিয় না করা পর্যন্ত নতুন বিল তৈরি হবে না।",color:"amber"},
   left: {label:"Left",labelBn:"সংযোগ ছেড়েছেন",descriptionBn:"গ্রাহক সংযোগ ছেড়ে দিয়েছেন। পুনরায় সংযোগ না দেওয়া পর্যন্ত নতুন বিলিং বন্ধ।",color:"red"},
   free: {label:"Free",labelBn:"বিনামূল্যে",descriptionBn:"বিনামূল্যের সংযোগ; নিয়মিত মাসিক বিল প্রযোজ্য নয়।",color:"purple"},
-  personal: {label:"Personal",labelBn:"ব্যক্তিগত",descriptionBn:"ব্যক্তিগত ব্যবহার; প্রযোজ্য প্যাকেজ ও বিদ্যমান বিলিং নিয়ম অনুসরণ করবে।",color:"blue"},
-  inactive: {label:"Inactive",labelBn:"নিষ্ক্রিয়",descriptionBn:"সাময়িক নিষ্ক্রিয়; নতুন বিলিংয়ের সিদ্ধান্ত বিদ্যমান নিয়ম অনুযায়ী হবে।",color:"amber"},
+  personal: {label:"Personal",labelBn:"ব্যক্তিগত",descriptionBn:"ব্যক্তিগত ব্যবহার; নতুন বিল তৈরি হবে না।",color:"blue"},
+  inactive: {label:"Inactive",labelBn:"নিষ্ক্রিয়",descriptionBn:"সাময়িক নিষ্ক্রিয়; সক্রিয় না করা পর্যন্ত নতুন বিল তৈরি হবে না।",color:"amber"},
   active: {label:"Active",labelBn:"সক্রিয়",descriptionBn:"নিয়মিত বিলিংয়ের আওতাভুক্ত সক্রিয় গ্রাহক।",color:"green"}
 };
 
@@ -22,5 +22,5 @@ export function billingStatusLabel(value: unknown, bangla = false): string {
 }
 export function isNonBillableStatus(value: unknown): boolean {
   const status = normalizeBillingStatus(value);
-  return status === "free" || status === "left";
+  return status !== "active";
 }

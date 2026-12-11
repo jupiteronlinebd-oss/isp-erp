@@ -1,11 +1,11 @@
-import {Link} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
+import {billingStatusLabel} from "../lib/billing-status";
 
-// A shortcut opens the normal Edit confirmation flow. Billing and service changes retain its checks.
-export function ConfiguredBillingStatus({options,value,customerId,canEdit}:{options:{value:string;label:string}[];value:unknown;customerId:number;canEdit:boolean}){
- const {t}=useUiLanguage(),current=options?.find(o=>o.value===String(value??"").toLowerCase());
- if(!options?.length)return null;
- if(!canEdit)return current?<span className="customer-status">{current.label}</span>:null;
- return <details className="configured-billing-status"><summary>{current?.label||t("Billing Status")}</summary>
- {options.filter(o=>o!==current).map(o=><div key={o.value}><Link to={"/customers/"+customerId+"/edit?billing_status="+encodeURIComponent(o.value)+"#edit-billing_status"}>{o.label}</Link></div>)}</details>;
+// Lists show the saved status only. Authorized changes use the existing Edit flow.
+export function ConfiguredBillingStatus({options,value}:{options:{value:string;label:string}[];value:unknown;customerId:number;canEdit:boolean}){
+ const {language}=useUiLanguage();
+ const key=String(value??"").trim().toLowerCase();
+ if(!key)return null;
+ const current=options?.find(o=>String(o.value??"").trim().toLowerCase()===key);
+ return <span className="customer-status">{current?.label||billingStatusLabel(value,language==="bn")}</span>;
 }

@@ -33,6 +33,8 @@ const source=ts.transpileModule(sqlSource,{compilerOptions:{target:ts.ScriptTarg
 const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8");
 const metadataExports={};
 vm.runInNewContext(ts.transpileModule(metadataSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
+const billingEligibility={};
+vm.runInNewContext(ts.transpileModule(readFileSync("app/lib/billing-eligibility.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:billingEligibility});
 let data;
 const exports={};
 const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
@@ -45,6 +47,7 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
    if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
    if(id.endsWith("payment-referenced-months"))return metadataExports;
+   if(id==="../lib/billing-eligibility")return billingEligibility;
    if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
    if(id.endsWith("customer-branch-scope.server"))return {};
    if(id.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");

@@ -49,7 +49,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (action === "set-status") {
     const status = input.status;
     if (status !== "active" && status !== "inactive") return Response.json({ success: false, message: "Status must be active or inactive" }, { status: 400 });
-    update = db.prepare("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(status, ...ids);
+    const scoped=session.role!=="admin"&&session.role!=="super_admin";
+    const scope=scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:"";
+    const selected=JSON.stringify(ids);
+    const allowed=`SELECT c.id FROM customers c WHERE c.archived_at IS NULL AND c.id IN (SELECT value FROM json_each(?))
+      AND lower(trim(coalesce(c.status,'')))<>'left' ${scope}
+      ${status==="active"?`AND (lower(trim(coalesce(c.status,'')))='active'
+        OR lower(trim(coalesce(c.billing_status,'')))<>'active'
+        OR coalesce(round(c.monthly_bill,2),0)<=0
+        OR lower(trim(coalesce(c.client_type,''))) IN ('free','personal'))`:""}`;
+    update=db.prepare(`WITH allowed AS MATERIALIZED (${allowed})
+      UPDATE customers SET status=?,updated_at=datetime('now')
+      WHERE id IN (SELECT id FROM allowed) AND (SELECT count(*) FROM allowed)=?`)
+      .bind(selected,...(scoped?[session.staffId]:[]),status,ids.length);
     summary = "Customer status changed to " + status;
   } else if (action === "set-box") {
     const boxId = Number(input.boxId);
@@ -108,6 +120,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   // D1 batch commits the customer update and its audit record together.
   const results = await db.batch([update, audit]);
   const updated = Number(results[0]?.meta?.changes || 0);
+  if(action==="set-status"&&updated!==ids.length)return Response.json({success:false,code:"ACTIVATION_REVIEW_REQUIRED",
+    message:"No changes saved. For billable activation, open Client Edit to review the bill. For Left customers, use Left Clients → Recover. Check customer access for the selected records."},{status:409});
   if(action==="extend-expiry"&&updated!==ids.length)return Response.json({success:false,message:"Customer unavailable in assigned scope"},{status:403});
   return Response.json({ success: true, message: "Bulk customer update completed and audited", updated }, { headers: { "Cache-Control": "no-store" } });
 }

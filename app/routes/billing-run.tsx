@@ -1,3 +1,5 @@
+import { ACTIVE_BILLING_CUSTOMER_SQL, manualInvoicesDisabled } from "../lib/billing-eligibility";
+import { activationInvoiceSchemaReady } from "../lib/activation-invoice-writer.server";
 import { useEffect, useState } from "react";
 import { Form, useFetcher, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -56,6 +58,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const issue=mode==="client_billing_date"?issueDateExpr:"('"+period+"-'||printf('%02d',min("+fallbackBillingDay+",cast(strftime('%d',date('"+period+"-01','+1 month','-1 day')) as integer))))";
   const cycle=activationCycleSql(issue,mode==="client_billing_date"?"coalesce(c.billing_day,"+fallbackBillingDay+")":String(fallbackBillingDay),"'"+asOfDate+"'");
   const amount=prorate?cycle.amount:"round(c.monthly_bill,2)";
+  const trackedFilter=await activationInvoiceSchemaReady(db)?'AND NOT EXISTS(SELECT 1 FROM activation_invoice_coverage t WHERE t.customer_id=c.id)':'';
   const preview = await db.prepare(`
     SELECT
       COUNT(CASE WHEN (${amount})>0
@@ -69,11 +72,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?)))
         THEN (${amount}) ELSE 0 END),0) AS total_amount
     FROM customers c
-    WHERE c.archived_at IS NULL AND lower(c.status)='active'
+    WHERE ${ACTIVE_BILLING_CUSTOMER_SQL} ${trackedFilter}
       ${scope.sql}
   `).bind(...(mode === "client_billing_date" ? [asOfDate] : []),period,period,period,period,
     ...(mode === "client_billing_date" ? [asOfDate] : []),period,period,...scope.args).first();
-  return { prorate,canManageSchedule,period,fixedIssueDate, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: hasPermission(session, "billing.create_invoice") };
+  return { prorate,canManageSchedule,period,fixedIssueDate, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: !manualInvoicesDisabled() && hasPermission(session, "billing.create_invoice") };
 }
 
 export default function BillingRunPage() {
@@ -129,7 +132,7 @@ export default function BillingRunPage() {
     <style>{`
       .run-page{max-width:1100px;margin:auto;color:#1e293b}.run-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.run-head h1{font-size:24px;margin:0}.run-muted{color:#64748b;font-size:13px;line-height:1.55}.run-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin-top:16px}.run-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:end}.run-form label{display:block;font-size:12px;font-weight:700;margin-bottom:5px}.run-form input,.run-form select{width:100%;min-width:0;border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:white}.run-checks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.run-checks label{display:flex;gap:7px;align-items:center;font-weight:500}.run-checks input{width:auto}.run-button{border:0;border-radius:8px;padding:11px 15px;background:#941b81;color:white;font-weight:700;cursor:pointer;min-height:42px}.run-button:disabled{opacity:.55;cursor:not-allowed}.run-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}.run-stat{border:1px solid #e2e8f0;border-radius:9px;padding:13px}.run-stat small{display:block;color:#64748b}.run-stat strong{display:block;font-size:20px;margin-top:5px;overflow-wrap:anywhere}.run-notice{margin-top:14px;padding:11px;border-radius:8px;background:#eff6ff;color:#1e40af}.run-warning{border-left:4px solid #f59e0b;padding:10px 12px;background:#fffbeb;color:#713f12;margin-top:14px;font-size:13px;line-height:1.5}@media(max-width:740px){.run-form{grid-template-columns:1fr 1fr}.run-stats{grid-template-columns:1fr 1fr}}@media(max-width:450px){.run-form,.run-stats{grid-template-columns:1fr}.run-card{padding:13px}}
     `}</style>
-    <header className="run-head"><div><h1>{t("Monthly Bill Generation")}</h1><p className="run-muted">{t("Preview the active customer cycle, then create one monthly invoice per eligible customer.")}</p></div><a href="/billing" className="run-button" style={{textDecoration:"none"}}>{t("Invoice Management")}</a></header>
+    <header className="run-head"><div><h1>{t("Monthly Bill Generation")}</h1><p className="run-muted">{t("Preview the billing cycle. Eligible invoices are generated automatically.")}</p></div><a href="/billing" className="run-button" style={{textDecoration:"none"}}>{t("Invoice Management")}</a></header>
     <section className="run-card">
       <Form method="get" action="/billing/run" className="run-form">
         <div><label htmlFor="billing-period">{t("Billing month")}</label><input id="billing-period" type="month" name="period" defaultValue={data.period} min="2000-01" max="2100-12" required /></div>
@@ -142,7 +145,7 @@ export default function BillingRunPage() {
         <div className="run-stat"><small>{t("Already billed this month")}</small><strong>{Number(preview.already_billed || 0).toLocaleString("en-BD")}</strong></div>
         <div className="run-stat"><small>{t("Active customers without monthly charge")}</small><strong>{Number(preview.no_monthly_charge || 0).toLocaleString("en-BD")}</strong></div>
       </div>
-      <div className="run-warning">{t("Only active, non-archived customers with a positive monthly bill are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
+      <div className="run-warning">{t("Only non-archived, billable customers with both statuses Active are eligible. Clients with recorded service coverage follow their own billing cycle. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
     </section>
     {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Confirm invoice cycle")}</h2>

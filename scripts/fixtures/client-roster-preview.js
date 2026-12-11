@@ -28,6 +28,14 @@ function fixtureRouteData(data,query){
  const fields={monthly:'monthly_bill',speed:'speed_mbps',phone:'phone',clientType:'client_type',connectionType:'connection_type',advance:'advance',paymentDate:page==='billing'?'period_last_payment':'last_payment',name:'name',code:'client_code',username:'username',zone:'zone_name',server:'server_name',package:'package_name',expire:'expire_date',presence:page==='monitoring'?'live_status':'connection_status',state:page==='billing'?'period_payment_status':'payment_status',amount:page==='billing'?'period_amount':'monthly_bill',received:page==='billing'?'period_received':'received',due:page==='billing'?'period_due':'due',month:'period_invoice_count',date:'bill_due_date'};
  const field=fields[key],rows=field?[...data[rowsKey]].sort((a,b)=>{const x=a[field],y=b[field],n=['monthly','speed','advance','amount','received','due','month'].includes(key)?Number(x??0)-Number(y??0):String(x??'').localeCompare(String(y??''),undefined,{numeric:true});return n*(asc?1:-1)||b.id-a.id}):data[rowsKey];
  const payment=page==='billing'?(params.get('payment_status')||''):'',live=params.get('connection_status')||'',byPayment=page==='billing'&&['paid','unpaid','partial','no-invoice'].includes(payment)?rows.filter(r=>r.period_payment_status===payment):rows,visible=page==='billing'&&live?byPayment.filter(r=>fixturePresence(r)===live):byPayment;
+ if(page==='customers'&&search.get('scenario')==='client-status-views'){
+  const enabled=search.get('deny_status')!=='1',clientView=enabled?params.get('client_view'):null;
+  // Browser fixture only; actual SQL/RBAC/CSV use test-staff-api-scope.
+  const left={...rows[0],id:999,billing_status:'active',directory_status:'left',status:'left',name:'Current Left Fixture'};
+  const base=clientView?rows.map(row=>({...row,directory_status:'active'})):rows;
+  const current=clientView==='all'?[...base,left]:clientView==='left'?[left]:base;
+  return {...data,data:current,total:current.length,clientView,canUseStatusViews:enabled,canExportClients:enabled,canBulk:false,canSync:false,canPay:false};
+ }
  const wanted=new Set((params.get("ledger_info")||"").split(","));const fixtureValues={remoteAddress:"100.64.1.11",assignedIp:"192.0.2.11",callerMac:"02:00:00:00:00:11",olt:"Fixture OLT",pon:"PON-1",opticalRx:-19.25,opticalTx:2.15,downloadRate:18.5,uploadRate:2.25};
  return {...data,ledgerNetwork,[rowsKey]:visible.map(r=>({...r,ledgerNetworkValues:r.id===1?Object.fromEntries(ledgerNetwork.filter(k=>wanted.has(k)).map(k=>[k,fixtureValues[k]])):undefined})),...(page==='billing'?{f:{...data.f,payment,live},...(payment||live?{total:visible.length}:{})}:{}),...(size?{pageSize:Number(size)||100,limit:page==='customers'?size:Number(size)||100,showAll:size==='all'}:{})};
 }
@@ -246,7 +254,7 @@ window.fetch=async(url,options={})=>{
  if(u.pathname==='/api/payments'&&method==='POST')return Response.json({success:true,receipt_id:'fixture-pending-entry',applied:600,advance:0,due:0},{status:201});
  return Response.json({success:true,data:[],required:false});
 };
-const link=({to,children,end,className,preventScrollReset,...props})=>React.createElement('a',{...props,onClick:event=>{props.onClick?.(event);if(event.currentTarget.closest('.bl-quickbar,[data-connection-card]')&&event.currentTarget.getAttribute('aria-disabled')!=='true'&&!event.metaKey&&!event.ctrlKey&&typeof to==='string'){event.preventDefault();const target=new URL(to,'https://fixture.invalid');setTableQuery(target.searchParams)}},href:typeof to==='string'?to:to.pathname,className:typeof className==='function'?className({isActive:false,isPending:false}):className},children);
+const link=({to,children,end,className,preventScrollReset,...props})=>React.createElement('a',{...props,onClick:event=>{props.onClick?.(event);if(event.currentTarget.closest('.bl-quickbar,[data-connection-card],[data-client-status-views]')&&event.currentTarget.getAttribute('aria-disabled')!=='true'&&!event.metaKey&&!event.ctrlKey&&typeof to==='string'){event.preventDefault();const target=new URL(to,'https://fixture.invalid');setTableQuery(target.searchParams)}},href:typeof to==='string'?to:to.pathname,className:typeof className==='function'?className({isActive:false,isPending:false}):className},children);
 const navLink=({to,children,end,className,...props})=>{
  const href=typeof to==='string'?to:to.pathname,target=new URL(href,'https://fixture.invalid').pathname;
  const active=routePath===target||(!end&&target!=='/'&&routePath.startsWith(target+'/'));

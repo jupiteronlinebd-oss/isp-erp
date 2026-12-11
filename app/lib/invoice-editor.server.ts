@@ -1,3 +1,4 @@
+import { manualInvoicesDisabled } from "./billing-eligibility";
 import { digestHex, hasPermission, type StaffSession } from "./auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 import { listActionGranted, listFieldsGranted, readListLayout } from "./list-layout.server";
@@ -170,7 +171,7 @@ export async function profileInvoices(db: D1Database, actor: StaffSession, rawId
     customer: { ...publicCustomer, customer_snapshot: network?.snapshot || null, due },
     invoices: await Promise.all(rows.map(publicInvoice)),
     packages: packages.map(pkg => ({ id: pkg.id, name: pkg.name, price: Number(pkg.price), can_update_current: Boolean(network?.allowed && network.packages.some(target => target.id === pkg.id)) })),
-    canCreate: hasPermission(actor, "billing.create_invoice") && String(customer.status || "").trim().toLowerCase() === "active", canEdit,
+    canCreate: !manualInvoicesDisabled() && hasPermission(actor, "billing.create_invoice") && String(customer.status || "").trim().toLowerCase() === "active", canEdit,
     canUpdateCurrentPackage: Boolean(canEdit && network?.allowed),
     current_package_update_reason: network?.reason || (canEdit ? null : "Invoice update permission required."),
     current_package_edit_url: `/customers/${customerId}/edit`, limit: 200

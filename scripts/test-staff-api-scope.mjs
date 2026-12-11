@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,12,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(ledger-network|ledger-network.server|configuration-options|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|client-status-directory|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,13,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -212,6 +212,79 @@ const disabledDirectory=await customerPage.loader(args('/customers?attention=dis
 assert.deepEqual(ids(disabledDirectory.data),[1]);assert.equal(disabledDirectory.stats.disabled,1,'Disabled card and filter exclude foreign staff scope');
 assert.deepEqual(ids((await customerPage.loader(args('/customers?attention=expired_due'))).data),[1,7,9]);
 sqlite.exec("UPDATE customers SET status='active' WHERE id IN (1,3)");
+const clientLayoutModule=await load('app/lib/list-layout.ts');
+if(clientLayoutModule.status!=='evaluated')await clientLayoutModule.evaluate();
+const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items:clientLayoutModule.namespace.initialItems('clients').map(item=>item.id===id?{...item,permission:'settings.private'}:item)}));
+// Current status lists share the actual paginated data and presence predicates.
+{
+  sqlite.exec('SAVEPOINT client_view_cases');
+  try {
+    const insert=sqlite.prepare("INSERT INTO customers(id,name,phone,client_code,package_id,mikrotik_router_id,status,billing_status,client_type,created_at,archived_at) VALUES(?,?, '01700000000',?,1,?,?,?,?,?,?)");
+    for(const [id,router,status,billing,type,archived] of [
+      [201,1,"active"," Active ","Regular",null],[202,1,"active","Pending","Regular",null],
+      [203,1,"inactive","active","Regular",null],[204,1,"active","active"," Free ",null],
+      [205,1,"active","Personal","Regular",null],[206,1,"Left","active","Regular",null],
+      [207,1,"active","Left","Personal",null],[208,1,"blocked","active","Regular",null],
+      [209,3,"Left","left","Regular",null],[210,1,"Left","left","Regular",today],
+      [211,1,"active","legacy-import","Regular",null]
+    ]) insert.run(id,"View fixture "+id,"VIEW-"+id,router,status,billing,type,today,archived);
+    principal=actor(100,'manager',[...permissions,'customers.export']);
+    const list=(view,extra='')=>customerPage.loader(args('/customers?q=View+fixture'+(view?'&client_view='+view:'')+extra));
+    const cases={active:[201],pending:[202],inactive:[203],free:[204],personal:[205],left:[206,207],all:[201,202,203,204,205,206,207,208,211]};
+    for(const [view,expected] of Object.entries(cases)){
+      const data=await list(view);
+      assert.deepEqual(ids(data.data),expected,view);
+      assert.equal(data.total,expected.length,view+' pagination count');
+      assert.equal(data.clientView,view);
+      const expectedLabels={201:'active',202:'pending',203:'inactive',204:'free',205:'personal',206:'left',207:'left',208:'blocked',211:'unclassified'};
+      for(const row of data.data)assert.equal(row.directory_status,expectedLabels[row.id],view+' projected current status '+row.id);
+      assert.equal(data.listView.items.find(field=>field.id==='c22').label,'Current Status');
+      assert.equal(data.canExportClients,true);
+      assert.equal(data.stats.presence.total,(await customerPage.loader(args('/customers?client_view='+view))).total,view+' presence uses the same authorized status cohort');
+    }
+    assert.ok((await list(null)).data.every(row=>!('directory_status' in row)),'Ordinary directory keeps its billing status projection');
+    assert.deepEqual(ids((await list(null)).data),[201,202,203,204,205,208,211],'Default directory never adds either Left status');
+    assert.equal((await list('all','&router=3')).total,0,'Aggregate cannot cross Branch or POP');
+    assert.equal((await list('left')).canPay,false,'History cohort cannot receive payments from this rollup');
+    assert.equal((await list('all')).canBulk,false,'Aggregate does not grant bulk router or data writes');
+    assert.equal((await list('all')).canSync,false);
+    assert.deepEqual(ids((await list('left','&limit=10')).data),[206,207]);
+    const source=fs.readFileSync('app/routes/customers._index.tsx','utf8');
+    const badgeSource=source.slice(source.indexOf('function currentDirectoryStatusLabel'),source.indexOf('const filterLabel'));
+    const exportSource=badgeSource+source.slice(source.indexOf('  const exportDirectoryPage='),source.indexOf('  const downloadExcel = '));
+    const leftExport=await list('left');
+    let csv,downloads=0;
+    const runExporter=(allowed,data,clientView='left')=>vm.runInNewContext(stripTypeScriptTypes(exportSource,{mode:'strip'})+'\ndownloadCsv();',{
+      t:text=>text, clientView,canExportClients:allowed,page:1,data,Blob,filterOptions:{billingStatuses:[]},
+      URL:{createObjectURL:value=>{csv=value;return 'blob:fixture';},revokeObjectURL(){}},
+      document:{createElement:()=>({click(){downloads++;}})}
+    });
+    runExporter(false,leftExport.data);
+    assert.equal(downloads,0,'Status export requires explicit export permission');
+    runExporter(true,leftExport.data.map(row=>row.id===206?{...row,name:'=1+1'}:row));
+    assert.equal(downloads,1);
+    const exported=await csv.text();
+    assert.match(exported,/Current Status/);assert.doesNotMatch(exported,/Billing Status/);
+    assert.match(exported,/[^\n]*"VIEW-206"[^\n]*,"Left"(?:\r?\n|$)/);
+    assert.match(exported,/[^\n]*"VIEW-207"[^\n]*,"Left"(?:\r?\n|$)/);
+    assert.match(exported,/VIEW-206/);assert.match(exported,/VIEW-207/);assert.match(exported,/'=1\+1/);
+    assert.doesNotMatch(exported,/VIEW-209|VIEW-210|Client Status/,'Only the currently authorized page and billing status are exported');
+    runExporter(true,(await list('inactive')).data,'inactive');
+    assert.match(await csv.text(),/"VIEW-203"[^\n]*,"Inactive"(?:\r?\n|$)/);
+    runExporter(true,(await list('free')).data,'free');
+    assert.match(await csv.text(),/"VIEW-204"[^\n]*,"Free"(?:\r?\n|$)/);
+    await assert.rejects(list('bad'),error=>error.status===400);
+    principal=actor();
+    assert.equal((await list('left')).canExportClients,false);
+    setDeniedClientColumn('c22');
+    assert.equal((await list(null)).canUseStatusViews,false);
+    await assert.rejects(list('left'),error=>error.status===403,'Denied status column also denies its status-cohort URL');
+  } finally {
+    sqlite.exec('ROLLBACK TO client_view_cases; RELEASE client_view_cases');
+    principal=actor();
+  }
+}
+console.log('PASS actual status directory: all six cohorts, default Left exclusion, matched counts, scoped exports and URL permission.');
 const directoryModule=await load('app/lib/db.ts');if(directoryModule.status!=='evaluated')await directoryModule.evaluate();
 const verifiedMatches=await directoryModule.namespace.getCustomersPaginated(db,'198.51.100.70',1,50,'',{verifiedSessionIds:[1,3,1]},'default','desc',principal);
 assert.deepEqual(ids(verifiedMatches.data),[1],'Server-resolved IP/MAC matches still pass the outer Branch/POP fence');
@@ -224,9 +297,6 @@ assert.equal((await customerPage.loader(args('/customers'))).filterOptions.route
 sqlite.exec("DELETE FROM mikrotik_managed_routers");
 // A hidden financial/network source field must not leak through counters,
 // option inventories, or blind filters on the same directory.
-const clientLayoutModule=await load('app/lib/list-layout.ts');
-if(clientLayoutModule.status!=='evaluated')await clientLayoutModule.evaluate();
-const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items:clientLayoutModule.namespace.initialItems('clients').map(item=>item.id===id?{...item,permission:'settings.private'}:item)}));
 for(const id of ['c13','c15']){
   setDeniedClientColumn(id);
   const denied=await customerPage.loader(args('/customers'));
@@ -283,8 +353,15 @@ sqlite.exec("UPDATE payments SET discount_amount=NULL WHERE id=1");
 const legacyDue=(await (await reportApi.loader(args('/api/reports?report=due'))).json()).rows;
 assert.equal(legacyDue.find(row=>Number(row['Customer ID'])===1).Due,990);
 const before=writes;
-assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:3,amount:100}))).status,404);
-assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:1,package_id:3,amount:100}))).status,404,'Cannot select an invoice package from another branch');
+// Never expose a different response for foreign or owned customers/packages on
+// the retired manual-create path. Real invoice scope stays tested on reads here
+// and the actual historical writer and issued-invoice editor in test-invoice-editor.
+assert.equal((await invoiceApi.loader(args('/api/invoices?view=profile&customer_id=3'))).status,404,'Foreign customer invoice history is out of scope');
+for(const target of [{customer_id:3},{customer_id:1,package_id:3},{customer_id:1,package_id:1}]){
+  const rejected=await invoiceApi.action(args('/api/invoices','POST',{...target,amount:100}));
+  assert.equal(rejected.status,403);
+  assert.equal((await rejected.json()).code,'AUTOMATIC_BILLING_ONLY');
+}
 principal=actor(100,'manager',[...permissions,'payments.assign_receiver']);
 for(const receiverId of [200,999]) {
   assert.equal((await paymentApi.action(args('/api/payments','POST',{customer_code:'C1',invoice_id:1,amount:100,payment_method:'cash',received_by:receiverId}))).status,404,'Payment entry rejects receiving staff outside scope or absent');

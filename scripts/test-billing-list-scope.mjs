@@ -28,6 +28,7 @@ context.columnNames=listLayoutModule.columnNames;
 context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
 context.billingChoicesSql=(await import('../app/lib/configuration-options.ts')).billingChoicesSql;
+context.ACTIVE_BILLING_CUSTOMER_SQL=(await import('../app/lib/billing-eligibility.ts')).ACTIVE_BILLING_CUSTOMER_SQL;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.manageLists='settings.list_layout.manage';
 Object.assign(context,await import('../app/lib/ledger-network.ts'));
@@ -82,7 +83,7 @@ for (let id = 1; id <= 14; id++) {
   }
   sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
-    id === 14 ? 'inactive' : 'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
+    'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
     `${period}-28`, 1000 + id, id, 3000 + id, router, id === 6 ? '2026-01-01' : null, timestamp
   );
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
@@ -91,7 +92,7 @@ for (let id = 1; id <= 14; id++) {
   sqlite.prepare('INSERT INTO invoices(id,customer_id,amount,status,archived_at,billing_period,issue_date) VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
   sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
   sqlite.prepare("INSERT INTO customer_connection_state VALUES(?,'online',?,?,NULL,?,'agent')").run(id, timestamp, timestamp, timestamp);
-  ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: id === 14 ? 0 : 1000 + id });
+  ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: 1000 + id });
 }
 sqlite.exec(`
   INSERT INTO customer_network_devices VALUES(7,20,'active'),(9,10,'active'),(10,20,'active'),(11,10,'active'),(11,20,'active'),(12,20,'retired'),(13,10,'active');
@@ -193,7 +194,7 @@ assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), nort
 sqlite.exec("SAVEPOINT ledger_sort_sample");
 try{
  const values=[1200,630,100,500,1500,20,900,75,700,1000,500,2200,10];
- for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
+ for(const [i,fee] of values.entries())sqlite.prepare("INSERT INTO customers(id,name,client_code,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,monthly_bill,created_at) SELECT ?,?,?,phone,status,billing_status,assigned_to,package_id,box_id,mikrotik_router_id,?,created_at FROM customers WHERE id=1").run(15000+i,"Fixture Grid Sort "+i,"GRID-"+i,fee);
  for(const dir of ["asc","desc"]){const q="?q=Fixture%20Grid%20Sort&sort=monthly&dir="+dir+"&limit=10&page=";const a=await call(q+"1"),b=await call(q+"2");assert.equal(a.total,values.length);assert.deepEqual([...a.rows,...b.rows].map(c=>c.monthly_bill),[...values].sort((x,y)=>dir==="asc"?x-y:y-x),"Numeric monthly bill order spans pages, with repeated values");}
 }finally{sqlite.exec("ROLLBACK TO ledger_sort_sample; RELEASE ledger_sort_sample")}
 const periodView=await call();
@@ -711,6 +712,44 @@ try {
   assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM payments').get().n,previousPayments);
 } finally { sqlite.exec("UPDATE customers SET status='active' WHERE id=1; UPDATE customers SET billing_status='active' WHERE id=3"); }
 console.log('PASS ordinary Billing excludes both Left classifications, without changing financial records');
+
+ // Preserve original scope/financial regression fixtures. Independently exercise every
+ // excluded billing classification (and legacy inactive service) against the actual loader.
+ principal=actor(100);
+ const beforeStatus=await call('?limit=100');
+ const historyInvoices=plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all());
+ const historyPayments=plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all());
+ try{
+   for(const value of ['pending','inactive','free','personal','left','unknown',null]){
+     sqlite.prepare("UPDATE customers SET billing_status=? WHERE id=14").run(value);
+     const result=await call('?limit=100');
+     assert.deepEqual(sortedIds(result.rows),north.filter(id=>id!==14));
+     assert.equal(result.total,beforeStatus.total-1);
+     assert.equal(Number(result.periodSummary.total_clients),Number(beforeStatus.periodSummary.total_clients)-1);
+   }
+   sqlite.exec("UPDATE customers SET billing_status='active',status='inactive' WHERE id=14");
+   assert.deepEqual(sortedIds((await call('?limit=100')).rows),north.filter(id=>id!==14));
+   sqlite.exec("UPDATE customers SET status='active',client_type='Personal' WHERE id=14");
+   assert.deepEqual(sortedIds((await call('?limit=100')).rows),north.filter(id=>id!==14));
+   assert.deepEqual(plain(sqlite.prepare('SELECT * FROM invoices ORDER BY id').all()),historyInvoices);
+   assert.deepEqual(plain(sqlite.prepare('SELECT * FROM payments ORDER BY id').all()),historyPayments);
+ }finally{sqlite.exec("UPDATE customers SET status='active',billing_status='active',client_type='type-14' WHERE id=14");}
+ const statusExports={},statusLabels=await import('../app/lib/billing-status.ts');
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ConfiguredBillingStatus.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+   exports:statusExports,require(name){
+     if(name==='react'||name==='react/jsx-runtime')return require(name);
+     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
+     if(name.endsWith('/billing-status'))return statusLabels;
+     throw Error('Unexpected status component dependency '+name);
+   }
+ });
+ const statusOptions=['Active','Inactive','Pending','Free','Personal','Left'].map(label=>({value:label.toLowerCase(),label}));
+ for(const option of statusOptions)for(const canEdit of [true,false]){
+   const html=renderToStaticMarkup(React.createElement(statusExports.ConfiguredBillingStatus,{options:statusOptions,value:option.value,customerId:1,canEdit}));
+   assert.equal(html,'<span class="customer-status">'+option.label+'</span>');
+ }
+ console.log('PASS active-only Billing rows/KPIs and current-only status display; lifetime records unchanged');
+
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
