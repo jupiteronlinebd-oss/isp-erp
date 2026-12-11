@@ -766,7 +766,8 @@ async function verifyClientFormParity(browser) {
   const packages=[{id:1,name:'Fixture 20 Mbps',speed_mbps:20,price:1000,profile_name:'fixture',server_name:'Fixture router'}];
   const zones=[{id:10,name:'Fixture zone'}],subZones=[{id:20,parent_id:10,name:'Fixture sub-zone'}],boxes=[{id:30,parent_id:20,sub_zone_id:20,zone_id:10,name:'Fixture box'}];
   const publishedSections=[{key:'fixture',label:{en:'Fixture details',bn:'Fixture details'},visible:true,fields:[{key:'fixture_note',label:{en:'Fixture note',bn:'Fixture note'},source:'custom',type:'text',visible:true,required:false,width:1}]}];
-  const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
+  const firstBillSettings={today:'2026-11-26',useClientDay:false,fixedDay:1,dueDay:5,allowCombined:true,ready:true,enabled:true};
+  const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections,firstBillSettings,wasBillable:true};
   loaderData={...shared,billingMonth:'2026-11',canEditMonthlyBill:true,staff:['Fixture employee']};
   const addHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',

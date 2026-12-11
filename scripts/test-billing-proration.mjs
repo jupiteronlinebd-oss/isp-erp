@@ -45,18 +45,23 @@ sql.exec(`
  UPDATE customers SET mikrotik_router_id=CASE WHEN id=1 THEN 1 ELSE 2 END;
 `);
 let actor={staffId:7,role:"staff",name:"Fixture",email:"fixture@example.test"};
-const calendar=load("app/lib/invoice-generation-calendar.ts");
 const routes={
  "../lib/auth.server":{getStaffSession:async()=>actor,hasPermission:()=>true,isSameOrigin:()=>true},
  "../lib/billing-proration.server":policy,"../lib/monthly-billing.server":billing,
  "../lib/customer-branch-scope.server":scope,"../lib/invoice-generation-calendar":calendar,
+ "../lib/billing-eligibility":eligibility,"../lib/activation-invoice-writer.server":writer,
  "../lib/billing-calendar":load("app/lib/billing-calendar.ts"),
  "../lib/package-network.server":load("app/lib/package-network.server.ts"),
  "../lib/installation-identity.server":{installationTenant:async()=>"fixture"},
 };
 const context={cloudflare:{env:{DB:db}}};
 const preview=load("app/routes/billing-run.tsx",routes).loader;
-const manualRun=load("app/routes/api.billing-runs.tsx",routes).action;
+const blockedManualRun=load("app/routes/api.billing-runs.tsx",routes).action;
+// Preserve the historical scoped-writer regression in isolation without
+// permitting manual generation in the real route configuration.
+const historicalEligibility={...eligibility,manualInvoicesDisabled:()=>false};
+const historicalBilling=load("app/lib/monthly-billing.server.ts",{"./billing-proration.server":policy,"./billing-eligibility":historicalEligibility,"./activation-invoice-writer.server":writer,"./customer-branch-scope.server":scope});
+const manualRun=load("app/routes/api.billing-runs.tsx",{...routes,"../lib/billing-eligibility":historicalEligibility,"../lib/monthly-billing.server":historicalBilling}).action;
 const settingsAction=load("app/routes/api.monthly-billing-settings.tsx",routes).action;
 const readPreview=()=>preview({context,request:new Request("https://fixture.test/billing-run?period=2024-06")});
 const submit=(handler,body)=>handler({context,request:new Request("https://fixture.test",{
@@ -64,6 +69,12 @@ const submit=(handler,body)=>handler({context,request:new Request("https://fixtu
 })});
 assert.equal((await readPreview()).preview.eligible,1);
 const runBody={period:"2024-06",due_date:"2024-06-30"};
+const blocked=await submit(blockedManualRun,runBody);
+assert.equal(blocked.status,403);
+assert.equal((await blocked.json()).code,"AUTOMATIC_BILLING_ONLY");
+assert.equal((await readPreview()).canCreate,false);
+await assert.rejects(billing.generateMonthlyInvoices(db,{source:"manual"}),{message:eligibility.MANUAL_INVOICE_MESSAGE});
+assert.equal(sql.prepare("SELECT count(*) AS n FROM invoices WHERE billing_period='2024-06'").get().n,0);
 assert.equal((await (await submit(manualRun,runBody)).json()).created,1);
 assert.equal((await submit(manualRun,runBody)).status,200);
 assert.deepEqual(sql.prepare("SELECT customer_id FROM invoices WHERE billing_period='2024-06'").all().map(row=>row.customer_id),[1]);

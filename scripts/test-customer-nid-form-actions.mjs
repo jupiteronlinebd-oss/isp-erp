@@ -917,12 +917,14 @@ console.log('PASS existing profile edit without router evidence; new clients and
     const key='custom_11111111-1111-4111-8111-111111111111';
     const fields=[...layout.fields,{id:key,label:'Test note',section:'identity',kind:'text',hidden:false,rule:'optional',source:'',equals:''}];
     sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(fields));
-    const requested=newForm({name_bn:'  নমুনা গ্রাহক  ',[key]:'Preserve this note'});
+    // Pending onboarding should save identity data without generating a first bill.
+    const requested=newForm({billing_status:'pending',name_bn:'  নমুনা গ্রাহক  ',[key]:'Preserve this note'});
     assertSaved(await call(create.action,args(state,requested)),'Add saves Bangla name with its configured extra fields');
     const id=Number(sqlite.prepare("SELECT id FROM customers WHERE client_code='FIXTURE-NEW'").get().id);
+    assert.equal(sqlite.prepare('SELECT billing_status FROM customers WHERE id=?').get(id).billing_status,'pending');
     const values=()=>sqlite.prepare('SELECT name_bn,custom_form_data FROM customer_entry_values WHERE id=?').get(id);
     const reload=()=>edit.loader(args(state,undefined,id,'GET'));
-    const update=values=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(layout.revision),client_code:'FIXTURE-NEW',username:'fixture-new',protocol_type:'ipoe',...values}),id));
+    const update=values=>call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(layout.revision),client_code:'FIXTURE-NEW',username:'fixture-new',protocol_type:'ipoe',billing_status:'pending',...values}),id));
     assert.equal((await reload()).customer.name_bn,'নমুনা গ্রাহক');
     assert.equal(JSON.parse(values().custom_form_data)[key],'Preserve this note');
     assertSaved(await update({name_bn:'সংশোধিত নাম'}),'Edit saves Bangla name');
@@ -957,7 +959,7 @@ console.log('PASS Bangla name Add → Edit → reload, omission versus clear, fi
     principal=actor();
     const initial=await edit.loader(args(state,undefined,1,'GET'));
     assert.equal(initial.customer.name_bn,'');
-    assertFailure(await call(create.action,args(state,newForm({name_bn:'নমুনা নাম'}))),'Missing name migration on Add');
+    assertFailure(await call(create.action,args(state,newForm({billing_status:'pending',name_bn:'নমুনা নাম'}))),'Missing name migration on Add');
     assert.equal(sqlite.prepare("SELECT count(*) n FROM customers WHERE client_code='FIXTURE-NEW'").get().n,0);
     assertFailure(await call(edit.action,args(state,form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),name:'Must remain unchanged',name_bn:'নমুনা নাম'}))),'Missing name migration on Edit');
     assert.equal(row(state).name,profile.name,'A failed name write rolls back the rest of the edit');

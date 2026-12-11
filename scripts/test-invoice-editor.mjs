@@ -24,10 +24,17 @@ const mocks={
 };
 async function load(file){
   if(modules.has(file))return modules.get(file);
-  const mock=historicalManualFixture&&path.basename(file)==="billing-eligibility.ts"
-    ?{manualInvoicesDisabled:()=>false,MANUAL_INVOICE_MESSAGE:"Manual fixture only"}:mocks[path.basename(file)];
+  const mock=mocks[path.basename(file)];
   if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:file});modules.set(file,module);return module;}
-  const source=stripTypeScriptTypes(readFileSync(file,'utf8'),{mode:'strip'});
+  let input=readFileSync(file,'utf8');
+  if(historicalManualFixture&&path.basename(file)==="billing-eligibility.ts"){
+    // This test-only mode exercises the retired INSERT; retain every real
+    // shared export, including the eligibility predicate used by other writers.
+    const switchSource="export function manualInvoicesDisabled(): boolean { return true; }";
+    assert.ok(input.includes(switchSource),"Historical-only override must match the canonical manual guard");
+    input=input.replace(switchSource,switchSource.replace("return true","return false"));
+  }
+  const source=stripTypeScriptTypes(input,{mode:'strip'});
   const module=new vm.SourceTextModule(source,{context,identifier:file});modules.set(file,module);
   await module.link(async(specifier,owner)=>{const base=path.resolve(path.dirname(owner.identifier),specifier);const target=[base,base+'.ts',base+'.tsx',base+'.mjs'].find(candidate=>existsSync(candidate));assert.ok(target,'Resolved '+specifier);return load(target);});
   return module;
