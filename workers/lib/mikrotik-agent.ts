@@ -434,7 +434,7 @@ async function agentWorkspacePolicy(env:{DB:D1Database},id:number):Promise<{tena
   }catch(error){if(missingOptionalAgentSchema(error,"mikrotik_sync_policy"))return null;throw error}
 }
 
-export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string },wakeDiscovery?:(id:number)=>void): Promise<Response> {
+export async function handleMikrotikAgentPoll(request: Request, env: CollectorTelemetryEnv & { PPPOE_ENCRYPTION_KEY?:string },wakeDiscovery?:(id:number)=>void): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });

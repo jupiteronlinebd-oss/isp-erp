@@ -148,8 +148,16 @@ export async function loader({context,request}:LoaderFunctionArgs){
   try { localGraph=await localRouterGraph(env,deviceId,port,graphWindow); }
   catch { return respond({success:false,error:"Collector bandwidth graph unavailable."},503); }
  }
+ let localOltPorts:string[]|null=null;
+ if(env.COLLECTOR_TELEMETRY_MODE&&type==="olt"&&deviceId!==null){
+  try {
+   const {readDeviceSnapshots}=await import("../lib/collector-telemetry.server");
+   localOltPorts=(await readDeviceSnapshots<{sample_type:string;item_key:string}>(env,"olt",[deviceId]))
+    .filter(row=>row.sample_type==="pon").map(row=>row.item_key);
+  }catch{return respond({success:false,error:"Collector OLT snapshot unavailable."},503);}
+ }
  const [knownPorts,measured,configured]=deviceId===null?[[],[],[]] as [string[],MeasuredInterface[],ConfiguredGraph[]]:await Promise.all([
-  localGraph?.interfaces??interfaces(env.DB,type,deviceId),localGraph?.measured??measuredInterfaces(env.DB,type,deviceId),
+  localGraph?.interfaces??localOltPorts??interfaces(env.DB,type,deviceId),localGraph?.measured??(localOltPorts?[]:measuredInterfaces(env.DB,type,deviceId)),
   env.DB.prepare("SELECT g.id,g.device_type,g.device_id,g.interface_name,g.graph_title,g.enabled,g.created_by,g.created_at,CASE WHEN b.graph_id IS NOT NULL THEN 1 ELSE 0 END AS btrc_shared FROM network_graph_definitions g LEFT JOIN network_graph_btrc_shares b ON b.graph_id=g.id WHERE g.device_type=? AND g.device_id=? ORDER BY g.enabled DESC,g.graph_title,g.id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
  ]);
  const measuredNames=new Set(measured.map(m=>m.name));
@@ -167,7 +175,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   env.DB.prepare("SELECT id,folder_id,device_type,device_id,interface_name FROM network_graph_favorites WHERE staff_id=? AND device_type=? ORDER BY id").bind(s.staffId,type).all()
  ]);
  const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
- const data=localGraph?.samples??(deviceId!==null&&port?await samples(env.DB,type,deviceId,port,graphWindow):[]);
+ const data=localGraph?.samples??(deviceId!==null&&port&&!localOltPorts?await samples(env.DB,type,deviceId,port,graphWindow):[]);
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
  const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
@@ -247,7 +255,7 @@ export async function action({context,request}:ActionFunctionArgs){
   try {
    measured=env.COLLECTOR_TELEMETRY_MODE&&type==="mikrotik"
     ? (await localRouterGraph(env,deviceId,"",{range:"day",group:"raw"})).measured
-    : await measuredInterfaces(env.DB,type,deviceId);
+    : env.COLLECTOR_TELEMETRY_MODE&&type==="olt"?[]:await measuredInterfaces(env.DB,type,deviceId);
   }catch{return respond({success:false,error:"Collector bandwidth graph unavailable."},503);}
   for(const sample of measured)verified.add(sample.name);
   if(selected.some(name=>!verified.has(name)))return respond({success:false,error:"Interface not discovered on this device. Refresh discovery; graph not created."},400);

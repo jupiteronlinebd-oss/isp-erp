@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import {readRouterCard} from "./router-card.server";
 import {routerEvidenceColumns} from "./router-connection-evidence.server";
 import {routerCollection} from "./mikrotik-collection.server";
@@ -13,7 +14,7 @@ import {tenantForWorkspace,unavailable,workspacePolicy} from "./mikrotik-workspa
 import {allowed,commonDriver,commonModes,connectionMode,deviceModeAllowed,deviceModes,families,normalizeInventoryView,rightsKeys,type Family,type Inventory,type InventoryView,type Device,type Mode,type Vendor} from "./device-workspace";
 import {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 
-type Env=AuthEnv&{NID_ENCRYPTION_KEY?:string};
+type Env=AuthEnv&CollectorTelemetryEnv&{NID_ENCRYPTION_KEY?:string};
 type Place={branch_id:number|null;pop_id:number|null};
 type StoredMode=Omit<Mode,"secret"|"hasSecret">&{cipher?:string};
 type Config={modes:StoredMode[];direction:string;interval:number|null;retries:number|null;collection?:CollectionPolicy;timeout?:number|null};
@@ -66,7 +67,7 @@ export async function deviceInventory(env:Env,s:Scope,view?:InventoryView):Promi
   const [legacy,routers,branches,pops]=await Promise.all([
     view==="hidden"?Promise.resolve({results:[] as InventoryRow[]}):db.prepare((archived?scopedInventoryBase+" AND lower(coalesce(d.status,''))='archived'":scopedInventory)+" ORDER BY d.name").bind(s.tenant).all<InventoryRow>(),
     s.grant("mikrotik","view")?db.prepare(`SELECT r.id,r.name,r.branch_id,r.pop_id,coalesce(p.name,b.name,'') location,m.role,
-     ${archived?"NULL":"(SELECT max(t.received_at) FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id WHERE n.mikrotik_router_id=r.id AND n.is_active=1)"} seen
+     ${archived?"NULL":env.COLLECTOR_TELEMETRY_MODE?"(SELECT max(n.last_seen_at) FROM network_ingest_routers n WHERE n.mikrotik_router_id=r.id AND n.is_active=1)":"(SELECT max(t.received_at) FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id WHERE n.mikrotik_router_id=r.id AND n.is_active=1)"} seen
      FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_managed_routers m ON m.router_id=r.id
      WHERE ${archived?"coalesce(r.is_active,0)<>1":"r.is_active=1"} AND (m.tenant_id=? OR m.router_id IS NULL)${routerVisibility}${view?" AND EXISTS(SELECT 1 FROM reseller_wallet_installation i WHERE i.singleton=1 AND i.tenant_id=?)":""} ORDER BY r.name`).bind(...(view?[s.tenant,s.tenant]:[s.tenant])).all<Place&{id:number;name:string;location:string;role:string|null;seen:string|null}>():{results:[]},
     db.prepare("SELECT id,name FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string}>(),
@@ -109,7 +110,7 @@ export async function deviceInventory(env:Env,s:Scope,view?:InventoryView):Promi
     const policy=effectiveRouterPolicy(source.policy,s.disabled);
     const collected=await routerCollection(db,"inventory",r.id);
     evidenceColumns??=await routerEvidenceColumns(db);
-    const card=await readRouterCard(db,s.tenant,r.id,{...source,policy},collected,hasPermission(s.actor,"customers.view"),evidenceColumns);
+    const card=await readRouterCard(db,s.tenant,r.id,{...source,policy},collected,hasPermission(s.actor,"customers.view"),evidenceColumns,env);
     devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
       collection:collected,modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:card.seen,online:card.online,card,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics:card.metrics});
   }

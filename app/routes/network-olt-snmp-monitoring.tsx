@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import {useEffect} from "react";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
@@ -29,7 +30,7 @@ const pane: React.CSSProperties = { padding: 16, background: "#fff", border: "1p
 const cell: React.CSSProperties = { padding: "10px 9px", borderBottom: "1px solid #e5edf3" };
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as AuthEnv;
+  const env = context.cloudflare.env as AuthEnv & CollectorTelemetryEnv;
   // A temporary session-store failure is retryable, not a sign-out.
   const session = await getStaffSession(env, request, false, { throwOnError: true })
     .catch(() => { throw new Response("Session verification temporarily unavailable; retry shortly", { status: 503, headers: { "Cache-Control": "private, no-store" } }); });
@@ -64,6 +65,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       "LEFT JOIN erp_mikrotik_routers r ON r.id=ir.mikrotik_router_id WHERE m.device_id IN (" + marks + ") " +
       "AND (?=1 OR (r.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))))"
     ).bind(JSON.stringify(ids),admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
+    env.COLLECTOR_TELEMETRY_MODE?import("../lib/collector-telemetry.server").then(async ({readDeviceSnapshots})=>({
+      results:await readDeviceSnapshots<Sample & {payload_json:string|null}>(env,"olt",ids.map(Number))
+    })):
     env.DB.prepare(
       "SELECT s.device_id,s.sample_type,s.item_key,s.status,s.rx_power_dbm,s.tx_power_dbm,s.source_timestamp,s.received_at,s.payload_json " +
       "FROM olt_connector_samples s WHERE s.device_id IN (" + marks + ") AND s.sample_type IN ('onu','pon') " +

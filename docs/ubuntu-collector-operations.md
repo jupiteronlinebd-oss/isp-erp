@@ -217,5 +217,10 @@ Collector Retention controls call the same receiver policy endpoints.
 The Windows SCM lifecycle harness accepts `-TestLocalReceiver` to exercise
 the packaged source, retention update and durable SQLite ingestion. Windows
 service execution and reboot behavior require verification on Windows.
-This branch retains staging-only forwarding. Direct OLT snapshots, legacy
-router snapshots and PPPoE card samples still have D1 write paths.
+With receiver mode enabled, direct OLT snapshots, RouterOS status snapshots,
+and PPPoE account card samples are sent to the receiver. ERP OLT monitoring,
+router status, and router cards query the receiver for the scoped device.
+The account card sample is separate from inventory, published session
+pages, and the agent's independent heartbeat summary. Those stores have
+their own migration requirements. Production cutover remains unqualified
+until remaining telemetry producers and consumers are migrated and verified.

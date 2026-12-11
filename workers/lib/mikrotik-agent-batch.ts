@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 import {installationTenant} from "../../app/lib/installation-identity.server";
 import {featureEnabled} from "../../app/lib/enterprise-controls.server";
 import {parseCollection,effectiveInventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
@@ -5,7 +6,7 @@ import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
 import {mikrotikOperationSchema} from "../../app/lib/mikrotik-agent-operations-schema.server";
 import type {PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
 
-type Env={DB:D1Database};
+type Env=CollectorTelemetryEnv & {DB:D1Database};
 type Stream="inventory"|"sessions";
 type Scope={tenant:string;router:number;token:string;collection:string|null;policy:string|null;counts:boolean};
 type Batch={tenant_id:string;router_id:number;stream:Stream;generation:string;token_hash:string;collection_json:string|null;policy_json:string|null;
@@ -178,7 +179,10 @@ export async function handleMikrotikAgentBatch(env:Env,router:number,token:strin
   if(Number(added.meta.changes)!==1||Number(advanced.meta.changes)!==1)return reject(409,"Sync page lost its current authorization or sequence.");
   return {receipt:{...receipt(batch,"page"),next_offset:batch.next_offset+rows.length}};
  }
- if(batch.completed_at_ms!==null)return {receipt:receipt(batch,"commit"),sessionCommitted:false}; // Lost receipt retries never claim another command.
+ if(batch.completed_at_ms!==null){
+  if(env.COLLECTOR_TELEMETRY_MODE&&!await publishReceiverCard(env,scope,now))return reject(503,"Collector card storage unavailable. Retry the commit.");
+  return {receipt:receipt(batch,"commit"),sessionCommitted:false};
+ } // Lost receipt retries never claim another command.
  if(batch.next_offset!==batch.row_total||batch.received_json!==batch.expected_json)return reject(409,"Sync snapshot is incomplete.");
  return await commitBatch(env,scope,batch,now);
 }
@@ -214,6 +218,7 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
   statements.push(...connectionStatements(db,entries,args,batch.started_at_ms));
   if(await mikrotikOperationSchema(db))statements.push(...sessionIdentityStatements(db,entries,args,batch.started_at_ms));
  }
+ if(!env.COLLECTOR_TELEMETRY_MODE){
  // Derive complete card data from committed local inventory and the last fully
  // published session pages. A separately supplied summary is never used here.
  statements.push(db.prepare(`WITH permitted AS MATERIALIZED (${fence}), sessions AS MATERIALIZED (${activeRows}), active_names AS MATERIALIZED (SELECT DISTINCT name FROM sessions), counts AS (
@@ -231,11 +236,42 @@ async function commitBatch(env:Env,scope:Scope,batch:Batch,now:number):Promise<A
  ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,total=excluded.total,online=excluded.online,offline=excluded.offline,disabled=excluded.disabled
  WHERE generation<>excluded.generation OR total<>excluded.total OR online IS NOT excluded.online OR offline IS NOT excluded.offline OR disabled IS NOT excluded.disabled`)
  .bind(...args,scope.tenant,scope.router,now-120000,now-120000));
+ }
  statements.push(db.prepare(`DELETE FROM mikrotik_agent_sync_pages WHERE tenant_id=? AND router_id=? AND stream=? AND generation<>?
  AND EXISTS(${fence})`).bind(scope.tenant,scope.router,stream,batch.generation,...args));
  const [committed]=await db.batch(statements);
  if(Number(committed.meta.changes)!==1)return reject(409,"Incomplete, duplicate, superseded or unauthorized sync snapshot.");
+ if(env.COLLECTOR_TELEMETRY_MODE&&!await publishReceiverCard(env,scope,now))return reject(503,"Collector card storage unavailable. Retry the commit.");
  return {receipt:{...receipt(batch,"commit"),complete:true},sessionCommitted:stream==="sessions"};
+}
+
+async function publishReceiverCard(env:Env,scope:Scope,now:number){
+ try{
+  const counts=await env.DB.prepare(`WITH active_names AS MATERIALIZED (SELECT DISTINCT name FROM (${activeRows}))
+    SELECT s.generation,s.collected_at,a.published_generation,a.published_at_ms,
+      count(o.name) AS total,CASE WHEN a.published_generation IS NOT NULL THEN count(n.name) END AS online,
+      count(CASE WHEN o.disabled=1 THEN 1 END) AS disabled
+    FROM mikrotik_sync_snapshots s
+    LEFT JOIN mikrotik_agent_sync_batches a ON a.tenant_id=s.tenant_id AND a.router_id=s.router_id AND a.stream='sessions'
+      AND EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=s.router_id AND t.is_active=1
+        AND (t.token_hash=a.published_token_hash OR t.pending_token_hash=a.published_token_hash))
+    LEFT JOIN mikrotik_sync_objects o ON o.tenant_id=s.tenant_id AND o.router_id=s.router_id AND o.generation=s.generation AND o.kind='pppoe'
+    LEFT JOIN active_names n ON n.name=o.name
+    WHERE s.tenant_id=? AND s.router_id=? GROUP BY s.generation`)
+    .bind(scope.tenant,scope.router,now-120000,scope.tenant,scope.router)
+    .first<{generation:string;collected_at:string;published_generation:string|null;published_at_ms:number|null;total:number;online:number|null;disabled:number}>();
+  if(!counts)return true;
+  const fresh=counts.published_at_ms!==null&&counts.published_at_ms>=now-120000;
+  const observed=fresh?counts.published_generation:null;
+  const online=fresh?counts.online:null;
+  const collected=Date.parse(counts.collected_at.replace(" ","T")+"Z");
+  const {storeCollectorSample}=await import("../../app/lib/collector-telemetry.server");
+  await storeCollectorSample(env,"pppoe_card","router:"+scope.router,counts.generation+":"+(observed??"none"),{
+   generation:counts.generation,total:counts.total,online,disabled:counts.disabled,
+   offline:online===null?null:counts.total-online,source_timestamp:new Date(Math.max(collected,fresh?counts.published_at_ms??0:0)).toISOString(),
+  });
+  return true;
+ }catch{return false;}
 }
 
 function connectionStatements(db:D1Database,entries:string,args:unknown[],captured:number):D1PreparedStatement[]{

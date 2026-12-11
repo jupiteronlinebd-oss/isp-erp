@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "../lib/collector-telemetry.server";
 import {readRouterLiveReadings} from "../lib/mikrotik-collection.server";
 import {readRouterCard} from "../lib/router-card.server";
 import {directHealthStatement,routerConfigStamp} from "../lib/router-connection-evidence.server";
@@ -55,8 +56,15 @@ export async function loader({request,context}:LoaderFunctionArgs){
     return response(await readRouterTrafficPreview(env,id,policy,url.searchParams.get("live_traffic")!,url.searchParams.get("interface"),signal));
   }
   if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection,tenant));
-  if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));
-  const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
+  if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients,undefined,env));
+  const receiverEnv=env as CollectorTelemetryEnv;
+  const telemetry=collection.monitoring&&receiverEnv.COLLECTOR_TELEMETRY_MODE
+    ? await import("../lib/collector-telemetry.server").then(async ({readDeviceSnapshots})=>{
+      const sources=await db.prepare("SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1").bind(id).all<{id:number}>();
+      const rows=await readDeviceSnapshots<{source_timestamp:string;routeros_version:string;uptime:string;cpu_load:number;free_memory:number;total_memory:number;received_at:string}>(receiverEnv,"router_snapshot",sources.results.map(row=>row.id));
+      return rows.sort((a,b)=>Date.parse(b.source_timestamp)-Date.parse(a.source_timestamp))[0]??null;
+    })
+    : collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
    FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
    WHERE n.mikrotik_router_id=? AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1`).bind(id).first():null;
   const observation=collection.monitoring&&policy.metrics.includes("active")?await db.prepare("SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<number>("active_pppoe"):null;
@@ -79,7 +87,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }
   const agentOperations=tab==="clients"?await import("../../workers/lib/mikrotik-agent").then(m=>m.mikrotikOperationReadiness(db,id)):undefined;
   const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
-  const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
+  const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients,undefined,env):null;
   return response({card,neighbors,policy,revision,health,snmp,monitor,agentOperations,directOperations,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
    telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
      routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),

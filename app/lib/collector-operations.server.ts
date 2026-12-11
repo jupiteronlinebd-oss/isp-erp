@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import { digestHex, isSameOrigin, readSessionToken, type StaffSession } from "./auth.server";
 import { requireCollectorOperator, type CatalogEnv } from "./collector-profiles.server";
 import { installationTenant } from "./installation-identity.server";
@@ -26,7 +27,7 @@ const windowsInstallerSource = windowsInstallerTemplate.replace("__JUPITER_RECEI
 const agentSource = nodeSource.replace("# INSERT_SHARED_HOST_SENSORS", () => healthSource)
   .replace("# INSERT_SHARED_SNMP_OBSERVER", () => inspectorSource);
 
-type Env = CatalogEnv & {
+type Env = CatalogEnv & CollectorTelemetryEnv & {
   STAFF_WEBAUTHN_ORIGIN?: string;
   BACKUPS?: R2Bucket;
   COLLECTOR_VAULT_DATABASE_ID?: string;
@@ -522,9 +523,9 @@ export async function collectionEvidence(request: Request, env: Env) {
     env.DB.prepare(
       `SELECT t.id,t.name,'router' AS kind,t.is_active AND coalesce(m.is_active,1) AS enabled,COALESCE(si.value,st.value) AS policy,
       coalesce(m.id,t.id) AS control_id,CASE WHEN m.id IS NULL THEN 'telemetry' ELSE 'inventory' END AS control_kind,cs.value AS control_version,${configuredSql} AS control_enabled,
-      NULLIF(max(coalesce(rt.received_at,''),${latest}),'') AS last_ingest_at
+      ${env.COLLECTOR_TELEMETRY_MODE?"t.last_seen_at":`NULLIF(max(coalesce(rt.received_at,''),${latest}),'')`} AS last_ingest_at
       FROM network_ingest_routers t LEFT JOIN erp_mikrotik_routers m ON m.id=t.mikrotik_router_id
-      LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
+      ${env.COLLECTOR_TELEMETRY_MODE?"":"LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id"} LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}'||CASE WHEN m.id IS NULL THEN 'telemetry.'||t.id ELSE 'inventory.'||m.id END
       UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,m.id,'inventory',cs.value,${configuredSql},NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
       LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}inventory.'||m.id

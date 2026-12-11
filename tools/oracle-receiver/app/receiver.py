@@ -22,7 +22,7 @@ DB = os.environ.get("COLLECTOR_DB_PATH", "/data/receiver.db")
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
-TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc", "pppoe"}
+TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc", "pppoe", "olt", "router_snapshot", "pppoe_card"}
 TELEMETRY_MAX_BYTES = 120 * 1024 * 1024
 TELEMETRY_RETENTION_DAYS = 30
 MAX_TELEMETRY_PAYLOAD = 8192
@@ -1210,8 +1210,51 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def device_snapshots(self,query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=2)
+            if set(params)!={"family","ids"} or any(len(v)!=1 for v in params.values()):
+                raise ValueError()
+            family=params["family"][0]
+            ids=[int(value) for value in params["ids"][0].split(",")]
+            if family not in {"olt","router_snapshot","pppoe_card"} or not 1<=len(ids)<=500 or any(not 0<key<2**53 for key in ids):
+                raise ValueError()
+            prefix="device:" if family=="olt" else "router:"
+            with closing(connect_telemetry()) as db:
+                db.row_factory=sqlite3.Row
+                if family=="olt":
+                    rows=db.execute("""WITH ranked AS (
+                      SELECT CAST(substr(source,8) AS INTEGER) AS device_id,
+                        json_extract(r.value,'$.type') AS sample_type,json_extract(r.value,'$.key') AS item_key,
+                        json_extract(r.value,'$.status') AS status,json_extract(r.value,'$.rx') AS rx_power_dbm,
+                        json_extract(r.value,'$.tx') AS tx_power_dbm, json_extract(t.payload,'$.source_timestamp') AS source_timestamp,
+                        received_at,json_object('pon_key',json_extract(r.value,'$.pon'),'distance_m',json_extract(r.value,'$.distance')) AS payload_json,
+                        row_number() OVER(PARTITION BY source,json_extract(r.value,'$.type'),json_extract(r.value,'$.key')
+                          ORDER BY julianday(json_extract(t.payload,'$.source_timestamp')) DESC,t.rowid DESC) AS rank
+                      FROM telemetry t,json_each(t.payload,'$.readings') r WHERE family=? AND source IN (SELECT value FROM json_each(?))
+                    ) SELECT * FROM ranked WHERE rank=1 ORDER BY device_id,sample_type,item_key LIMIT 5000""",
+                    (family,json.dumps([prefix+str(id_) for id_ in ids]))).fetchall()
+                    return self.reply(200,{"rows":[dict(row) for row in rows]})
+                rows=db.execute("""WITH ranked AS (
+                  SELECT source,payload,event_id,received_at,row_number() OVER(PARTITION BY source
+                    ORDER BY julianday(json_extract(payload,'$.source_timestamp')) DESC,rowid DESC) AS rank
+                  FROM telemetry WHERE family=? AND source IN (SELECT value FROM json_each(?))
+                ) SELECT * FROM ranked WHERE rank=1""",(family,json.dumps([prefix+str(id_) for id_ in ids]))).fetchall()
+                return self.reply(200,{"rows":[{**json.loads(row["payload"]),"source":row["source"],"received_at":row["received_at"],
+                         "event_id":row["event_id"]} for row in rows]})
+        except (ValueError,TypeError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def do_GET(self):
         route = self.path.partition("?")
+        if route[0] == "/device-snapshots":
+            return self.device_snapshots(route[2])
         if route[0] == "/onu-matches":
             return self.onu_matches(route[2])
         if route[0] == "/nms-history":

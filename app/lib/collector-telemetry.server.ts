@@ -32,7 +32,7 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
   return storeCollectorSample(env, family, "router:" + routerId, eventId, payload);
 }
 
-export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe",
+export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe" | "olt" | "router_snapshot" | "pppoe_card",
   source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[], opticalGroups?: unknown[]) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
@@ -123,6 +123,18 @@ export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:nu
   if(!response.ok)throw Error("Collector alerts unavailable");
   const data=await response.json<{rows:{device_id:number;[key:string]:unknown}[]}>();
   if(!Array.isArray(data.rows))throw Error("Invalid collector alert response");
+  return data.rows;
+}
+
+export async function readDeviceSnapshots<T>(env:CollectorTelemetryEnv,family:"olt"|"router_snapshot"|"pppoe_card",ids:number[]) {
+  if(!ids.length)return [];
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/device-snapshots";
+  url.search=new URLSearchParams({family,ids:ids.join(",")}).toString();
+  const result=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!result.ok)throw Error("Collector snapshots unavailable");
+  const data=await result.json<{rows:T[]}>();
+  if(!Array.isArray(data.rows))throw Error("Invalid collector snapshot response");
   return data.rows;
 }
 

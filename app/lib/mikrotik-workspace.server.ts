@@ -1,3 +1,4 @@
+import type { CollectorTelemetryEnv } from "./collector-telemetry.server";
 import {subscriberCounts,routerTimestamp} from "./router-card";
 import {neighborFields,parseNeighbors} from "./mikrotik-neighbors";
 import {withNativeApi} from "./mikrotik-native.server";
@@ -128,7 +129,7 @@ export async function recordMikrotikAgentInventory(db:D1Database,tenant:string,i
   const [claim]=await db.batch(statements);
   return {accepted:Number(claim.meta.changes)===1,count:Number(claim.meta.changes)===1?objects.length:0};
 }
-export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:number,policy:SyncPolicy) {
+export async function discoverRouter(env:AuthEnv & CascadeEnv & CollectorTelemetryEnv,tenant:string,id:number,policy:SyncPolicy) {
   // Preserve the SQL timestamp shape consumed by the frozen Agent inventory
   // deduplication reader, while retaining subsecond configuration ordering.
   const startedAt=new Date().toISOString().replace("T"," ").slice(0,-1);
@@ -181,7 +182,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
       ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
       collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,startedAt,key,id,tenant,previous?.generation??null)];
     const counts=subscriberCounts(objects.filter(o=>o.kind==="pppoe"),sessions);
-    statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
+    if(!env.COLLECTOR_TELEMETRY_MODE)statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
       SELECT tenant_id,router_id,generation,?,?,?,? FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=? AND generation=?
       ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,total=excluded.total,online=excluded.online,offline=excluded.offline,disabled=excluded.disabled`)
       .bind(counts.total,counts.online,counts.offline,counts.disabled,tenant,id,generation));
@@ -213,6 +214,12 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
       }
     }
     const [claim]=await env.DB.batch(statements);
+    if(env.COLLECTOR_TELEMETRY_MODE&&Number(claim.meta.changes)===1){
+      const {storeCollectorSample}=await import("./collector-telemetry.server");
+      await storeCollectorSample(env,"pppoe_card","router:"+id,generation,{
+        generation,...counts,source_timestamp:startedAt,
+      });
+    }
     if(!claim.meta.changes)return unavailable(409,"Another discovery finished first. Refresh the inventory.");
     return {count:objects.length,pppoe_count:counts.total,transport:key};
   }

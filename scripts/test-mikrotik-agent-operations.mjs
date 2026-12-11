@@ -31,10 +31,16 @@ const workspace=load("app/lib/mikrotik-workspace.server.ts",{
  "./hardware-permissions.server":{},"./hardware-permissions":{},"./mikrotik-workspace":model,"./mikrotik-cascade.server":modes,
  "./router-maintenance.server":maintenance,"./mikrotik-collection.server":collection,"./mikrotik-agent-operations-schema.server":operationSchema
 });
+const receiverCards=[];
+let failReceiverCard=false;
 const batchProtocol=load("workers/lib/mikrotik-agent-batch.ts",{
  "../../app/lib/installation-identity.server":installation,"../../app/lib/enterprise-controls.server":feature,
  "../../app/lib/mikrotik-collection.server":collection,"../../app/lib/mikrotik-workspace":model,
- "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema
+ "../../app/lib/mikrotik-agent-operations-schema.server":operationSchema,
+ "../../app/lib/collector-telemetry.server":{storeCollectorSample:async(_env,family,source,id,payload)=>{
+   if(failReceiverCard)throw Error("receiver unavailable");
+   receiverCards.push(native({family,source,id,payload}));
+ }},
 });
 const agent=load("workers/lib/mikrotik-agent.ts",{
  "./mikrotik-agent-batch":batchProtocol,
@@ -697,6 +703,23 @@ assert.equal(recoveredCommand.id,recoveredId);assert.equal((await ack(receipt(re
 const currentCommand=(await poll({agent_version:"1.24"})).body.commands[0];assert.equal(currentCommand.id,busyCurrent);assert.equal((await ack(receipt(currentCommand))).body.accepted,1);
 assert.equal((await poll({agent_version:"1.24"})).body.commands.length,0,"successful latest receipts cannot replay superseded failures");
 for(const id of [...repeatedHistory.slice(0,-1),busyHistory,completedHistory,unrelatedHistory,newerFailed])assert.equal(state(id).status,"failed");
+
+const legacyCard=card();
+env.COLLECTOR_TELEMETRY_MODE="receiver-v1";
+const stagedInventory=await begin("inventory",manifest(1));
+assert.equal((await page("inventory",stagedInventory,0,[{kind:"pppoe",name:"receiver-only-account",profile:"default",disabled:false,service:"pppoe"}])).status,200);
+failReceiverCard=true;
+assert.equal((await commit("inventory",stagedInventory)).status,503);
+assert.deepEqual(card(),legacyCard);
+failReceiverCard=false;
+assert.equal((await commit("inventory",stagedInventory)).status,200);
+assert.equal(receiverCards.length,1);
+assert.equal(receiverCards[0].family,"pppoe_card");
+assert.equal(receiverCards[0].source,"router:5");
+assert.equal(receiverCards[0].payload.generation,stagedInventory);
+assert.equal(receiverCards[0].payload.total,1);
+assert.deepEqual(card(),legacyCard);
+delete env.COLLECTOR_TELEMETRY_MODE;
 
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");
 console.log("PASS Agent batch protocol: 5,201 accounts/5,100 sessions, typed display-only summary, bounded byte/row pages, idempotent retries, complete atomic publication, rollback, stale/tenant/token/pause fences, and no partial-page offline or Kick authority");

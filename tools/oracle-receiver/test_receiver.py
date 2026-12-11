@@ -371,6 +371,35 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(pppoe("finish","first",44,"closed",2)[0],200)
             self.assertEqual(candidates("4:9"),[])
 
+    def test_device_snapshots_latest_by_source_time_and_authorized_ids(self):
+        now=receiver.datetime.now(receiver.timezone.utc)
+        early=(now-receiver.timedelta(seconds=10)).isoformat()
+        late=now.isoformat()
+        for family,source,first,second in [
+            ("router_snapshot","router:4",{"router_id":4,"cpu_load":7},{"router_id":4,"cpu_load":16}),
+            ("pppoe_card","router:4",{"generation":"first","total":12},{"generation":"second","total":20}),
+            ("olt","device:4",{"readings":[{"type":"onu","key":"1","status":"offline"}]},
+                              {"readings":[{"type":"onu","key":"1","status":"online"}]}),
+        ]:
+            for id_,stamp,payload in [("second",late,second),("first",early,first)]:
+                self.assertEqual(self.post({"family":family,"source":source,"event_id":id_,
+                   "payload":{"source_timestamp":stamp,**payload}},path="/telemetry")[0],200)
+            with patch.dict(os.environ,{"COLLECTOR_QUERY_TOKEN":"receiver-read"}):
+                for requested,expected in [(4,1),(5,0)]:
+                    conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+                    try:
+                        conn.request("GET",f"/device-snapshots?family={family}&ids={requested}",
+                                     headers={"Authorization":"Bearer receiver-read"})
+                        response=conn.getresponse()
+                        self.assertEqual(response.status,200)
+                        result=json.loads(response.read())["rows"]
+                        self.assertEqual(len(result),expected)
+                        if expected:
+                            key,value={"router_snapshot":("cpu_load",16),"pppoe_card":("total",20),"olt":("status","online")}[family]
+                            self.assertEqual(result[0][key],value)
+                    finally:
+                        conn.close()
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()
