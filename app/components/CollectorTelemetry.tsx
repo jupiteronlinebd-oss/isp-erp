@@ -3,7 +3,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 
 const families = [
   ["ping", "Ping"], ["bandwidth", "Bandwidth"], ["nms", "NMS"],
-  ["switch", "Switch"], ["btrc", "BTRC"],
+  ["switch", "Switch"], ["btrc", "BTRC"], ["pppoe", "PPPoE accounting"],
 ] as const;
 type Sample = { received_at: string; source: string; event_id: string; payload: unknown };
 type Snapshot = { family: string; rows: Sample[] };

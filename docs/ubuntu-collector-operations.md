@@ -122,8 +122,19 @@ bandwidth, NMS ingest, Switch SNMP ingest and new monthly BTRC DIS reports
 to the receiver. Monthly DIS views and CSV/JSON downloads read those reports
 from the receiver while preserving access to pre-cutover reports. Raw sample
 rotation excludes monthly DIS reports. Other monitoring pages still read
-their existing sources. NMS features that
-depend on D1 sample processing, including rollups, ONU auto-mapping and
-sample-derived alerts, lack their local-mode replacements. PPPoE accounting,
-other telemetry writers, BTRC syslog producers and Windows integration remain outside
-the staging cutover.
+their existing sources. NMS features that depend on D1 sample processing,
+including rollups, ONU auto-mapping and sample-derived alerts, still need
+local-mode replacements.
+
+The Collector workspace’s Retention view reads and saves the Linux receiver’s
+raw sample age, storage limit and disk reserve. FIFO reclamation runs on
+subsequent writes. Archive reports are not eligible for raw sample eviction.
+New databases use SQLite incremental auto-vacuum. Existing databases reuse
+freed pages but need an offline SQLite format migration before eviction can
+reliably return allocated pages to the data volume under disk pressure.
+
+The staged accounting endpoints retain validated raw PPPoE, flow, NAT and
+DNS events in the receiver. Customer usage totals, session correlation,
+and Monthly DIS generation still depend on legacy session data in D1.
+The WireGuard syslog listener already writes raw CEF to local disk and has
+not been connected to the SQLite receiver or its retention settings.

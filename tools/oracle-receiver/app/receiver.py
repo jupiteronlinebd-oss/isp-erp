@@ -15,8 +15,8 @@ DB = "/data/receiver.db"
 TOKEN = os.environ["COLLECTOR_TOKEN"]
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
-TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc"}
-TELEMETRY_MAX_BYTES = 128 * 1024 * 1024
+TELEMETRY_FAMILIES = {"ping", "bandwidth", "nms", "switch", "btrc", "pppoe"}
+TELEMETRY_MAX_BYTES = 120 * 1024 * 1024
 TELEMETRY_RETENTION_DAYS = 30
 MAX_TELEMETRY_PAYLOAD = 8192
 MAX_QUERY_ROWS = 500
@@ -92,6 +92,9 @@ def persist_event(event):
 def connect_telemetry():
     # A separate database keeps retention independent of the existing event archive.
     db = sqlite3.connect(DB + ".telemetry", timeout=10)
+    # Set the mode before creating any tables. Existing databases keep their
+    # format and reuse reclaimed pages until migrated with an offline VACUUM.
+    db.execute("PRAGMA auto_vacuum=INCREMENTAL")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA max_page_count=32768")
     db.execute("PRAGMA journal_size_limit=8388608")
@@ -104,22 +107,52 @@ def connect_telemetry():
     """)
     db.execute("CREATE INDEX IF NOT EXISTS telemetry_received ON telemetry(received_at)")
     db.execute("CREATE INDEX IF NOT EXISTS telemetry_family_received ON telemetry(family,received_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS telemetry_policy (
+        id INTEGER PRIMARY KEY CHECK(id=1), retention_days INTEGER NOT NULL,
+        max_bytes INTEGER NOT NULL, reserve_bytes INTEGER NOT NULL
+    )""")
     return db
 
 
-def rotate_telemetry(db, now):
-    cutoff = (now - timedelta(days=TELEMETRY_RETENTION_DAYS)).isoformat()
-    # Monthly DIS artifacts remain available for reporting beyond the raw sample window.
-    raw_sample = "NOT (family='btrc' AND source='dis-monthly')"
-    db.execute("DELETE FROM telemetry WHERE received_at < ? AND " + raw_sample, (cutoff,))
-    pages = db.execute("PRAGMA page_count").fetchone()[0]
-    page_size = db.execute("PRAGMA page_size").fetchone()[0]
-    if pages * page_size >= TELEMETRY_MAX_BYTES * 3 // 4:
-        free_pages = db.execute("PRAGMA freelist_count").fetchone()[0]
-        if free_pages * page_size < TELEMETRY_MAX_BYTES // 8:
-            db.execute("DELETE FROM telemetry WHERE rowid IN "
-                       "(SELECT rowid FROM telemetry WHERE " + raw_sample + " ORDER BY received_at LIMIT 4096)")
+RAW_SAMPLE = "NOT (family='btrc' AND source='dis-monthly')"
 
+
+def telemetry_pressure(db, incoming_bytes=0):
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    free_pages = db.execute("PRAGMA freelist_count").fetchone()[0]
+    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+    settings = db.execute("SELECT max_bytes,reserve_bytes FROM telemetry_policy WHERE id=1").fetchone()
+    maximum, reserve = settings or (TELEMETRY_MAX_BYTES, MIN_FREE_BYTES)
+    available = shutil.disk_usage(os.path.dirname(os.path.abspath(DB))).free
+    # Keep margin for indexes, headers and WAL growth alongside the payload.
+    required = incoming_bytes + 8 * page_size if incoming_bytes else 0
+    return (pages - free_pages) * page_size + required > maximum or available < reserve
+
+
+def rotate_telemetry(db, now, incoming_bytes=0):
+    policy = db.execute("SELECT retention_days FROM telemetry_policy WHERE id=1").fetchone()
+    days = policy[0] if policy else TELEMETRY_RETENTION_DAYS
+    cutoff = (now - timedelta(days=days)).isoformat()
+    db.execute("DELETE FROM telemetry WHERE received_at < ? AND " + RAW_SAMPLE, (cutoff,))
+    # Short transactions bound the work per request. Each deletion is always
+    # oldest first, with rowid breaking arrival-time ties deterministically.
+    return telemetry_pressure(db, incoming_bytes)
+
+
+def reclaim_telemetry(db, incoming_bytes):
+    # Commit each eviction before checking the filesystem again. A failed
+    # incoming write must not roll back the disk-pressure cleanup.
+    for _ in range(8):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not telemetry_pressure(db, incoming_bytes):
+                return
+            removed = db.execute("DELETE FROM telemetry WHERE rowid IN (SELECT rowid FROM telemetry WHERE "
+                                 + RAW_SAMPLE + " ORDER BY received_at,rowid LIMIT 128)").rowcount
+            if not removed:
+                return
+            db.execute("PRAGMA incremental_vacuum(256)")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 def store_telemetry(event):
     family = event.get("family")
@@ -132,19 +165,31 @@ def store_telemetry(event):
     if len(payload.encode()) > budget:
         raise ValueError("Telemetry payload exceeds limit")
     now = datetime.now(timezone.utc)
-    with closing(connect_telemetry()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        current = db.execute("SELECT payload FROM telemetry WHERE family=? AND source=? AND event_id=?",
-                             (family, event["source"], event["event_id"])).fetchone()
-        if current:
-            if current[0] != payload:
-                raise EventConflict("Telemetry ID conflict")
-            return True
-        rotate_telemetry(db, now)
-        if shutil.disk_usage(os.path.dirname(os.path.abspath(DB))).free < MIN_FREE_BYTES:
-            raise sqlite3.OperationalError("Telemetry disk reserve reached")
-        db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
-                   (family, event["source"], event["event_id"], now.isoformat(), payload))
+    incoming = len(payload.encode())
+    with closing(connect_telemetry()) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT payload FROM telemetry WHERE family=? AND source=? AND event_id=?",
+                                 (family, event["source"], event["event_id"])).fetchone()
+            if current:
+                if current[0] != payload:
+                    raise EventConflict("Telemetry ID conflict")
+                return True
+            pressure = rotate_telemetry(db, now, incoming)
+        if pressure:
+            reclaim_telemetry(db, incoming)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT payload FROM telemetry WHERE family=? AND source=? AND event_id=?",
+                                 (family, event["source"], event["event_id"])).fetchone()
+            if current:
+                if current[0] != payload:
+                    raise EventConflict("Telemetry ID conflict")
+                return True
+            if telemetry_pressure(db, incoming):
+                raise sqlite3.OperationalError("Telemetry storage limit reached")
+            db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
+                       (family, event["source"], event["event_id"], now.isoformat(), payload))
     return False
 
 
@@ -233,7 +278,43 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def retention(self, update=False):
+        token = TOKEN if update else os.environ.get("COLLECTOR_QUERY_TOKEN", "")
+        authorization = self.headers.get("Authorization", "").encode()
+        if not token or (not update and token == TOKEN) or not hmac.compare_digest(authorization, ("Bearer " + token).encode()):
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            with closing(connect_telemetry()) as db, db:
+                if update:
+                    if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                        return self.reply(400, {"error": "invalid_request_framing"})
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 1 <= size <= 512:
+                        return self.reply(413, {"error": "invalid_size"})
+                    raw = self.rfile.read(size)
+                    if len(raw) != size:
+                        return self.reply(400, {"error": "incomplete_request"})
+                    policy = parse_event(raw)
+                    keys = ("retention_days", "max_mib", "reserve_mib")
+                    if not isinstance(policy, dict) or set(policy) != set(keys) or any(type(policy[key]) is not int for key in keys):
+                        raise ValueError()
+                    days, limit, reserve = (policy[key] for key in keys)
+                    if not (1 <= days <= 365 and 16 <= limit <= 120 and 64 <= reserve <= 8192):
+                        raise ValueError()
+                    db.execute("INSERT OR REPLACE INTO telemetry_policy VALUES (1,?,?,?)", (days, limit * 1048576, reserve * 1048576))
+                else:
+                    current = db.execute("SELECT retention_days,max_bytes,reserve_bytes FROM telemetry_policy WHERE id=1").fetchone()
+                    days, maximum, minimum = current or (TELEMETRY_RETENTION_DAYS, TELEMETRY_MAX_BYTES, MIN_FREE_BYTES)
+                    limit, reserve = maximum // 1048576, minimum // 1048576
+            return self.reply(200, {"retention_days": days, "max_mib": limit, "reserve_mib": reserve})
+        except (ValueError, TypeError, RecursionError):
+            return self.reply(400, {"error": "invalid_retention_policy"})
+        except (sqlite3.Error, OSError):
+            return self.reply(503, {"error": "storage_unavailable"})
+
     def do_GET(self):
+        if self.path == "/retention":
+            return self.retention()
         if self.path.startswith("/telemetry?"):
             return self.send_telemetry(urlsplit(self.path).query)
         if self.path == "/health":
@@ -242,6 +323,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
+        if self.path == "/retention":
+            return self.retention(update=True)
         if self.path not in {"/ingest", "/telemetry"}:
             return self.reply(404, {"error": "not_found"})
 

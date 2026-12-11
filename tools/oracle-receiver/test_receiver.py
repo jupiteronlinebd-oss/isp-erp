@@ -94,6 +94,38 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual([row["event_id"] for row in json.loads(body)["rows"]], ["2026-11"])
             self.assertEqual(self.rows(), [])
 
+    def test_retention_policy_and_fifo_preserve_monthly_reports(self):
+        read_token = "distinct-read-token"
+        policy = {"retention_days": 30, "max_mib": 16, "reserve_mib": 64}
+        with patch.dict(os.environ, {"COLLECTOR_QUERY_TOKEN": read_token}):
+            self.assertEqual(self.post(policy, token=read_token, path="/retention")[0], 401)
+            self.assertEqual(self.post({**policy, "max_mib": True}, path="/retention")[0], 400)
+            self.assertEqual(self.post(policy, path="/retention"), (200, policy))
+            rows = [
+                ("ping", "fixture", f"raw-{i}", f"2026-12-01T00:{i//60:02}:{i%60:02}+00:00", "{}")
+                for i in range(140)
+            ]
+            rows = [(family, source, event_id,
+                     (receiver.datetime.now(receiver.timezone.utc) - receiver.timedelta(seconds=140-i)).isoformat(),
+                     payload) for i, (family, source, event_id, _, payload) in enumerate(rows)]
+            with closing(receiver.connect_telemetry()) as db, db:
+                db.executemany("INSERT INTO telemetry VALUES(?,?,?,?,?)", rows)
+                db.execute("INSERT INTO telemetry VALUES('btrc','dis-monthly','2026-01','2000-01-01T00:00:00+00:00','{}')")
+            # Controlled disk space forces one deterministic FIFO batch. Stop
+            # the pressure after checkpoint so the newest rows are retained.
+            normal_pressure = receiver.telemetry_pressure
+            checks = iter([True, True, False, False])
+            with patch.object(receiver, "telemetry_pressure",
+                              side_effect=lambda *args: next(checks, normal_pressure(*args))):
+                status, _ = self.post({"family":"ping", "source":"fixture", "event_id":"new","payload":{}}, path="/telemetry")
+                self.assertEqual(status, 200)
+            with closing(receiver.connect_telemetry()) as db:
+                saved = {row[0] for row in db.execute("SELECT event_id FROM telemetry")}
+            self.assertIn("2026-01", saved)
+            self.assertIn("raw-139", saved)
+            self.assertNotIn("raw-0", saved)
+            self.assertIn("new", saved)
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

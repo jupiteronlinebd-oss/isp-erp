@@ -93,6 +93,7 @@ window.fetch=async(input,options={})=>{
  const response=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
  if(url.searchParams.has("isp")&&!["all","fixture-a"].includes(url.searchParams.get("isp")))return response({error:"This ISP is outside the authorized collector scope."},403);
  if(url.pathname==="/api/collector/hosts"){
+  if(url.searchParams.get("retention")==="receiver")return response(body||{retention_days:30,max_mib:120,reserve_mib:256});
   if(url.searchParams.get("telemetry")==="ping")return response({family:"ping",rows:[{received_at:"2026-12-11",source:"router:7",event_id:"sample-1",payload:{latency_ms:4}}]});
   if(!body)return response(board());
   if(body.op==="collection-settings"){
@@ -215,7 +216,17 @@ try{
    check(window.requests.some(r=>r.path==="/api/collector/automation"&&r.search.includes("view=alerts")&&r.search.includes("isp=fixture-a")),"Host alert request dropped authorized ISP scope");
    check(!window.requests.some(r=>r.body?.operation==="host-alert-settings"||r.body?.operation==="backup-schedule"),"Reading settings caused automation mutation");
    globalThis.__collectorFixturePhase="tabs";
-   for(const view of ["retention","inspector"]){one('[data-menu-key="collector-view-'+view+'"]').click();await wait(()=>one('[data-menu-key="collector-view-'+view+'"]').getAttribute("aria-current")==="page","Tab navigation failed: "+view);check(document.documentElement.scrollWidth<=window.innerWidth+1,"Overflow in "+view)}
+   one('[data-menu-key="collector-view-retention"]').click();
+   const receiverPanel='[data-section-key="collector-receiver-retention"]';
+   await wait(()=>one(receiverPanel+" button"),"Receiver policy controls missing");
+   one(receiverPanel+" button").click();
+   await wait(()=>one(receiverPanel+" form"),"Receiver retention did not load");
+   check(one(receiverPanel+' input[type="number"]').value==="30","Receiver policy default mismatch");
+   one(receiverPanel+" form").requestSubmit();
+   await wait(()=>window.requests.some(r=>r.search.includes("retention=receiver")&&r.method==="POST"&&r.body?.max_mib===120),"Receiver policy save missing");
+   one('[data-menu-key="collector-view-inspector"]').click();
+   await wait(()=>one('[data-menu-key="collector-view-inspector"]').getAttribute("aria-current")==="page","Inspector navigation failed");
+   check(document.documentElement.scrollWidth<=window.innerWidth+1,"Inspector overflow");
    check(one('[data-section-key="collector-action-log"]').textContent.includes("No recorded host actions"),"Empty action evidence was fabricated");
    check(one('[data-section-key="collector-report-links"] a[href^="/api/v1/billing/export-btrc-csv"]'),"DIS export missing");
    check(!window.requests.some(r=>r.path.includes("/deploy")||r.path.includes("/payment")),"Unrelated remote action");

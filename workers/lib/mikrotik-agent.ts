@@ -1044,7 +1044,7 @@ export async function handleMikrotikAgentPing(request: Request, env: CollectorTe
   return Response.json({ success: true, accepted, duplicate: accepted === 0 }, { headers });
 }
 
-export async function handleMikrotikAgentAccounting(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
+export async function handleMikrotikAgentAccounting(request: Request, env: CollectorTelemetryEnv & { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   console.warn("MikroTik PPPoE accounting request received", { method: request.method, hasJsonContentType: (request.headers.get("Content-Type") || "").toLowerCase().includes("application/json") });
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
@@ -1154,7 +1154,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: { DB:
       ORDER BY c.id LIMIT 2`).bind(username, identity.routerId).all<any>();
     if (customerRows.results?.length !== 1) { unmatchedCustomerCount++; continue; }
     const customer = customerRows.results[0];
-    const previous = Number(settings.usage_enabled) === 1
+    const previous = !env.COLLECTOR_TELEMETRY_MODE && Number(settings.usage_enabled) === 1
       ? await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(networkRouterId, sessionId).first<any>()
       : null;
     if (previous && timestampMs <= Date.parse(String(previous.sampled_at))) {
@@ -1164,6 +1164,24 @@ export async function handleMikrotikAgentAccounting(request: Request, env: { DB:
     const upDelta = previous && upload >= Number(previous.upload_bytes_total) ? upload - Number(previous.upload_bytes_total) : upload;
     const downDelta = previous && download >= Number(previous.download_bytes_total) ? download - Number(previous.download_bytes_total) : download;
     normalized.push({ username, sessionId, upload, download, remoteIp, ipv6Prefix, ipv6Address, callerId, customer, upDelta, downDelta, sessionUptimeSeconds, sessionStartedAt });
+  }
+
+  if(env.COLLECTOR_TELEMETRY_MODE){
+    const {storeCollectorSample,CollectorTelemetryConflict}=await import("../../app/lib/collector-telemetry.server");
+    try {
+      const receipt=await storeCollectorSample(env,"pppoe","agent-router:"+networkRouterId,eventId,{
+        event_type:"agent_accounting_snapshot",source_timestamp:new Date(timestampMs).toISOString(),snapshot_complete:complete,
+        session_enabled:Number(settings.session_enabled)===1,usage_enabled:Number(settings.usage_enabled)===1,
+        records:normalized.map(({upDelta,downDelta,...row})=>row),
+      });
+      await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(networkRouterId).run();
+      return Response.json({success:true,duplicate:receipt.meta.changes===0,accepted:receipt.meta.changes?normalized.length:0,
+        unmatched_customers:unmatchedCustomerCount},{headers});
+    } catch(error){
+      const conflict=error instanceof CollectorTelemetryConflict;
+      return Response.json({success:false,error:conflict?"Accounting event ID conflict.":"Collector accounting unavailable."},
+        {status:conflict?409:503,headers});
+    }
   }
 
   const duplicate = await env.DB.prepare("SELECT 1 FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(networkRouterId, eventId).first();

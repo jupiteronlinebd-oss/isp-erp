@@ -1,3 +1,4 @@
+import CollectorReceiverRetention from "./CollectorReceiverRetention";
 import CollectorTelemetry from "./CollectorTelemetry";
 import {ReferenceIcon,MetricTile} from "./ReferenceDesign";
 import {CollectorSetupGuide} from "./CollectorSetupGuide";
@@ -295,6 +296,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         <h3>{t("Bridge hosts")}</h3>{board.data?.nodes.filter(n=>array(n.targets).includes("messaging-bridge")).length?<ul className="cw-list">{board.data.nodes.filter(n=>array(n.targets).includes("messaging-bridge")).map(n=><li key={n.id}><strong>{n.name}</strong><span className="cw-pill" data-state={n.enabled&&n.online?"online":"pending"}>{t(n.enabled&&n.online?"Online":"Awaiting heartbeat")}</span><time>{stamp(n.last_seen_at)}</time></li>)}</ul>:<p className="cw-empty">{t("No messaging bridge has reported its capability in this scope.")}</p>}
       </section></>}
       {view==="retention"&&<>
+        <CollectorReceiverRetention />
         {board.data&&<CollectorRetention/>}
         <section className="cw-panel" data-section-key="collector-retention"><h3>{t("Retention & storage policy")}</h3><p>{t("Manage retention through the existing storage and backup policy. Customer, billing and payment records are preserved.")}</p><div className="cw-actions"><Link to={localHref(board.data?.settings_links?.retention)??"/storage-governance"}>{t("Storage & retention policy")}</Link><Link to="/backup-settings">{t("Archive retention settings")}</Link></div></section>
         <section className="cw-panel"><h3>{t("Host cleanup")}</h3><p className="cw-note">{t("Only the host’s advertised log-rotation and cache-cleanup operations are available.")}</p>{hostSelector}{maintenance}</section>

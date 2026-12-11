@@ -8,7 +8,7 @@ export type CollectorTelemetryEnv = Parameters<typeof installationTenant>[0] & {
   COLLECTOR_TELEMETRY_READ_TOKEN?: string;
 };
 
-const families = new Set(["ping", "bandwidth", "nms", "switch", "btrc"]);
+const families = new Set(["ping", "bandwidth", "nms", "switch", "btrc", "pppoe"]);
 const noStore = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const unavailable = () => Response.json({ error: "Collector telemetry is unavailable." }, { status: 503, headers: noStore });
 
@@ -32,7 +32,7 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
   return storeCollectorSample(env, family, "router:" + routerId, eventId, payload);
 }
 
-export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc",
+export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe",
   source: string, eventId: string, payload: Record<string, unknown>) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
@@ -61,6 +61,45 @@ export async function readBtrcSnapshots(env: CollectorTelemetryEnv, month?:strin
   const data = await response.json<{rows?:{event_id:string;received_at:string;payload:unknown}[]}>();
   if(!Array.isArray(data.rows)) throw Error("Invalid BTRC archive response");
   return data.rows;
+}
+
+export async function collectorRetention(env: CollectorTelemetryEnv, request: Request) {
+  const update = request.method === "POST";
+  try {
+    const { url,authorization } = await destination(env,update ? "POST" : "GET");
+    url.pathname = "/retention";
+    let body: string | undefined;
+    if (update) {
+      // Read a single bounded body before allowing the pinned destination to apply policy.
+      const reader = request.body?.getReader();
+      if (!reader) return Response.json({error:"Retention policy required."},{status:400,headers:noStore});
+      const decoder = new TextDecoder("utf-8", {fatal:true});
+      let size = 0;
+      body = "";
+      try {
+        while (true) {
+          const item = await reader.read();
+          if (item.done) break;
+          size += item.value.byteLength;
+          if (size > 512) {
+            await reader.cancel();
+            return Response.json({error:"Retention policy exceeds size limit."},{status:413,headers:noStore});
+          }
+          body += decoder.decode(item.value,{stream:true});
+        }
+        body += decoder.decode();
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const response = await fetch(url, {method:update?"POST":"GET",redirect:"error",
+      signal:AbortSignal.timeout(8000),headers:{Authorization:authorization,"Content-Type":"application/json"},body});
+    if (response.status === 400) return Response.json({error:"Invalid retention policy."},{status:400,headers:noStore});
+    if (!response.ok) return unavailable();
+    return Response.json(await response.json(), {headers:noStore});
+  } catch {
+    return unavailable();
+  }
 }
 
 // Caller verifies the installation operator session before forwarding a query.

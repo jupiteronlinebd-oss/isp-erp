@@ -1,15 +1,19 @@
 import type { LoaderFunctionArgs } from "react-router";
-import { hasPermission } from "../lib/auth.server";
+import { hasPermission, isSameOrigin } from "../lib/auth.server";
 import { hostAdmin } from "../lib/collector-operations.server";
 import { requireCollectorOperator } from "../lib/collector-profiles.server";
-import { readCollectorTelemetry } from "../lib/collector-telemetry.server";
+import { collectorRetention, readCollectorTelemetry } from "../lib/collector-telemetry.server";
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const params = new URL(request.url).searchParams;
   const env = context.cloudflare.env;
+  if (params.get("retention") === "receiver") {
+    await requireCollectorOperator(env, request);
+    return collectorRetention(env, request);
+  }
   if (params.has("telemetry")) {
     const session = await requireCollectorOperator(env, request);
-    if (params.get("telemetry") === "btrc" && (!hasPermission(session, "btrc.dis.view") ||
+    if (["btrc","pppoe"].includes(params.get("telemetry") ?? "") && (!hasPermission(session, "btrc.dis.view") ||
         ((params.get("format") === "csv" || params.get("download") === "1") && !hasPermission(session, "btrc.dis.export")))) {
       throw new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
     }
@@ -17,6 +21,12 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   }
   return hostAdmin(request, env);
 }
-export function action({ request, context }: LoaderFunctionArgs) {
+export async function action({ request, context }: LoaderFunctionArgs) {
+  if (new URL(request.url).searchParams.get("retention") === "receiver") {
+    if (request.method !== "POST" || !isSameOrigin(request))
+      return new Response("Invalid retention request", {status:403,headers:{"Cache-Control":"no-store"}});
+    await requireCollectorOperator(context.cloudflare.env, request);
+    return collectorRetention(context.cloudflare.env, request);
+  }
   return hostAdmin(request, context.cloudflare.env);
 }
