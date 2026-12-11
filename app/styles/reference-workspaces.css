@@ -665,19 +665,17 @@
  container:roster-clock / inline-size;
  gap:1px;padding:0;min-height:15px;line-height:1.2;border:0;font-family:Arial,sans-serif;
 }
-/* Reserve space for the presence dot and all four fields, including long day counts. */
+/* Keep the dot separate and measure the clock in the rendered font. A
+   fallback with wider digits must fit the same saved switch width. */
 @container roster-clock (width > 0px){
  .connection-status-line>span:first-child{font-size:7px}
  .connection-status-line>span:last-child{
   flex:0 1 auto;min-width:0;display:flex;justify-content:center;
-  font-size:10px;letter-spacing:-.2px;transform:scaleX(.76);
+  font-size:10px;letter-spacing:-.2px;
+  /* Older engines without CSS length division use the narrowest fit. */
+  transform:scaleX(.45);
+  transform:scaleX(min(1,calc((100cqi - 8px) / 12ch)));
  }
-}
-@container roster-clock (width < 53px){
- .connection-status-line>span:last-child{transform:scaleX(.68)}
-}
-@container roster-clock (width < 48px){
- .connection-status-line>span:last-child{transform:scaleX(.6)}
 }
 
 @media screen and (max-width:520px){
