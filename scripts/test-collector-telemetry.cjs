@@ -114,6 +114,36 @@ const realFetch = global.fetch;
   assert.equal(archived[0].payload.rows[0].client_username,"subscriber-1");
   assert.equal((await generateMonthlyBtrcDisReport(reportDb,"2026-11",env)).reason,"already_exists");
   assert.equal(archived.length,1);
+  const delivered = [];
+  const alert = {id:3,rule_id:9,device_id:4,severity:"critical",message:"temperature",detected_at:"2026-12-11T12:00:00Z"};
+  let claimed = false;
+  global.fetch = async (url, options) => {
+    const body=JSON.parse(options.body);
+    if(url.hostname==="collector.example.test"){
+      assert.equal(url.pathname,"/nms-webhook-delivery");
+      assert.equal(options.headers.Authorization,"Bearer "+env.COLLECTOR_TELEMETRY_WRITE_TOKEN);
+      if(body.op==="list") return Response.json({rows:claimed?[]:[alert]});
+      if(body.op==="claim"){assert.equal(claimed,false);claimed=true;return Response.json({changed:true});}
+      assert.equal(body.op,"finish");
+      assert.equal(body.state,"unknown");
+      return Response.json({changed:true});
+    }
+    assert.equal(url.hostname,"hooks.example.org");
+    assert.equal(options.redirect,"error");
+    assert.equal(options.headers.Authorization,undefined);
+    assert.equal(claimed,true);
+    delivered.push(body);
+    throw Error("Simulated transport timeout");
+  };
+  const deliveryEnv={...env,DB:{prepare(sql){
+    assert.match(sql,/nms_alert_rules/);
+    return {bind(device,rule){assert.equal(device,4);assert.equal(rule,9);return {
+      first:async()=>({webhook_url:"https://hooks.example.org/alerts"}),
+    };}};
+  }}};
+  await mod.exports.deliverReceiverNmsAlerts(deliveryEnv);
+  await mod.exports.deliverReceiverNmsAlerts(deliveryEnv);
+  assert.equal(delivered.length,1);
   console.log("PASS collector telemetry tenant pinning, distinct credentials, receipt validation and streamed CSV");
 })().catch(error => {
   console.error(error);

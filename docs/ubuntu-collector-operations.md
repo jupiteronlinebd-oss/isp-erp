@@ -183,5 +183,10 @@ Staging NMS ingest transfers scoped rule IDs and thresholds from ERP to
 the receiver. The receiver derives port down, high temperature and ONU
 optical/status alert state transactionally with the sample. The NMS
 dashboard reads those alerts for the operator's authorized devices and
-enabled rules. Group optical alerts, webhook delivery for the receiver's
-alerts, and ONU auto-mapping are pending.
+enabled rules. In staging, the five-minute Worker job delivers active
+receiver alerts using the current scoped ERP webhook configuration. The
+receiver claims each alert occurrence before the POST and records the
+result. Transport failures or interrupted claims require review because
+the remote service may already have received the alert. A recovery and
+new occurrence receive a new claim. Group optical alerts and ONU
+auto-mapping are pending.

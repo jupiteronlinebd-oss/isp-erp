@@ -159,6 +159,10 @@ def connect_telemetry():
       UNIQUE(rule_id,device_id,entity_kind,entity_key)
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS nms_sample_alert_scope ON nms_sample_alerts(device_id, sampled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS nms_alert_deliveries (
+        alert_id INTEGER NOT NULL, detected_at TEXT NOT NULL, state TEXT NOT NULL,
+        PRIMARY KEY(alert_id,detected_at)
+    ) WITHOUT ROWID""")
     return db
 
 
@@ -402,6 +406,8 @@ def evaluate_sample_alerts(db, event, now):
               WHERE excluded.sampled_at>nms_sample_alerts.sampled_at""",
                        (rule_id,device,entity_kind,entity,severity,message,stamp,stamp,None if active else stamp))
     db.execute("DELETE FROM nms_sample_alerts WHERE resolved_at IS NOT NULL AND sampled_at<?",(cutoff,))
+    db.execute("DELETE FROM nms_alert_deliveries WHERE detected_at<? AND NOT EXISTS "
+               "(SELECT 1 FROM nms_sample_alerts a WHERE a.id=alert_id AND a.detected_at=nms_alert_deliveries.detected_at)",(cutoff,))
 
 
 def store_telemetry(event):
@@ -1029,16 +1035,63 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             with closing(connect_telemetry()) as db:
                 db.row_factory=sqlite3.Row
-                rows=db.execute("""SELECT id,device_id,entity_kind,entity_key,severity,message,detected_at,resolved_at
-                  FROM nms_sample_alerts WHERE device_id IN (SELECT value FROM json_each(?))
-                    AND rule_id IN (SELECT value FROM json_each(?))
-                    AND (resolved_at IS NULL OR resolved_at>detected_at)
-                  ORDER BY detected_at DESC,id DESC LIMIT 100""",(json.dumps(devices),json.dumps(rules))).fetchall()
+                rows=db.execute("""SELECT a.id,a.device_id,a.entity_kind,a.entity_key,a.severity,a.message,a.detected_at,a.resolved_at,
+                    d.state AS delivery_status
+                  FROM nms_sample_alerts a LEFT JOIN nms_alert_deliveries d ON d.alert_id=a.id AND d.detected_at=a.detected_at
+                  WHERE a.device_id IN (SELECT value FROM json_each(?)) AND a.rule_id IN (SELECT value FROM json_each(?))
+                    AND (a.resolved_at IS NULL OR a.resolved_at>a.detected_at)
+                  ORDER BY a.detected_at DESC,a.id DESC LIMIT 100""",(json.dumps(devices),json.dumps(rules))).fetchall()
             return self.reply(200,{"rows":[dict(row) for row in rows]})
         except (TypeError,ValueError):
             return self.reply(400,{"error":"invalid_query"})
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
+
+    def webhook_delivery(self):
+        auth=self.headers.get("Authorization","").encode()
+        if not hmac.compare_digest(auth,("Bearer "+TOKEN).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                raise ValueError()
+            size=int(self.headers.get("Content-Length","0"))
+            if not 1<=size<=512:
+                raise ValueError()
+            raw=self.rfile.read(size)
+            if len(raw)!=size:
+                raise ValueError()
+            data=parse_event(raw)
+            if not isinstance(data,dict):
+                raise ValueError()
+            op=data.get("op")
+            if op=="list" and set(data)=={"op"}:
+                with closing(connect_telemetry()) as db:
+                    db.row_factory=sqlite3.Row
+                    rows=db.execute("""SELECT a.id,a.rule_id,a.device_id,a.severity,a.message,a.detected_at
+                        FROM nms_sample_alerts a WHERE a.resolved_at IS NULL
+                          AND julianday(a.sampled_at)>=julianday('now','-1 day')
+                          AND NOT EXISTS(SELECT 1 FROM nms_alert_deliveries d
+                                         WHERE d.alert_id=a.id AND d.detected_at=a.detected_at)
+                        ORDER BY a.detected_at,a.id LIMIT 25""").fetchall()
+                return self.reply(200,{"rows":[dict(row) for row in rows]})
+            alert,stamp=data.get("id"),data.get("detected_at")
+            if type(alert) is not int or not 0<alert<2**53 or not isinstance(stamp,str) or not session_timestamp(stamp):
+                raise ValueError()
+            with closing(connect_telemetry()) as db, db:
+                if op=="claim" and set(data)=={"op","id","detected_at"}:
+                    changed=db.execute("""INSERT OR IGNORE INTO nms_alert_deliveries
+                          SELECT id,detected_at,'claimed' FROM nms_sample_alerts WHERE id=? AND detected_at=?
+                            AND resolved_at IS NULL AND julianday(sampled_at)>=julianday('now','-1 day')""",(alert,stamp)).rowcount
+                elif op=="finish" and set(data)=={"op","id","detected_at","state"} and data["state"] in ("sent","failed","unknown","skipped"):
+                    changed=db.execute("UPDATE nms_alert_deliveries SET state=? WHERE alert_id=? AND detected_at=? AND state='claimed'",
+                                       (data["state"],alert,stamp)).rowcount
+                else:
+                    raise ValueError()
+            return self.reply(200,{"changed":changed==1})
+        except (ValueError,TypeError,RecursionError):
+            return self.reply(400,{"error":"invalid_delivery_request"})
+        except (OSError,sqlite3.Error):
+            return self.reply(503,{"error":"delivery_storage_unavailable"})
 
     def do_GET(self):
         route = self.path.partition("?")
@@ -1064,6 +1117,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
+        if self.path == "/nms-webhook-delivery":
+            return self.webhook_delivery()
         if self.path == "/retention":
             return self.retention(update=True)
         if self.path not in {"/ingest", "/telemetry"}:

@@ -51,6 +51,57 @@ export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
 }
 
+type PendingNmsDelivery = {
+  id: number; rule_id: number; device_id: number; severity: string; message: string; detected_at: string;
+};
+
+/** Keep webhook destinations in the ERP control plane, and claim on the receiver before sending. */
+export async function deliverReceiverNmsAlerts(env: CollectorTelemetryEnv) {
+  const {url,authorization}=await destination(env,"POST");
+  url.pathname="/nms-webhook-delivery";
+  const receiverCall=async <T>(payload:Record<string,unknown>)=>{
+    const result=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+      headers:{Authorization:authorization,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    if(!result.ok)throw Error("Receiver webhook queue unavailable");
+    return result.json<T>();
+  };
+  const {rows}=await receiverCall<{rows:PendingNmsDelivery[]}>({op:"list"});
+  if(!Array.isArray(rows)||rows.length>25)throw Error("Invalid receiver webhook queue");
+  for(const row of rows){
+    if(!row||![row.id,row.rule_id,row.device_id].every(id=>Number.isSafeInteger(id)&&id>0)||
+       typeof row.detected_at!=="string"||!Number.isFinite(Date.parse(row.detected_at))||
+       typeof row.message!=="string"||!["critical","warning"].includes(row.severity))continue;
+    const policy=await env.DB.prepare(`SELECT r.webhook_url FROM nms_alert_rules r JOIN network_devices d ON d.id=?
+      WHERE r.id=? AND r.is_enabled=1 AND (r.branch_id IS NULL OR r.branch_id=d.branch_id)
+        AND (r.pop_id IS NULL OR r.pop_id=d.pop_id)`).bind(row.device_id,row.rule_id).first<{webhook_url:string|null}>();
+    let target:URL|undefined;
+    if(policy?.webhook_url){
+      try{
+        const candidate=new URL(policy.webhook_url),host=candidate.hostname.replace(/\.$/,"");
+        if(candidate.protocol==="https:"&&!candidate.username&&!candidate.password&&(!candidate.port||candidate.port==="443")&&
+          /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(host)&&!/[.](?:localhost|local|internal|test|invalid)$/.test(host)){
+          target=candidate;
+        }
+      }catch{/* Invalid configuration is recorded without contacting the destination. */}
+    }
+    const key={id:row.id,detected_at:row.detected_at};
+    if(!(await receiverCall<{changed:boolean}>({op:"claim",...key})).changed)continue;
+    let state="skipped";
+    if(target){
+      try{
+        const result=await fetch(target,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+          headers:{"Content-Type":"application/json","Idempotency-Key":`nms-${row.id}-${Date.parse(row.detected_at)}`},
+          body:JSON.stringify({source:"JOS ERP NMS",alert_id:row.id,severity:row.severity,message:row.message})});
+        state=result.ok?"sent":"failed";
+        await result.body?.cancel();
+      }catch{state="unknown";}
+    }
+    // A transport error is ambiguous. Leave the claim terminal for review
+    // rather than sending a potentially duplicate alert.
+    await receiverCall({op:"finish",...key,state});
+  }
+}
+
 export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:number[], rules:number[]) {
   if(!devices.length||!rules.length)return [];
   const {url,authorization}=await destination(env,"GET");

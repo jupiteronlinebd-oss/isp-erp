@@ -291,6 +291,32 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(emit("reopen",40,60)[0],200)
         self.assertIsNone(status()[1])
 
+    def test_webhook_claim_is_exclusive_and_generation_bound(self):
+        now=receiver.datetime.now(receiver.timezone.utc)-receiver.timedelta(minutes=1)
+        def sample(event_id,offset,value):
+            return self.post({"family":"nms","source":"agent:1:device:4","event_id":event_id,
+                "alert_rules":[{"id":9,"rule_type":"high_temperature","threshold":40}],
+                "payload":{"source_timestamp":(now+receiver.timedelta(seconds=offset)).isoformat(),
+                    "metrics":[{"entity_key":"board","metric_key":"temperature_c","value":value}]}},path="/telemetry")
+        def delivery(body,token=receiver.TOKEN):
+            return self.post(body,token=token,path="/nms-webhook-delivery")
+        self.assertEqual(sample("hot",0,60)[0],200)
+        _, listing=delivery({"op":"list"})
+        alert,=listing["rows"]
+        key={field:alert[field] for field in ("id","detected_at")}
+        self.assertEqual(delivery({"op":"list"},"bad-token")[0],401)
+        self.assertTrue(delivery({"op":"claim",**key})[1]["changed"])
+        self.assertFalse(delivery({"op":"claim",**key})[1]["changed"])
+        self.assertEqual(delivery({"op":"list"})[1]["rows"],[])
+        self.assertTrue(delivery({"op":"finish",**key,"state":"unknown"})[1]["changed"])
+        self.assertFalse(delivery({"op":"finish",**key,"state":"sent"})[1]["changed"])
+        self.assertEqual(sample("cool",15,10)[0],200)
+        self.assertEqual(sample("hot-again",30,60)[0],200)
+        next_alert,=delivery({"op":"list"})[1]["rows"]
+        self.assertEqual(next_alert["id"],alert["id"])
+        self.assertNotEqual(next_alert["detected_at"],alert["detected_at"])
+        self.assertFalse(delivery({"op":"claim",**key})[1]["changed"])
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

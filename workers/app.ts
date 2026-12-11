@@ -1983,6 +1983,10 @@ export default {
     }
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(collectorAutomation());
+      if((env as CollectorTelemetryEnv).COLLECTOR_TELEMETRY_MODE==="receiver-v1"){
+        ctx.waitUntil(import("../app/lib/collector-telemetry.server").then(({deliverReceiverNmsAlerts})=>deliverReceiverNmsAlerts(env))
+          .catch(()=>console.warn("Receiver NMS webhook queue unavailable")));
+      }
       // Fallback during cron configuration propagation; the existing lease
       // and due timestamp also protect against simultaneous minute wakeups.
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
