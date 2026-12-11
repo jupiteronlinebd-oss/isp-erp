@@ -95,7 +95,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
    const hours:Record<string,number>={"1h":1,"24h":24,"7d":168,"30d":720,"1y":8760};
    if(!Object.hasOwn(hours,range))return json({success:false,error:"Invalid graph range"},400);
    start=new Date(Date.now()-hours[range]*3600000).toISOString();
-   if(range==="1y")bucket="day";
+   if(range==="1y"||range==="30d")bucket="day";
+   else if(range==="7d")bucket="hour";
   }
   try{
    const {readNmsHistory}=await import("../lib/collector-telemetry.server");

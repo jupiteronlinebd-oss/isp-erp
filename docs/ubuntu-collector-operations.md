@@ -166,6 +166,14 @@ receiver's available retention window. The PPPoE traffic chart leaves reset
 and long-gap rates unknown. Receiver session facts represent observed
 activity and do not establish a current online or disconnected state.
 
-Windows collector-local storage, long-term NMS rollups independent of raw
-retention, automated ONU mapping, and sample-derived alert processing still
-need migration before production cutover.
+Windows collector-local storage, automated ONU mapping, and sample-derived
+alert processing still need migration before production cutover.
+
+
+NMS staging writes preserve numeric hourly buckets for up to 90 days and
+daily buckets for up to 365 days. These buckets are separate from the raw
+FIFO, with sample counts, averages and extrema. The receiver derives
+interface rates from consecutive increasing counters and skips gaps and
+resets. Rollups cover observations accepted after this receiver update.
+Existing raw events have no automatic backfill, and durable buckets use
+the same SQLite storage budget as the receiver.

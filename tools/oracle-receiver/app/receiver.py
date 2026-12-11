@@ -136,6 +136,22 @@ def connect_telemetry():
         started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
         PRIMARY KEY(router_id,session_id,customer_id,started_at)
     ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nms_rollup_receipts (
+        source TEXT NOT NULL,event_id TEXT NOT NULL,digest TEXT NOT NULL,sampled_at TEXT NOT NULL,
+        PRIMARY KEY(source,event_id)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS nms_rollup_receipt_age ON nms_rollup_receipts(sampled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS nms_rollup (
+        resolution TEXT NOT NULL,device INTEGER NOT NULL,metric TEXT NOT NULL,entity TEXT NOT NULL,bucket TEXT NOT NULL,
+        sample_count INTEGER NOT NULL,value_total REAL NOT NULL,min_value REAL NOT NULL,max_value REAL NOT NULL,
+        PRIMARY KEY(resolution,device,metric,entity,bucket)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS nms_rollup_age ON nms_rollup(resolution,bucket)")
+    db.execute("""CREATE TABLE IF NOT EXISTS nms_rollup_interfaces (
+        source TEXT NOT NULL,if_index INTEGER NOT NULL,stamp TEXT NOT NULL,rx INTEGER,tx INTEGER,
+        PRIMARY KEY(source,if_index)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS nms_rollup_interface_age ON nms_rollup_interfaces(stamp)")
     return db
 
 
@@ -239,6 +255,73 @@ def record_pppoe_sessions(db, source, payload):
                    (int(router),session,customer,remote,first,end))
 
 
+def record_nms_rollup(db, source, event_id, payload, serialized, now):
+    parts = source.split(":")
+    if len(parts)!=4 or parts[0]!="agent" or parts[2]!="device" or not all(
+        part.isascii() and part.isdecimal() and 0<int(part)<2**53 for part in (parts[1],parts[3])
+    ):
+        return False
+    stamp=session_timestamp(payload.get("source_timestamp"))
+    cutoff=(now-timedelta(days=90)).isoformat(timespec="milliseconds")
+    if not stamp or stamp<cutoff or stamp>(now+timedelta(minutes=5)).isoformat(timespec="milliseconds"):
+        return False
+    digest=hashlib.sha256(serialized.encode()).hexdigest()
+    receipt=db.execute("SELECT digest FROM nms_rollup_receipts WHERE source=? AND event_id=?",
+                       (source,event_id)).fetchone()
+    if receipt:
+        if receipt[0]!=digest:
+            raise EventConflict("NMS event ID conflict")
+        return True
+    metrics=payload.get("metrics")
+    samples={}
+    for row in metrics[:120] if isinstance(metrics,list) else []:
+        if not isinstance(row,dict):
+            continue
+        metric,entity,value=(row.get(key) for key in ("metric_key","entity_key","value"))
+        if (isinstance(metric,str) and 1<=len(metric)<=80 and isinstance(entity,str) and 1<=len(entity)<=120
+            and type(value) in (int,float) and abs(value)<=1e18):
+            samples[metric,entity]=value
+    interfaces=payload.get("interfaces")
+    for row in interfaces[:256] if isinstance(interfaces,list) else []:
+        if not isinstance(row,dict):
+            continue
+        name,value=row.get("if_name"),row.get("oper_status")
+        if isinstance(name,str) and 1<=len(name)<=120 and type(value) is int and 1<=value<=7:
+            samples.setdefault(("oper_status",name),value)
+        index=row.get("if_index")
+        if not isinstance(name,str) or not 1<=len(name)<=120 or type(index) is not int or not 0<index<2**53:
+            continue
+        rx,tx=(row.get(key) for key in ("rx_octets","tx_octets"))
+        rx,tx=(v if type(v) is int and 0<=v<2**63 else None for v in (rx,tx))
+        prior=db.execute("SELECT stamp,rx,tx FROM nms_rollup_interfaces WHERE source=? AND if_index=?",(source,index)).fetchone()
+        if prior and prior[0]>=stamp:
+            continue
+        if prior:
+            elapsed=(datetime.fromisoformat(stamp)-datetime.fromisoformat(prior[0])).total_seconds()
+            if 1<=elapsed<=3600:
+                for metric,current,previous in (("rx_bps",rx,prior[1]),("tx_bps",tx,prior[2])):
+                    if current is not None and previous is not None and current>=previous:
+                        samples.setdefault((metric,name),(current-previous)*8/elapsed)
+        if rx is not None or tx is not None:
+            db.execute("INSERT OR REPLACE INTO nms_rollup_interfaces VALUES(?,?,?,?,?)",(source,index,stamp,rx,tx))
+    if not samples:
+        return False
+    db.execute("DELETE FROM nms_rollup_receipts WHERE sampled_at<?",(cutoff,))
+    db.execute("DELETE FROM nms_rollup_interfaces WHERE stamp<?",(cutoff,))
+    db.execute("DELETE FROM nms_rollup WHERE resolution='hour' AND bucket<?",(cutoff[:13]+":00:00Z",))
+    db.execute("DELETE FROM nms_rollup WHERE resolution='day' AND bucket<?",
+               ((now-timedelta(days=365)).date().isoformat()+"T00:00:00Z",))
+    db.execute("INSERT INTO nms_rollup_receipts VALUES(?,?,?,?)",(source,event_id,digest,stamp))
+    db.executemany("""INSERT INTO nms_rollup VALUES(?,?,?,?,?,1,?,?,?)
+        ON CONFLICT(resolution,device,metric,entity,bucket) DO UPDATE SET sample_count=sample_count+1,
+         value_total=value_total+excluded.value_total,min_value=min(min_value,excluded.min_value),
+         max_value=max(max_value,excluded.max_value)""",
+        [(resolution,int(parts[3]),metric,entity,bucket,value,value,value)
+         for (metric,entity),value in samples.items()
+         for resolution,bucket in (("hour",stamp[:13]+":00:00Z"),("day",stamp[:10]+"T00:00:00Z"))])
+    return False
+
+
 def store_telemetry(event):
     family = event.get("family")
     if not isinstance(family, str) or family not in TELEMETRY_FAMILIES:
@@ -260,6 +343,13 @@ def store_telemetry(event):
                 if current[0] != payload:
                     raise EventConflict("Telemetry ID conflict")
                 return True
+            if family=="nms":
+                receipt=db.execute("SELECT digest FROM nms_rollup_receipts WHERE source=? AND event_id=?",
+                                   (event["source"],event["event_id"])).fetchone()
+                if receipt:
+                    if receipt[0]!=hashlib.sha256(payload.encode()).hexdigest():
+                        raise EventConflict("NMS event ID conflict")
+                    return True
             pressure = rotate_telemetry(db, now, incoming)
         if pressure:
             reclaim_telemetry(db, incoming)
@@ -273,6 +363,8 @@ def store_telemetry(event):
                 return True
             if telemetry_pressure(db, incoming):
                 raise sqlite3.OperationalError("Telemetry storage limit reached")
+            if family=="nms" and record_nms_rollup(db,event["source"],event["event_id"],event["payload"],payload,now):
+                return True
             db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
                        (family, event["source"], event["event_id"], now.isoformat(), payload))
             if family == "pppoe":
@@ -462,6 +554,15 @@ def nms_graph(device, metric, entity, start, end, bucket):
     args = (f"agent:%:device:{device}",metric,metric,entity,entity,start,start,end,end)
     with closing(connect_telemetry()) as db:
         db.row_factory=sqlite3.Row
+        if bucket!="raw":
+            durable=db.execute("""SELECT bucket AS source_timestamp,sum(value_total)/sum(sample_count) AS metric_value,
+              NULL AS metric_text,sum(sample_count) AS samples,min(min_value) AS minimum_value,max(max_value) AS maximum_value
+              FROM nms_rollup WHERE resolution=? AND device=? AND metric=? AND (?='' OR entity=?)
+              AND (?='' OR julianday(bucket)>=julianday(?)) AND (?='' OR julianday(bucket)<julianday(?))
+              GROUP BY bucket ORDER BY bucket LIMIT 2000""",
+              (bucket,device,metric,entity,entity,start,start,end,end)).fetchall()
+            if durable:
+                return [dict(row) for row in durable]
         if bucket=="raw":
             rows=db.execute(base+"SELECT source_timestamp,metric_value,metric_text FROM selected "
                             "ORDER BY julianday(source_timestamp) DESC LIMIT 2000",args).fetchall()[::-1]

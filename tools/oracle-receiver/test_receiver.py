@@ -235,6 +235,37 @@ class ReceiverTests(unittest.TestCase):
         nms = receiver.nms_graph(1,"temperature_c","sensor",start,"","hour")
         self.assertEqual([row["metric_value"] for row in nms],[10])
 
+    def test_durable_rollup_survives_raw_fifo_and_retries(self):
+        stamp=receiver.datetime.now(receiver.timezone.utc).isoformat()
+        event={"event_id":"nms-a","source":"agent:1:device:4","family":"nms",
+               "payload":{"source_timestamp":stamp,"metrics":[{"metric_key":"temperature_c","entity_key":"board","value":20}]}}
+        self.assertEqual(self.post(event,path="/telemetry")[0],200)
+        second={**event,"event_id":"nms-b","payload":{**event["payload"],
+                "metrics":[{"metric_key":"temperature_c","entity_key":"board","value":40}]}}
+        self.assertEqual(self.post(second,path="/telemetry")[0],200)
+        with closing(receiver.connect_telemetry()) as db, db:
+            db.execute("DELETE FROM telemetry WHERE family='nms'")
+        self.assertTrue(self.post(event,path="/telemetry")[1]["duplicate"])
+        conflict={**event,"payload":{**event["payload"],"metrics":[]}}
+        self.assertEqual(self.post(conflict,path="/telemetry")[0],409)
+        for resolution in ("hour","day"):
+            row,=receiver.nms_graph(4,"temperature_c","board","","",resolution)
+            self.assertEqual((row["metric_value"],row["samples"],row["minimum_value"],row["maximum_value"]),(30,2,20,40))
+        self.assertEqual(receiver.nms_graph(4,"temperature_c","board","","","raw"),[])
+
+    def test_rollup_interface_rates_do_not_bridge_resets(self):
+        now=receiver.datetime.now(receiver.timezone.utc)-receiver.timedelta(minutes=2)
+        for index,counter in enumerate((100,200,15,65)):
+            event={"family":"nms","source":"agent:2:device:7","event_id":f"port-{index}",
+                   "payload":{"source_timestamp":(now+receiver.timedelta(seconds=10*index)).isoformat(),
+                           "interfaces":[{"if_index":1,"if_name":"ether1","rx_octets":counter}]}}
+            self.assertEqual(self.post(event,path="/telemetry")[0],200)
+        with closing(receiver.connect_telemetry()) as db, db:
+            db.execute("DELETE FROM telemetry WHERE family='nms'")
+        row,=receiver.nms_graph(7,"rx_bps","ether1","","","day")
+        self.assertEqual(row["samples"],2)
+        self.assertEqual(row["metric_value"],60)
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()
