@@ -658,10 +658,11 @@
 
 @media screen and (max-width:520px){
  .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-quickbar .billing-reference-pills:has([data-client-status-tab]){
-  display:grid!important;grid-template-columns:repeat(12,minmax(0,1fr));width:100%;overflow:visible;
+  flex-wrap:wrap!important;gap:3px!important;overflow:visible;
  }
- .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-pills:has([data-client-status-tab])>a{grid-column:span 3;min-width:0;padding-inline:2px!important}
- .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-pills>a[data-client-status-tab]{grid-column:span 4}
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] .billing-reference-pills:has([data-client-status-tab])>a{
+  flex:1 0 auto;white-space:nowrap;padding-inline:2px!important
+ }
 }
 
 /* The automatic dark-theme ink selector must yield to saved button colors. */
