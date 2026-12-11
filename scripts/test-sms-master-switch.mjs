@@ -3808,6 +3808,19 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   beforeRun=()=>fixture.prepare("UPDATE scheduled_custom_sms SET encryption_iv='changed' WHERE request_id=?").run(altered.id);
   assert.equal(await record(altered.claim,goodReceipt),"not_eligible");beforeRun=()=>{};
   assert.equal(state(altered.id),"sending");
+  // A claim must own the exact reservation timestamp written by its CAS.
+  // Even an otherwise identical sending row must not accept a stale receipt.
+  for(const [n,clear] of [[273,false],[274,true]]){
+    const staleClaim=await own(n);
+    const original=fixture.prepare("SELECT reserved_at_ms FROM scheduled_custom_sms WHERE tenant_id='owner_standalone' AND request_id=?").get(staleClaim.id).reserved_at_ms;
+    assert.ok(Number.isSafeInteger(original)&&original>0);
+    beforeRun=()=>fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE tenant_id='owner_standalone' AND request_id=?").run(clear?null:original+1,staleClaim.id);
+    assert.equal(await record(staleClaim.claim,goodReceipt),"not_eligible");
+    beforeRun=()=>{};
+    assert.equal(state(staleClaim.id),"sending");
+    assert.equal(fingerprintOf(staleClaim.id),null);
+    assert.equal(await record(staleClaim.claim,null),"not_eligible");
+  }
   const uncertainOwned=await own(267);
   ambiguous=true;
   assert.equal(await record(uncertainOwned.claim,{...goodReceipt,body:{accepted:true,message_id:"synthetic-uncertain"}}),"unknown");ambiguous=false;

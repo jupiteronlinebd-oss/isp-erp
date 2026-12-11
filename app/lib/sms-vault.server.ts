@@ -461,7 +461,7 @@ export async function reviewDueHeldCustomSms(env:HeldSmsEnv,requestId:string,sti
  * and a separate atomic queued-to-sending transition. Never replay an
  * ambiguous receipt or infer delivery from the queued state.
  */
-async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,from:"held"|"queued",captureReservation?:(row:HeldSmsRow,review:HeldSmsReview)=>void):Promise<"changed"|"not_eligible"|"unknown">{
+async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,from:"held"|"queued",captureReservation?:(row:HeldSmsRow,review:HeldSmsReview,reservedAtMs:number)=>void):Promise<"changed"|"not_eligible"|"unknown">{
   const to=from==="held"?"queued":"sending";
   const root=env.SMS_VAULT_ROOT_KEY;
   const db=env.DB;
@@ -473,6 +473,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
     // Exact compare-and-set; match the reviewed ciphertext, metadata and
     // contact, require the current switch and active staff/customer, and
     // refuse any already-recorded immediate/bulk request with this ID.
+    const reservedAtMs=from==="queued"?Date.now():null;
     const result=await db.prepare(`UPDATE scheduled_custom_sms SET status=?,reserved_at_ms=?
       WHERE tenant_id=? AND request_id=? AND status=? AND reserved_at_ms IS NULL
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)
@@ -492,11 +493,11 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=?)
       AND ${scheduledSmsUnreservedChildSql("scheduled_custom_sms.request_id")}
       AND (${listPolicy.condition})`)
-      .bind(to,from==="queued"?Date.now():null,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
+      .bind(to,reservedAtMs,row.tenant_id,row.request_id,from,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,
         row.encrypted_credentials,row.encryption_iv,Date.now(),row.stored_phone,row.staff_id,row.staff_role,row.request_id,...listPolicy.values).run();
     if(!heldSmsBindingCurrent(env,db,root)||result?.success!==true||!Number.isInteger(result.meta?.changes)||![0,1].includes(result.meta.changes))return "unknown";
     if(result.meta.changes!==1)return "not_eligible";
-    if(from==="queued"&&captureReservation)captureReservation(row,candidate.review);
+    if(reservedAtMs!==null&&captureReservation)captureReservation(row,candidate.review,reservedAtMs);
     return "changed";
   }catch{return "unknown";}
 }
@@ -524,15 +525,15 @@ export async function reserveQueuedCustomSms(env:HeldSmsEnv,requestId:string,sti
  * Do not persist, serialize or reconstruct it on restart.
  */
 type ReservedSmsClaim=Readonly<{requestId:string}>;
-const reservedSmsClaims=new WeakMap<ReservedSmsClaim,{db:D1Database;root:string|undefined;row:HeldSmsRow;provider:SmsGatewayProvider|undefined}>();
+const reservedSmsClaims=new WeakMap<ReservedSmsClaim,{db:D1Database;root:string|undefined;row:HeldSmsRow;provider:SmsGatewayProvider|undefined;reservedAtMs:number}>();
 export async function reserveQueuedCustomSmsForWorker(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<
   {status:"reserved";claim:ReservedSmsClaim}|{status:"not_eligible"|"unknown"}
 >{
   const db=env.DB,root=env.SMS_VAULT_ROOT_KEY;
   let claim:ReservedSmsClaim|undefined;
-  const result=await transitionDueCustomSms(env,requestId,stillAuthorized,"queued",(row,review)=>{
+  const result=await transitionDueCustomSms(env,requestId,stillAuthorized,"queued",(row,review,reservedAtMs)=>{
     claim=Object.freeze({requestId:row.request_id});
-    reservedSmsClaims.set(claim,{db,root,row,provider:review.provider});
+    reservedSmsClaims.set(claim,{db,root,row,provider:review.provider,reservedAtMs});
   });
   if(result==="changed"&&claim)return {status:"reserved",claim};
   return {status:result==="changed"?"unknown":result};
@@ -576,7 +577,7 @@ export async function recordReservedCustomSmsReceipt(env:HeldSmsEnv,claim:Reserv
   if(!owned||!heldSmsBindingCurrent(env,owned.db,owned.root))return "not_eligible";
   // One shot even when the DB receipt is ambiguous. No automatic replay.
   reservedSmsClaims.delete(claim);
-  const {db,root,row,provider}=owned;
+  const {db,root,row,provider,reservedAtMs}=owned;
   let fingerprint:string|null=null;
   try{
     if(provider!==undefined&&provider!=="telegram_bot"&&provider!=="viber"&&
@@ -589,10 +590,11 @@ export async function recordReservedCustomSmsReceipt(env:HeldSmsEnv,claim:Reserv
   try{
     const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status=?,provider_receipt_fingerprint=?
       WHERE tenant_id=? AND request_id=? AND status='sending' AND provider_receipt_fingerprint IS NULL
+      AND reserved_at_ms=?
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=?
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)`)
-      .bind(accepted?"accepted":"unknown",fingerprint,row.tenant_id,row.request_id,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv).run();
+      .bind(accepted?"accepted":"unknown",fingerprint,row.tenant_id,row.request_id,reservedAtMs,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv).run();
     if(!heldSmsBindingCurrent(env,db,root)||saved?.success!==true||!Number.isInteger(saved.meta?.changes)||![0,1].includes(saved.meta.changes))return "unknown";
     if(saved.meta.changes===0)return "not_eligible";
     return accepted?"accepted":"unknown_recorded";
