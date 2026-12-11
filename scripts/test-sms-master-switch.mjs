@@ -3216,6 +3216,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const queue=(id,policy=env,authorize=async()=>true)=>vault.queueDueHeldCustomSms(policy,id,authorize);
   // A scheduled request ID is unique only within its tenant, not across tenants.
   const state=(id,tenant="owner_standalone")=>fixture.prepare("SELECT status FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").get(tenant,id).status;
+  // Absence is a separate assertion: never dereference a row that must not exist.
+  const assertNoScheduledRow=(id,tenant="owner_standalone")=>assert.equal(fixture.prepare("SELECT 1 FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").get(tenant,id),undefined);
   const ready=await seedDue(100);
   assert.equal(await queue(ready,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
   assert.equal(await queue(ready,env,async()=>false),"not_eligible");
@@ -3963,7 +3965,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     // either published list denies the current staff member.
     const freshAdmission=make(id+40);
     assert.equal(await admit({requestId:freshAdmission}),"conflict");
-    assert.equal(state(freshAdmission),undefined);
+    assertNoScheduledRow(freshAdmission);
     let admissionReviewed=false;
     const authorizeAdmission=async()=>{admissionReviewed=true;return true;};
     assert.equal(await inspect(env,authorizeAdmission,deniedDue),null);
@@ -3991,15 +3993,15 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     return true;
   }),"conflict");
   assert.equal(admissionChecks,2);
-  assert.equal(state(freshRace),undefined);
+  assertNoScheduledRow(freshRace);
   fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
   beforeRun=()=>fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
   assert.equal(await admit({requestId:freshRace}),"conflict");
-  assert.equal(state(freshRace),undefined);
+  assertNoScheduledRow(freshRace);
   beforeRun=()=>fixture.exec("UPDATE staff SET role='admin' WHERE id=7");
   fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
   assert.equal(await admit({requestId:freshRoleRace}),"conflict");
-  assert.equal(state(freshRoleRace),undefined);
+  assertNoScheduledRow(freshRoleRace);
   beforeRun=()=>{};
   fixture.exec("UPDATE staff SET role='staff' WHERE id=7");
   assert.equal(await admit({requestId:freshRace}),"held");
