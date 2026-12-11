@@ -3961,6 +3961,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     fixture.prepare("INSERT INTO settings VALUES(?,?)").run(key,JSON.stringify({revision:1,items}));
     let admissionReviewed=false;
     const authorizeAdmission=async()=>{admissionReviewed=true;return true;};
+    assert.equal(await inspect(env,authorizeAdmission,deniedDue),null);
+    assert.equal(await reviewReserved(denied.claim,authorizeAdmission),false);
     assert.equal(await queue(deniedDue,env,authorizeAdmission),"not_eligible");
     assert.equal(await reserve(deniedQueued,env,authorizeAdmission),"not_eligible");
     assert.equal(admissionReviewed,false);
@@ -3977,6 +3979,19 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   // before each atomic transition. Neither callback nor policy snapshot
   // alone may authorize a write after the current staff grant is revoked.
   const raceDue=await seedDue(330),raceQueued=await prepareQueued(331);
+  const reviewClaim=await own(332);
+  const revokeDuringReview=async()=>{fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");return true;};
+  const beforeReviewWrites=writes;
+  assert.ok(await inspect(env,async()=>true,raceDue));
+  assert.equal(await reviewReserved(reviewClaim.claim),true);
+  assert.equal(await inspect(env,revokeDuringReview,raceDue),null);
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
+  assert.equal(await reviewReserved(reviewClaim.claim,revokeDuringReview),false);
+  fixture.exec("DELETE FROM hrm_staff_permission_overrides WHERE permission_id=4");
+  assert.equal(writes,beforeReviewWrites);
+  assert.equal(state(raceDue),"held");
+  assert.equal(state(reviewClaim.id),"sending");
+  assert.equal(await record(reviewClaim.claim,null),"unknown_recorded");
   for(const [id,transition,expected] of [[raceDue,queue,"held"],[raceQueued,reserve,"queued"]]){
     beforeRun=()=>fixture.exec("INSERT INTO hrm_staff_permission_overrides VALUES(7,4,0)");
     assert.equal(await transition(id),"not_eligible");

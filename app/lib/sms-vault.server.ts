@@ -421,7 +421,7 @@ async function currentScheduledSmsListGrants(db:D1Database,row:HeldSmsRow):Promi
   }
   return [...keys];
 }
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string},verifyListGrants=false):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>;listGrants:readonly string[]}|null>{
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number},gatewayFence?:{key:string;value:string}):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>;listGrants:readonly string[]}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
@@ -470,7 +470,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
       dueAtMs:row.due_at_ms,authorizedAtMs:row.authorized_at_ms,phone:payload.phone,message:payload.message,
       ...(smsProvider(payload.provider)?{provider:payload.provider}:{})});
     if(!heldSmsBindingCurrent(env,db,root))return null;
-    const listGrants=verifyListGrants?await currentScheduledSmsListGrants(db,row):[];
+    const listGrants=await currentScheduledSmsListGrants(db,row);
     if(listGrants===null||!heldSmsBindingCurrent(env,db,root)||(await stillAuthorized(review))!==true||!heldSmsBindingCurrent(env,db,root))return null;
     // A change during decryption or permission lookup invalidates the review.
     // Compare the exact persisted envelope, metadata, current contact and role.
@@ -500,7 +500,7 @@ async function transitionDueCustomSms(env:HeldSmsEnv,requestId:string,stillAutho
   const db=env.DB;
   // Reuse the final dispatcher’s canonical list-grant resolver before
   // admission/reservation, not only immediately before provider I/O.
-  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from,undefined,undefined,true);
+  const candidate=await readDueHeldCustomSms(env,requestId,stillAuthorized,from);
   if(!candidate)return "not_eligible";
   const {row,listPolicy,listGrants}=candidate;
   if(!heldSmsBindingCurrent(env,db,root))return "not_eligible";
@@ -631,14 +631,14 @@ export async function dispatchReservedCustomSmsForWorker(env:HeldSmsEnv,claim:Re
         ctx.db===pinned.db&&ctx.tenantId===pinned.tenantId&&ctx.rootSecret===pinned.rootSecret&&
         ctx.approvedEndpoints?.[provider]===endpoint&&isCurrentSmsReservation(owned.reservedAtMs);
       const authorize=async(review:HeldSmsReview)=>localFence()&&review.provider===provider&&(await stillAuthorized(review))===true&&localFence();
-      const candidate=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,undefined,true);
+      const candidate=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned);
       if(candidate&&localFence()){
         const value=await readSmsVaultValue(pinned,provider);
         if(value!==null&&localFence()){
           const credentials=await openSmsGatewayCredentials(pinned,provider,parseSmsVaultEnvelope(value));
           const request=makeSmsGatewayRequest(pinned,provider,credentials,candidate.review.phone,candidate.review.message);
           if(provider==="android_sim_gateway"||provider==="whatsapp_qr_api")request.init.headers.set("Idempotency-Key",owned.row.request_id);
-          const finalReview=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,{key:smsVaultKey(pinned,provider),value},true);
+          const finalReview=await readDueHeldCustomSms(env,owned.row.request_id,authorize,"sending",owned,{key:smsVaultKey(pinned,provider),value});
           if(finalReview&&localFence()){
             const response=await fetch(request.url.href,request.init);
             if(response.ok)receipt={provider,httpOk:true,body:await response.json()};
