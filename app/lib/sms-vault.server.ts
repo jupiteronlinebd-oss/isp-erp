@@ -530,6 +530,14 @@ export async function reserveQueuedCustomSms(env:HeldSmsEnv,requestId:string,sti
  * Do not persist, serialize or reconstruct it on restart.
  */
 type ReservedSmsClaim=Readonly<{requestId:string}>;
+// Share the restart-recovery boundary with the read-only preflight. Expired
+// or future-dated reservations cannot start new provider work, even before
+// the next recovery sweep. Late receipt reconciliation remains independent.
+const SCHEDULED_SMS_RESERVATION_MAX_AGE_MS=24*60*60*1000;
+function isCurrentSmsReservation(reservedAtMs:number):boolean{
+  const now=Date.now();
+  return Number.isSafeInteger(reservedAtMs)&&reservedAtMs>0&&reservedAtMs<=now&&now-reservedAtMs<SCHEDULED_SMS_RESERVATION_MAX_AGE_MS;
+}
 const reservedSmsClaims=new WeakMap<ReservedSmsClaim,{db:D1Database;root:string|undefined;row:HeldSmsRow;provider:SmsGatewayProvider|undefined;reservedAtMs:number}>();
 export async function reserveQueuedCustomSmsForWorker(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<
   {status:"reserved";claim:ReservedSmsClaim}|{status:"not_eligible"|"unknown"}
@@ -553,12 +561,12 @@ export async function reserveQueuedCustomSmsForWorker(env:HeldSmsEnv,requestId:s
  */
 export async function reviewReservedCustomSmsForWorker(env:HeldSmsEnv,claim:ReservedSmsClaim,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<boolean>{
   const owned=reservedSmsClaims.get(claim);
-  if(!owned||!heldSmsBindingCurrent(env,owned.db,owned.root))return false;
+  if(!owned||!heldSmsBindingCurrent(env,owned.db,owned.root)||!isCurrentSmsReservation(owned.reservedAtMs))return false;
   const candidate=await readDueHeldCustomSms(env,owned.row.request_id,async review=>{
-    if(reservedSmsClaims.get(claim)!==owned||review.provider!==owned.provider)return false;
+    if(reservedSmsClaims.get(claim)!==owned||review.provider!==owned.provider||!isCurrentSmsReservation(owned.reservedAtMs))return false;
     return (await stillAuthorized(review))===true;
   },"sending",owned);
-  return candidate!==null&&reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root);
+  return candidate!==null&&reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root)&&isCurrentSmsReservation(owned.reservedAtMs);
 }
 
 /** Persist only a bounded provider-scoped fingerprint, not the raw response
@@ -638,7 +646,7 @@ export async function quarantineStaleScheduledSmsReservations(env:HeldSmsEnv,lim
     !Number.isSafeInteger(limit)||limit<1||limit>25)return {status:"unavailable"};
   // Conservative minimum age: never infer whether a recent submission
   // was attempted. A long-running/late response remains ambiguous.
-  const cutoff=Date.now()-24*60*60*1000;
+  const cutoff=Date.now()-SCHEDULED_SMS_RESERVATION_MAX_AGE_MS;
   if(!heldSmsBindingCurrent(env,db,root))return {status:"unavailable"};
   try{
     const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status='unknown'

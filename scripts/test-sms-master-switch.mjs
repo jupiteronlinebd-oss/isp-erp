@@ -3056,7 +3056,10 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec(migration);fixture.exec(migration);
   fixture.exec(read("migrations/2026-12-11-scheduled-sms-reservation-age.sql"));
   const merchant=load("app/lib/payment-merchant-vault.server.ts",{crypto,TextEncoder,TextDecoder,btoa,atob});
-  const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,require(name){
+  let reservationClock=null;
+  const vault=load("app/lib/sms-vault.server.ts",{crypto,TextEncoder,Date:class extends Date {
+    static now(){return reservationClock??Date.now();}
+  },require(name){
     if(name==="./sms")return shared;
     if(name==="./payment-merchant-vault.server")return merchant;
     throw Error(name);
@@ -3803,6 +3806,22 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
     assert.equal(await reviewReserved(preflight.claim,async()=>{alterPreflightTime(changed);return true;}),false);
     alterPreflightTime(initialReservationTime);
   }
+  // Keep the persisted timestamp unchanged: expiry must fail even when
+  // recovery has not run. Exercise the boundary, rollback and callback race.
+  try {
+    const expiry=initialReservationTime+24*60*60*1000;
+    reservationClock=initialReservationTime-1;
+    assert.equal(await reviewReserved(),false);
+    reservationClock=expiry-1;
+    assert.equal(await reviewReserved(),true);
+    reservationClock=expiry;
+    let expiredReviewed=false;
+    assert.equal(await reviewReserved(preflight.claim,async()=>{expiredReviewed=true;return true;}),false);
+    assert.equal(expiredReviewed,false);
+    reservationClock=expiry-1;
+    assert.equal(await reviewReserved(preflight.claim,async()=>{reservationClock=expiry;return true;}),false);
+    assert.equal(state(preflight.id),"sending");
+  } finally {reservationClock=null;}
   assert.equal(await reviewReserved(),true);
   assert.equal(writes,preflightWrites);
   assert.equal(state(preflight.id),"sending");
