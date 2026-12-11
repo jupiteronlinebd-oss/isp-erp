@@ -266,6 +266,31 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(row["samples"],2)
         self.assertEqual(row["metric_value"],60)
 
+    def test_local_alert_recovery_and_late_sample_fence(self):
+        base=receiver.datetime.now(receiver.timezone.utc)-receiver.timedelta(minutes=1)
+        def emit(key,seconds,temp):
+            return self.post({"family":"nms","source":"agent:1:device:4","event_id":key,
+                "alert_rules":[{"id":9,"rule_type":"high_temperature","threshold":40}],
+                "payload":{"source_timestamp":(base+receiver.timedelta(seconds=seconds)).isoformat(),
+                    "metrics":[{"entity_key":"board","metric_key":"temperature_c","value":temp}]}},path="/telemetry")
+        def status():
+            with closing(receiver.connect_telemetry()) as db:
+                return db.execute("SELECT detected_at,resolved_at FROM nms_sample_alerts WHERE device_id=4").fetchone()
+        self.assertEqual(emit("hot",0,60)[0],200)
+        opened=status()
+        self.assertIsNone(opened[1])
+        self.assertEqual(emit("cool",20,25)[0],200)
+        closed=status()
+        self.assertIsNotNone(closed[1])
+        self.assertEqual(emit("late",10,60)[0],200)
+        self.assertEqual(status(),closed)
+        with closing(receiver.connect_telemetry()) as db, db:
+            db.execute("DELETE FROM telemetry WHERE family='nms'")
+        self.assertTrue(emit("hot",0,60)[1]["duplicate"])
+        self.assertEqual(status(),closed)
+        self.assertEqual(emit("reopen",40,60)[0],200)
+        self.assertIsNone(status()[1])
+
     def rows(self):
         with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()

@@ -166,8 +166,8 @@ receiver's available retention window. The PPPoE traffic chart leaves reset
 and long-gap rates unknown. Receiver session facts represent observed
 activity and do not establish a current online or disconnected state.
 
-Windows collector-local storage, automated ONU mapping, and sample-derived
-alert processing still need migration before production cutover.
+Windows collector-local storage, automated ONU mapping, and the remaining
+alert workflows still need migration before production cutover.
 
 
 NMS staging writes preserve numeric hourly buckets for up to 90 days and
@@ -177,3 +177,11 @@ interface rates from consecutive increasing counters and skips gaps and
 resets. Rollups cover observations accepted after this receiver update.
 Existing raw events have no automatic backfill, and durable buckets use
 the same SQLite storage budget as the receiver.
+
+
+Staging NMS ingest transfers scoped rule IDs and thresholds from ERP to
+the receiver. The receiver derives port down, high temperature and ONU
+optical/status alert state transactionally with the sample. The NMS
+dashboard reads those alerts for the operator's authorized devices and
+enabled rules. Group optical alerts, webhook delivery for the receiver's
+alerts, and ONU auto-mapping are pending.

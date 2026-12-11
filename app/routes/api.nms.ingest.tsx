@@ -43,11 +43,16 @@ export async function action({request,context}:ActionFunctionArgs){
  if(env.COLLECTOR_TELEMETRY_MODE){
    const { storeCollectorSample, CollectorTelemetryConflict } = await import("../lib/collector-telemetry.server");
    try {
+     const rules = await env.DB.prepare(`SELECT r.id,r.rule_type,r.threshold
+       FROM nms_alert_rules r JOIN network_devices d ON d.id=?
+       WHERE r.is_enabled=1 AND r.rule_type IN ('device_down','high_temperature','onu_power')
+         AND (r.branch_id IS NULL OR r.branch_id=d.branch_id) AND (r.pop_id IS NULL OR r.pop_id=d.pop_id)
+       ORDER BY r.id LIMIT 64`).bind(deviceId).all();
      const committed = await storeCollectorSample(env,"nms","agent:"+agent.id+":device:"+deviceId,eventId,
        {event_type:type,source_timestamp:new Date(stamp).toISOString(),payload_hash:payloadHash,
         metrics:Array.isArray(body.metrics)?body.metrics.slice(0,120):[],
         interfaces:Array.isArray(body.interfaces)?body.interfaces.slice(0,256):[],
-        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]});
+        onus:Array.isArray(body.onus)?body.onus.slice(0,512):[]},rules.results);
      await env.DB.prepare("UPDATE nms_agent_registrations SET last_seen_at=datetime('now'),last_error=NULL WHERE id=?").bind(agent.id).run();
      return json({success:true,duplicate:committed.meta.changes===0,receipt});
    } catch(error) {

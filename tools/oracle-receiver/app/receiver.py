@@ -152,6 +152,13 @@ def connect_telemetry():
         PRIMARY KEY(source,if_index)
     ) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS nms_rollup_interface_age ON nms_rollup_interfaces(stamp)")
+    db.execute("""CREATE TABLE IF NOT EXISTS nms_sample_alerts (
+      id INTEGER PRIMARY KEY, rule_id INTEGER NOT NULL, device_id INTEGER NOT NULL,
+      entity_kind TEXT NOT NULL, entity_key TEXT NOT NULL, severity TEXT NOT NULL,
+      message TEXT NOT NULL, sampled_at TEXT NOT NULL, detected_at TEXT NOT NULL, resolved_at TEXT,
+      UNIQUE(rule_id,device_id,entity_kind,entity_key)
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS nms_sample_alert_scope ON nms_sample_alerts(device_id, sampled_at)")
     return db
 
 
@@ -322,6 +329,81 @@ def record_nms_rollup(db, source, event_id, payload, serialized, now):
     return False
 
 
+def evaluate_sample_alerts(db, event, now):
+    rules=event.get("alert_rules")
+    if not isinstance(rules,list) or not rules:
+        return
+    source=event["source"].split(":")
+    if len(source)!=4 or source[0]!="agent" or source[2]!="device" or not source[3].isascii() or not source[3].isdecimal() or len(source[3])>15:
+        return
+    device=int(source[3])
+    payload=event["payload"]
+    stamp=session_timestamp(payload.get("source_timestamp"))
+    cutoff=(now-timedelta(days=30)).isoformat(timespec="milliseconds")
+    if not stamp or stamp<cutoff or stamp>(now+timedelta(minutes=5)).isoformat(timespec="milliseconds"):
+        return
+    signals={}
+    metrics=payload.get("metrics")
+    for row in metrics[:120] if isinstance(metrics,list) else []:
+        if not isinstance(row,dict):
+            continue
+        metric,entity,value=(row.get(key) for key in ("metric_key","entity_key","value"))
+        if isinstance(entity,str) and 1<=len(entity)<=120 and type(value) in (int,float):
+            if metric=="temperature_c" and -273.15<=value<=1000:
+                signals["high_temperature","sensor",entity]=value
+            elif metric=="oper_status" and row.get("entity_kind")=="interface" and value in range(1,8):
+                signals["device_down","interface",entity]=value
+    interfaces=payload.get("interfaces")
+    for row in interfaces[:256] if isinstance(interfaces,list) else []:
+        if not isinstance(row,dict):
+            continue
+        entity,value=row.get("if_name"),row.get("oper_status")
+        if isinstance(entity,str) and 1<=len(entity)<=120 and type(value) is int and 1<=value<=7:
+            signals["device_down","interface",entity]=value
+    onus=payload.get("onus")
+    for row in onus[:512] if isinstance(onus,list) else []:
+        if not isinstance(row,dict):
+            continue
+        pon,onu,status,rx=(row.get(key) for key in ("pon_port_key","onu_key","status","rx_power_dbm"))
+        if (isinstance(pon,str) and 1<=len(pon)<=80 and isinstance(onu,str) and 1<=len(onu)<=120
+            and status in ("online","offline","los","unknown")):
+            signals["onu_power","onu",json.dumps([pon,onu],separators=(",",":"))]=(status,rx)
+    for rule in rules[:64]:
+        if not isinstance(rule,dict):
+            continue
+        rule_id,kind,threshold=(rule.get(key) for key in ("id","rule_type","threshold"))
+        if type(rule_id) is not int or not 0<rule_id<2**53 or (threshold is not None and type(threshold) not in (int,float)):
+            continue
+        for (signal,entity_kind,entity),value in signals.items():
+            if signal!=kind:
+                continue
+            severity="critical"
+            if kind=="onu_power":
+                status,rx=value
+                active=status in ("offline","los") or (status=="online" and type(rx) in (int,float) and threshold is not None and rx<=threshold)
+                if status=="unknown" or (status=="online" and threshold is not None and type(rx) not in (int,float)):
+                    continue
+                severity="warning" if status=="online" else "critical"
+                message=f"ONU {entity}: {status}, Rx {rx if type(rx) in (int,float) else 'unknown'} dBm"
+            elif kind=="high_temperature":
+                active=threshold is None or value>=threshold
+                message=f"{entity}: temperature {value} °C"
+            else:
+                active=value!=1
+                message=f"Port {entity} is down"
+            db.execute("""INSERT INTO nms_sample_alerts(rule_id,device_id,entity_kind,entity_key,severity,message,sampled_at,detected_at,resolved_at)
+              VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(rule_id,device_id,entity_kind,entity_key) DO UPDATE SET
+                sampled_at=excluded.sampled_at,
+                severity=CASE WHEN excluded.resolved_at IS NULL THEN excluded.severity ELSE nms_sample_alerts.severity END,
+                message=CASE WHEN excluded.resolved_at IS NULL THEN excluded.message ELSE nms_sample_alerts.message END,
+                detected_at=CASE WHEN excluded.resolved_at IS NULL AND nms_sample_alerts.resolved_at IS NOT NULL
+                                 THEN excluded.detected_at ELSE nms_sample_alerts.detected_at END,
+                resolved_at=CASE WHEN excluded.resolved_at IS NULL THEN NULL ELSE coalesce(nms_sample_alerts.resolved_at,excluded.resolved_at) END
+              WHERE excluded.sampled_at>nms_sample_alerts.sampled_at""",
+                       (rule_id,device,entity_kind,entity,severity,message,stamp,stamp,None if active else stamp))
+    db.execute("DELETE FROM nms_sample_alerts WHERE resolved_at IS NOT NULL AND sampled_at<?",(cutoff,))
+
+
 def store_telemetry(event):
     family = event.get("family")
     if not isinstance(family, str) or family not in TELEMETRY_FAMILIES:
@@ -367,6 +449,8 @@ def store_telemetry(event):
                 return True
             db.execute("INSERT INTO telemetry VALUES (?,?,?,?,?)",
                        (family, event["source"], event["event_id"], now.isoformat(), payload))
+            if family == "nms":
+                evaluate_sample_alerts(db,event,now)
             if family == "pppoe":
                 record_pppoe_sessions(db, event["source"], event["payload"])
                 cutoff = (now - timedelta(days=90)).isoformat(timespec="milliseconds")
@@ -931,6 +1015,31 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503,{"error":"storage_unavailable"})
 
+    def sample_alerts(self, query):
+        token=os.environ.get("COLLECTOR_QUERY_TOKEN","")
+        auth=self.headers.get("Authorization","").encode()
+        if not token or token==TOKEN or not hmac.compare_digest(auth,("Bearer "+token).encode()):
+            return self.reply(401,{"error":"unauthorized"})
+        try:
+            params=parse_qs(query,strict_parsing=True,max_num_fields=2)
+            if set(params)!={"devices","rules"} or any(len(v)!=1 for v in params.values()):
+                raise ValueError()
+            devices,rules=([int(v) for v in params[key][0].split(",")] for key in ("devices","rules"))
+            if len(devices)>500 or len(rules)>500 or any(not 0<v<2**53 for v in devices+rules):
+                raise ValueError()
+            with closing(connect_telemetry()) as db:
+                db.row_factory=sqlite3.Row
+                rows=db.execute("""SELECT id,device_id,entity_kind,entity_key,severity,message,detected_at,resolved_at
+                  FROM nms_sample_alerts WHERE device_id IN (SELECT value FROM json_each(?))
+                    AND rule_id IN (SELECT value FROM json_each(?))
+                    AND (resolved_at IS NULL OR resolved_at>detected_at)
+                  ORDER BY detected_at DESC,id DESC LIMIT 100""",(json.dumps(devices),json.dumps(rules))).fetchall()
+            return self.reply(200,{"rows":[dict(row) for row in rows]})
+        except (TypeError,ValueError):
+            return self.reply(400,{"error":"invalid_query"})
+        except sqlite3.Error:
+            return self.reply(503,{"error":"storage_unavailable"})
+
     def do_GET(self):
         route = self.path.partition("?")
         if route[0] == "/nms-history":
@@ -941,6 +1050,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.router_graph(route[2])
         if route[0] in {"/pppoe-usage","/pppoe-session","/pppoe-history"}:
             return self.pppoe_query(route[0],route[2])
+        if self.path.startswith("/nms-sample-alerts?"):
+            return self.sample_alerts(urlsplit(self.path).query)
         if self.path.startswith("/dis-participants?"):
             return self.dis_participants(urlsplit(self.path).query)
         if self.path == "/retention":
@@ -968,7 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                 return self.reply(400, {"error": "invalid_request_framing"})
             size = int(self.headers.get("Content-Length", "0"))
-            max_body = MAX_BODY + 4096 if self.path == "/telemetry" else MAX_BODY
+            max_body = MAX_BODY + 16384 if self.path == "/telemetry" else MAX_BODY
             if size <= 0 or size > max_body:
                 return self.reply(413, {"error": "invalid_size"})
 

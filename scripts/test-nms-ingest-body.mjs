@@ -104,6 +104,7 @@ const DB = {
             if (sql.includes("FROM nms_ingest_events")) return savedEvent;
             throw new Error("Unexpected query");
           },
+          async all() { assert.match(sql, /nms_alert_rules/); return {results:[]}; },
           async run() {
             assert.match(sql, /^UPDATE nms_agent_registrations/);
           },

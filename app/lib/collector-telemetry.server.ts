@@ -33,14 +33,14 @@ export async function storeRouterTelemetry(env: CollectorTelemetryEnv, family: "
 }
 
 export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "ping" | "bandwidth" | "nms" | "switch" | "btrc" | "pppoe",
-  source: string, eventId: string, payload: Record<string, unknown>) {
+  source: string, eventId: string, payload: Record<string, unknown>, alertRules?: unknown[]) {
   const { url, authorization } = await destination(env, "POST");
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     headers: { Authorization: authorization, "Content-Type": "application/json" },
-    body: JSON.stringify({ family, event_id: eventId, source, payload }),
+    body: JSON.stringify({ family, event_id: eventId, source, payload, ...(alertRules ? { alert_rules: alertRules } : {}) }),
   });
   if (response.status === 409) throw new CollectorTelemetryConflict("Telemetry ID conflict");
   if (!response.ok) throw Error("Collector rejected telemetry");
@@ -49,6 +49,18 @@ export async function storeCollectorSample(env: CollectorTelemetryEnv, family: "
     throw Error("Collector receipt mismatch");
   }
   return { meta: { changes: receipt.duplicate ? 0 : 1 } };
+}
+
+export async function readNmsSampleAlerts(env: CollectorTelemetryEnv, devices:number[], rules:number[]) {
+  if(!devices.length||!rules.length)return [];
+  const {url,authorization}=await destination(env,"GET");
+  url.pathname="/nms-sample-alerts";
+  url.search=new URLSearchParams({devices:devices.join(","),rules:rules.join(",")}).toString();
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:authorization}});
+  if(!response.ok)throw Error("Collector alerts unavailable");
+  const data=await response.json<{rows:{device_id:number;[key:string]:unknown}[]}>();
+  if(!Array.isArray(data.rows))throw Error("Invalid collector alert response");
+  return data.rows;
 }
 
 export async function readNmsHistory(env: CollectorTelemetryEnv, device:number, selection:{
