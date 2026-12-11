@@ -90,6 +90,34 @@ const assert=require("node:assert/strict");
       completed++;
      }finally{await page.close()}
     }
+  // Status navigation is deliberately separate from the Billing-filter landmark.
+  for(const width of [390,1440])for(const theme of ["light","dark"]){
+    const page=await browser.newPage({viewport:{width,height:880},colorScheme:theme});
+    const errors=[];page.on("pageerror",error=>errors.push(error.message));
+    await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    try{
+      const url=origin+"/?page=customers&theme="+theme+"&scenario=client-status-views";
+      await page.goto(url,{waitUntil:"domcontentloaded"});
+      const nav=page.locator("[data-client-status-views]");
+      await nav.waitFor({state:"visible"});
+      assert.equal(await nav.locator("a[href*='client_view=']").count(),7);
+      await nav.locator('a[href="/customers?client_view=all"]').click();
+      await page.locator('input[name="client_view"][value="all"]').waitFor({state:"attached"});
+      assert.equal(await page.locator('[data-client-id="999"]').count(),1);
+      await nav.locator('a[href="/customers?client_view=left"]').click();
+      const selected=await page.locator("#client-list-filters").evaluate(form=>new FormData(form).get("client_view"));
+      assert.equal(selected,"left");
+      assert.equal(await nav.locator('a[href="/customers/left"]').count(),1);
+      assert.equal(await page.locator("[data-staff-results] tr[data-client-id]").count(),1);
+      assert.equal(await page.locator("[data-client-status-views] .billing-reference-quickbar").count(),0);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth<=2));
+      assert.deepEqual(errors,[]);
+      await page.screenshot({path:path.join(evidence,"client-status-left-"+width+"-"+theme+".png"),fullPage:false});
+      await page.goto(url+"&deny_status=1",{waitUntil:"domcontentloaded"});
+      await page.locator("#client-list-filters").waitFor({state:"attached"});
+      assert.equal(await nav.count(),0);
+    }finally{await page.close()}
+  }
   assert.equal(completed,64);
   console.log("PASS actual four-route visual geometry: 4 lists x 8 widths x 2 themes = "+completed+" screenshots");
  }finally{

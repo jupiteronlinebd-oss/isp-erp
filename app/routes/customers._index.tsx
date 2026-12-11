@@ -544,12 +544,12 @@ const { allowedSort, preferenceOwner, listView, data, search, status, clientView
         </BillingReferenceActions>
       </header>
 
-      {canUseStatusViews&&<BillingReferenceQuickFilters label={t("Client status lists")} className="client-status-view-tabs">
+      {canUseStatusViews&&<nav data-client-status-views="" aria-label={t("Client status lists")}><div className="bl-quick-pills billing-reference-pills">
         <Link to="/customers" aria-current={!clientView?"page":undefined}>{t("Client List")}</Link>
         {CLIENT_DIRECTORY_VIEWS.map(view=><Link key={view} to={"/customers?client_view="+view} aria-current={clientView===view?"page":undefined}>{viewLabel(view)}</Link>)}
         <Link to="/billing/list">{t("Billing List")}</Link>
         {clientView==="left"&&<Link to="/customers/left">{t("Left recovery history")}</Link>}
-      </BillingReferenceQuickFilters>}
+      </div></nav>}
       <StaffSummaryCards list="clients" owner={preferenceOwner}><section data-staff-kpis className="roster-kpis billing-reference-kpis" aria-label={t("Customer Summary")} data-erp-style="item:client-summary">
         <Link className="roster-kpi" data-menu-key="client-summary-total" data-card-title={t("Total Clients")} data-tone="blue" aria-current={!activeFilters.length?"page":undefined} to={viewBase}><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
         {canFilterConnection&&<Link className="roster-kpi" data-menu-key="client-summary-online" data-card-title={t("Online Clients")} data-tone="green" aria-current={filters.connectionStatus==="online"?"page":undefined} to={viewQuery("connection_status=online")}><span className="roster-kpi-icon" aria-hidden="true">●</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
