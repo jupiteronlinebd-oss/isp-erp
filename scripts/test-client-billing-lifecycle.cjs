@@ -15,6 +15,7 @@ const {openingBillFor,activationReviewSettings,reactivateBill} = require("../app
 const {activationInvoiceStatements,assertActivationWrite,firstInvoiceWithActivation} = require("../app/lib/activation-invoice-writer.server.ts");
 const {planPendingInactivePppoe} = require("../app/lib/client-restriction-policy.ts");
 const {runScheduledMonthlyBilling,generateMonthlyInvoices} = require("../app/lib/monthly-billing.server.ts");
+const {generateMonthlyBtrcDisReport}=require("../workers/lib/btrc-dis-monthly.ts");
 if(before)require.extensions[".ts"]=before;else delete require.extensions[".ts"];
 const sql = new DatabaseSync(":memory:");
 sql.exec(`
@@ -129,6 +130,37 @@ const form=(settings,plan)=>new Map([["first_bill_choice",plan.firstChoice],["fi
   sql.exec("UPDATE monthly_billing_settings SET enabled=0 WHERE id=1");
   assert.equal(await runScheduledMonthlyBilling(db,new Date("2026-12-31T02:00:00Z")),null);
   await assert.rejects(generateMonthlyInvoices(db,{source:"manual"}),/Manual invoice generation is disabled/);
+
+  // Real scheduled billing and reporting share this synthetic database.
+  sql.exec(`
+    ALTER TABLE customers ADD COLUMN connection_type TEXT;
+    ALTER TABLE customers ADD COLUMN username TEXT;
+    ALTER TABLE customers ADD COLUMN server_name TEXT;
+    ALTER TABLE customers ADD COLUMN district TEXT;
+    ALTER TABLE customers ADD COLUMN upazila TEXT;
+    ALTER TABLE customers ADD COLUMN address TEXT;
+    ALTER TABLE customers ADD COLUMN present_address TEXT;
+    ALTER TABLE customers ADD COLUMN mobile_number TEXT;
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,speed_mbps);
+    CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id,ip_address,status,updated_at);
+    CREATE TABLE ip_address_allocations(id INTEGER PRIMARY KEY,customer_id,ip_address,status);
+    CREATE TABLE network_pppoe_sessions(id INTEGER PRIMARY KEY,customer_id,started_at,ended_at,last_seen_at);
+    CREATE TABLE btrc_dis_monthly_reports(report_month TEXT PRIMARY KEY,period_start_utc,period_end_utc,subscriber_count,session_count,source,report_json,status);
+    UPDATE customers SET username='fixture-free',client_type='Free' WHERE id=5;
+    UPDATE customers SET username='fixture-personal' WHERE id=6;
+    INSERT INTO customers(id,status,billing_status,client_type,username,monthly_bill)
+      VALUES(20,'active','free','Regular','fixture-no-session',0);
+    INSERT INTO network_pppoe_sessions VALUES
+      (1,5,'2026-11-10T01:00:00.000Z',NULL,'2026-11-10T02:00:00.000Z'),
+      (2,6,'2026-11-10T01:00:00.000Z',NULL,'2026-11-10T02:00:00.000Z');
+  `);
+  assert.equal((await generateMonthlyBtrcDisReport(db,"2026-11")).subscriberCount,2);
+  const report=JSON.parse(sql.prepare("SELECT report_json FROM btrc_dis_monthly_reports").get().report_json);
+  assert.deepEqual(report.rows.map(row=>row.client_username),["fixture-free","fixture-personal"]);
+  assert.deepEqual(report.rows.map(row=>row.selling_price_bdt_excluding_vat),[400,500],"Reported profile tariff is not an invoice or payment");
+  assert.equal((await generateMonthlyBtrcDisReport(db,"2026-11")).reason,"already_exists");
+  for(const id of [5,6,20])assert.equal(invoiceCount(id),0);
+  console.log("PASS Free and Personal stay invoice-free, but overlapping recorded sessions appear once in monthly DIS.");
   const beforeManual=sql.prepare("SELECT count(*) n FROM invoices").get().n;
   for(const file of ["api.invoices.tsx","api.billing-runs.tsx"]){
     const blocked=await invoke(route(file),{customer_id:1,amount:100,period:"2026-12",due_date:"2026-12-31"});
