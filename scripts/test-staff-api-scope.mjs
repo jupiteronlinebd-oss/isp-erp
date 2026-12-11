@@ -283,8 +283,15 @@ sqlite.exec("UPDATE payments SET discount_amount=NULL WHERE id=1");
 const legacyDue=(await (await reportApi.loader(args('/api/reports?report=due'))).json()).rows;
 assert.equal(legacyDue.find(row=>Number(row['Customer ID'])===1).Due,990);
 const before=writes;
-assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:3,amount:100}))).status,404);
-assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:1,package_id:3,amount:100}))).status,404,'Cannot select an invoice package from another branch');
+// Never expose a different response for foreign or owned customers/packages on
+// the retired manual-create path. Real invoice scope stays tested on reads here
+// and the actual historical writer and issued-invoice editor in test-invoice-editor.
+assert.equal((await invoiceApi.loader(args('/api/invoices?view=profile&customer_id=3'))).status,404,'Foreign customer invoice history is out of scope');
+for(const target of [{customer_id:3},{customer_id:1,package_id:3},{customer_id:1,package_id:1}]){
+  const rejected=await invoiceApi.action(args('/api/invoices','POST',{...target,amount:100}));
+  assert.equal(rejected.status,403);
+  assert.equal((await rejected.json()).code,'AUTOMATIC_BILLING_ONLY');
+}
 principal=actor(100,'manager',[...permissions,'payments.assign_receiver']);
 for(const receiverId of [200,999]) {
   assert.equal((await paymentApi.action(args('/api/payments','POST',{customer_code:'C1',invoice_id:1,amount:100,payment_method:'cash',received_by:receiverId}))).status,404,'Payment entry rejects receiving staff outside scope or absent');

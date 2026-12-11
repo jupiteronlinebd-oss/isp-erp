@@ -129,7 +129,11 @@ function fieldPolicy(f,list,id,changes){const items=layout.initialItems(list).ma
 // including its full dynamic authorization and source-policy predicates. It
 // receives only isolated fixture support tables, never real workspace data.
 if(process.argv.includes('--manual-create-sql')){
-  const f=fixture(),result=await invoke(f,request('POST',{customer_id:1,amount:250,due_date:'2026-11-30',billing_period:'2027-06',notify:false}));
+  const f=fixture(),before=rows(f,'invoices'),calls=notifications;
+  assert.equal((await invoke(f,request('POST',{customer_id:2,amount:100,notify:false}))).status,404,'Historical SQL denies another Branch/POP customer');
+  assert.equal((await invoke(f,request('POST',{customer_id:1,package_id:3,amount:100,notify:false}))).status,404,'Historical SQL denies another Branch package');
+  assert.equal(rows(f,'invoices'),before);assert.equal(notifications,calls);assert.equal(count(f,'erp_audit_logs'),0);
+  const result=await invoke(f,request('POST',{customer_id:1,amount:250,due_date:'2026-11-30',billing_period:'2027-06',notify:false}));
   assert.equal(result.status,201,JSON.stringify(result.body));
   const invoice=f.state.executed.find(statement=>/^\s*INSERT INTO invoices/.test(statement.sql));
   const audit=f.state.executed.find(statement=>/INSERT INTO erp_audit_logs/.test(statement.sql)&&statement.sql.includes('invoice.manual.create'));
