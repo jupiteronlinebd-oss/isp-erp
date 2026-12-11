@@ -391,16 +391,24 @@ export async function stageHeldCustomSms(env:HeldSmsEnv,input:HeldSmsInput,still
 // from trusted server state; this is not an HTTP/session impersonation API.
 type HeldSmsRow=SmsVaultEnvelope&{tenant_id:string;request_id:string;customer_id:number;staff_id:number;due_at_ms:number;authorized_at_ms:number;stored_phone:string;staff_role:string;status:string};
 type HeldSmsReview=Readonly<{requestId:string;customerId:number;staffId:number;dueAtMs:number;authorizedAtMs:number;phone:string;message:string;provider?:SmsGatewayProvider}>;
-async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"="held"):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
+function matchesHeldSmsSnapshot(row:HeldSmsRow,expected:HeldSmsRow):boolean{
+  return row.tenant_id===expected.tenant_id&&row.request_id===expected.request_id&&
+    row.customer_id===expected.customer_id&&row.staff_id===expected.staff_id&&row.due_at_ms===expected.due_at_ms&&
+    row.authorized_at_ms===expected.authorized_at_ms&&row.encrypted_credentials===expected.encrypted_credentials&&
+    row.encryption_iv===expected.encryption_iv&&row.stored_phone===expected.stored_phone&&row.staff_role===expected.staff_role;
+}
+async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>,expectedStatus:"held"|"queued"|"sending"="held",expectedReservation?:{row:HeldSmsRow;reservedAtMs:number}):Promise<{row:HeldSmsRow;review:HeldSmsReview;listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>}|null>{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return null;
+  if((expectedStatus==="sending")!==Boolean(expectedReservation))return null;
   const readCurrent=async(listPolicy:Awaited<ReturnType<typeof readListPolicyGuard>>)=>{
     if(!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT q.*,s.role AS staff_role,COALESCE(NULLIF(c.phone,''),c.mobile_number,'') AS stored_phone
       FROM scheduled_custom_sms q JOIN customers c ON c.id=q.customer_id JOIN staff s ON s.id=q.staff_id
       LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id
       WHERE q.tenant_id=? AND q.request_id=? AND q.status=? AND q.due_at_ms<=?
+      ${expectedReservation?"AND q.reserved_at_ms=? AND q.provider_receipt_fingerprint IS NULL":""}
       -- Legacy/imported case aliases must not authorize a second reservation.
       AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=q.tenant_id AND other.request_id=q.request_id COLLATE NOCASE AND other.request_id<>q.request_id)
       AND c.archived_at IS NULL AND s.is_active=1
@@ -413,14 +421,14 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
         AND lower(json_extract(CASE WHEN json_valid(message) THEN message ELSE '{}' END,'$.request_id'))=q.request_id)
       AND ${scheduledSmsUnreservedChildSql("q.request_id")}
       AND (${listPolicy.condition}) LIMIT 2`)
-      .bind(tenant,requestId,expectedStatus,Date.now(),...listPolicy.values).all<HeldSmsRow>();
+      .bind(tenant,requestId,expectedStatus,Date.now(),...(expectedReservation?[expectedReservation.reservedAtMs]:[]),...listPolicy.values).all<HeldSmsRow>();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Array.isArray(receipt.results)||receipt.results.length!==1)return null;
     return receipt.results[0]??null;
   };
   try{
     const listPolicy=await readListPolicyGuard(db);
     const row=await readCurrent(listPolicy);
-    if(!row||row.tenant_id!==tenant||row.request_id!==requestId||row.status!==expectedStatus||
+    if(!row||(expectedReservation&&!matchesHeldSmsSnapshot(row,expectedReservation.row))||row.tenant_id!==tenant||row.request_id!==requestId||row.status!==expectedStatus||
       !Number.isSafeInteger(row.customer_id)||row.customer_id<1||!Number.isSafeInteger(row.staff_id)||row.staff_id<1||
       typeof row.staff_role!=="string"||!row.staff_role.trim()||
       !Number.isSafeInteger(row.authorized_at_ms)||row.authorized_at_ms<1||!Number.isSafeInteger(row.due_at_ms)||
@@ -440,10 +448,7 @@ async function readDueHeldCustomSms(env:HeldSmsEnv,requestId:string,stillAuthori
     // Compare the exact persisted envelope, metadata, current contact and role.
     // A role transition invalidates a permission review even if Branch/POP scope still permits access.
     const fresh=await readCurrent(listPolicy);
-    if(!fresh||fresh.tenant_id!==row.tenant_id||fresh.request_id!==row.request_id||fresh.status!==row.status||
-      fresh.customer_id!==row.customer_id||fresh.staff_id!==row.staff_id||fresh.due_at_ms!==row.due_at_ms||
-      fresh.authorized_at_ms!==row.authorized_at_ms||fresh.encrypted_credentials!==row.encrypted_credentials||
-      fresh.encryption_iv!==row.encryption_iv||fresh.stored_phone!==row.stored_phone||fresh.staff_role!==row.staff_role||
+    if(!fresh||fresh.status!==row.status||!matchesHeldSmsSnapshot(fresh,row)||
       !heldSmsBindingCurrent(env,db,root))return null;
     // The review is not a send permit. A later consumer must atomically claim
     // and reauthorize again before any provider I/O; never serialize this payload.
@@ -537,6 +542,23 @@ export async function reserveQueuedCustomSmsForWorker(env:HeldSmsEnv,requestId:s
   });
   if(result==="changed"&&claim)return {status:"reserved",claim};
   return {status:result==="changed"?"unknown":result};
+}
+
+/** Dormant read-only preflight for an owned reservation. Reuse the due review
+ * and require its exact ciphertext, actor/contact, reservation timestamp and
+ * current consent, switch, list policy, permissions and deduplication.
+ * The caller must supply trusted authorization, not request input. The result
+ * is a point-in-time observation, NOT a send permit; no provider I/O, receipt
+ * consumption or queue transition occurs here. Never cache the result.
+ */
+export async function reviewReservedCustomSmsForWorker(env:HeldSmsEnv,claim:ReservedSmsClaim,stillAuthorized:(review:HeldSmsReview)=>Promise<boolean>):Promise<boolean>{
+  const owned=reservedSmsClaims.get(claim);
+  if(!owned||!heldSmsBindingCurrent(env,owned.db,owned.root))return false;
+  const candidate=await readDueHeldCustomSms(env,owned.row.request_id,async review=>{
+    if(reservedSmsClaims.get(claim)!==owned||review.provider!==owned.provider)return false;
+    return (await stillAuthorized(review))===true;
+  },"sending",owned);
+  return candidate!==null&&reservedSmsClaims.get(claim)===owned&&heldSmsBindingCurrent(env,owned.db,owned.root);
 }
 
 /** Persist only a bounded provider-scoped fingerprint, not the raw response

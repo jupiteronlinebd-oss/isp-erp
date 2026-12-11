@@ -3769,6 +3769,46 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   };
   const record=(claim,receipt,policy=env)=>vault.recordReservedCustomSmsReceipt(policy,claim,receipt);
   const goodReceipt={provider:"android_sim_gateway",httpOk:true,body:{accepted:true,message_id:"synthetic-only"}};
+  // Owned reservation preflight is read-only and independently rechecks current
+  // authorization, consent, switch and the exact reserved row. Never sends.
+  const preflight=await own(275);
+  const reviewReserved=(claim=preflight.claim,authorize=async()=>true,policy=env)=>vault.reviewReservedCustomSmsForWorker(policy,claim,authorize);
+  const preflightWrites=writes;
+  assert.equal(await reviewReserved(preflight.claim,async r=>r.requestId===preflight.id&&r.staffId===7&&r.customerId===11),true);
+  assert.equal(await reviewReserved({...preflight.claim}),false);
+  assert.equal(await reviewReserved(preflight.claim,async()=>true,{...env,DB:foreignDB}),false);
+  assert.equal(await reviewReserved(preflight.claim,async()=>true,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),false);
+  assert.equal(await reviewReserved(preflight.claim,async()=>1),false);
+  assert.equal(await reviewReserved(preflight.claim,async()=>{throw Error("unavailable");}),false);
+  for(const [change,restore] of [
+    ["UPDATE settings SET value='0'","UPDATE settings SET value='1'"],
+    ["UPDATE staff SET is_active=0 WHERE id=7","UPDATE staff SET is_active=1 WHERE id=7"],
+    ["UPDATE customers SET phone='01900000000' WHERE id=11","UPDATE customers SET phone='01700000000' WHERE id=11"],
+    ["UPDATE customer_notification_consent SET sms_opt_in=0 WHERE customer_id=11","UPDATE customer_notification_consent SET sms_opt_in=1 WHERE customer_id=11"]
+  ]){
+    fixture.exec(change);
+    assert.equal(await reviewReserved(),false);
+    fixture.exec(restore);
+    assert.equal(await reviewReserved(preflight.claim,async()=>{fixture.exec(change);return true;}),false);
+    fixture.exec(restore);
+  }
+  const initialReservationTime=fixture.prepare("SELECT reserved_at_ms FROM scheduled_custom_sms WHERE request_id=?").get(preflight.id).reserved_at_ms;
+  const alterPreflightTime=value=>fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE request_id=?").run(value,preflight.id);
+  for(const changed of [initialReservationTime+1,null]){
+    alterPreflightTime(changed);
+    let reviewed=false;
+    assert.equal(await reviewReserved(preflight.claim,async()=>{reviewed=true;return true;}),false);
+    assert.equal(reviewed,false);
+    alterPreflightTime(initialReservationTime);
+    assert.equal(await reviewReserved(preflight.claim,async()=>{alterPreflightTime(changed);return true;}),false);
+    alterPreflightTime(initialReservationTime);
+  }
+  assert.equal(await reviewReserved(),true);
+  assert.equal(writes,preflightWrites);
+  assert.equal(state(preflight.id),"sending");
+  assert.equal(await record(preflight.claim,null),"unknown_recorded");
+  assert.equal(await reviewReserved(),false);
+  console.log("PASS: dormant owned reservation preflight rechecks current authorization, exact reservation, consent and SMS switch; no dispatch.");
   const first=await own(260);
   assert.equal(await record({...first.claim},goodReceipt),"not_eligible");
   assert.equal(await record(first.claim,goodReceipt,{...env,PAYMENT_POLICY_TENANT_ID:"other"}),"not_eligible");
