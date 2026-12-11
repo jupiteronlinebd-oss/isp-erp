@@ -23,6 +23,8 @@ runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace }
 const workspace = {}, tenantPolicy = {};
 runInNewContext(transpile(read("app/lib/mikrotik-workspace.ts")), {exports:workspace});
 runInNewContext(transpile(read("app/lib/payment-tenant-policy.server.ts")), {exports:tenantPolicy});
+const storage = {};
+runInNewContext(transpile(read("app/lib/storage-governance.server.ts")), {exports:storage});
 const localAccounting = [];
 class CollectorTelemetryConflict extends Error {}
 const exports = {};
@@ -31,6 +33,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name === "../../app/lib/storage-governance.server") return storage;
     if (name.endsWith("collector-telemetry.server")) return {CollectorTelemetryConflict, async storeCollectorSample(_env,family,source,eventId,payload){
       localAccounting.push({family,source,eventId,payload});
       return {meta:{changes:1}};
@@ -59,7 +62,7 @@ const tokenA = "josmt_" + "a".repeat(64);
 const tokenB = "josmt_" + "b".repeat(64);
 const hash = token => createHash("sha256").update(token).digest("hex");
 
-function fixture(ipv6Columns = []) {
+function fixture(ipv6Columns = [], measuredBytes) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
@@ -93,7 +96,7 @@ function fixture(ipv6Columns = []) {
         values: [],
         bind(...values) { this.values = values; return this; },
         async first() { statements.push(sql); return sqlite.prepare(sql).get(...this.values) ?? null; },
-        async all() { statements.push(sql); return { results: sqlite.prepare(sql).all(...this.values) }; },
+        async all() { statements.push(sql); return { results: sqlite.prepare(sql).all(...this.values), meta:{size_after:measuredBytes} }; },
         async run() { statements.push(sql); return { meta: sqlite.prepare(sql).run(...this.values) }; },
       };
     },
@@ -132,6 +135,20 @@ async function ingest(f, records, { token = tokenA, eventId = "test-event-0001",
   });
   const response = await exports.handleMikrotikAgentAccounting(request, f.env);
   return { status: response.status, body: await response.json() };
+}
+
+// Load the real quota guard. No sample, session or event may be persisted
+// once the telemetry reserve is reached, even for a valid authenticated row.
+{
+  const f = fixture([],449_000_000);
+  try {
+    f.customer(1, "quota-check", 27);
+    const response = await ingest(f,[record("quota-check")]);
+    assert.equal(response.status,503);
+    assert.equal(f.sqlite.prepare("SELECT request_count FROM network_accounting_ingest_rate_limits WHERE router_id=101").get().request_count,1);
+    for(const table of ["network_accounting_events","network_pppoe_sessions","network_pppoe_usage_samples"])
+      assert.equal(f.rows(table).length,0,table+" must remain empty above the storage guard");
+  } finally { f.sqlite.close(); }
 }
 
 // A missing/unsupported RouterOS interface counter must never turn into a

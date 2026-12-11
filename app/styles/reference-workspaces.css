@@ -372,6 +372,12 @@
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] :is(.bl-topbar,.bl-head){display:contents!important}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-head>div:first-child{grid-area:title;min-width:0;padding-block:4px}
 .j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true] .bl-head>.bl-head-actions{grid-area:tools;max-width:none;position:static!important;display:flex!important;align-self:center;gap:3px;margin:0;padding:0}
+/* Give the expanded filters the full row on narrow screens. */
+.j-shell.appearance-shell[data-jupiter-brand] .j-content .bl-page[data-reference-invoice=true][data-bill-filters=true]{
+ grid-template-areas:"title title" "tools tools" "search search" "stats stats" "roster roster"
+}
+.bl-page[data-reference-invoice=true][data-bill-filters=true] .bl-head>.bl-head-actions{justify-self:end}
+.bl-page[data-reference-invoice=true][data-bill-filters=true]>.bl-filter>.bl-quickbar{position:static;inset:auto;margin-bottom:6px}
 .bl-page[data-reference-invoice=true]>.bl-filter{grid-area:search;min-width:0;align-self:center}.bl-page[data-reference-invoice=true]>.bl-stats{grid-area:stats}.bl-page[data-reference-invoice=true]>.bl-roster-card{grid-area:roster}
 .j-shell[data-jupiter-brand] .bl-page .ref-bill-refresh [data-menu-key=billing-refresh]{font-size:0!important;width:27px;min-width:27px;height:31px;display:inline-grid;place-items:center;border:1px solid var(--ref-line);background:var(--ref-white);color:inherit}.bl-page .ref-bill-refresh [data-menu-key=billing-refresh]::before{content:"↻";font-size:16px}
 .j-shell[data-jupiter-brand] .bl-page .ref-bill-refresh .list-tools{margin:0!important}
@@ -586,3 +592,13 @@
  .j-shell.appearance-shell[data-jupiter-brand] .j-content .left-card-table tr[data-left-expanded=true]>td[data-left-detail]::before{content:attr(data-left-label) ": ";color:var(--jos-muted);font-weight:650}
 }
 .left-card-avatar,.left-card-toggle{display:none}
+
+@media (max-width:760px){
+ .j-shell[data-jupiter-brand] [data-menu-key="monitoring-list-view-settings"] .list-columns[open] > .list-column-options{
+  position:fixed;
+  inset: min(25vh,180px) 16px auto;
+  width:auto;
+  max-width:none;
+  box-sizing:border-box;
+ }
+}

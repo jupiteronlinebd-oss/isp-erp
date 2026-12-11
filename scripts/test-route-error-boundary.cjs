@@ -806,7 +806,8 @@ void (async () => {
 void (async () => {
   let state='store', reads=0;
   const session={staffId:7,role:'staff',permissions:[]};
-  const route={}, report={status:'unknown'};
+  const route={}, report={status:'unknown'}, accountUsage={observed_at:'2026-12-11T12:00:00Z',values:{}};
+  let accountReads=0, sizeReads=0;
   const js=ts.transpileModule(fs.readFileSync('app/routes/storage-governance.tsx','utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
   }).outputText;
@@ -826,9 +827,12 @@ void (async () => {
         },
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
-      if(name==='../lib/storage-governance.server')return {async readStorageGovernance(value){
-        assert.equal(value,db);reads++;return report;
-      }};
+      if(name==='../lib/storage-governance.server')return {
+        D1_STORAGE_GUARD_BYTES:450_000_000,
+        async readStorageGovernance(value){assert.equal(value,db);reads++;return report;},
+        async readAccountStorageUsage(value){assert.equal(value,db);accountReads++;return accountUsage;},
+        async readD1BindingBytes(value){assert.equal(value,db);sizeReads++;return 123456;},
+      };
       if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
       throw Error('Unexpected import: '+name);
     },
@@ -846,16 +850,23 @@ void (async () => {
   state='healthy';
   await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
   assert.equal(reads,0);
+  assert.deepEqual([accountReads,sizeReads],[0,0]);
   for(const [role,permissions] of [['staff',['backup.view']],['admin',[]],['super_admin',[]]]){
     session.role=role;session.permissions=permissions;
     const result=await load();
     assert.equal(result.report,report);
+    assert.equal(result.accountUsage,accountUsage);
+    assert.equal(result.d1GuardBytes,450_000_000);
+    assert.equal(result.databases.length,1);
+    assert.equal(result.databases[0].name,'DB');
+    assert.equal(result.databases[0].bytes,123456);
     assert.equal(result.bindings.d1,true);
     assert.equal(result.bindings.kv,true);
     assert.equal(result.bindings.r2_documents,false);
     assert.equal(result.bindings.r2_backups,true);
   }
   assert.equal(reads,3);
+  assert.deepEqual([accountReads,sizeReads],[3,3]);
   console.log('PASS Storage Governance loader: retryable auth outage, genuine expiry, RBAC and read-only report.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 

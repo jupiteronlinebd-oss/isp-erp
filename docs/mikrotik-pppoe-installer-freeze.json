@@ -297,6 +297,19 @@
         "routeros-native-regression"
       ],
       "acceptance_evidence": "2026-12-03 owner-authorized final graph-fixture correction after b237d8d782e9235dd955c74b2082d34a6898bf7d. Oracle passed installation/isolation, controls, 5,001-secret inventory, 5,000-session upload and the strict overlap gate. The owner supplied the final graph traceback: the existing last-sample nonzero-rate assertion failed on RX/TX 0/0, while optional discovery returned HTTP 200. A narrow native probe demonstrated the setup gap directly: stream_started had fired while actual guest Ethernet byte counters remained unchanged. The unchanged canonical monitor produced positive typed traffic at measured 100-percent guest CPU, excluding the proposed intentional aggregate CPU-skip theory. The test now requires one active dedicated input flow, at least 16 KiB of fixture body and real guest RX progress, increasing byte counters and two consecutive positive native rate observations under one 20-second monotonic preparation deadline. Its 102/127-byte UART probes use neither HTTP helper traffic nor product globals. The canonical monitor still executes once with its existing 60-second limit and original typed/nonzero assertions; all 117 existing assertions and timeout arguments are retained, with additional preparation checks. The legacy flow remains unchanged; the final input uses 1,800 paced chunks to cover preparation and sampling. Existing protocol errors are checked immediately after overlap without clearing them, and fixed subphase receipts distinguish preparation, execution and sample failures. Python compilation, source regressions, independent AST/control-flow review and the exact patched graph-stage native proof under CPU pressure passed. The full final native rerun and exact-commit Oracle qualification/build/smoke/live verification remain mandatory and pending at capture. Every production script, backend, live customer timer, migration and release gate remains byte-identical to b237. All 67 descriptor boundaries and the coverage pin remain intact; this is candidate integrity, not post-live lifetime acceptance."
+    },
+    {
+      "owner_approval": "2026-12-12 Asia/Dhaka. The owner was warned that restoring the five named areas to deployment #1354 could remove new Collector session and command checks, with real router compatibility unverified. The exact written approval was “উল্লিখিত ৫টি অংশ #1354-এ ফেরানোর অনুমতি দিলাম”. The scope covers only the listed restoration, with #1354 retained on failure.",
+      "reason": "Reconcile upstream Collector changes in 1941b2a552d925c7c3535ea551ab3d2de8a5bc4d with the accepted Agent protocol before the requested roster release. Restore batch and operation tests and the three changed command and poll declarations. The five protected Worker route conditions already match #1354. Leave unrelated telemetry, quota checks and other protections intact.",
+      "previous_baseline": "Production #1354 at 5fceabb097614981b42a6442b88b3824a5078d28. Previous manifest SHA256 29a4dadcb19ccece5f5d798e89ad51316675719814801b24d5ae4b055ebd2190.",
+      "affected_boundaries": [
+        "agent-batch-protocol",
+        "agent-typed-operations",
+        "agent-poll-and-receipt",
+        "worker-agent-routes",
+        "typed-operation-regressions"
+      ],
+      "acceptance_evidence": "Local freeze verification passed for all 67 existing boundaries. The protected route block required no edit. Tests passed for typed operations, 5,201 accounts and 5,100 sessions, receipt and scope checks, optional Agent schema compatibility, tenant isolation, PPPoE accounting at quota and Collector telemetry. No hashes, selectors or coverage pins were updated. Real router acceptance, Oracle qualification and live verification remain separate. No new lifetime baseline is claimed."
     }
   ],
   "protected": [
