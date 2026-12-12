@@ -300,17 +300,27 @@ export async function revealSmsGatewayCredentials(
   ctx:SmsVaultContext,provider:SmsGatewayProvider,staffId:number
 ):Promise<SmsGatewayCredentials>{
   if(!Number.isSafeInteger(staffId)||staffId<1)throw new Error("Invalid audit actor");
-  const envelope=await readSmsVaultEnvelope(ctx,provider);
-  if(!envelope)throw new Error("SMS gateway not configured");
-  const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
-  const audit=await ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)")
-    .bind(JSON.stringify({action:"gateway_vault_revealed",tenant:ctx.tenantId,provider}),staffId).run();
+  // Keep the credential read, decryption and audit in the same authorized
+  // installation. Endpoint configuration is not needed for a reveal.
+  const pinned:SmsVaultContext={db:ctx.db,tenantId:ctx.tenantId,rootSecret:ctx.rootSecret,approvedEndpoints:{}};
+  const requireCurrent=()=>{
+    if(ctx.db!==pinned.db||ctx.tenantId!==pinned.tenantId||ctx.rootSecret!==pinned.rootSecret)
+      throw new Error("SMS vault context changed");
+  };
+  const value=await readSmsVaultValue(pinned,provider);
+  requireCurrent();
+  if(value===null)throw new Error("SMS gateway not configured");
+  const credentials=await openSmsGatewayCredentials(pinned,provider,parseSmsVaultEnvelope(value));
+  requireCurrent();
+  const audit=await pinned.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)")
+    .bind(JSON.stringify({action:"gateway_vault_revealed",tenant:pinned.tenantId,provider}),staffId).run();
+  requireCurrent();
   if(audit?.success!==true||audit.meta?.changes!==1)throw new Error("SMS reveal audit unavailable");
-  // The audited snapshot must still be current; a concurrent rotation or removal
-  // must not disclose stale credentials after the audit await.
-  const current=await readSmsVaultEnvelope(ctx,provider);
-  if(!current||current.encrypted_credentials!==envelope.encrypted_credentials||current.encryption_iv!==envelope.encryption_iv)
-    throw new Error("SMS gateway credentials changed");
+  // Compare the entire persisted revision, including its save receipt.
+  // An audit of an earlier row cannot authorize disclosure of a new revision.
+  const current=await readSmsVaultValue(pinned,provider);
+  requireCurrent();
+  if(current!==value)throw new Error("SMS gateway credentials changed");
   return credentials;
 }
 

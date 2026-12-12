@@ -1835,6 +1835,58 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
 }
 
 
+
+// A reveal must not cross installation boundaries during any async read,
+// decrypt or audit, even if the foreign fixture has the same encrypted row.
+{
+  for(const phase of ["none","read","decrypt","audit","final","revision"]){
+    for(const change of phase==="none"||phase==="revision"?["none"]:["db","tenant","root"]){
+      let reads=0,audits=0,decrypts=0,foreignReads=0;
+      const provider="android_sim_gateway",original=JSON.stringify({encrypted_credentials:"fixture",encryption_iv:"fixture",save_id:"old"});
+      const foreignDb={prepare(){foreignReads++;throw Error("Unexpected foreign database access");}};
+      const db={prepare(q){return {bind(...args){
+        if(q.startsWith("SELECT")){
+          assert.equal(args[0],"sms_vault:fixture:"+provider);
+          return {async first(){
+            reads++;mutate(reads===1?"read":"final");
+            return {value:phase==="revision"&&reads===2?JSON.stringify({...JSON.parse(original),save_id:"new"}):original};
+          }};
+        }
+        assert.ok(q.startsWith("INSERT INTO system_logs"));
+        return {async run(){
+          audits++;assert.equal(JSON.parse(args[0]).tenant,"fixture");
+          assert.equal(args[1],7);mutate("audit");
+          return {success:true,meta:{changes:1}};
+        }};
+      }}}};
+      const ctx={...vaultCtx,db};
+      function mutate(at){
+        if(at!==phase)return;
+        if(change==="db")ctx.db=foreignDb;
+        if(change==="tenant")ctx.tenantId="other";
+        if(change==="root")ctx.rootSecret="b".repeat(64);
+      }
+      const adapter=load("app/lib/sms-vault.server.ts",{
+        require(name){
+          if(name==="./sms")return shared;
+          if(name==="./payment-merchant-vault.server")return {decryptMerchant:async()=>{
+            decrypts++;mutate("decrypt");return {apiKey:"fixture"};
+          }};
+          throw Error("Unexpected dependency "+name);
+        },
+        fetch:()=>{throw Error("Reveal must not send");}
+      });
+      const reveal=()=>adapter.revealSmsGatewayCredentials(ctx,provider,7);
+      if(phase==="none")assert.equal((await reveal()).apiKey,"fixture");
+      else await assert.rejects(reveal,phase==="revision"?/SMS gateway credentials changed/:/SMS vault context changed/);
+      assert.equal(foreignReads,0);
+      assert.equal(decrypts,phase==="read"?0:1);
+      assert.equal(audits,phase==="read"||phase==="decrypt"?0:1);
+    }
+  }
+  console.log("PASS: reveal denies 12 installation mutations and a changed save revision without foreign reads or credential disclosure.");
+}
+
 // A stored encrypted envelope is not proof of local gateway readiness.
 // Reuse the actual adapter builder and synthetic credentials, never fetch.
 {
