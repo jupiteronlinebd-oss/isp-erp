@@ -3835,6 +3835,37 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   const deniedPage=await vault.admitDueCustomSmsBatch(env,2,async()=>false);
   assert.equal(deniedPage.status,"complete");assert.equal(deniedPage.notEligible,2);
   assert.equal(deniedPage.queued,0);assert.equal(deniedPage.nextCursor.requestId,deniedB);
+  // A mutable continuation must be snapshotted before the asynchronous
+  // persisted master-switch read, including rejection of invalid input.
+  for(const [start,patch,expected] of [
+    [{...deniedPage.nextCursor},{dueAtMs:0},[later]],
+    [{...deniedPage.nextCursor},{dueAtMs:1},[later]],
+    [{...deniedPage.nextCursor},{dueAtMs:Date.now(),requestId:later},[later]],
+    [{...deniedPage.nextCursor,dueAtMs:0},{...deniedPage.nextCursor},null],
+    [{...deniedPage.nextCursor},{},[later]],
+  ]){
+    const cursor={...start};
+    let switchReads=0;const reviewed=[];
+    const cursorDB={prepare(q){
+      const stmt=DB.prepare(q);
+      if(q!=="SELECT value FROM settings WHERE key=?")return stmt;
+      return {...stmt,bind(...args){
+        const bound=stmt.bind(...args);
+        return {...bound,async first(){
+          const result=await bound.first();
+          if(++switchReads===1)Object.assign(cursor,patch);
+          return result;
+        }};
+      }};
+    }};
+    const observed=await vault.admitDueCustomSmsBatch({...env,DB:cursorDB},2,
+      async r=>{reviewed.push(r.requestId);return false;},cursor);
+    assert.equal(observed.status,expected===null?"unavailable":"complete");
+    assert.equal(observed.queued,0);
+    assert.deepEqual(reviewed,expected??[]);
+    if(expected===null)assert.equal(switchReads,0);
+    assert.equal(state(deniedA),"held");assert.equal(state(deniedB),"held");assert.equal(state(later),"held");
+  }
   const laterPage=await vault.admitDueCustomSmsBatch(env,2,async r=>r.requestId===later,deniedPage.nextCursor);
   assert.equal(laterPage.status,"complete");assert.equal(laterPage.queued,1);assert.equal(laterPage.nextCursor,null);
   assert.equal(state(deniedA),"held");assert.equal(state(deniedB),"held");assert.equal(state(later),"queued");

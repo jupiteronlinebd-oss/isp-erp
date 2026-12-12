@@ -857,12 +857,13 @@ async function discoverDueCustomSmsPage(env:HeldSmsEnv,status:"held"|"queued",li
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     (status!=="held"&&status!=="queued")||!Number.isSafeInteger(limit)||limit<1||limit>25)return null;
   try{
-    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
     const now=Date.now();
-    // Snapshot the continuation before awaiting the database; use the same
-    // indexed order and strict keyset boundary even if earlier rows changed.
-    if(after!==null&&!validDueSmsCursor(after,now))return null;
+    // Snapshot and validate the caller's continuation before the first await,
+    // including the switch read. A mutable cursor cannot redirect this scan
+    // or turn an initially invalid boundary into an authorized continuation.
     const boundary=after===null?null:{dueAtMs:after.dueAtMs,requestId:after.requestId};
+    if(boundary!==null&&!validDueSmsCursor(boundary,now))return null;
+    if(!await isSmsModuleEnabled(db)||!heldSmsBindingCurrent(env,db,root))return null;
     const receipt=await db.prepare(`SELECT request_id,due_at_ms FROM scheduled_custom_sms
       WHERE tenant_id=? AND status=? AND due_at_ms<=?
       AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
