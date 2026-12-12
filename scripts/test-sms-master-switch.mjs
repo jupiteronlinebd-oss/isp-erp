@@ -3483,6 +3483,17 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   insertDiscovery("owner_standalone","malformed",999,"held");
   assert.equal(await discover(),null);
   assert.equal(writes,discoveryWrites);
+  // Apply the additive receipt migration to existing rows before recovery
+  // so both recovery paths can require the absence of receipt evidence.
+  const beforeReceiptMigration=fixture.prepare("SELECT * FROM scheduled_custom_sms ORDER BY tenant_id,request_id").all();
+  fixture.exec(read("migrations/2026-12-11-scheduled-sms-receipt-fingerprint.sql"));
+  const afterReceiptMigration=fixture.prepare("SELECT * FROM scheduled_custom_sms ORDER BY tenant_id,request_id").all();
+  assert.equal(afterReceiptMigration.length,beforeReceiptMigration.length);
+  for(const [i,row] of afterReceiptMigration.entries()){
+    const {provider_receipt_fingerprint,...previous}=row;
+    assert.equal(provider_receipt_fingerprint,null);
+    assert.deepEqual(previous,{...beforeReceiptMigration[i]});
+  }
   // Quarantine a known uncertain reservation even if the master switch is off.
   // No acceptance, requeue, provider call, or cross-tenant change is possible.
   const quarantine=(id,policy=env)=>vault.quarantineReservedCustomSms(policy,id);
@@ -3917,8 +3928,8 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE status='sending'").get().n,0);
   console.log("PASS: dormant durable held admission cursor, restart, CAS contention, malformed state, switch and uncertain item receipt; no dispatch.");
   // Synthetic response reconciliation: no provider calls, and no acceptance
-  // from an unowned, ambiguous or replayed reservation.
-  fixture.exec(read("migrations/2026-12-11-scheduled-sms-receipt-fingerprint.sql"));
+  // from an unowned, ambiguous or replayed reservation. The additive receipt
+  // migration was exercised earlier against existing rows.
   assert.equal(state(durableA),"queued");
   assert.equal(fixture.prepare("SELECT count(*) AS n FROM scheduled_custom_sms WHERE provider_receipt_fingerprint IS NOT NULL").get().n,0);
   fixture.exec("DELETE FROM scheduled_custom_sms");
@@ -4292,6 +4303,25 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("UPDATE settings SET value='1'");
   assert.equal(await reserve(aged.id),"not_eligible");
   assert.equal(await reserve(ambiguousAge.id),"not_eligible");
+  // Known-request recovery must also preserve undated, future-dated and
+  // receipt-bearing rows, including while the persisted switch is OFF.
+  const futureRecovery=await own(284),receiptRecovery=await own(285),knownRecovery=await own(286);
+  setAge(futureRecovery.id,Date.now()+86400000);
+  const recoveryFingerprint="e".repeat(64);
+  fixture.prepare("UPDATE scheduled_custom_sms SET provider_receipt_fingerprint=? WHERE tenant_id='owner_standalone' AND request_id=?").run(recoveryFingerprint,receiptRecovery.id);
+  insertDiscovery("other",knownRecovery.id,1000,"sending");
+  fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=? WHERE tenant_id='other' AND request_id=?").run(staleTime,knownRecovery.id);
+  fixture.exec("UPDATE settings SET value='0'");
+  for(const id of [legacy.id,futureRecovery.id,receiptRecovery.id]){
+    assert.equal(await quarantine(id),"not_eligible");
+    assert.equal(state(id),"sending");
+  }
+  assert.equal(fingerprintOf(receiptRecovery.id),recoveryFingerprint);
+  assert.equal(await quarantine(knownRecovery.id),"recorded");
+  assert.equal(state(knownRecovery.id),"unknown");
+  assert.equal(state(knownRecovery.id,"other"),"sending");
+  assert.equal(await quarantine(knownRecovery.id),"not_eligible");
+  fixture.exec("UPDATE settings SET value='1'");
   console.log("PASS: dormant bounded stale reservation quarantine, OFF recovery, legacy undated protection, tenant isolation, late receipt and ambiguous result; no dispatch.");
   fixture.close();
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");

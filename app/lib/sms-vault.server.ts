@@ -987,17 +987,22 @@ export async function admitDueCustomSmsPersisted(
 /** Dormant trusted-worker recovery primitive for a known uncertain reservation.
  * Never call from HTTP or from a periodic timeout alone: an in-flight provider
  * call could still be running. This records uncertainty only, never acceptance,
- * and cannot return a row to the queue. The master switch must not prevent
- * recording uncertainty after an earlier reservation. No provider I/O.
+ * and cannot return a row to the queue. Like restart recovery, leave rows
+ * without a reliable reservation date or with receipt evidence for review.
+ * The master switch must not prevent recording uncertainty after an earlier
+ * reservation. No provider I/O.
  */
 export async function quarantineReservedCustomSms(env:HeldSmsEnv,requestId:string):Promise<"recorded"|"not_eligible"|"unknown">{
   const tenant="owner_standalone",root=env.SMS_VAULT_ROOT_KEY,db=env.DB;
   if(!allowsLegacySmsInstallation(env)||typeof root!=="string"||root.length!==64||!/^[a-f0-9]{64}$/i.test(root)||
     typeof requestId!=="string"||requestId.length!==36||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))return "not_eligible";
   try{
+    const now=Date.now();
+    if(!heldSmsBindingCurrent(env,db,root))return "not_eligible";
     const receipt=await db.prepare(`UPDATE scheduled_custom_sms SET status='unknown'
-      WHERE tenant_id=? AND request_id=? AND status='sending' AND due_at_ms<=?`)
-      .bind(tenant,requestId,Date.now()).run();
+      WHERE tenant_id=? AND request_id=? AND status='sending' AND due_at_ms<=?
+      AND reserved_at_ms>0 AND reserved_at_ms<=? AND provider_receipt_fingerprint IS NULL`)
+      .bind(tenant,requestId,now,now).run();
     if(!heldSmsBindingCurrent(env,db,root)||receipt?.success!==true||!Number.isInteger(receipt.meta?.changes)||![0,1].includes(receipt.meta.changes))return "unknown";
     return receipt.meta.changes===1?"recorded":"not_eligible";
   }catch{return "unknown";}
