@@ -472,7 +472,7 @@ export default function App() {
                 >
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
-                    {item.label==="Clients"&&monitoringVisible&&<NavLink to={clientMonitoringLink.to} data-menu-key={clientMonitoringLink.key}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
+                    {item.label==="Clients"&&monitoringVisible&&<NavLink to={location.pathname.replace(/\/$/, "")==="/customers"?"/customers":clientMonitoringLink.to} end data-menu-key={clientMonitoringLink.key}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
                     {item.children.filter(child=>{
                       if(item.label==="Clients"&&child.to==="/customers"&&monitoringVisible)return false;
                       if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;

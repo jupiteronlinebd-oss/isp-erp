@@ -166,10 +166,11 @@ async function checkRestoredClientColumns(browser,origin){
   };
   const assertLeftCurrent=async(sidebar,view)=>{
    if(view!=="left")return;
-   const links=sidebar.locator('a[href="/customers"],a[href="/customers/left"]');
-   assert.equal(await links.count(),2,"Both permitted Client and Left list destinations remain available");
+   const links=sidebar.locator('a[href="/network/online-clients"],a[href="/customers/left"]');
+   assert.equal(await links.count(),2,"Both permitted Client Monitoring and Left list destinations remain available");
+   assert.equal(await sidebar.locator('a[href="/customers"]').count(),0,"Client Monitoring replaces the duplicate ordinary roster link");
    const states=await links.evaluateAll(nodes=>nodes.map(a=>({path:new URL(a.href).pathname,current:a.getAttribute("aria-current")==="page",active:a.classList.contains("active")})));
-   assert.deepEqual(states.filter(s=>s.current||s.active).map(s=>s.path),["/customers/left"],"Left roster must not also highlight ordinary Client List");
+   assert.deepEqual(states.filter(s=>s.current||s.active).map(s=>s.path),["/customers/left"],"Left roster must not also highlight Client Monitoring");
   };
   const visibleChrome=async(page,width,view)=>{
    const sidebar=page.locator(".j-sidebar").first();
