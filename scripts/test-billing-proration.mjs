@@ -43,6 +43,7 @@ sql.exec(`
 let actor={staffId:7,role:"staff",name:"Fixture",email:"fixture@example.test"};
 const calendar=load("app/lib/invoice-generation-calendar.ts");
 const routes={
+ "../lib/commercial-license.server":{requireLicensedAction:async()=>null},
  "../lib/auth.server":{getStaffSession:async()=>actor,hasPermission:()=>true,isSameOrigin:()=>true},
  "../lib/billing-proration.server":policy,"../lib/monthly-billing.server":billing,
  "../lib/customer-branch-scope.server":scope,"../lib/invoice-generation-calendar":calendar,
