@@ -3994,16 +3994,25 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("UPDATE settings SET value='0'");
   assert.equal(await record(first.claim,goodReceipt),"accepted");
   assert.equal(state(first.id),"accepted");
-  const fingerprintOf=id=>fixture.prepare("SELECT provider_receipt_fingerprint AS hash FROM scheduled_custom_sms WHERE request_id=?").get(id)?.hash;
+  const fingerprintOf=(id,tenant="owner_standalone")=>fixture.prepare("SELECT provider_receipt_fingerprint AS hash FROM scheduled_custom_sms WHERE tenant_id=? AND request_id=?").get(tenant,id)?.hash;
   const expectedHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["android_sim_gateway","synthetic-only"])))),b=>b.toString(16).padStart(2,"0")).join("");
   assert.equal(fingerprintOf(first.id),expectedHash);
   assert.equal(await record(first.claim,goodReceipt),"not_eligible");
   fixture.exec("UPDATE settings SET value='1'");
   // A different reservation cannot reuse the same accepted provider ID.
+  // Insert the foreign same-ID row first: an unscoped receipt assertion
+  // would otherwise read its fingerprint instead of the owner reservation.
+  const foreignHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["android_sim_gateway","fixture-other-tenant-same-request"])))),b=>b.toString(16).padStart(2,"0")).join("");
+  insertDiscovery("other",make(270),1000,"accepted");
+  fixture.prepare("UPDATE scheduled_custom_sms SET provider_receipt_fingerprint=? WHERE tenant_id=? AND request_id=?").run(foreignHash,"other",make(270));
   const duplicateReceipt=await own(270);
+  assert.equal(fingerprintOf(duplicateReceipt.id),null);
+  assert.equal(fingerprintOf(duplicateReceipt.id,"other"),foreignHash);
   assert.equal(await record(duplicateReceipt.claim,goodReceipt),"unknown_recorded");
   assert.equal(state(duplicateReceipt.id),"unknown");
   assert.equal(fingerprintOf(duplicateReceipt.id),null);
+  assert.equal(state(duplicateReceipt.id,"other"),"accepted");
+  assert.equal(fingerprintOf(duplicateReceipt.id,"other"),foreignHash);
   assert.equal(await record(duplicateReceipt.claim,goodReceipt),"not_eligible");
   assert.equal(await reserve(duplicateReceipt.id),"not_eligible");
   assert.equal(fingerprintOf(first.id),expectedHash);
@@ -4036,6 +4045,7 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   assert.equal(state(isolatedReceipt.id),"accepted");
   assert.equal(fingerprintOf(isolatedReceipt.id),isolatedHash);
   assert.equal(state(make(279),"other"),"accepted");
+  assert.equal(fingerprintOf(make(279),"other"),isolatedHash);
   for(const [n,provider,receipt] of [
     [261,"android_sim_gateway",null],
     [262,"android_sim_gateway",{...goodReceipt,httpOk:"true"}],
