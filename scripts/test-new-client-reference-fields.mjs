@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const source=readFileSync("app/routes/customers.new.tsx","utf8");
 const backend=readFileSync("app/lib/db.ts","utf8");
 const workflow=readFileSync(".github/workflows/fast-erp-checks.yml","utf8");
 
 assert.match(source, /name="protocol_type" value=\{protocol\}/, "New Client exposes protocol selection without silently switching existing customers to PPPoE");
-assert.match(source,/\[protocol,setProtocol\]\s*=\s*useState\(""\)/,"Protocol starts unselected");
+// Exercise the actual initializer. A tenant with only one available protocol
+// can preselect it, but an empty list or a choice must not imply PPPoE.
+const initializer=source.match(/\[protocol,setProtocol\]\s*=\s*useState\(([^\n]+)\);/);
+assert.ok(initializer,"New Client protocol must have an explicit initial value");
+for(const [options,expected] of [[[],""],[["ipoe"],"ipoe"],[["pppoe"],"pppoe"],[["pppoe","ipoe"],""],[["dhcp","static-ip","hotspot"],""]]){
+  const actual=runInNewContext(initializer[1],{
+    choices(key){assert.equal(key,"protocol-type");return options.map(value=>({value}));}
+  },{timeout:1000});
+  assert.equal(actual,expected,"Preselect only the sole configured protocol for "+JSON.stringify(options));
+}
 for(const value of ["pppoe","ipoe","static-ip","hotspot","dhcp"]){
   const seed=readFileSync('migrations/2026-12-06-unified-configuration.sql','utf8');
   assert.ok(seed.includes("'"+value+"'") && source.includes('choices("protocol-type").map('), "Missing configurable default protocol "+value);

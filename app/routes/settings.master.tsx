@@ -1,11 +1,12 @@
 import {settingsTabAccess} from "../lib/payment-settings-access.server";
 import {invoiceBrandPermission} from "../lib/invoice-presentation";
 import {exportPolicy,setExportPolicy} from "../lib/export-guard.server";
+import {loginLocationRequired,saveLoginLocation} from "../lib/login-location.server";
 import {enterpriseFeatures,featureEnabled,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
 import {isSameOrigin} from "../lib/auth.server";
-import {Form,type ActionFunctionArgs} from "react-router";
+import {Form,useFetcher,data as routeData,type ActionFunctionArgs} from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
@@ -15,7 +16,17 @@ import { useSettingsMenu, useIspRolesLabel } from "../components/SettingsWorkspa
 export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
  if(!actor||request.method!=="POST"||!isSameOrigin(request))throw new Response("Unauthorized",{status:403});
- const form=await request.formData();if(form.get("intent")==="export-policy"){await setExportPolicy(env,actor,String(form.get("mode")));return {saved:true};}await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
+ const form=await request.formData();
+ if(form.get("intent")==="login-location"){
+   try {
+     await saveLoginLocation(env,actor,form.get("mode"),form.get("expected"));
+     return {saved:true,required:form.get("mode")==="on"};
+   } catch(error) {
+     const status=error instanceof Response?error.status:503;
+     return routeData({saved:false,status},{status,headers:{"Cache-Control":"no-store"}});
+   }
+ }
+ if(form.get("intent")==="export-policy"){await setExportPolicy(env,actor,String(form.get("mode")));return {saved:true};}await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
  return {saved:true};
 }
 export async function loader({context,request}:LoaderFunctionArgs) {
@@ -32,10 +43,10 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       throw new Response("Settings temporarily unavailable",{status:503,headers:{"Retry-After":"10"}});
     });
   const head=scope==="global" && await canManageFeatures(context.cloudflare.env,session);
-  const exportSettings=head?await exportPolicy(context.cloudflare.env):null;
+  const [exportSettings,locationRequired]=head?await Promise.all([exportPolicy(env),loginLocationRequired(env)]):[null,null];
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
   return {
-    exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
+    loginLocationRequired:locationRequired,exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
     enterprise:head?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked):[],
     canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
     canUseRetention:hasPermission(session,"customers.retention.manage")&&await featureEnabled(context.cloudflare.env,"churn_optical"),
@@ -59,6 +70,37 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     ]
   };
 }
+function LoginLocationSetting({required}:{required:boolean}){
+  const {language}=useUiLanguage();
+  const bn=language==="bn";
+  const fetcher=useFetcher<{saved:boolean;required?:boolean;status?:number}>();
+  const [enabled,setEnabled]=useState(required);
+  useEffect(()=>setEnabled(required),[required]);
+  const busy=fetcher.state!=="idle",changed=enabled!==required;
+  const label=bn?"লগইনের জন্য লোকেশন বাধ্যতামূলক":"Require location at login";
+  const result=fetcher.data;
+  return <fetcher.Form className="login-location-setting" data-section-key="login-location" method="post" id="login-location">
+    <input type="hidden" name="intent" value="login-location"/>
+    <input type="hidden" name="expected" value={required?"on":"off"}/>
+    <input type="hidden" name="mode" value={enabled?"on":"off"}/>
+    <div>
+      <strong>{label}</strong>
+      <p id="login-location-help">{bn
+        ?"OFF করলে স্টাফ ও গ্রাহক লোকেশন ছাড়াই লগইন করতে পারবেন। কর্মীর জন্য নির্ধারিত এলাকার বাধ্যবাধকতা ও হাজিরার নিয়ম বহাল থাকবে।"
+        :"OFF lets staff and customers sign in without location. Individual duty-area blocks and attendance rules still apply."}</p>
+    </div>
+    <div className="login-location-actions">
+      <button type="button" role="switch" aria-checked={enabled} aria-label={label} aria-describedby="login-location-help"
+        disabled={busy} onClick={()=>setEnabled(v=>!v)}>{enabled?"ON":"OFF"}</button>
+      <button type="submit" disabled={busy||!changed}>{busy?(bn?"সেভ হচ্ছে…":"Saving…"):(bn?"সেভ করুন":"Save")}</button>
+    </div>
+    {!busy&&result?.saved===false?<p role="alert">{result.status===409
+      ?(bn?"সেটিং বদলেছে। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।":"Settings changed. Reload the page and try again.")
+      :(bn?"সেটিং সেভ হয়নি। অনুমতি ও সংযোগ যাচাই করুন।":"Could not save. Check your access and connection.")}</p>
+      :<p role="status">{changed?(bn?"সেভ করলে পরের লগইন থেকে এই নিয়ম কার্যকর হবে।":"Save to apply this change at the next login.")
+        :!busy&&result?.saved&&result.required===required?(bn?"সেটিং সেভ হয়েছে।":"Setting saved."):""}</p>}
+  </fetcher.Form>;
+}
 export default function MasterSettings(){
   const data=useLoaderData<typeof loader>();
   const rolesLabel = useIspRolesLabel();
@@ -68,6 +110,7 @@ export default function MasterSettings(){
   const sections = data.sections.filter(section => section.show && menuVisible(section.to) && [section.to === "/staff-permissions" ? rolesLabel : section.title,section.description].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
   return <main className="master-settings">
     <header><p>Settings / Workspace</p><h1>Master Settings</h1></header>
+    {typeof data.loginLocationRequired==="boolean"&&<LoginLocationSetting required={data.loginLocationRequired}/>}
     {data.exportSettings&&<details><summary>Report export controls</summary><Form method="post"><input type="hidden" name="intent" value="export-policy"/>
     <label>Mass export lock <select name="mode" defaultValue={data.exportSettings.locked?"on":"off"}><option value="off">OFF</option><option value="on">ON</option></select></label>
     <p>When enabled, staff need the bulk export permission for report and finance journal CSV downloads.</p><button>Save</button></Form>
