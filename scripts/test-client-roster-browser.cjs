@@ -1086,6 +1086,28 @@ async function connectionStatusOnly(){
   console.log(`PASS connection-status-only: ${captures.length} route/viewport/theme cases`);
 }
 
+async function checkDailyReviewDialogs(page,origin,theme) {
+  await page.goto(origin+'/?page=daily&collection-review=1&theme='+theme);
+  const dialog=page.locator('dialog.entry-review');
+  await page.getByRole('button',{name:'Approve payment 90',exact:true}).click();
+  await dialog.waitFor();
+  assert.match(await dialog.locator('#review-summary').innerText(),/1 ·/);
+  await assertMenuBounds(page,dialog,'Approve payment');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Reject payment 90',exact:true}).click();
+  const reason=dialog.locator('#payment-reject-reason');
+  const confirm=dialog.locator('button[data-decision=reject]');
+  await reason.waitFor();
+  assert.equal(await reason.evaluate(el=>el===document.activeElement),true);
+  assert.equal(await confirm.isEnabled(),false);
+  await reason.fill('Fixture rejection reason');
+  assert.equal(await confirm.isEnabled(),true);
+  await assertMenuBounds(page,dialog,'Reject payment');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+}
+
 async function main() {
   reportBrowserCheck('started','build');
   const built = await buildPreview(output);
@@ -1097,7 +1119,7 @@ async function main() {
   const startPhase=phase=>{finishPhase();activePhase=phase;phaseFailures=failures.length;reportBrowserCheck('started',phase);};
   try {
     startPhase('launch');
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    browser = await chromium.launch({ headless: true, executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     startPhase('network-reference');
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
@@ -1624,6 +1646,7 @@ async function main() {
         assert.equal(page.url(),current);
         await modal.locator('.quick-collect-close').click();
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        await checkDailyReviewDialogs(page,origin,'light');
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
         console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
@@ -1733,7 +1756,17 @@ async function main() {
         assert.equal(await cash.inputValue(),cashBefore);
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='LOADER').length),requestsBefore);
         await page.screenshot({path:path.join(output,label+'-checkbox-list.png'),fullPage:false});
-        await dialog.locator('.quick-collect-reference-picker summary').click();
+        const picker=dialog.locator('.quick-collect-reference-picker'), trigger=picker.locator('summary');
+        await dialog.locator("header h2").click();
+        assert.equal(await picker.getAttribute('open'),null,'Outside click closes month choices');
+        await trigger.click();
+        await trigger.press('Escape');
+        assert.equal(await picker.getAttribute('open'),null,'Escape closes month choices without closing the receive dialog');
+        assert.equal(await dialog.isVisible(),true);
+        await trigger.click();
+        await picker.locator('.quick-collect-reference-panel > button').click();
+        assert.equal(await picker.getAttribute('open'),null,'Done closes month choices');
+        assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),2);
         await page.screenshot({path:path.join(output,label+'-chips.png'),fullPage:false});
         await dialog.locator('.quick-collect-month-references ul li button').first().click();
         assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),1);

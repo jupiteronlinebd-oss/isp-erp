@@ -145,6 +145,9 @@
 .quick-collect-month-references li{display:flex;align-items:center;gap:4px;background:var(--receive-wash);padding:3px 7px;border-radius:999px}
 .quick-collect-content .quick-collect-month-references li button{min-height:26px;padding:1px 5px;border-radius:999px}
 
+.quick-collect-reference-picker{position:relative;min-width:0}
+.quick-collect-reference-panel{position:absolute;z-index:5;inset-inline-end:0;inset-block-start:calc(100% + 4px);display:grid;gap:6px;width:min(300px,calc(100vw - 40px));box-sizing:border-box;padding:10px;border:1px solid var(--receive-line);border-radius:8px;background:var(--receive-paper);box-shadow:0 6px 18px #16102933}
+.quick-collect-reference-panel>button{justify-self:end}
 .quick-collect-reference-picker summary{cursor:pointer;min-height:44px;line-height:44px;font-weight:700;color:var(--receive-link)}
 .quick-collect-month-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;max-height:176px;overflow:auto}
 .quick-collect-content .quick-collect-month-list label{display:flex;align-items:center;gap:6px;min-height:44px;margin:0}
@@ -208,7 +211,7 @@
  .quick-collect-facts{grid-column:1/-1}
  .quick-collect-month-references{grid-template-columns:minmax(0,1fr) minmax(0,1.04fr);align-items:center;align-content:start;border:0;margin:0;padding:0;gap:3px 5px;font-size:11px}
  .quick-collect-month-references>strong{font-size:10px;color:var(--receive-muted);text-transform:uppercase}
- .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-month-references>small,.quick-collect-month-references>ul{grid-column:1/-1}
  .quick-collect-month-references>small{font-size:10.5px;line-height:1.2}
  .quick-collect-reference-picker summary{min-height:30px;line-height:1.35;border:1px solid var(--receive-line);padding:6px;border-radius:3px}
  .quick-collect-month-print{align-content:center;justify-content:flex-start;font-size:11px;line-height:1.35;gap:4px 10px}
@@ -226,6 +229,6 @@
  .quick-collect-content .quick-collect-facts :is(input,select){min-height:44px;font-size:16px}
  .quick-collect-content .quick-collect-amount-table td :is(input,textarea){min-height:42px;font-size:16px}
  .quick-collect-month-references{margin:0;font-size:12px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
- .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-month-references>small,.quick-collect-month-references>ul{grid-column:1/-1}
  .quick-collect-content .quick-collect-sticky button{width:46%}
 }

@@ -338,6 +338,7 @@ export const en = {
   "Notify client (greeting SMS)": "Notify client (greeting SMS)",
   "Greeting SMS is unavailable": "Greeting SMS is unavailable",
   "Select All": "Select All",
+  "Done": "Done",
   "No available employees": "No available employees",
   "Use day from Expire Date": "Use day from Expire Date",
   "No linked server": "No linked server",

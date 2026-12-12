@@ -1,3 +1,4 @@
+import { EmployeeChoice } from "../components/EmployeeChoice";
 import {configuredProtocols,choicesSql,optionValue,invalidConfiguration} from "../lib/configuration-options";
 import {customerPackageQuote} from "../lib/customer-package-price.server";
 import {networkPolicy,networkInventory} from "../lib/package-network.server";
@@ -789,17 +790,6 @@ function Section({title,children,tone,id}:any) {
 function SelectField({label,name,value,children}:any) {
   return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
-function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
-  const [selected,setSelected]=useState<string[]>(initial);
-  const {t}=useUiLanguage();
-  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
-  return <fieldset className="client-employees"><legend>{label}{required && <em className="client-required"> *</em>}</legend><details><summary aria-label={label} data-validation-field={name}>{selected.length?selected.join(", "):selectLabel}</summary>
-    <div>{!staff.length && <small>{t("No available employees")}</small>}
-      {canSelectAll && <label><input type="checkbox" checked={selected.length===staff.length} data-validation-field={name} onChange={e=>setSelected(e.currentTarget.checked?[...staff]:[])}/>{t("Select All")}</label>}
-      {staff.map(person=><label key={person}><input type="checkbox" name={name} value={person} checked={selected.includes(person)} disabled={!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)}
-      onChange={e=>setSelected(current=>e.target.checked?[...current,person]:current.filter(value=>value!==person))}/>{person}</label>)}</div>
-  </details><CustomerFieldMessage name={name} value={selected}/></fieldset>;
-}
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
@@ -914,8 +904,8 @@ export default function EditCustomerPage() {
     expire_date:fieldNode("expire_date","date"),
     billing_day:<label className="client-form-field"><span className="jos-field-caption">{label("billing_day")}</span><select name="billing_day" defaultValue={String(c.billing_day??"")} style={control}><option value="">{t("Use day from Expire Date")}</option>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>,
     reference_by:fieldNode("reference_by"),
-    connected_by:<EmployeeChoice required={required("connected_by")} name="connected_by" label={label("connected_by")} staff={[...new Set([...staffNames,...selectedStaffNames(c.connected_by)])]} initial={selectedStaffNames(c.connected_by)} selectLabel={t("Select")}/>,
-    assigned_to:<EmployeeChoice required={required("assigned_to")} name="assigned_to" label={label("assigned_to")} staff={[...new Set([...staffNames,...selectedStaffNames(c.assigned_to)])]} initial={selectedStaffNames(c.assigned_to)} selectLabel={t("Select")}/>,
+    connected_by:<EmployeeChoice key={c.id} required={required("connected_by")} name="connected_by" label={label("connected_by")} staff={[...new Set([...staffNames,...selectedStaffNames(c.connected_by)])]} initial={selectedStaffNames(c.connected_by)} selectLabel={t("Select")}/>,
+    assigned_to:<EmployeeChoice key={c.id} required={required("assigned_to")} name="assigned_to" label={label("assigned_to")} staff={[...new Set([...staffNames,...selectedStaffNames(c.assigned_to)])]} initial={selectedStaffNames(c.assigned_to)} selectLabel={t("Select")}/>,
     affiliate_id:fieldNode("affiliate_id"),
     is_vip:<label className="client-flag"><span><input name="is_vip" type="checkbox" value="1" defaultChecked={!!c.is_vip}/> {label("is_vip")}</span></label>,
     greeting:<label className="client-flag"><span><input type="checkbox" disabled/> {label("greeting")}</span><small>{t("Greeting SMS is unavailable")}</small></label>,

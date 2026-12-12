@@ -802,3 +802,20 @@
   .j-shell:has(.jbd-dashboard) .j-content,.j-shell .j-content>.jbd-dashboard{max-width:none!important;width:100%;box-sizing:border-box}
   .j-shell:has(.jbd-dashboard) .j-dashboard-nav-label{overflow-wrap:normal;word-break:normal}
 }
+
+.client-employees details { position:relative }
+.client-employees details > .client-employee-panel {
+  position:absolute; z-index:15; inset-inline:0; top:100%; display:grid; gap:6px;
+  max-height:none; overflow:visible; padding:8px; border:1px solid var(--jos-line);
+  border-radius:7px; background:var(--jos-paper); color:var(--jos-ink);
+  box-shadow:0 6px 18px #16102933;
+}
+.client-employees .client-employee-panel > input { min-width:0; width:100%; box-sizing:border-box }
+.client-employees .client-employee-options { max-height:min(180px,32dvh); overflow:auto }
+.client-employees .client-employee-options label[hidden] { display:none }
+.client-employees .client-employee-panel > button { justify-self:end }
+.client-employee-chip {
+  display:inline-block; max-width:75%; overflow:hidden; text-overflow:ellipsis; vertical-align:middle;
+  margin-inline-end:4px; padding:2px 6px; border-radius:999px; line-height:1.2;
+  background:var(--jos-wash); color:var(--jos-action);
+}

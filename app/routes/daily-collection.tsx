@@ -342,6 +342,7 @@ function CollectionView({data}:{data:any}){
    const dialog=reviewDialog.current;
    if(!review||!dialog)return;
    dialog.showModal();
+   if(review==="reject")dialog.querySelector<HTMLTextAreaElement>("#payment-reject-reason")?.focus();
    return ()=>dialog.close();
  },[review]);
  const submitReview=async()=>{
@@ -514,11 +515,11 @@ function CollectionView({data}:{data:any}){
  <p className="muted">Submit uses existing assignment and independent approval. The server rejects a customer that does not match the received code. It does not send an immediate MikroTik ON.</p>
  {settlementNotice&&<p role="status">{settlementNotice}</p>}<button type="button" disabled={!settlementInvoice||settlementBusy||!data.canAssignUnmatched} onClick={()=>void assignSettlement()}>Submit for approval</button> <button type="button" disabled={settlementBusy} onClick={()=>setSettlementRow(null)}>Close</button></div></div>}
  </section>}
- {review&&<dialog ref={reviewDialog} className="customer-dialog entry-review" aria-labelledby="review-title"
+ {review&&<dialog ref={reviewDialog} className="customer-dialog entry-review" aria-labelledby="review-title" aria-describedby="review-summary" aria-busy={bulkBusy}
     onCancel={e=>{e.preventDefault();if(!bulkBusy)setReview(null);}}>
    <div className="modal-head"><h2 id="review-title">{review==="reject"?(bn?"অপেক্ষমাণ এন্ট্রি বাতিল করবেন?":"Delete pending entries?"):t("Confirm Approval")}</h2>
      <button type="button" disabled={bulkBusy} onClick={()=>setReview(null)} aria-label={t("Close")}>×</button></div>
-   <p><strong>{selected.length} · {money(selected.reduce((sum:number,p:any)=>sum+Number(p.amount||0),0))}</strong></p>
+   <p id="review-summary"><strong>{selected.length} · {money(selected.reduce((sum:number,p:any)=>sum+Number(p.amount||0),0))}</strong></p>
    <ul>{selected.map((p:any)=><li key={p.id}>#{p.id} · {p.client_code||p.customer_name} · {money(p.amount)} · {p.entry_by_name||t("Not recorded")}</li>)}</ul>
    {review==="approve"&&includesOwn&&<p>{bn?"এই তালিকায় আপনার নিজের বিল এন্ট্রি আছে। আপনার অনুমোদন অডিট লগে সংরক্ষণ করা হবে।":"This selection includes your own bill entry. The audit log will record your self-approval."}</p>}
    {review==="reject"&&<>

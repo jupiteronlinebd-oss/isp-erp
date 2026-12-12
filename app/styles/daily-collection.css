@@ -8,12 +8,13 @@
 .collection .entry-pending:hover {text-decoration:underline}
 .collection .filter-clear {display:inline-flex;align-items:center;font-size:12px;font-weight:650}
 .collection dialog.entry-review {
-  box-sizing:border-box;width:min(460px,94vw);border:0;font-size:14px;overflow-wrap:anywhere;
+  box-sizing:border-box;width:min(460px,94vw);max-height:calc(100dvh - 24px);overflow:auto;
+  border:1px solid var(--jos-line,#e2e8f0);border-radius:var(--radius-card,12px);font-size:14px;overflow-wrap:anywhere;
   background:var(--jos-paper,#fff);color:var(--jos-ink,#1e293b)
 }
 .collection .entry-review::backdrop {background:#0f172a99}
 .collection .entry-review ul {max-height:25vh;overflow:auto;padding-inline-start:20px;font-size:13px;line-height:1.65}
-.collection .entry-review footer {display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.collection .entry-review footer {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:18px}
 .collection .entry-review [data-decision=reject] {background:#b91c1c}
-.collection .entry-review [data-decision=approve] {background:#15803d}
+.collection .entry-review [data-decision=approve] {background:var(--brand-gradient,linear-gradient(110deg,#006b96,#7a2382));color:#fff}
 .collection .entry-review [role=alert] {color:var(--jos-due,#b91c1c)}

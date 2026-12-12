@@ -404,6 +404,11 @@ if(search.get('collection-parity')==='1'){
    customer_phone:row.phone,invoice_id:102,amount:0,applied_amount:0,advance_amount:0,discount_amount:0,
    monthly_bill:row.monthly_bill,balance_due:row.period_amount,payment_status:'pending',approved_at:null}];
 }
+if(search.get('collection-review')==='1'){
+ daily.canApprove=true;
+ daily.staffId=1;
+ daily.payments=[{...daily.payments[0],payment_status:'pending',approved_at:null,entry_by:2,received_by:2}];
+}
 const printInvoiceId=Number(search.get('invoice_id')||101);
 const printRow=rows.find(row=>row.id===printInvoiceId-100);
 const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-'+printRow.id,amount:printRow.period_amount,

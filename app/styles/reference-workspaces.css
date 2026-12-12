@@ -468,7 +468,7 @@
 /* Keep the sidebar and its divider together while the staff workspace scrolls.
    The sidebar retains its own rail width, collapsed state and Appearance colors. */
 @media screen and (min-width:1101px) and (min-device-width:761px){
- .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px}
+ .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px;--staff-page-inset:clamp(10px,1vw,16px)}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar{
   position:sticky!important;inset-block-start:0;align-self:flex-start;flex-shrink:0;
   height:100vh;height:100dvh;max-height:100dvh;min-height:0!important;margin:0;
@@ -476,8 +476,8 @@
   box-sizing:border-box;overscroll-behavior-y:contain
  }
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main{margin-inline:0;min-width:0}
- .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-content{--staff-page-inset:clamp(10px,1vw,16px);padding-inline:var(--staff-page-inset)!important;padding-block:var(--staff-page-inset)!important;box-sizing:border-box}
- .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0;border-block-end:1px solid var(--staff-divider-line)!important;box-sizing:border-box;box-shadow:none!important}
+ .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-content{padding-inline:var(--staff-page-inset)!important;padding-block:var(--staff-page-inset)!important;box-sizing:border-box}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0;padding-inline:var(--staff-page-inset)!important;border-block-end:1px solid var(--staff-divider-line)!important;box-sizing:border-box;box-shadow:none!important}
  /* Both desktop header boxes end on the same pixel, including their one-pixel rule. */
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>:is(.j-sidebar,.j-main)>:is(.j-brand,.j-topbar){
    box-sizing:border-box!important;height:var(--staff-desktop-head-height)!important;min-height:var(--staff-desktop-head-height)!important;max-height:var(--staff-desktop-head-height)!important;

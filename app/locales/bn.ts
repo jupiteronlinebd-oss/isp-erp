@@ -362,6 +362,7 @@ export const bn = {
   "Notify client (greeting SMS)": "স্বাগত এসএমএস পাঠান",
   "Greeting SMS is unavailable": "স্বাগত এসএমএস পরিষেবা বর্তমানে বন্ধ",
   "Select All": "সবাইকে বাছুন",
+  "Done": "সম্পন্ন",
   "No available employees": "বাছাই করার মতো কর্মী নেই",
   "Use day from Expire Date": "মেয়াদ শেষের তারিখ থেকে দিন নিন",
   "No linked server": "কোনো সার্ভার যুক্ত নেই",
