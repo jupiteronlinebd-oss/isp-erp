@@ -4314,3 +4314,42 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   }
   console.log("PASS: SMS revision read and replacement preflight reject installation and endpoint drift across every asynchronous boundary.");
 }
+
+
+// Read-only vault presence and local readiness must never report an earlier
+// tenant/binding or a superseded saved revision as the current gateway.
+{
+  for(const [operation,phases] of [["storage",["read1"]],["configured",["read1","decrypt","read2"]]]){
+    for(const [phase,field] of [...phases.flatMap(p=>["db","tenantId","rootSecret","endpoint","removeEndpoint"].map(f=>[p,f])),["stable","none"],...(operation==="configured"?[["read2","saveId"]]:[])]){
+      const provider="android_sim_gateway",stored=JSON.stringify({encrypted_credentials:"fixture",encryption_iv:"fixture",save_id:"original"});
+      let reads=0,foreignReads=0;
+      const mutate=p=>{
+        if(p!==phase)return;
+        if(field==="db")ctx.db={prepare(){foreignReads++;throw Error("foreign read");}};
+        if(field==="tenantId")ctx.tenantId="other";
+        if(field==="rootSecret")ctx.rootSecret="b".repeat(64);
+        if(field==="endpoint")ctx.approvedEndpoints[provider]="https://other.example.com/fixture";
+        if(field==="removeEndpoint")delete ctx.approvedEndpoints[provider];
+      };
+      const db={prepare(q){return {bind(){return {async first(){
+        const p="read"+(++reads);mutate(p);
+        return q.startsWith("SELECT 1")?{present:1}:{value:p===phase&&field==="saveId"?JSON.stringify({...JSON.parse(stored),save_id:"replacement"}):stored};
+      }};}};}};
+      const ctx={db,tenantId:"fixture",rootSecret:"a".repeat(64),approvedEndpoints:{[provider]:"https://example.com/fixture"}};
+      const adapter=load("app/lib/sms-vault.server.ts",{
+        Headers,URLSearchParams,btoa,
+        require(name){
+          if(name==="./sms")return shared;
+          if(name==="./payment-merchant-vault.server")return {decryptMerchant:async()=>{mutate("decrypt");return {apiKey:"fixture",senderId:"FIXTURE"};}};
+          throw Error(name);
+        },
+        fetch:()=>{throw Error("Local readiness must never send");}
+      });
+      const expected=operation==="storage"?(phase==="stable"?"stored":"unavailable"):phase==="stable";
+      const result=operation==="storage"?await adapter.smsGatewayStorageState(ctx,provider):await adapter.smsGatewayConfigured(ctx,provider);
+      assert.equal(result,expected,operation+" "+phase+" "+field);
+      assert.equal(foreignReads,0);
+    }
+  }
+  console.log("PASS: SMS presence and local readiness reject context drift and changed complete saved revision; no provider I/O.");
+}

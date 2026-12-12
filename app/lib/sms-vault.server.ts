@@ -163,7 +163,9 @@ async function openSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGateway
  * malformed existing vault must never be presented as an empty slot. */
 export async function smsGatewayStorageState(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<"absent"|"stored"|"unavailable">{
   try{
+    const assertContext=smsVaultPreflightFence(ctx,provider);
     const row=await ctx.db.prepare("SELECT 1 AS present FROM settings WHERE key=?").bind(smsVaultKey(ctx,provider)).first<{present:number}>();
+    assertContext();
     return row===null?"absent":row?.present===1?"stored":"unavailable";
   }catch{return "unavailable";}
 }
@@ -174,15 +176,20 @@ export async function smsGatewayStorageState(ctx:SmsVaultContext,provider:SmsGat
 export async function smsGatewayConfigured(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<boolean>{
   try{
     if(provider==="telegram_bot"||provider==="viber")return false;
-    const envelope=await readSmsVaultEnvelope(ctx,provider);
-    if(!envelope)return false;
-    const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
+    const assertContext=smsVaultPreflightFence(ctx,provider);
+    const value=await readSmsVaultValue(ctx,provider);
+    assertContext();
+    if(value===null)return false;
+    const credentials=await openSmsGatewayCredentials(ctx,provider,parseSmsVaultEnvelope(value));
+    assertContext();
     // Use the canonical request builder with empty synthetic payload fields.
     // This checks the approved URL, required fields and header construction;
     // it does not call fetch and never proves external provider acceptance.
     makeSmsGatewayRequest(ctx,provider,credentials,"","");
-    const current=await readSmsVaultEnvelope(ctx,provider);
-    return !!current&&current.encrypted_credentials===envelope.encrypted_credentials&&current.encryption_iv===envelope.encryption_iv;
+    const current=await readSmsVaultValue(ctx,provider);
+    assertContext();
+    // Compare the entire stored revision, including the non-secret save ID.
+    return current===value;
   }catch{return false;}
 }
 function approvedSmsEndpoint(ctx:SmsVaultContext,provider:SmsGatewayProvider):URL{
