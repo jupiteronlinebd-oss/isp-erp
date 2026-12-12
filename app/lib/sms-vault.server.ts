@@ -790,19 +790,33 @@ async function recordOwnedCustomSmsReceipt(env:HeldSmsEnv,claim:ReservedSmsClaim
       fingerprint=await scheduledSmsReceiptFingerprint(provider,receipt.body);
     }
   }catch{/* Ambiguous response must remain unknown. */}
-  const accepted=fingerprint!==null;
   if(!heldSmsBindingCurrent(env,db,root))return "unknown";
   try{
-    const saved=await db.prepare(`UPDATE scheduled_custom_sms SET status=?,provider_receipt_fingerprint=?
+    // The unique index remains the final duplicate guard. Check the same
+    // tenant's fingerprint inside the CAS, so a known collision is not
+    // mistaken for an ambiguous database write.
+    const fingerprintExists="SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.provider_receipt_fingerprint=?";
+    const write=(acceptedFingerprint:string|null,duplicateFingerprint?:string)=>{
+      const checked=duplicateFingerprint??acceptedFingerprint;
+      const guard=duplicateFingerprint!==undefined?` AND EXISTS(${fingerprintExists})`:acceptedFingerprint!==null?` AND NOT EXISTS(${fingerprintExists})`:"";
+      return db.prepare(`UPDATE scheduled_custom_sms SET status=?,provider_receipt_fingerprint=?
       WHERE tenant_id=? AND request_id=? AND status='sending' AND provider_receipt_fingerprint IS NULL
       AND reserved_at_ms=?
       AND customer_id=? AND staff_id=? AND due_at_ms=? AND authorized_at_ms=?
       AND encrypted_credentials=? AND encryption_iv=?
-      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)`)
-      .bind(accepted?"accepted":"unknown",fingerprint,row.tenant_id,row.request_id,reservedAtMs,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv).run();
+      AND NOT EXISTS(SELECT 1 FROM scheduled_custom_sms other WHERE other.tenant_id=scheduled_custom_sms.tenant_id AND other.request_id=scheduled_custom_sms.request_id COLLATE NOCASE AND other.request_id<>scheduled_custom_sms.request_id)${guard}`)
+      .bind(acceptedFingerprint!==null?"accepted":"unknown",acceptedFingerprint,row.tenant_id,row.request_id,reservedAtMs,row.customer_id,row.staff_id,row.due_at_ms,row.authorized_at_ms,row.encrypted_credentials,row.encryption_iv,...(checked!==null?[checked]:[])).run();
+    };
+    const saved=await write(fingerprint);
     if(!heldSmsBindingCurrent(env,db,root)||saved?.success!==true||!Number.isInteger(saved.meta?.changes)||![0,1].includes(saved.meta.changes))return "unknown";
-    if(saved.meta.changes===0)return "not_eligible";
-    return accepted?"accepted":"unknown_recorded";
+    if(saved.meta.changes===1)return fingerprint!==null?"accepted":"unknown_recorded";
+    if(fingerprint===null)return "not_eligible";
+    // Only a confirmed zero-change receipt permits this separate quarantine
+    // CAS. Recheck the collision and every immutable row field; never retry
+    // an uncertain write, accept a duplicate, or perform provider I/O.
+    const quarantined=await write(null,fingerprint);
+    if(!heldSmsBindingCurrent(env,db,root)||quarantined?.success!==true||!Number.isInteger(quarantined.meta?.changes)||![0,1].includes(quarantined.meta.changes))return "unknown";
+    return quarantined.meta.changes===1?"unknown_recorded":"not_eligible";
   }catch{return "unknown";}
 }
 

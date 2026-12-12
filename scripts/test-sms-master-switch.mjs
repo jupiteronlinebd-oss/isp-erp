@@ -4001,12 +4001,41 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   fixture.exec("UPDATE settings SET value='1'");
   // A different reservation cannot reuse the same accepted provider ID.
   const duplicateReceipt=await own(270);
-  assert.equal(await record(duplicateReceipt.claim,goodReceipt),"unknown");
-  assert.equal(state(duplicateReceipt.id),"sending");
+  assert.equal(await record(duplicateReceipt.claim,goodReceipt),"unknown_recorded");
+  assert.equal(state(duplicateReceipt.id),"unknown");
   assert.equal(fingerprintOf(duplicateReceipt.id),null);
   assert.equal(await record(duplicateReceipt.claim,goodReceipt),"not_eligible");
   assert.equal(await reserve(duplicateReceipt.id),"not_eligible");
   assert.equal(fingerprintOf(first.id),expectedHash);
+  // A collision can quarantine only the same exact reservation, and never
+  // after an ambiguous zero-change receipt. Preserve the accepted original.
+  const ambiguousDuplicate=await own(276);
+  const writesBeforeDuplicate=writes;
+  ambiguous=true;
+  assert.equal(await record(ambiguousDuplicate.claim,goodReceipt),"unknown");
+  ambiguous=false;
+  assert.equal(writes,writesBeforeDuplicate+1);
+  assert.equal(state(ambiguousDuplicate.id),"sending");
+  assert.equal(await record(ambiguousDuplicate.claim,goodReceipt),"not_eligible");
+  const changedDuplicate=await own(277);
+  let duplicateWrites=0;
+  beforeRun=()=>{if(++duplicateWrites===2)fixture.prepare("UPDATE scheduled_custom_sms SET reserved_at_ms=reserved_at_ms+1 WHERE tenant_id='owner_standalone' AND request_id=?").run(changedDuplicate.id);};
+  assert.equal(await record(changedDuplicate.claim,goodReceipt),"not_eligible");
+  beforeRun=()=>{};
+  assert.equal(duplicateWrites,2);
+  assert.equal(state(changedDuplicate.id),"sending");
+  assert.equal(fingerprintOf(changedDuplicate.id),null);
+  assert.equal(fingerprintOf(first.id),expectedHash);
+  // A fingerprint in a different tenant is not a collision.
+  const isolatedReceipt=await own(278);
+  const isolatedId="fixture-other-tenant-receipt";
+  const isolatedHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(["android_sim_gateway",isolatedId])))),b=>b.toString(16).padStart(2,"0")).join("");
+  insertDiscovery("other",make(279),1000,"accepted");
+  fixture.prepare("UPDATE scheduled_custom_sms SET provider_receipt_fingerprint=? WHERE tenant_id='other' AND request_id=?").run(isolatedHash,make(279));
+  assert.equal(await record(isolatedReceipt.claim,{...goodReceipt,body:{accepted:true,message_id:isolatedId}}),"accepted");
+  assert.equal(state(isolatedReceipt.id),"accepted");
+  assert.equal(fingerprintOf(isolatedReceipt.id),isolatedHash);
+  assert.equal(state(make(279),"other"),"accepted");
   for(const [n,provider,receipt] of [
     [261,"android_sim_gateway",null],
     [262,"android_sim_gateway",{...goodReceipt,httpOk:"true"}],
