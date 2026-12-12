@@ -216,20 +216,22 @@ function makeSmsGatewayRequest(ctx:SmsVaultContext,provider:SmsGatewayProvider,c
   if(strictFields&&Object.keys(c).some(key=>!used.has(key)))throw new Error("Unexpected SMS gateway field");
   return {url,init:{method:"POST",headers,body,redirect:"error",signal:AbortSignal.timeout(10_000)} satisfies RequestInit};
 }
+function validSmsReceiptId(id:unknown):id is string{
+  return typeof id==="string"&&id.length>=1&&id.length<=256&&!/[^\x21-\x7e]/.test(id);
+}
 function smsProviderAccepted(provider:SmsGatewayProvider,value:unknown):boolean{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const v=value as Record<string,unknown>;
-  const nonempty=(id:unknown):id is string=>typeof id==="string"&&id.trim().length>0;
   // One outbound recipient: ambiguous/multiple receipts are not proof of acceptance.
   const first=Array.isArray(v.messages)&&v.messages.length===1?v.messages[0]:null;
   switch(SMS_GATEWAY_PRESETS[provider]){
-    case "twilio":return nonempty(v.sid)&&typeof v.status==="string"&&["accepted","queued","sending","sent"].includes(v.status);
-    case "vonage":return Boolean(first&&typeof first==="object"&&first.status==="0"&&nonempty(first["message-id"]));
-    case "infobip":return Boolean(first&&typeof first==="object"&&nonempty(first.messageId)&&first.status&&[1,3,"1","3"].includes(first.status.groupId));
-    case "meta":return Boolean(first&&typeof first==="object"&&nonempty(first.id));
+    case "twilio":return validSmsReceiptId(v.sid)&&typeof v.status==="string"&&["accepted","queued","sending","sent"].includes(v.status);
+    case "vonage":return Boolean(first&&typeof first==="object"&&first.status==="0"&&validSmsReceiptId(first["message-id"]));
+    case "infobip":return Boolean(first&&typeof first==="object"&&validSmsReceiptId(first.messageId)&&first.status&&[1,3,"1","3"].includes(first.status.groupId));
+    case "meta":return Boolean(first&&typeof first==="object"&&validSmsReceiptId(first.id));
     case "telegram":return v.ok===true;
     case "viber":return v.status===0&&v.message_token!=null;
-    case "relay":return v.accepted===true&&nonempty(v.message_id);
+    case "relay":return v.accepted===true&&validSmsReceiptId(v.message_id);
   }
 }
 
@@ -683,7 +685,7 @@ async function scheduledSmsReceiptFingerprint(provider:SmsGatewayProvider,value:
     case "relay":id=v.message_id;break;
     default:return null;
   }
-  if(typeof id!=="string"||id.length<1||id.length>256||/[^\x21-\x7e]/.test(id))return null;
+  if(!validSmsReceiptId(id))return null;
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([provider,id])));
   return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
 }

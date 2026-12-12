@@ -309,6 +309,17 @@ console.log("PASS: vault rejects malformed recipient/message before credential r
     ["meta_whatsapp_cloud",{messages:[{id:"wamid.fixture"}]},true],["meta_whatsapp_cloud",{messages:[{id:" "}]},false],["meta_whatsapp_cloud",{messages:[{id:"ok"},{id:"other"}]},false],
     ["android_sim_gateway",{accepted:true,message_id:"fixture"},true],["android_sim_gateway",{accepted:true,message_id:" "},false],["android_sim_gateway",{accepted:"true",message_id:"fixture"},false],["android_sim_gateway",{accepted:true,message_id:1},false],["android_sim_gateway",null,false]
   ];
+  // The same bounded, visible ASCII receipt ID is required in immediate and
+  // scheduled paths. A malformed success response must remain unconfirmed.
+  for(const [id,expected] of [["x",true],["x".repeat(256),true],["x".repeat(257),false],[" leading",false],["trailing ",false],["inner space",false],["a\nb",false],["a\u007fb",false],["বাংলা",false]]){
+    fixtures.push(
+      ["twilio",{sid:id,status:"queued"},expected],
+      ["vonage",{messages:[{status:"0","message-id":id}]},expected],
+      ["infobip",{messages:[{messageId:id,status:{groupId:1}}]},expected],
+      ["meta_whatsapp_cloud",{messages:[{id}]},expected],
+      ["android_sim_gateway",{accepted:true,message_id:id},expected]
+    );
+  }
   for(const [provider,value,expected] of fixtures){
     receipt=value;
     const ctx={...vaultCtx,approvedEndpoints:{[provider]:"https://example.com/fixture"},
