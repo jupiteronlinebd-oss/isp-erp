@@ -240,7 +240,19 @@ function smsProviderAccepted(provider:SmsGatewayProvider,value:unknown):boolean{
  * The trusted caller owns recipient authorization and idempotency.
  */
 export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayProvider,phone:string,message:string,notificationId?:string):Promise<SmsResult>{
-  if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
+  // Keep the exact trusted installation and endpoint across asynchronous reads.
+  // A changed caller context must not redirect a prepared credential or bypass OFF.
+  const endpoints=ctx.approvedEndpoints;
+  const hasEndpoint=Boolean(endpoints&&Object.prototype.hasOwnProperty.call(endpoints,provider));
+  const endpoint=hasEndpoint?endpoints[provider]:undefined;
+  const pinned:SmsVaultContext={db:ctx.db,tenantId:ctx.tenantId,rootSecret:ctx.rootSecret,
+    approvedEndpoints:Object.freeze(hasEndpoint?{[provider]:endpoint}:{})};
+  const contextCurrent=()=>ctx.db===pinned.db&&ctx.tenantId===pinned.tenantId&&ctx.rootSecret===pinned.rootSecret&&
+    Boolean(ctx.approvedEndpoints&&Object.prototype.hasOwnProperty.call(ctx.approvedEndpoints,provider))===hasEndpoint&&
+    (!hasEndpoint||ctx.approvedEndpoints[provider]===endpoint);
+  const contextChanged={success:false,error:"SMS gateway context changed"};
+  if(!await isSmsModuleEnabled(pinned.db))return SMS_DISABLED_RESULT;
+  if(!contextCurrent())return contextChanged;
   // Reject malformed input before opening the credential vault or contacting a provider.
   const invalid={success:false,error:"Invalid SMS recipient or message"};
   if(typeof phone!=="string"||/[\u0000-\u001f\u007f]/.test(phone)||!isValidSmsMessage(message))return invalid;
@@ -254,19 +266,23 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
   if(/^01[3-9]\d{8}$/.test(to))to="88"+to;
   try{
     if(provider==="telegram_bot"||provider==="viber")return {success:false,error:"Verified recipient mapping required"};
-    const envelope=await readSmsVaultEnvelope(ctx,provider);
+    const envelope=await readSmsVaultEnvelope(pinned,provider);
+    if(!contextCurrent())return contextChanged;
     if(!envelope)throw new Error("SMS gateway not configured");
-    const credentials=await openSmsGatewayCredentials(ctx,provider,envelope);
-    const request=makeSmsGatewayRequest(ctx,provider,credentials,to,message);
+    const credentials=await openSmsGatewayCredentials(pinned,provider,envelope);
+    if(!contextCurrent())return contextChanged;
+    const request=makeSmsGatewayRequest(pinned,provider,credentials,to,message);
     if(notificationId!==undefined && (provider==="android_sim_gateway"||provider==="whatsapp_qr_api")){
       request.init.headers.set("Idempotency-Key",notificationId);
     }
     // Do not submit using credentials that were rotated or removed during
     // decryption/request preparation. This cannot recall an in-flight request.
-    const current=await readSmsVaultEnvelope(ctx,provider);
+    const current=await readSmsVaultEnvelope(pinned,provider);
+    if(!contextCurrent())return contextChanged;
     if(!current||current.encrypted_credentials!==envelope.encrypted_credentials||current.encryption_iv!==envelope.encryption_iv)
       return {success:false,error:"SMS gateway credentials changed"};
-    if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
+    if(!await isSmsModuleEnabled(pinned.db))return SMS_DISABLED_RESULT;
+    if(!contextCurrent())return contextChanged;
     const response=await fetch(request.url.href,request.init);
     if(!response.ok)return {success:false,error:"Gateway HTTP "+response.status};
     const data:unknown=await response.json();

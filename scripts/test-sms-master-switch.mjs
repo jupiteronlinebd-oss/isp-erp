@@ -290,6 +290,58 @@ console.log("PASS: vault rejects malformed recipient/message before credential r
 }
 
 
+// Immediate vault dispatch must retain the same trusted installation and
+// endpoint throughout preparation. No provider I/O after a changed context.
+{
+  const provider="android_sim_gateway";
+  const scenarios=[["none","none"]];
+  for(const phase of ["initial","first","decrypt","second","final"])
+    for(const change of ["db","tenantId","rootSecret","endpoint","removeEndpoint"])
+      scenarios.push([phase,change]);
+  for(const [phase,change] of scenarios){
+    let reads=0,checks=0,requests=0;
+    const originalDb={prepare(query){
+      assert.equal(query,"SELECT value FROM settings WHERE key=?");
+      return {bind(key){assert.equal(key,"sms_vault:fixture:android_sim_gateway");return this;},
+        async first(){mutate(++reads===1?"first":"second");
+          return {value:JSON.stringify({encrypted_credentials:"synthetic",encryption_iv:"synthetic"})};}};
+    }};
+    const ctx={db:originalDb,tenantId:"fixture",rootSecret:"a".repeat(64),
+      approvedEndpoints:{[provider]:"https://example.com/fixture"}};
+    function mutate(at){
+      if(at!==phase)return;
+      if(change==="db")ctx.db={prepare(){throw Error("Foreign fixture DB must not be read");}};
+      if(change==="tenantId")ctx.tenantId="other";
+      if(change==="rootSecret")ctx.rootSecret="b".repeat(64);
+      if(change==="endpoint")ctx.approvedEndpoints[provider]="https://example.org/other";
+      if(change==="removeEndpoint")delete ctx.approvedEndpoints[provider];
+    }
+    const adapter=load("app/lib/sms-vault.server.ts",{
+      require(name){
+        if(name==="./sms")return {...shared,isSmsModuleEnabled:async(db)=>{
+          assert.equal(db,originalDb);mutate(++checks===1?"initial":"final");return true;
+        }};
+        if(name==="./payment-merchant-vault.server")return {decryptMerchant:async()=>{
+          mutate("decrypt");return {apiKey:"synthetic-key",senderId:"FIXTURE"};
+        }};
+        throw Error("Unexpected module "+name);
+      },
+      Headers,URLSearchParams,btoa,
+      fetch:async(url,init)=>{
+        requests++;assert.equal(url,"https://example.com/fixture");
+        assert.equal(init.headers.get("Idempotency-Key"),"context-fixture");
+        return {ok:true,json:async()=>({accepted:true,message_id:"synthetic"})};
+      }
+    });
+    const result=await adapter.sendSmsViaVault(ctx,provider,"01700000000","fixture","context-fixture");
+    const unchanged=phase==="none";
+    assert.equal(result.success,unchanged,phase+":"+change);
+    assert.equal(requests,unchanged?1:0,phase+":"+change);
+    if(!unchanged)assert.equal(result.error,"SMS gateway context changed",phase+":"+change);
+  }
+  console.log("PASS: immediate vault dispatch rejects 25 asynchronous installation/endpoint changes; unchanged context sends once in fixture.");
+}
+
 // HTTP 200 is insufficient: reject ambiguous receipts and coercible status values.
 {
   let receipt,requests=0;
