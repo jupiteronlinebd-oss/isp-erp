@@ -76,12 +76,24 @@ export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:Sms
   if(typeof passwordProof.sessionDigest!=="string"||!/^[a-f0-9]{64}$/.test(passwordProof.sessionDigest))throw new Error("Invalid SMS session proof");
   validateSmsCredentials(credentials);
   const key=smsVaultKey(ctx,provider),scope=smsVaultScope(ctx,provider);
+  // Keep the installation and approved endpoint used for validation, encryption
+  // and the guarded write identical across asynchronous authorization checks.
+  const db=ctx.db,tenant=ctx.tenantId,root=ctx.rootSecret;
+  const endpoint=ctx.approvedEndpoints?.[provider];
+  const contextCurrent=()=>ctx.db===db&&ctx.tenantId===tenant&&ctx.rootSecret===root&&
+    !!ctx.approvedEndpoints&&Object.prototype.hasOwnProperty.call(ctx.approvedEndpoints,provider)&&ctx.approvedEndpoints[provider]===endpoint;
+  const assertContext=()=>{if(!contextCurrent())throw new Error("SMS vault context changed");};
   if(provider==="telegram_bot"||provider==="viber")throw new Error("Verified recipient mapping required");
   makeSmsGatewayRequest(ctx,provider,credentials,"","",true);
-  if(!await isSmsModuleEnabled(ctx.db))throw new Error("SMS module is disabled");
+  assertContext();
+  if(!await isSmsModuleEnabled(db))throw new Error("SMS module is disabled");
+  assertContext();
   if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
-  const envelope=await encryptMerchant(credentials,ctx.rootSecret,[scope.provider,scope.branch_id,scope.pop_id,scope.environment,scope.account_name]);
+  assertContext();
+  const envelope=await encryptMerchant(credentials,root,[scope.provider,scope.branch_id,scope.pop_id,scope.environment,scope.account_name]);
+  assertContext();
   if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  assertContext();
   // Both statements run in a single D1 batch transaction. Authorize the
   // encrypted upsert once, at the write, using the exact prior value,
   // password, active administrator, switch and D1-authoritative session.
@@ -92,11 +104,12 @@ export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:Sms
   const saveId=crypto.randomUUID();
   const storedValue=JSON.stringify({...envelope,save_id:saveId});
   const guard="EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1') AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?)) OR EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)) AND EXISTS(SELECT 1 FROM staff_auth a JOIN staff s ON s.id=a.staff_id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE a.staff_id=? AND s.is_active=1 AND s.role IN ('admin','super_admin') AND COALESCE(c.login_enabled,1)=1 AND a.password_hash=? AND a.password_salt=? AND a.iterations=? AND EXISTS(SELECT 1 FROM staff_auth_session_records r WHERE r.tenant_id=? AND r.session_digest=? AND r.staff_id=s.id AND r.revoked_at_ms IS NULL AND r.created_at_ms>COALESCE(c.revoked_after_ms,0) AND r.expires_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000+999))";
-  const args=[SMS_MODULE_SETTING,expectedValue,key,key,expectedValue,staffId,passwordProof.hash,passwordProof.salt,passwordProof.iterations,ctx.tenantId,passwordProof.sessionDigest] as const;
-  const results=await ctx.db.batch([
-    ctx.db.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${guard} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,storedValue,...args),
-    ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-settings',?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(JSON.stringify({action:"gateway_vault_saved",tenant:ctx.tenantId,provider,save_id:saveId}),staffId,key,storedValue)
+  const args=[SMS_MODULE_SETTING,expectedValue,key,key,expectedValue,staffId,passwordProof.hash,passwordProof.salt,passwordProof.iterations,tenant,passwordProof.sessionDigest] as const;
+  const results=await db.batch([
+    db.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE ${guard} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,storedValue,...args),
+    db.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-settings',?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(JSON.stringify({action:"gateway_vault_saved",tenant,provider,save_id:saveId}),staffId,key,storedValue)
   ]);
+  assertContext();
   // Require both indexed receipts; Array.some on the returned array would
   // silently skip holes and could acknowledge an unconfirmed write or audit.
   if(!Array.isArray(results)||results.length!==2||[0,1].some(index=>

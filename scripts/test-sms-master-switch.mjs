@@ -4227,3 +4227,41 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   console.log("PASS: candidate held scheduled SMS storage, encrypted metadata binding, OFF/revocation/contact races, one-shot receipts and quota; no dispatch.");
   console.log("PASS: dormant due SMS queue compare-and-set, concurrent admission, late conflicts and ambiguous receipt; no dispatch.");
 }
+
+
+// Credential save must bind validation, encryption, SQL and acknowledgement to
+// the same trusted context. After batch submission, a changed context makes
+// acknowledgement uncertain; it cannot retroactively undo the pinned write.
+{
+  for(const phase of ["switch","auth1","encrypt","auth2","batch","none"]){
+    for(const field of ["db","tenant","root","endpoint"]){
+      let ctx,auths=0,writes=0,foreignWrites=0,fetches=0;
+      const confirmed={success:true,meta:{changes:1}};
+      const alternate={prepare(){return {bind(){return {};}};},async batch(){foreignWrites++;return [confirmed,confirmed];}};
+      const mutate=p=>{
+        if(p!==phase)return;
+        if(field==="db")ctx.db=alternate;
+        if(field==="tenant")ctx.tenantId="other";
+        if(field==="root")ctx.rootSecret="b".repeat(64);
+        if(field==="endpoint")ctx.approvedEndpoints={android_sim_gateway:"https://other.example.com/fixture"};
+      };
+      const db={prepare(){return {bind(){return {};}};},async batch(){writes++;mutate("batch");return [confirmed,confirmed];}};
+      const adapter=load("app/lib/sms-vault.server.ts",{
+        Headers,URLSearchParams,btoa,crypto,
+        require(name){
+          if(name==="./sms")return {...shared,isSmsModuleEnabled:async()=>{mutate("switch");return true;}};
+          if(name==="./payment-merchant-vault.server")return {encryptMerchant:async()=>{mutate("encrypt");return {encrypted_credentials:"fixture",encryption_iv:"fixture"};}};
+          throw Error("Unexpected module "+name);
+        },
+        fetch(){fetches++;throw Error("Vault save must not send");}
+      });
+      ctx={db,tenantId:"fixture",rootSecret:"a".repeat(64),approvedEndpoints:{android_sim_gateway:"https://example.com/fixture"}};
+      const call=()=>adapter.saveSmsGatewayCredentials(ctx,"android_sim_gateway",{apiKey:"fixture",senderId:"FIXTURE"},7,async()=>{mutate(++auths===1?"auth1":"auth2");return true;},{hash:"hash",salt:"salt",iterations:123,sessionDigest:"a".repeat(64)});
+      if(phase==="none")await call();else await assert.rejects(call,/SMS vault context changed/,phase+":"+field);
+      assert.equal(writes,phase==="batch"||phase==="none"?1:0,phase+":"+field);
+      assert.equal(foreignWrites,0);
+      assert.equal(fetches,0);
+    }
+  }
+  console.log("PASS: SMS credential save rejects context changes across authorization, encryption and batch acknowledgement, never redirects a write or sends.");
+}
