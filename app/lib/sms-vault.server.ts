@@ -56,13 +56,31 @@ async function smsVaultRevision(ctx:SmsVaultContext,provider:SmsGatewayProvider,
   const bytes=new TextEncoder().encode(JSON.stringify(["sms-vault-revision-v1",smsVaultKey(ctx,provider),value]));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
 }
+function smsVaultPreflightFence(ctx:SmsVaultContext,provider:SmsGatewayProvider){
+  const db=ctx.db,tenant=ctx.tenantId,root=ctx.rootSecret;
+  const hasEndpoint=()=>!!ctx.approvedEndpoints&&Object.prototype.hasOwnProperty.call(ctx.approvedEndpoints,provider);
+  const present=hasEndpoint(),endpoint=ctx.approvedEndpoints?.[provider];
+  return ()=>{
+    if(ctx.db!==db||ctx.tenantId!==tenant||ctx.rootSecret!==root||hasEndpoint()!==present||ctx.approvedEndpoints?.[provider]!==endpoint)
+      throw new Error("SMS vault context changed");
+  };
+}
 /** Dormant server-only replacement preflight. Call only after admin and
  * tenant authorization; no ciphertext or plaintext is returned to callers. */
 export async function readSmsGatewayRevision(ctx:SmsVaultContext,provider:SmsGatewayProvider,stillAuthorized:()=>Promise<boolean>):Promise<string|null>{
-  if(!await isSmsModuleEnabled(ctx.db)||!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  const db=ctx.db,assertContext=smsVaultPreflightFence(ctx,provider);
+  if(!await isSmsModuleEnabled(db))throw new Error("SMS vault authorization changed");
+  assertContext();
+  if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  assertContext();
   const value=await readSmsVaultValue(ctx,provider);
+  assertContext();
   const revision=value===null?null:await smsVaultRevision(ctx,provider,value);
-  if(!await stillAuthorized()||!await isSmsModuleEnabled(ctx.db))throw new Error("SMS vault authorization changed");
+  assertContext();
+  if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  assertContext();
+  if(!await isSmsModuleEnabled(db))throw new Error("SMS vault authorization changed");
+  assertContext();
   return revision;
 }
 /** Server-only persistence. Caller must enforce admin re-authentication and RBAC.
@@ -122,10 +140,17 @@ export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:Sms
  * No HTTP route or UI is enabled by this helper. */
 export async function replaceSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,credentials:SmsGatewayCredentials,staffId:number,stillAuthorized:()=>Promise<boolean>,passwordProof:Parameters<typeof saveSmsGatewayCredentials>[5],expectedRevision:string){
   if(typeof expectedRevision!=="string"||!/^[a-f0-9]{64}$/.test(expectedRevision)||expectedRevision.length!==64)throw new Error("Invalid SMS vault revision");
-  if(!await isSmsModuleEnabled(ctx.db)||!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  const db=ctx.db,assertContext=smsVaultPreflightFence(ctx,provider);
+  if(!await isSmsModuleEnabled(db))throw new Error("SMS vault authorization changed");
+  assertContext();
+  if(!await stillAuthorized())throw new Error("SMS vault authorization changed");
+  assertContext();
   const value=await readSmsVaultValue(ctx,provider);
+  assertContext();
   if(value===null||await smsVaultRevision(ctx,provider,value)!==expectedRevision)throw new Error("SMS vault revision changed");
+  assertContext();
   await saveSmsGatewayCredentials(ctx,provider,credentials,staffId,stillAuthorized,passwordProof,value);
+  assertContext();
 }
 async function openSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider,snapshot?:SmsVaultEnvelope):Promise<SmsGatewayCredentials>{
   const envelope=snapshot??await readSmsVaultEnvelope(ctx,provider);

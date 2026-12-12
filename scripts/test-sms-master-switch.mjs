@@ -4265,3 +4265,52 @@ for(const value of [null,17,"++8801700000000","01700000000\n","123","+0170000000
   }
   console.log("PASS: SMS credential save rejects context changes across authorization, encryption and batch acknowledgement, never redirects a write or sends.");
 }
+
+
+ // Pin the installation from revision preflight through the canonical save.
+ // Every asynchronous boundary must deny drift before reading or writing under
+ // a different context; mocks never contact a provider or persist credentials.
+{
+  const source=read("app/lib/sms-vault.server.ts");
+  const start=source.indexOf("function parseSmsVaultEnvelope(");
+  const end=source.indexOf("/** Server-only persistence.",start);
+  const replaceStart=source.indexOf("export async function replaceSmsGatewayCredentials(");
+  const replaceEnd=source.indexOf("async function openSmsGatewayCredentials(",replaceStart);
+  assert.ok(start>=0&&end>start&&replaceStart>=0&&replaceEnd>replaceStart);
+  const compiled=ts.transpileModule(source.slice(start,end)+source.slice(replaceStart,replaceEnd),{reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  assert.deepEqual(compiled.diagnostics,[]);
+  const stored=JSON.stringify({encrypted_credentials:"fixture",encryption_iv:"fixture",save_id:"fixture"});
+  const provider="twilio",proof={hash:"fixture",salt:"fixture",iterations:123,sessionDigest:"a".repeat(64)};
+  for(const [operation,phases] of [["read",["switch1","auth1","read","digest","auth2","switch2"]],["replace",["switch1","auth1","read","digest"]]]){
+    for(const [phase,field] of [...phases.flatMap(p=>["db","tenantId","rootSecret","endpoint","removeEndpoint"].map(f=>[p,f])),["stable","none"]]){
+      let writes=0,foreignReads=0,switches=0,auths=0;
+      const alternate={prepare(){foreignReads++;throw Error("foreign read");}};
+      const mutate=p=>{
+        if(p!==phase)return;
+        if(field==="db")ctx.db=alternate;
+        if(field==="tenantId")ctx.tenantId="other";
+        if(field==="rootSecret")ctx.rootSecret="b".repeat(64);
+        if(field==="endpoint")ctx.approvedEndpoints[provider]="https://other.invalid";
+        if(field==="removeEndpoint")delete ctx.approvedEndpoints[provider];
+      };
+      const db={prepare(){return {bind(){return {async first(){mutate("read");return {value:stored};}};}};}};
+      const ctx={db,tenantId:"fixture",rootSecret:"a".repeat(64),approvedEndpoints:{[provider]:"https://fixture.invalid"}};
+      const exports={};
+      runInNewContext(compiled.outputText,{exports,TextEncoder,
+        crypto:{subtle:{async digest(){mutate("digest");return new Uint8Array(32).buffer;}}},
+        smsVaultKey:(c,p)=>"sms_vault:"+c.tenantId+":"+p,
+        isSmsModuleEnabled:async d=>{if(d!==db)foreignReads++;mutate("switch"+(++switches));return true;},
+        saveSmsGatewayCredentials:async()=>{writes++;}
+      });
+      const auth=async()=>{mutate("auth"+(++auths));return true;};
+      const invoke=()=>operation==="read"?exports.readSmsGatewayRevision(ctx,provider,auth):
+        exports.replaceSmsGatewayCredentials(ctx,provider,{apiKey:"fixture"},7,auth,proof,"0".repeat(64));
+      if(phase==="stable"){
+        const result=await invoke();assert.equal(result,operation==="read"?"0".repeat(64):undefined);
+      }else await assert.rejects(invoke,/SMS vault context changed/,operation+" "+phase+" "+field);
+      assert.equal(writes,phase==="stable"&&operation==="replace"?1:0);
+      assert.equal(foreignReads,0);
+    }
+  }
+  console.log("PASS: SMS revision read and replacement preflight reject installation and endpoint drift across every asynchronous boundary.");
+}
