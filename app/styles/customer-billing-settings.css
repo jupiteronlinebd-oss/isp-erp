@@ -10,3 +10,17 @@
   flex-wrap:nowrap;gap:2px;padding-block:0;line-height:1.1
  }
 }
+/* Wide system fonts can push a VIP badge and its calendar onto a third
+   line in the saved Billing payment group. Let only the date text wrap. */
+@media screen and (min-width:1000px){
+ #billing-list-table [data-roster-group="payment"] [data-list-col="c10"]>.roster-field-value{min-width:0;max-width:100%}
+ #billing-list-table [data-roster-group="payment"] .customer-billing-settings-trigger.is-inline .cbs-trigger{
+  min-width:0;flex-wrap:nowrap;gap:2px;padding-block:1px
+ }
+ #billing-list-table [data-roster-group="payment"] .cbs-trigger .bl-expiry{
+  min-width:0;white-space:normal;line-height:1.15;padding:2px 4px
+ }
+ #billing-list-table [data-roster-group="payment"] .cbs-trigger .cbs-vip-badge{
+  flex:none;padding-inline:3px
+ }
+}
