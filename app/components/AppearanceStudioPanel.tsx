@@ -59,6 +59,14 @@ export function ConnectionButtonFields({ value, onChange, t, bn, disabled }: Con
     if (next.fontSize !== undefined && next.fontSize > maxFont) next.fontSize = maxFont;
     onChange(next);
   }
+  function chooseStyle(choice: string) {
+    const { finish, ...previous } = value;
+    if (choice === "glossy" || choice === "slim" || choice === "glass" || choice === "flat") {
+      onChange({ ...previous, style: "rounded", finish: choice });
+    } else if (choice === "rounded" || choice === "square" || choice === "tactile") {
+      onChange({ ...previous, style: choice });
+    }
+  }
   function autoText() {
     const { onTextColor, offTextColor, ...automatic } = value;
     onChange(automatic);
@@ -77,14 +85,23 @@ export function ConnectionButtonFields({ value, onChange, t, bn, disabled }: Con
           </select>
         </label>
         <label>{label("Button design", "বাটনের ধরন")}
-          <select data-connection-field="style" value={value.style}
-            onChange={e => onChange({ ...value, style: e.currentTarget.value as ConnectionButtonDesign["style"] })}>
+          <select data-connection-field="style" value={value.finish ?? value.style}
+            onChange={e => chooseStyle(e.currentTarget.value)}>
+            <option value="glossy">{t("3D Glossy & Bevel (Default)")}</option>
+            <option value="slim">{t("Modern Slim Pill")}</option>
+            <option value="glass">{t("Soft Glass")}</option>
+            <option value="flat">{t("Classic Flat")}</option>
             <option value="rounded">{label("Rounded", "গোলাকার")}</option>
             <option value="square">{label("Square", "চৌকো")}</option>
             <option value="tactile">{label("3D Tactile", "থ্রিডি")}</option>
           </select>
         </label>
       </div>
+      <label className="connection-text-option">
+        <input type="checkbox" role="switch" data-connection-field="showText" checked={value.showText !== false}
+          onChange={e => onChange({ ...value, showText: e.currentTarget.checked })}/>
+        {t("Show ON/OFF Text")}
+      </label>
       <div className="connection-design-sizes">
         {([
           ["width", label("Width", "প্রস্থ"), CONNECTION_BUTTON_LIMITS.width[1]],
@@ -123,7 +140,7 @@ export function ConnectionButtonFields({ value, onChange, t, bn, disabled }: Con
             </span>
           </span>)}
       </div>
-      {lowConnectionContrast(value) && <small role="status">{label("Low contrast. Try automatic text colors.", "লেখা অস্পষ্ট। স্বয়ংক্রিয় রং ব্যবহার করুন।")}</small>}
+      {value.showText !== false && lowConnectionContrast(value) && <small role="status">{label("Low contrast. Try automatic text colors.", "লেখা অস্পষ্ট। স্বয়ংক্রিয় রং ব্যবহার করুন।")}</small>}
       <div className="connection-design-actions">
         <button type="button" onClick={autoText}>{label("Automatic text colors", "স্বয়ংক্রিয় লেখার রং")}</button>
         <button type="button" onClick={() => onChange({ ...DEFAULT_CONNECTION_BUTTON_DESIGN })}>{label("Reset ON/OFF design", "ON/OFF রিসেট")}</button>

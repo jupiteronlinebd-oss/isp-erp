@@ -404,6 +404,13 @@ if(search.get('collection-parity')==='1'){
    customer_phone:row.phone,invoice_id:102,amount:0,applied_amount:0,advance_amount:0,discount_amount:0,
    monthly_bill:row.monthly_bill,balance_due:row.period_amount,payment_status:'pending',approved_at:null}];
 }
+if(search.get('scenario')==='review-entries'){
+ const row=rows[1];
+ Object.assign(daily,{staffId:77,canApprove:true,total:2});
+ daily.payments.push({...daily.payments[0],id:91,customer_id:row.id,customer_name:row.name,client_code:row.client_code,
+   customer_phone:row.phone,invoice_id:102,amount:150,applied_amount:150,advance_amount:0,monthly_bill:row.monthly_bill,
+   balance_due:row.period_amount,payment_status:'pending',approved_at:null,entry_by:66,received_by:66});
+}
 const printInvoiceId=Number(search.get('invoice_id')||101);
 const printRow=rows.find(row=>row.id===printInvoiceId-100);
 const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-'+printRow.id,amount:printRow.period_amount,

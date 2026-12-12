@@ -85,7 +85,7 @@ const {roles,staff,permissions,tabs}=useLoaderData<typeof loader>();
       <h2 style={{fontSize:17,marginTop:0}}>{t("Assign staff role")}</h2>
       <p style={{fontSize:12,color:"#64748b"}}>A staff member receives the permissions attached to the selected role. Built-in administrator access is protected.</p>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:10}}>
-        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Staff member")}<select value={staffId} onChange={e=>setStaffId(e.target.value)} style={control}><option value="">{t("Select staff")}</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} · {s.email} {s.is_active? "":"(inactive)"}</option>)}</select></label>
+        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Staff member")}<select data-employee-picker="" value={staffId} onChange={e=>setStaffId(e.target.value)} style={control}><option value="">{t("Select staff")}</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} · {s.email} {s.is_active? "":"(inactive)"}</option>)}</select></label>
         <label style={{display:"grid",gap:6,fontSize:12}}>{t("Role")}<select value={staffRole} onChange={e=>setStaffRole(e.target.value)} style={control}>{(roles as any[]).filter(r=>Number(r.is_active)!==0).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
         <button disabled={!staffId||!!saving} onClick={()=>post("/api/staff/roles",{staff_id:Number(staffId),role_key:staffRole})} style={primary}>{saving==="/api/staff/roles"?"Saving…":"Assign Role"}</button>
       </div>

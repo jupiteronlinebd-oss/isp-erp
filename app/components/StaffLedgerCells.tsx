@@ -2,6 +2,8 @@ import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 
 import {ledgerNetworkLabels,type NetworkField} from "../lib/ledger-network";
 import {billingStatusLabel} from "../lib/billing-status";
 import {ClientRemoteIpLink} from "./ClientNetworkDetails";
+import {ReferenceIcon} from "./ReferenceDesign";
+import {CustomerBillingSettings} from "./CustomerBillingSettings";
 import {Link,useSearchParams} from "react-router";
 import {createPortal} from "react-dom";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -111,7 +113,10 @@ function CheckRemoteIp({id,list}:{id:number;list:LedgerList}){
   {busy?"IP …":failed?(bn?"IP নেই ↻":"IP unavailable ↻"):"IP ↻"}
  </button>;
 }
-export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing"|"monitoring",view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>}){
+// These fields are precisely the displayed row values, in the same order and
+// under the same publication and permission checks as their source columns.
+const billingAmounts:Record<string,string>={monthly:"monthly_bill",received:"period_received",vat:"customer_vat",due:"period_due",advance:"advance"};
+export function StaffLedgerCells({list,view,row,fields,canViewPayments=false,totalRows}:{list:LedgerList,view?:ListView,row?:Record<string,any>,fields?:Record<string,boolean>,canViewPayments?:boolean,totalRows?:readonly Record<string,unknown>[]}){
  const {t,language}=useUiLanguage(),{sources,groups}=useLedgerGroups(),bill=list==="billing",r=row||{},value:Record<string,unknown>={...r.ledgerNetworkValues,code:r.client_code,username:r.username,name:r.name,phone:r.mobile_number||r.phone,zone:r.zone_name,clientType:r.client_type,connectionType:r.connection_type,package:r.package_name||r.mikrotik_profile,speed:r.speed_label||(r.speed_mbps==null?undefined:String(r.speed_mbps)+" Mbps"),expire:ledgerDate(r.expire_date,true),monthly:money(r.monthly_bill),received:money(bill?r.period_received:r.received),vat:money(r.customer_vat),due:money(bill?r.period_due:r.due),advance:money(r.advance),paymentDate:ledgerDate(bill?r.period_last_payment:r.last_payment||r.payment_date),server:r.server_name,address:r.address,presence:r.live_status||r.connection_status,billState:billingStatusLabel(r.billing_status,language==="bn")};
  // Authorization is evaluated by each loader. Only a verified current PPPoE
  // observation can supply the ID/IP line. Never substitute the assigned address.
@@ -129,6 +134,18 @@ export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing
   const index=bill?billId:clientId,field="c"+index,item=view?.items.find(x=>x.place==="column"&&x.id===field);
   if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
   const attr={"data-list-col":field,"data-ledger-key":key,className:"staff-ledger-cell","data-list-ink":item?.text||undefined,"data-list-paper":item?.background||undefined};
+  if(totalRows){
+   const source=billingAmounts[key];
+   if(!source)return null;
+   let total=0,available=false;
+   for(const record of totalRows){
+    const v=record[source];
+    if(v!=null&&v!==""&&Number.isFinite(Number(v))){total+=Number(v);available=true;}
+   }
+   const caption=language==="bn"&&item?.labelBn||t(item&&item.label!==columnNames.billing[index]?item.label:label);
+   return <td {...attr} key={key} className="ledger-total-value" data-total-label={caption}
+    title={!available&&key==="vat"?t("VAT is not tracked in this ledger"):caption}>{available?money(total):"—"}</td>;
+  }
   if(!row)return <th {...attr} key={key} scope="col">{item&&item.label!==columnNames[bill?"billing":"clients"][index]?t(item.label):t(label)}</th>;
   const extra=(groups[key]||[]).map(id=>{
    if(id==="remoteAddress"&&key==="username")return null;
@@ -140,7 +157,12 @@ export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing
   });
   return <td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>
    {key==="name"&&row.id?<LedgerName id={row.id} name={text(value[key])} photo={Number(row.has_profile_photo)===1} status={list==="monitoring"?r.live_status:r.connection_status} checkedAt={r.last_checked_at}>{extra}</LedgerName>:
-    <>{text(value[key])}{key==="username"&&(address||manual)}{extra}</>}
+    key==="expire"&&row.id?<><CustomerBillingSettings customerId={row.id} customerName={r.name} expiry={r.expire_date} from={list} variant="inline"
+      allowed={!!view?.items.some(item=>item.enabled!==false&&["extend-date","grace-date","edit"].includes(item.id))}>
+      <span>{text(value.expire)}</span>
+     </CustomerBillingSettings>{extra}</>:
+    <>{key==="received"&&canViewPayments&&fields?.billState!==false&&Number.isSafeInteger(row.pending_collection_count)&&row.pending_collection_count>0&&<ReferenceIcon name="cashInHand" className="ledger-pending-cash" label={t("Waiting For Approval")}/>}
+     {text(value[key])}{key==="username"&&(address||manual)}{extra}</>}
   </td>;
  })}</>
 }

@@ -607,3 +607,52 @@ unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U
   margin:1px 0 0;padding:1px 0;min-height:0;min-width:0;max-width:100%;white-space:normal
  }
 }
+
+/* Keep the column checklist scrollable while its actions stay reachable. */
+.staff-col-settings .staff-column-actions{
+ position:sticky;bottom:-12px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;
+ margin:8px -12px -12px;padding:9px 10px;border-top:1px solid var(--ref-line,#dbe2ea);
+ background:var(--ref-white,var(--jos-paper,#fff))
+}
+.staff-col-settings .staff-column-actions>button:first-child{text-transform:capitalize;margin-inline-end:auto}
+.staff-col-settings .staff-column-actions>button:disabled{opacity:.65;cursor:default}
+.ledger-pending-cash{
+ display:inline-block;vertical-align:middle;width:19px;height:19px;margin-inline-end:3px;color:var(--jos-action,var(--color-primary,#0088cc))
+}
+
+/* The same short summary wraps on phone cards and on grouped custom views.
+   Desktop financial cells use the existing personal grid, including hidden slots. */
+.j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] #billing-list-table tfoot.ledger-page-totals{
+ display:block!important;width:100%;box-sizing:border-box;
+ background:color-mix(in srgb,var(--color-primary,#0088cc) 12%,var(--ref-white,#fff));
+ color:var(--ref-ink,inherit);
+ border-block:2px solid color-mix(in srgb,var(--color-primary,#0088cc) 42%,var(--ref-line,#dbe2ea));
+ &>tr{display:flex;flex-wrap:wrap;align-items:center;gap:0;box-sizing:border-box;padding:0}
+ &>tr>:is(.ledger-total-heading,.ledger-total-value){
+  display:block;box-sizing:border-box;min-width:0;color:inherit!important;
+  background:transparent!important;padding:8px 5px!important;border:0;
+  line-height:1.3;font-size:12px!important;font-weight:800!important;
+  white-space:normal!important;font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+ }
+ &>tr>.ledger-total-heading{text-align:start}
+ &>tr>.ledger-total-value{text-align:end}
+}
+@media screen and (min-width:1000px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] #billing-list-table[data-flat-ledger=true] tfoot.ledger-page-totals{
+  &>tr>.ledger-total-heading{
+   display:block!important;grid-column:var(--ledger-heading-slot,1);grid-row:var(--ledger-heading-row,1)
+  }
+  &>tr>.ledger-total-value[data-staff-col]:not([data-staff-col-hidden]){display:block!important;align-content:center}
+ }
+}
+@media screen and (max-width:999px),print{
+ .client-roster-table .ledger-page-totals .ledger-total-value::before{content:attr(data-total-label);display:block;font-size:10px;font-weight:500}
+}
+@media screen and (max-width:600px){
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root] #billing-list-table tfoot.ledger-page-totals>tr{
+  display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center
+ }
+ .ref-invoice-date .customer-billing-settings-trigger.is-inline .cbs-trigger{font:inherit;min-height:18px;padding:0}
+}
+.client-roster-table:not([data-flat-ledger=true]) .ledger-page-totals .ledger-total-value::before{content:attr(data-total-label);display:block;font-size:10px;font-weight:500}
+.list-columns .list-column-options>button:last-child{text-transform:capitalize}

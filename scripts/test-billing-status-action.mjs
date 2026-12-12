@@ -19,6 +19,8 @@ assert.equal(brandCompiled.diagnostics?.length || 0, 0);
 const compileFixture = (source) => ts.transpileModule(fs.readFileSync(source, "utf8"), {
   fileName: source, compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}, reportDiagnostics:true,
 });
+const pickerCompiled=compileFixture("app/components/CompactPicker.tsx");
+assert.equal(pickerCompiled.diagnostics?.length || 0, 0);
 const referencedMonthsCompiled=compileFixture("app/components/ReferencedMonthsField.tsx");
 const referencedMonthsLogic=compileFixture("app/lib/payment-referenced-months.ts");
 assert.equal(referencedMonthsCompiled.diagnostics?.length || 0, 0);
@@ -72,7 +74,17 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
   }});
   const monthsLogic={}, monthsExports={};
   vm.runInNewContext(referencedMonthsLogic.outputText,{exports:monthsLogic,Intl,Date});
+  const pickerExports={};
+  vm.runInNewContext(pickerCompiled.outputText,{exports:pickerExports,require(name){
+    if(name==="react")return react;
+    if(name==="react/jsx-runtime")return {jsx,jsxs:jsx};
+    if(name==="../lib/payment-referenced-months")return monthsLogic;
+    if(name==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value,language})};
+    if(name.endsWith(".css"))return {};
+    throw new Error("Unexpected compact picker import "+name);
+  }});
   vm.runInNewContext(referencedMonthsCompiled.outputText,{exports:monthsExports,require(name){
+    if(name==="./CompactPicker")return pickerExports;
     if(name==="react")return react;
     if(name==="react/jsx-runtime")return {jsx,jsxs:jsx};
     if(name==="../lib/payment-referenced-months")return monthsLogic;

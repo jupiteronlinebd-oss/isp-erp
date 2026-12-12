@@ -17,3 +17,16 @@
 .collection .entry-review [data-decision=reject] {background:#b91c1c}
 .collection .entry-review [data-decision=approve] {background:#15803d}
 .collection .entry-review [role=alert] {color:var(--jos-due,#b91c1c)}
+
+.collection .actions [data-menu-key="daily-approve"]{background:var(--jos-success,#15803d);color:#fff}
+.collection .actions [data-menu-key="daily-reject"]{background:var(--jos-danger,#b91c1c);color:#fff}
+.collection .tablewrap > table.collection-ledger tfoot.ledger-page-totals td{
+  color:var(--jos-ink,#1e293b);
+  background:color-mix(in srgb,var(--color-primary,#0088cc) 12%,var(--jos-paper,#fff));
+  border-block:2px solid color-mix(in srgb,var(--color-primary,#0088cc) 42%,var(--jos-line,#dbe2ea));
+  font-weight:800;font-variant-numeric:tabular-nums;font-size:12px
+}
+.collection .tablewrap > table.collection-ledger tfoot.ledger-page-totals .pending-totals td{
+  background:color-mix(in srgb,#e5a220 14%,var(--jos-paper,#fff))
+}
+.collection .tablewrap > table.collection-ledger tfoot.ledger-page-totals .small{color:inherit;font-weight:600}
