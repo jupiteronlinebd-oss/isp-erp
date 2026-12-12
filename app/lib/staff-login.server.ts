@@ -1,7 +1,8 @@
+import {loginFix,loginLocationRequired} from "./login-location.server";
 import {checkNetworkGuard} from "./staff-network-guard.server";
 import type { ActionFunctionArgs } from "react-router";
-import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,reserveStaffLoginQuota,retrySessionRead,type AuthEnv } from "./auth.server";
-import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "./hrm-login-geofence";
+import { createAdminSession,digestHex,isSameOrigin,sessionCookie,staffGeoPolicyMode,verifyPassword,reserveStaffLoginQuota,retrySessionRead,type AuthEnv } from "./auth.server";
+import {assessLoginLocation,geoLoginDecision,type LoginSite} from "./hrm-login-geofence";
 import {configuredPasskeyScope,readPasskeyRequirement,loadStaffPasskey,issueNativeChallenge,consumeNativeAssertion,consumeNativeRecoveryCode} from "./staff-webauthn.server";
 const LOGIN_WINDOW_SECONDS=900,MAX_EMAIL_IP_ATTEMPTS=8,MAX_IP_ATTEMPTS=40;
 export async function handleStaffLogin(args:ActionFunctionArgs){return staffLoginAttempt(args);}
@@ -15,9 +16,14 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
  if(!isSameOrigin(request))return Response.json({success:false,error:"Invalid request origin"},{status:403});
  const env=context.cloudflare.env as AuthEnv;let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400});}
  const email=typeof body?.email==="string"?body.email.trim().toLowerCase().slice(0,254):"",password=typeof body?.password==="string"?body.password:"",rememberMe=body?.rememberMe===true||request.headers.get("X-Jupiter-Mobile")==="1";
- const lat=Number(body?.latitude),lon=Number(body?.longitude),accuracy=Number(body?.accuracy);
  if(!email||!password||password.length>256)return Response.json({success:false,error:"Login ID/email and password are required"},{status:400});
- if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>10000)return Response.json({success:false,error:"Location permission and a valid location fix are required to sign in."},{status:400,headers:{"Cache-Control":"no-store"}});
+ const required=await loginLocationRequired(env).catch(()=>true);
+ const fix=loginFix(body);
+ if(!fix&&required)return Response.json({success:false,locationRequired:true,error:"Location permission and a valid location fix are required to sign in."},{status:400,headers:{"Cache-Control":"no-store"}});
+ // Old clients may still send GPS while OFF. Discard it unless an employee
+ // has a mandatory duty area. Never record a missing position as (0,0).
+ const auditFix=required?fix:null;
+ const lat=auditFix?.lat??null,lon=auditFix?.lon??null,accuracy=auditFix?.accuracy??null;
  const ip=request.headers.get("CF-Connecting-IP")||"unknown",ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const [emailIpDigest,ipDigest]=await Promise.all([digestHex(ip+"|"+email),digestHex(ip)]);
  const throttleKey="auth:login-attempt:"+emailIpDigest,ipThrottleKey="auth:login-ip:"+ipDigest;
@@ -41,6 +47,13 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_identifier) VALUES(NULL,'login_failed',?,?,?,?,?,'staff',?)").bind(ip,ua,lat,lon,accuracy,email).run();
   return Response.json({success:false,error:"Login ID/email or password is incorrect"},{status:401,headers:{"Cache-Control":"no-store"}});
  }
+ const mode=await staffGeoPolicyMode(env,Number(staff.id));
+ const admin=staff.role==="admin"||staff.role==="super_admin";
+ const enforced=mode==="block"&&!admin;
+ const position=required||enforced?fix:null;
+ // Challenge only after password verification, before a single-use factor
+ // can be consumed. The global switch never removes a staff block policy.
+ if(enforced&&!position)return Response.json({success:false,locationRequired:true,error:"Location permission and a valid location fix are required to sign in."},{status:428,headers:{"Cache-Control":"no-store"}});
  // A required factor is checked in the canonical password path shared by web
  // and mobile. A missing runtime origin or D1 authority cannot downgrade it.
  let mfa:{required:boolean;schemaReady:boolean};
@@ -67,21 +80,22 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
  // blocking is per employee, explicitly enabled by an authorized administrator.
  const networkBlock=await checkNetworkGuard(env,request,Number(staff.id),staff.role,"login");
  if(networkBlock)return networkBlock;
- const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(Number(staff.id)).first<{mode:GeoMode}>();
- const mode:GeoMode=policy?.mode==="block"||policy?.mode==="disabled"?policy.mode:"alert";
- const sites=mode==="disabled"?[]:(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m
- FROM hrm_attendance_locations l WHERE l.is_active=1 AND
- (l.branch_id IS NULL OR EXISTS (SELECT 1 FROM staff_branch_scopes b WHERE b.staff_id=? AND b.branch_id=l.branch_id))
- ORDER BY l.id LIMIT 300`).bind(Number(staff.id)).all<LoginSite>()).results;
- const assessed=mode==="disabled"?{verdict:"skipped" as const,nearest_location_id:null,nearest_distance_m:null}:assessLoginLocation(lat,lon,accuracy,sites);
- const decision=geoLoginDecision(mode,assessed.verdict,staff.role==="admin"||staff.role==="super_admin");
- await env.DB.prepare(`INSERT INTO staff_geo_login_events
- (staff_id,policy_mode,verdict,decision,latitude,longitude,accuracy_m,nearest_location_id,nearest_distance_m,ip_address)
- VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(staff.id),mode,assessed.verdict,decision,lat,lon,accuracy,assessed.nearest_location_id,assessed.nearest_distance_m,ip).run();
- if(decision==="block")return Response.json({success:false,error:"Login restricted: your location is outside the approved duty area. Contact your administrator."},
-  {status:403,headers:{"Cache-Control":"no-store"}});
- const token=await createAdminSession(env,Number(staff.id),rememberMe,mode!=="disabled"&&staff.role!=="admin"&&staff.role!=="super_admin",mfa.schemaReady?{passwordHash:staff.password_hash,passkeyRequired:mfa.required}:undefined);
- await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
+ if(position){
+   const {lat,lon,accuracy}=position;
+   const sites=mode==="disabled"?[]:(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m
+   FROM hrm_attendance_locations l WHERE l.is_active=1 AND
+   (l.branch_id IS NULL OR EXISTS (SELECT 1 FROM staff_branch_scopes b WHERE b.staff_id=? AND b.branch_id=l.branch_id))
+   ORDER BY l.id LIMIT 300`).bind(Number(staff.id)).all<LoginSite>()).results;
+   const assessed=mode==="disabled"?{verdict:"skipped" as const,nearest_location_id:null,nearest_distance_m:null}:assessLoginLocation(lat,lon,accuracy,sites);
+   const decision=geoLoginDecision(mode,assessed.verdict,admin);
+   await env.DB.prepare(`INSERT INTO staff_geo_login_events
+   (staff_id,policy_mode,verdict,decision,latitude,longitude,accuracy_m,nearest_location_id,nearest_distance_m,ip_address)
+   VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(staff.id),mode,assessed.verdict,decision,lat,lon,accuracy,assessed.nearest_location_id,assessed.nearest_distance_m,ip).run();
+   if(decision==="block")return Response.json({success:false,error:"Login restricted: your location is outside the approved duty area. Contact your administrator."},
+    {status:403,headers:{"Cache-Control":"no-store"}});
+ }
+ const token=await createAdminSession(env,Number(staff.id),rememberMe,!!position&&mode!=="disabled"&&!admin,mfa.schemaReady?{passwordHash:staff.password_hash,passkeyRequired:mfa.required}:undefined);
+ await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,position?.lat??null,position?.lon??null,position?.accuracy??null).run();
  return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role},...(request.headers.get("X-Jupiter-Mobile")==="1"?{mobileToken:token}:{})},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }
 

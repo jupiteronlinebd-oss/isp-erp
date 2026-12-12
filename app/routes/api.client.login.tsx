@@ -1,3 +1,4 @@
+import {loginFix,loginLocationRequired} from "../lib/login-location.server";
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { clientSessionCookie, createClientSession, verifyClientCredentials } from "../lib/client-auth.server";
@@ -11,11 +12,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const input = body as { customerCode?: unknown; password?: unknown; latitude?: unknown; longitude?: unknown; accuracy?: unknown };
   const customerCode = typeof input.customerCode === "string" ? input.customerCode.trim().slice(0, 40) : "";
   const password = typeof input.password === "string" ? input.password : "";
-  const lat = Number(input.latitude), lon = Number(input.longitude), accuracy = Number(input.accuracy);
   if (!customerCode || !password || password.length > 256) return Response.json({ success: false, error: "Customer Code and password are required" }, { status: 400 });
-  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 10000) {
-    return Response.json({ success: false, error: "Location permission and a valid location fix are required to sign in." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  const required = await loginLocationRequired(env).catch(()=>true);
+  const fix = required ? loginFix(input) : null;
+  if (required && !fix) {
+    return Response.json({ success: false, locationRequired: true, error: "Location permission and a valid location fix are required to sign in." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
+  const lat=fix?.lat??null, lon=fix?.lon??null, accuracy=fix?.accuracy??null;
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const ua = (request.headers.get("User-Agent") || "").slice(0, 512);
   const key = "client-auth:attempt:" + await digestHex(ip + "|" + customerCode.toUpperCase());
