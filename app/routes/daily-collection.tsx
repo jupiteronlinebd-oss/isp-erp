@@ -1,4 +1,4 @@
-import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
+import { MonthRangeFilter, UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import "../styles/bill-receive.css";
 import "../styles/daily-collection.css";
 import { publishCustomerUpdate } from "../lib/customer-updates";
@@ -220,13 +220,22 @@ export default function DailyCollection(){
 function CollectionView({data}:{data:any}){
  const {t,language}=useUiLanguage(),bn=language==="bn";
  const linked=data.initialCustomer;
+ const [range,setRange]=useState({from:String(data.from||""),to:String(data.to||"")});
+ const pendingDates=range.from!==(data.from||"")||range.to!==(data.to||"");
+ const rejectHint=t("Remove from pending and keep the rejection reason in the audit history");
+ // Multiple partial receipts for one invoice must not multiply its bill or balance.
+ const countedInvoices=new Set<number>();
  const pageTotals=(data.payments||[]).reduce((totals:any,p:any)=>{
    const completed=p.payment_status==="completed",pending=p.payment_status==="pending";
-   if(completed)totals.monthlyBill+=Number(p.monthly_bill||0);
-   if(completed){totals.received+=Number(p.amount||0);totals.discount+=Number(p.discount_amount||0);}
-   if(pending){totals.pending+=Number(p.amount||0);totals.pendingDiscount+=Number(p.discount_amount||0);}
+   if(completed&&(!p.invoice_id||!countedInvoices.has(p.invoice_id))){
+    if(p.invoice_id)countedInvoices.add(p.invoice_id);
+    totals.monthlyBill+=Number(p.monthly_bill||0);
+    if(p.balance_due!=null){totals.due+=Number(p.balance_due);totals.hasDue=true;}
+   }
+   if(completed){totals.received+=Number(p.amount||0);totals.advance+=Number(p.advance_amount||0);totals.discount+=Number(p.discount_amount||0);}
+   if(pending){totals.pending+=Number(p.amount||0);totals.pendingAdvance+=Number(p.advance_amount||0);totals.pendingDiscount+=Number(p.discount_amount||0);}
    return totals;
- },{monthlyBill:0,received:0,discount:0,pending:0,pendingDiscount:0});
+ },{monthlyBill:0,received:0,advance:0,discount:0,due:0,hasDue:false,pending:0,pendingAdvance:0,pendingDiscount:0});
  const exactFilters=<>{data.filterCustomerId&&<input type="hidden" name="filter_customer_id" value={data.filterCustomerId}/>}
    {data.month&&<input type="hidden" name="month" value={data.month}/>}
    {data.paymentId&&<input type="hidden" name="payment_id" value={data.paymentId}/>}</>;
@@ -306,7 +315,7 @@ function CollectionView({data}:{data:any}){
  // Keep the visible ledger current without replacing a selection, a draft,
  // or an open review while another member of staff submits an entry.
  useEffect(()=>{
-   if(linked||collectionTab!=="collected"||customerModal||collect||review||bulkBusy||selection.length||
+   if(linked||pendingDates||collectionTab!=="collected"||customerModal||collect||review||bulkBusy||selection.length||
       settlementRow||providerDetail||settlementBusy||revalidator.state==="loading")return;
    const timer=window.setInterval(()=>{
      if(document.visibilityState!=="visible"||reviewLock.current||
@@ -321,7 +330,7 @@ function CollectionView({data}:{data:any}){
      void revalidator.revalidate();
    },30_000);
    return ()=>window.clearInterval(timer);
- },[linked,collectionTab,customerModal,collect,review,bulkBusy,selection.length,settlementRow,providerDetail,settlementBusy,revalidator]);
+ },[linked,pendingDates,collectionTab,customerModal,collect,review,bulkBusy,selection.length,settlementRow,providerDetail,settlementBusy,revalidator]);
  const isOwn=(p:any)=>p.entry_by===data.staffId||p.received_by===data.staffId;
  const canReview=(p:any)=>data.canApprove&&p.payment_status==="pending"&&
    (!isOwn(p)||(data.canSelfApprove&&!p.settlement_status&&p.entry_by===data.staffId&&p.received_by===data.staffId));
@@ -388,15 +397,16 @@ function CollectionView({data}:{data:any}){
 
   {!linked&&<><div className="breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Daily Bill Collection")}</strong></div>
   <header className="head"><div><h1>▤ {t("Daily Bill Collection")} <span className="total-badge">{data.total} {t("records")}</span></h1><div className="muted">{t("Collection Ledger")}</div></div></header>
- <nav className="tabs" aria-label={t("Payment collection type")}><button type="button" className={"tab "+(collectionTab==="collected"?"active":"")} aria-pressed={collectionTab==="collected"} onClick={()=>setCollectionTab("collected")}>{t("Collected Bills")}</button><button type="button" className={"tab "+(collectionTab==="webhook"?"active":"")} aria-pressed={collectionTab==="webhook"} onClick={()=>setCollectionTab("webhook")}>{t("Webhook Payments")}</button><button type="button" className={"tab "+(collectionTab==="paybill"?"active":"")} aria-pressed={collectionTab==="paybill"} onClick={()=>setCollectionTab("paybill")}>{t("Paybill Payments")}</button></nav>
-  <section className="stats"><div className="stat" data-summary="received"><span className="muted">{t("Received")}</span><strong>{money(data.summary?.received)}</strong><span className="muted">{Number(data.summary?.completed_transactions||0)} {t("completed transactions")}</span></div><div className="stat" data-summary="discount"><span className="muted">{t("Discount")}</span><strong>{money(data.summary?.discount)}</strong><span className="muted">{t("Completed transaction discounts")}</span></div><div className="stat" data-summary="due"><span className="muted">{t("Due")}</span><strong>{money(data.due?.due)}</strong><span className="muted">{data.month||data.filterCustomerId?(bn?"নির্বাচিত বিলের বকেয়া":"Selected invoices outstanding"):t("Across unpaid / partial invoices")}</span></div></section>
+ <nav className="tabs" aria-label={t("Payment collection type")}><button type="button" className={"tab "+(collectionTab==="collected"?"active":"")} aria-pressed={collectionTab==="collected"} onClick={()=>setCollectionTab("collected")}>{t("Collected Bill")}</button><button type="button" className={"tab "+(collectionTab==="webhook"?"active":"")} aria-pressed={collectionTab==="webhook"} onClick={()=>setCollectionTab("webhook")}>{t("Webhook Payment")}</button><button type="button" className={"tab "+(collectionTab==="paybill"?"active":"")} aria-pressed={collectionTab==="paybill"} onClick={()=>setCollectionTab("paybill")}>{t("PayBill Payment")}</button></nav>
+  <section className="stats"><div className="stat" data-summary="received"><span className="muted">{t("Collected Bill")}</span><strong>{money(data.summary?.received)}</strong><span className="muted">{Number(data.summary?.completed_transactions||0)} {t("completed transactions")}</span></div><div className="stat" data-summary="discount"><span className="muted">{t("Discount")}</span><strong>{money(data.summary?.discount)}</strong><span className="muted">{t("Completed transaction discounts")}</span></div><div className="stat" data-summary="due"><span className="muted">{t("Due")}</span><strong>{money(data.due?.due)}</strong><span className="muted">{data.month||data.filterCustomerId?(bn?"নির্বাচিত বিলের বকেয়া":"Selected invoices outstanding"):t("Across unpaid / partial invoices")}</span></div></section>
  {collectionTab==="collected"?<div className="layout">
   <section className="panel"><h2>{t("Collection Ledger")}</h2>
   <Form method="get" action="/billing/collections" className="filters">{exactFilters}
     <input type="hidden" name="limit" value={data.showAll?"all":data.limit}/>{data.initialCustomer?.id&&<input type="hidden" name="customer_id" value={data.initialCustomer.id}/>}<input type="hidden" name="period" value="custom"/><input type="hidden" name="period_value" value={data.periodValue}/><input type="hidden" name="zone" value={data.zone}/><input type="hidden" name="q" value={data.q}/>
     <label className="filter-field"><span>{t("USERNAME")}</span><input name="username" defaultValue={data.username} placeholder={t("All User / Customer Code / PPPoE")}/></label>
-    <label className="filter-field"><span>{t("FROM DATE")}</span><input type="date" name="from" defaultValue={data.from}/></label>
-    <label className="filter-field"><span>{t("TO DATE")}</span><input type="date" name="to" defaultValue={data.to}/></label>
+    <label className="filter-field"><span>{t("Collection month")}</span><MonthRangeFilter from={range.from} to={range.to} change={(from,to)=>setRange({from,to})}/></label>
+    <label className="filter-field"><span>{t("FROM DATE")}</span><input type="date" name="from" value={range.from} onChange={event=>setRange({...range,from:event.target.value})}/></label>
+    <label className="filter-field"><span>{t("TO DATE")}</span><input type="date" name="to" value={range.to} onChange={event=>setRange({...range,to:event.target.value})}/></label>
     <label className="filter-field"><span>{t("RECEIVED BY")}</span><select name="received_by" defaultValue={data.receivedBy}><option value="">{t("All Received By")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
     <label className="filter-field"><span>{t("APPROVED BY")}</span><select name="approved_by" defaultValue={data.approvedBy}><option value="">{t("All Approved By")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
     <label className="filter-field"><span>{t("ENTRY BY")}</span><select name="entry_by" defaultValue={data.entryBy}><option value="">{t("All Entry By")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
@@ -408,10 +418,10 @@ function CollectionView({data}:{data:any}){
   <div className="actions">
     <button className="export-action" type="button" onClick={exportCsv}>{t("Generate CSV")}</button>
     <button className="export-action" type="button" onClick={()=>window.print()}>{t("Generate PDF")}</button>
-    <button className="receive-cta" data-menu-key="daily-receive-bill" type="button" disabled={!data.canCreate} title={data.canCreate?undefined:"Payment entry permission required"} onClick={e=>{opener.current=e.currentTarget;setCustomerQuery("");setCustomerModal(true);}}>{t("＋ Receive Bill")}</button>
+    <button className="receive-cta" data-menu-key="daily-receive-bill" type="button" disabled={!data.canCreate} title={data.canCreate?undefined:t("Payment entry permission required")} onClick={e=>{opener.current=e.currentTarget;setCustomerQuery("");setCustomerModal(true);}}>{t("＋ Receive Bill")}</button>
     {data.canApprove&&<>
       <button type="button" data-menu-key="daily-approve" data-help-with-selection="" disabled={invalidSelection||bulkBusy} onClick={()=>openReview("approve")}>✓ {t("Approve Selected Transaction")} ({selected.length})</button>
-      <button type="button" data-menu-key="daily-reject" style={{background:"#b91c1c"}} data-help-with-selection="" disabled={invalidSelection||bulkBusy||includesOwn} onClick={()=>openReview("reject")}>✕ {t("Reject Selected")} ({selected.length})</button>
+      <button type="button" data-menu-key="daily-reject" title={rejectHint} aria-description={rejectHint} data-help-with-selection="" disabled={invalidSelection||bulkBusy||includesOwn} onClick={()=>openReview("reject")}>✕ {t("Delete Selected Transaction")} ({selected.length})</button>
       <button type="button" data-help-with-selection="" disabled={!selection.length||bulkBusy} onClick={()=>setSelection([])}>{t("Clear Selection")}</button>
     </>}
   </div>
@@ -441,7 +451,7 @@ function CollectionView({data}:{data:any}){
     return <tr key={p.id} data-entry-state={p.payment_status} data-entry-id={p.id}>
       <td>{canReview(p)?<input type="checkbox" aria-label={t("Select payment")+" "+p.id} disabled={bulkBusy}
         checked={selectedPaymentIds.includes(Number(p.id))} onChange={e=>togglePayment(Number(p.id),e.target.checked)}/>:<span>—</span>}</td>
-      <td>{p.payment_date}<div className="small">Entry: {p.created_at||"—"}</div></td>
+      <td>{p.payment_date}<div className="small">{t("Entry")}: {p.created_at||"—"}</div></td>
       <td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td>
       <td>{p.customer_name||"—"}</td><td>{p.customer_phone||"—"}</td>
       <td className="entry-notes">{p.notes||"—"}
@@ -473,19 +483,19 @@ function CollectionView({data}:{data:any}){
       <td>{entryBy}</td>
       <td>
         <span className={"status "+(pending?"pending":p.payment_status==="rejected"||reversed?"rejected":"")}>
-          {approved&&<span className="entry-approved" role="img" aria-label={t("Approved")} title={t("Approved")}>✓ </span>}{reversed?(bn?"আদায় বাতিল":"Reversed"):p.payment_status||t("Unknown")}
+          {approved&&<span className="entry-approved" role="img" aria-label={t("Approved")} title={t("Approved")}>✓ </span>}{reversed?(bn?"আদায় বাতিল":"Reversed"):t(p.payment_status||"Unknown")}
         </span>
         {p.settlement_status&&<div>{settlementBadge(p)}</div>}
         {canReview(p)&&<>
-          <button type="button" data-menu-key="daily-approve-entry" className="entry-approve" aria-label={"Approve payment "+p.id}
+          <button type="button" data-menu-key="daily-approve-entry" className="entry-approve" aria-label={t("Approve payment")+" "+p.id}
             style={{display:"block",marginTop:4,padding:"5px 8px",fontSize:10,background:"#15803d"}}
             disabled={bulkBusy} onClick={()=>openReview("approve",Number(p.id))}>✓ {t("Approve")}</button>
-          {!isOwn(p)&&<button type="button" data-menu-key="daily-delete-entry" className="entry-delete" aria-label={"Reject payment "+p.id}
-            title={bn?"অপেক্ষমাণ এন্ট্রি বাতিল":"Delete pending entry"} disabled={bulkBusy} onClick={()=>openReview("reject",Number(p.id))}
+          {!isOwn(p)&&<button type="button" data-menu-key="daily-delete-entry" className="entry-delete" aria-label={t("Delete pending entry")+" "+p.id} aria-description={rejectHint}
+            title={rejectHint} disabled={bulkBusy} onClick={()=>openReview("reject",Number(p.id))}
             style={{display:"block",marginTop:4,padding:"5px 8px",fontSize:10,background:"#b91c1c"}}>
             <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>
-            </svg> {t("Reject")}</button>}
+            </svg> {t("Delete")}</button>}
         </>}
         {!reversed&&data.canCreate&&p.customer_id&&<button type="button" className="bill-receive-button" data-collection-row-receive=""
           onClick={e=>openCollection({id:p.customer_id,name:p.customer_name,client_code:p.client_code,phone:p.customer_phone},e.currentTarget,p.balance_due===0&&p.payment_status==="completed"?"paid":"unpaid")}>{t("Receive Bill")}</button>}
@@ -493,26 +503,37 @@ function CollectionView({data}:{data:any}){
       </td>
     </tr>;
   })}</tbody>
-  <tfoot><tr><td colSpan={7}>{t("Current page totals")} · {t("Completed")}</td><td>{money(pageTotals.monthlyBill)}</td>
-    <td>{money(pageTotals.received)}</td><td>—</td><td>{money(pageTotals.discount)}</td><td colSpan={6}></td></tr>
-    {pageTotals.pending>0&&<tr><td colSpan={8}>{t("Pending")}</td><td>{money(pageTotals.pending)}</td><td>—</td><td>{money(pageTotals.pendingDiscount)}</td><td colSpan={6}></td></tr>}
+  <tfoot className="ledger-page-totals">
+    <tr title={t("Monthly bill and balance are counted once per invoice")}>
+      <td colSpan={7}>{t("Current page totals")} · {t("Completed")}</td><td>{money(pageTotals.monthlyBill)}</td>
+      <td>{money(pageTotals.received)}{pageTotals.advance>0&&<div className="small">{t("Advance")}: {money(pageTotals.advance)}</div>}</td>
+      <td title={t("VAT is not tracked in this ledger")}>—</td><td>{money(pageTotals.discount)}</td>
+      <td>{pageTotals.hasDue?money(pageTotals.due):"—"}</td><td colSpan={5}></td>
+    </tr>
+    {(pageTotals.pending>0||pageTotals.pendingDiscount>0)&&<tr className="pending-totals">
+      <td colSpan={8}>{t("Pending")}</td>
+      <td>{money(pageTotals.pending)}{pageTotals.pendingAdvance>0&&<div className="small">{t("Advance")}: {money(pageTotals.pendingAdvance)}</div>}</td>
+      <td title={t("VAT is not tracked in this ledger")}>—</td><td>{money(pageTotals.pendingDiscount)}</td><td colSpan={6}></td>
+    </tr>}
   </tfoot></table>
   {!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>{t("No collection records found.")}</p>}</div>
-  <div className="pages"><span>Showing {data.total?((data.page-1)*data.limit+1):0}–{Math.min(data.page*data.limit,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a aria-disabled={data.page<=1} href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a>{pageItems.map((page,index)=>page===0?<span className="page-ellipsis" key={`page-ellipsis-${index}`}>…</span>:<a key={page} aria-current={page===data.page?"page":undefined} href={pageUrl(page)}>{page}</a>)}<a aria-disabled={data.page>=data.pages} href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
+  <div className="pages"><span>{t("Showing {start}–{end} of {total} records · Page {page} of {pages}")
+    .replace("{start}",String(data.total?(data.page-1)*data.limit+1:0)).replace("{end}",String(Math.min(data.page*data.limit,data.total)))
+    .replace("{total}",String(data.total)).replace("{page}",String(data.page)).replace("{pages}",String(data.pages))}</span><span><a aria-disabled={data.page<=1} href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a>{pageItems.map((page,index)=>page===0?<span className="page-ellipsis" key={`page-ellipsis-${index}`}>…</span>:<a key={page} aria-current={page===data.page?"page":undefined} href={pageUrl(page)}>{page}</a>)}<a aria-disabled={data.page>=data.pages} href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
  </section></div>:<section className="panel provider-panel"><h2>{collectionTab==="webhook"?t("Webhook Payment History"):t("Paybill Payment History")}</h2>
- <p className="muted">Recorded settlements and verified unmatched receipts only. Live provider verification is not yet enabled. Showing up to 200 records per source for the selected dates.</p>
- {settlementNotice&&!settlementRow&&<p role="status">{settlementNotice}</p>}
+ <p className="muted">{t("Recorded settlements and verified unmatched receipts only. Live provider verification is not yet enabled. Showing up to 200 records per source for the selected dates.")}</p>
+ {settlementNotice&&!settlementRow&&<p role="status">{t(settlementNotice)}</p>}
  <div className="tablewrap"><table><thead><tr>{["Date / Time","Gateway","Transaction ID","Customer Code","Customer","Amount","Status","Action"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead><tbody>
- {(data.providerHistory||[]).filter((row:any)=>collectionTab==="paybill"?["bkash","nagad"].includes(row.payment_method)&&row.verification_source==="provider-server-verify:inquiry":!["bkash","nagad"].includes(row.payment_method)||row.verification_source!=="provider-server-verify:inquiry").map((row:any)=><tr key={"p"+row.id}><td>{row.payment_date}</td><td>{row.payment_method}</td><td>{row.reference||row.transaction_id||"—"}</td><td>{row.client_code||"—"}</td><td>{row.customer_name||"—"}</td><td>{money(row.amount)}</td><td>{settlementBadge(row)}</td><td><button type="button" onClick={()=>setProviderDetail(row)}>Transaction Details</button></td></tr>)}
- {collectionTab==="paybill"&&(data.unmatchedHistory||[]).filter((row:any)=>["bkash","nagad"].includes(row.payment_method)).map((row:any)=><tr key={"u"+row.id}><td>{row.payment_date}</td><td>{row.payment_method}</td><td>{row.transaction_reference||"—"}</td><td>{row.entered_customer_code}</td><td>{row.assigned_customer_id||"—"}</td><td>{money(row.amount)}</td><td>{settlementBadge(row)}</td><td><button type="button" onClick={()=>setProviderDetail(row)}>Transaction Details</button>{row.status==="unmatched"&&data.canAssignUnmatched&&<button type="button" onClick={()=>{setSettlementRow(row);setSettlementQuery(row.entered_customer_code||"");setSettlementCustomer(null);setSettlementInvoice("");setSettlementInvoices([]);setSettlementNotice("");}}>Payment Settlement</button>}</td></tr>)}
+ {(data.providerHistory||[]).filter((row:any)=>collectionTab==="paybill"?["bkash","nagad"].includes(row.payment_method)&&row.verification_source==="provider-server-verify:inquiry":!["bkash","nagad"].includes(row.payment_method)||row.verification_source!=="provider-server-verify:inquiry").map((row:any)=><tr key={"p"+row.id}><td>{row.payment_date}</td><td>{row.payment_method}</td><td>{row.reference||row.transaction_id||"—"}</td><td>{row.client_code||"—"}</td><td>{row.customer_name||"—"}</td><td>{money(row.amount)}</td><td>{settlementBadge(row)}</td><td><button type="button" onClick={()=>setProviderDetail(row)}>{t("Transaction Details")}</button></td></tr>)}
+ {collectionTab==="paybill"&&(data.unmatchedHistory||[]).filter((row:any)=>["bkash","nagad"].includes(row.payment_method)).map((row:any)=><tr key={"u"+row.id}><td>{row.payment_date}</td><td>{row.payment_method}</td><td>{row.transaction_reference||"—"}</td><td>{row.entered_customer_code}</td><td>{row.assigned_customer_id||"—"}</td><td>{money(row.amount)}</td><td>{settlementBadge(row)}</td><td><button type="button" onClick={()=>setProviderDetail(row)}>{t("Transaction Details")}</button>{row.status==="unmatched"&&data.canAssignUnmatched&&<button type="button" onClick={()=>{setSettlementRow(row);setSettlementQuery(row.entered_customer_code||"");setSettlementCustomer(null);setSettlementInvoice("");setSettlementInvoices([]);setSettlementNotice("");}}>{t("Payment Settlement")}</button>}</td></tr>)}
  </tbody></table></div>
- {!data.canReviewUnmatched&&collectionTab==="paybill"&&<p className="muted">Unassigned payment review requires installation super-admin permission.</p>}
- {providerDetail&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label="Transaction Details"><div className="customer-dialog" style={{maxWidth:560}}><h2>Transaction Details</h2><dl>{[["Transaction ID",providerDetail.transaction_reference||providerDetail.reference||providerDetail.transaction_id],["From Wallet",providerDetail.payer_phone],["Amount",money(providerDetail.amount)],["Reference",providerDetail.receipt_number||providerDetail.reference],["Time",providerDetail.payment_date],["Gateway",providerDetail.payment_method],["Customer Code",providerDetail.entered_customer_code||providerDetail.client_code]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value||"Not recorded"}</dd></div>)}</dl>{settlementBadge(providerDetail)}<p><button type="button" onClick={()=>setProviderDetail(null)}>Close</button></p></div></div>}
- {settlementRow&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label="Payment Settlement"><div className="customer-dialog" style={{maxWidth:650}}><h2>Payment Settlement</h2><p>Received {money(settlementRow.amount)} · {settlementRow.transaction_reference}</p><label>Client ID / Name / Mobile<UnifiedSearchBar value={settlementQuery} onQuery={value => {setSettlementQuery(value);setSettlementCustomer(null);setSettlementInvoice("");setSettlementInvoices([]);}} /></label>
+ {!data.canReviewUnmatched&&collectionTab==="paybill"&&<p className="muted">{t("Unassigned payment review requires installation super-admin permission.")}</p>}
+ {providerDetail&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label={t("Transaction Details")}><div className="customer-dialog" style={{maxWidth:560}}><h2>{t("Transaction Details")}</h2><dl>{[["Transaction ID",providerDetail.transaction_reference||providerDetail.reference||providerDetail.transaction_id],["From Wallet",providerDetail.payer_phone],["Amount",money(providerDetail.amount)],["Reference",providerDetail.receipt_number||providerDetail.reference],["Time",providerDetail.payment_date],["Gateway",providerDetail.payment_method],["Customer Code",providerDetail.entered_customer_code||providerDetail.client_code]].map(([label,value])=><div key={label}><dt>{t(label)}</dt><dd>{value||t("Not recorded")}</dd></div>)}</dl>{settlementBadge(providerDetail)}<p><button type="button" onClick={()=>setProviderDetail(null)}>{t("Close")}</button></p></div></div>}
+ {settlementRow&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label={t("Payment Settlement")}><div className="customer-dialog" style={{maxWidth:650}}><h2>{t("Payment Settlement")}</h2><p>{t("Received")} {money(settlementRow.amount)} · {settlementRow.transaction_reference}</p><label>{t("Client ID / Name / Mobile")}<UnifiedSearchBar value={settlementQuery} onQuery={value => {setSettlementQuery(value);setSettlementCustomer(null);setSettlementInvoice("");setSettlementInvoices([]);}} /></label>
  {settlementResults.map(customer=><button type="button" key={customer.id} className="customer-result" disabled={settlementBusy} onClick={()=>void chooseSettlementCustomer(customer)}>{customer.client_code||customer.id} · {customer.name} · {customer.mobile_number||customer.phone}</button>)}
- {settlementCustomer&&<><p>{settlementCustomer.name} · {settlementCustomer.client_code} · {settlementCustomer.mobile_number||settlementCustomer.phone}</p><p>Package: {settlementCustomer.package_name||"Not recorded"} · Expiry: {settlementCustomer.expire_date||"Not recorded"}</p><label>Invoice / Due<select value={settlementInvoice} onChange={e=>setSettlementInvoice(e.target.value)}><option value="">Select payable invoice</option>{settlementInvoices.filter(i=>Number(i.customer_id)===Number(settlementCustomer.id)&&["unpaid","partial","overdue"].includes(i.status)&&Number(i.amount)-Number(i.received||0)>=Number(settlementRow.amount)).map(i=><option key={i.id} value={i.id}>{i.invoice_number} · Due {money(Number(i.amount)-Number(i.received||0))}</option>)}</select></label></>}
- <p className="muted">Submit uses existing assignment and independent approval. The server rejects a customer that does not match the received code. It does not send an immediate MikroTik ON.</p>
- {settlementNotice&&<p role="status">{settlementNotice}</p>}<button type="button" disabled={!settlementInvoice||settlementBusy||!data.canAssignUnmatched} onClick={()=>void assignSettlement()}>Submit for approval</button> <button type="button" disabled={settlementBusy} onClick={()=>setSettlementRow(null)}>Close</button></div></div>}
+ {settlementCustomer&&<><p>{settlementCustomer.name} · {settlementCustomer.client_code} · {settlementCustomer.mobile_number||settlementCustomer.phone}</p><p>{t("Package")} · {settlementCustomer.package_name||t("Not recorded")} · {t("Expiry")} · {settlementCustomer.expire_date||t("Not recorded")}</p><label>{t("Invoice / Due")}<select value={settlementInvoice} onChange={e=>setSettlementInvoice(e.target.value)}><option value="">{t("Select payable invoice")}</option>{settlementInvoices.filter(i=>Number(i.customer_id)===Number(settlementCustomer.id)&&["unpaid","partial","overdue"].includes(i.status)&&Number(i.amount)-Number(i.received||0)>=Number(settlementRow.amount)).map(i=><option key={i.id} value={i.id}>{i.invoice_number} · {t("Due")} {money(Number(i.amount)-Number(i.received||0))}</option>)}</select></label></>}
+ <p className="muted">{t("Submit uses existing assignment and independent approval. The server rejects a customer that does not match the received code. It does not send an immediate MikroTik ON.")}</p>
+ {settlementNotice&&<p role="status">{t(settlementNotice)}</p>}<button type="button" disabled={!settlementInvoice||settlementBusy||!data.canAssignUnmatched} onClick={()=>void assignSettlement()}>{t("Submit for approval")}</button> <button type="button" disabled={settlementBusy} onClick={()=>setSettlementRow(null)}>{t("Close")}</button></div></div>}
  </section>}
  {review&&<dialog ref={reviewDialog} className="customer-dialog entry-review" aria-labelledby="review-title"
     onCancel={e=>{e.preventDefault();if(!bulkBusy)setReview(null);}}>

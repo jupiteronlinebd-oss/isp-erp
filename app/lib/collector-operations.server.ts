@@ -647,6 +647,20 @@ export async function hostMachine(request: Request, env: Env) {
     .bind(tenant, b.node, digest)
     .first<{ pop_id: number }>();
   if (!node) return fail(401, "Invalid node credential");
+  if (b.op === "noc-snapshot" || b.op === "noc-relay") {
+    // No telemetry history, alarm or delivery mutation on the ERP database.
+    const control = await readCollectorControl(db);
+    if (!control.valid || !control.enabled || (control.primary_node_id && b.node !== control.primary_node_id))
+      return reply({ paused: true });
+    if (!control.primary_node_id) {
+      const peers = await db.prepare("SELECT count(*) AS n FROM collector_hosts WHERE tenant_id=? AND pop_id=? AND enabled=1 AND token_hash IS NOT NULL")
+        .bind(tenant, node.pop_id).first<{n:number}>();
+      if (peers?.n !== 1) return reply({ paused: true });
+    }
+    if (env.COLLECTOR_TELEMETRY_MODE) return reply({paused: true, source:"receiver"});
+    const { smartNocRequest } = await import("./smart-noc.server");
+    return reply(await smartNocRequest(db, tenant, node.pop_id, b));
+  }
   if (b.op === "inspector-poll" || b.op === "inspector-ack") {
     const registration = await db.prepare("SELECT value FROM settings WHERE key='nms.oracle.sync.registration.v1'").first<{ value: string }>();
     let generation: unknown;

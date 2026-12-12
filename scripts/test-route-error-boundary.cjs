@@ -73,7 +73,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/CompactPickers','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -189,6 +189,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/SupportLauncher')return {SupportLauncher:()=>null};
     if(name==='./components/CustomerSearch')return searchModule;
+    if(name==='./components/CompactPickers')return {CompactPickers:()=>null};
     if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
@@ -345,7 +346,7 @@ void (async () => {
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
         './lib/ui-navigation', './components/NetworkManagementNav', './components/ErpAppearance', './components/StaffAccountMenu',
-        './components/PageHelp', './components/SupportLauncher', './components/CustomerSearch',
+        './components/PageHelp', './components/SupportLauncher', './components/CustomerSearch','./components/CompactPickers',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};

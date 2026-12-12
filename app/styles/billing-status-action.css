@@ -141,24 +141,31 @@
 }
 
 .quick-collect-month-references{display:grid;gap:4px;margin:7px 0;padding:6px 8px;border:1px solid var(--receive-card-line);border-radius:8px}
-.quick-collect-month-references ul{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:5px}
-.quick-collect-month-references li{display:flex;align-items:center;gap:4px;background:var(--receive-wash);padding:3px 7px;border-radius:999px}
-.quick-collect-content .quick-collect-month-references li button{min-height:26px;padding:1px 5px;border-radius:999px}
-
-.quick-collect-reference-picker summary{cursor:pointer;min-height:44px;line-height:44px;font-weight:700;color:var(--receive-link)}
-.quick-collect-month-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;max-height:176px;overflow:auto}
-.quick-collect-content .quick-collect-month-list label{display:flex;align-items:center;gap:6px;min-height:44px;margin:0}
-.quick-collect-content .quick-collect-month-list input[type=checkbox]{width:18px;min-height:18px;accent-color:var(--receive-purple)}
-
+.quick-collect-reference-picker{display:flex;align-items:center;gap:3px;min-width:0;height:34px;box-sizing:border-box;border:1px solid var(--receive-line);border-radius:5px;background:var(--receive-input);padding:2px}
+.quick-collect-reference-picker:focus-within{outline:2px solid var(--receive-cyan);outline-offset:1px}
+.quick-collect-reference-picker ul{list-style:none;min-width:0;max-height:100%;margin:0;padding:0;display:flex;flex-wrap:nowrap;gap:3px;overflow-x:auto;scrollbar-width:thin}
+.quick-collect-reference-picker li{display:flex;flex:none;align-items:center;background:var(--receive-wash);color:var(--receive-ink);font-size:11px;font-weight:650;border-radius:4px;padding-inline-start:6px;white-space:nowrap}
+.quick-collect-content .quick-collect-reference-picker button{display:flex;align-items:center;justify-content:space-between;gap:4px;height:100%;min-height:0;margin:0;padding:0 5px;font-size:12px;white-space:nowrap;border-radius:4px;color:var(--receive-link);background:transparent}
+.quick-collect-content .quick-collect-reference-picker li button{font-size:15px;background:transparent;color:var(--receive-ink)}
+.quick-collect-content .quick-collect-reference-picker>button{flex:auto}
+.quick-collect-reference-picker button>span{font-size:15px;margin-inline-start:auto}
+.quick-collect-reference-picker ul+button{min-width:25px}
+.quick-collect-reference-picker ul+button span{margin-inline:auto}
+.quick-collect-month-references{min-width:0}
+@media(max-width:719px){.quick-collect-reference-picker{height:42px}}
 /* Remain visible across reloads and to authorized colleagues. */
 .j-shell .j-content a.billing-entry-pending{
- display:inline-flex!important;align-items:center;justify-content:center;gap:3px;flex-shrink:0;
+ display:inline-grid!important;width:100%;grid-template-columns:14px max-content minmax(0,1fr);align-items:center;justify-content:center;gap:2px 3px;flex-shrink:0;
  box-sizing:border-box;padding:3px 4px;min-height:23px;max-width:100%;white-space:nowrap!important;word-break:normal;text-align:center;
  font-size:11px!important;font-weight:700;line-height:1.2;
  border:1px solid #dfa536;border-radius:6px;color:#703806!important;background:#fff2cc!important;
  text-decoration:none;cursor:pointer;font-variant-numeric:tabular-nums
 }
-.j-shell .j-content a.billing-entry-pending>svg{flex:none;width:14px;height:14px;stroke-width:1.8}
+.j-shell .j-content a.billing-entry-pending>svg{flex:none;width:14px;min-width:14px;height:14px;stroke-width:1.8}
+.j-shell .j-content a.billing-entry-pending>.pending-approval-caption{
+ grid-column:1/-1;display:block;min-width:0;white-space:normal!important;text-wrap:balance;
+ color:inherit!important;font-size:10px!important;font-weight:600;font-style:normal;line-height:1.2;
+}
 .j-shell .j-content a.billing-entry-pending .pending-count{flex:none;display:inline-grid;place-items:center;box-sizing:border-box;min-width:16px;min-height:16px;padding:0 3px;border-radius:99px;font:800 11px/1.1 Arial,sans-serif!important;color:#fff!important;background:#854400}
 .j-shell .j-content a.billing-entry-pending:is(:hover,:focus-visible){text-decoration:underline;outline:2px solid #b77915;outline-offset:1px}
 .j-shell .j-content .billing-status-action:has(.billing-entry-pending){display:flex!important;flex-direction:column;align-items:center;gap:3px;overflow:visible!important}
@@ -206,11 +213,10 @@
  .quick-collect-content .quick-collect-facts :is(input,select),.quick-collect-content .quick-collect-amount-table td :is(input,textarea){font-size:12px;min-height:30px;padding:4px 7px}
  .quick-collect-content .quick-collect-extra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}
  .quick-collect-facts{grid-column:1/-1}
- .quick-collect-month-references{grid-template-columns:minmax(0,1fr) minmax(0,1.04fr);align-items:center;align-content:start;border:0;margin:0;padding:0;gap:3px 5px;font-size:11px}
+ .quick-collect-month-references{grid-template-columns:minmax(0,1fr);align-items:center;align-content:start;border:0;margin:0;padding:0;gap:3px 5px;font-size:11px}
  .quick-collect-month-references>strong{font-size:10px;color:var(--receive-muted);text-transform:uppercase}
- .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-month-references>small{grid-column:1/-1}
  .quick-collect-month-references>small{font-size:10.5px;line-height:1.2}
- .quick-collect-reference-picker summary{min-height:30px;line-height:1.35;border:1px solid var(--receive-line);padding:6px;border-radius:3px}
  .quick-collect-month-print{align-content:center;justify-content:flex-start;font-size:11px;line-height:1.35;gap:4px 10px}
  .quick-collect-month-print a,.quick-collect-invoice-period summary{font-size:11px;min-height:0;line-height:1.35;padding:2px 0}
  .quick-collect-content .quick-collect-sticky button{min-height:34px}
@@ -225,7 +231,7 @@
  .quick-collect-fact>div:not(:has(:is(input,select))){padding:5px 6px}
  .quick-collect-content .quick-collect-facts :is(input,select){min-height:44px;font-size:16px}
  .quick-collect-content .quick-collect-amount-table td :is(input,textarea){min-height:42px;font-size:16px}
- .quick-collect-month-references{margin:0;font-size:12px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
- .quick-collect-month-references>small,.quick-collect-month-references>ul,.quick-collect-month-references>details[open]{grid-column:1/-1}
+ .quick-collect-month-references{margin:0;font-size:12px;grid-template-columns:minmax(0,1fr);align-items:center}
+ .quick-collect-month-references>small{grid-column:1/-1}
  .quick-collect-content .quick-collect-sticky button{width:46%}
 }

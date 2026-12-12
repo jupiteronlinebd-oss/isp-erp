@@ -161,6 +161,32 @@ type PendingNmsDelivery = {
   id: number; rule_id: number; device_id: number; severity: string; message: string; detected_at: string;
 };
 
+/** All relay destinations stay behind the same public HTTPS check. A timeout may follow acceptance. */
+export async function sendNmsRelay(webhook:string|null|undefined,row:Pick<PendingNmsDelivery,"id"|"severity"|"message">,
+  key:string,extra?:{channel:"telegram"|"whatsapp"}) {
+    let target:URL|undefined;
+    if(webhook){
+      try{
+        const candidate=new URL(webhook),host=candidate.hostname.replace(/\.$/,"");
+        if(candidate.protocol==="https:"&&!candidate.username&&!candidate.password&&(!candidate.port||candidate.port==="443")&&
+          /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(host)&&!/[.](?:localhost|local|internal|test|invalid)$/.test(host)){
+          target=candidate;
+        }
+      }catch{/* Invalid configuration is recorded without contacting the destination. */}
+    }
+    let state="skipped";
+    if(target){
+      try{
+        const result=await fetch(target,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+          headers:{"Content-Type":"application/json","Idempotency-Key":key},
+          body:JSON.stringify({source:"JOS ERP NMS",alert_id:row.id,severity:row.severity,message:row.message, ...extra})});
+        state=result.ok?"sent":"failed";
+        await result.body?.cancel();
+      }catch{state="unknown";}
+    }
+    return state;
+}
+
 /** Keep webhook destinations in the ERP control plane, and claim on the receiver before sending. */
 export async function deliverReceiverNmsAlerts(env: CollectorTelemetryEnv) {
   const {url,authorization}=await destination(env,"POST");
@@ -180,28 +206,9 @@ export async function deliverReceiverNmsAlerts(env: CollectorTelemetryEnv) {
     const policy=await env.DB.prepare(`SELECT r.webhook_url FROM nms_alert_rules r JOIN network_devices d ON d.id=?
       WHERE r.id=? AND r.is_enabled=1 AND (r.branch_id IS NULL OR r.branch_id=d.branch_id)
         AND (r.pop_id IS NULL OR r.pop_id=d.pop_id)`).bind(row.device_id,row.rule_id).first<{webhook_url:string|null}>();
-    let target:URL|undefined;
-    if(policy?.webhook_url){
-      try{
-        const candidate=new URL(policy.webhook_url),host=candidate.hostname.replace(/\.$/,"");
-        if(candidate.protocol==="https:"&&!candidate.username&&!candidate.password&&(!candidate.port||candidate.port==="443")&&
-          /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(host)&&!/[.](?:localhost|local|internal|test|invalid)$/.test(host)){
-          target=candidate;
-        }
-      }catch{/* Invalid configuration is recorded without contacting the destination. */}
-    }
     const key={id:row.id,detected_at:row.detected_at};
     if(!(await receiverCall<{changed:boolean}>({op:"claim",...key})).changed)continue;
-    let state="skipped";
-    if(target){
-      try{
-        const result=await fetch(target,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
-          headers:{"Content-Type":"application/json","Idempotency-Key":`nms-${row.id}-${Date.parse(row.detected_at)}`},
-          body:JSON.stringify({source:"JOS ERP NMS",alert_id:row.id,severity:row.severity,message:row.message})});
-        state=result.ok?"sent":"failed";
-        await result.body?.cancel();
-      }catch{state="unknown";}
-    }
+    const state=await sendNmsRelay(policy?.webhook_url,row,`nms-${row.id}-${Date.parse(row.detected_at)}`);
     // A transport error is ambiguous. Leave the claim terminal for review
     // rather than sending a potentially duplicate alert.
     await receiverCall({op:"finish",...key,state});

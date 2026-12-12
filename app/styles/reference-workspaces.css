@@ -468,7 +468,7 @@
 /* Keep the sidebar and its divider together while the staff workspace scrolls.
    The sidebar retains its own rail width, collapsed state and Appearance colors. */
 @media screen and (min-width:1101px) and (min-device-width:761px){
- .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px}
+ .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 82%,var(--staff-rail-ink,white));--staff-desktop-head-height:62px}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar{
   position:sticky!important;inset-block-start:0;align-self:flex-start;flex-shrink:0;
   height:100vh;height:100dvh;max-height:100dvh;min-height:0!important;margin:0;

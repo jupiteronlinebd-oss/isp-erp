@@ -35,3 +35,23 @@ export function UnifiedSearchBar({ onQuery, separateButton, className = "", onKe
       onClick={onQuery ? () => onQuery(input.current?.value ?? "") : undefined}/>
   </span>;
 }
+
+// This shortcut only fills the existing date inputs. No extra query parameter,
+// invoice period, submit or write is introduced by selecting a month.
+export function MonthRangeFilter({from,to,change,style}: {
+  from:string;to:string;change:(from:string,to:string)=>void;style?:React.CSSProperties
+}) {
+  function endOfMonth(period:string) {
+    if(!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) return "";
+    const [year,month]=period.split("-").map(Number);
+    return new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);
+  }
+  const period=from?.slice(0,7) || "";
+  return <input type="month" data-month-range="" style={style} min="1000-01" max="9999-12"
+    value={from===period+"-01" && to===endOfMonth(period) ? period : ""}
+    onChange={event=>{
+      const next=event.target.value, last=endOfMonth(next);
+      if(last) change(next+"-01",last);
+      else if(!next) change("","");
+    }}/>;
+}

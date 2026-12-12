@@ -19,7 +19,7 @@ const fieldKeys:CustomerBillingField[]=["expiry","graceUntil","isVip","remarks"]
 /** One lazy, customer-bound dialog for all roster entry points. */
 export function CustomerBillingSettings(props:CustomerBillingSettingsProps){
  const [openId,setOpenId]=useState<number|null>(null),trigger=useRef<HTMLButtonElement>(null);
- const {language}=useUiLanguage(),bn=language==="bn";
+ const {language,t}=useUiLanguage(),bn=language==="bn";
  const open=openId===props.customerId&&props.allowed;
  useEffect(()=>setOpenId(null),[props.customerId,props.allowed]);
  const restorePending=useRef(false);
@@ -40,9 +40,11 @@ export function CustomerBillingSettings(props:CustomerBillingSettingsProps){
  return <span className={`customer-billing-settings-trigger is-${props.variant||"inline"}`}>
   <button {...props.triggerProps} ref={trigger} type="button" className={["cbs-trigger",props.triggerProps?.className].filter(Boolean).join(" ")}
    data-menu-key={props.triggerProps?.["data-menu-key"]||"customer-billing-settings"}
-   aria-label={props.triggerProps?.["aria-label"]||`${label}${props.customerName?": "+props.customerName:""}`} aria-haspopup="dialog"
+   title={props.triggerProps?.title??(props.variant==="inline"?t("Click to set"):undefined)}
+   aria-label={props.triggerProps?.["aria-label"]||`${props.variant==="inline"?t("Expiry date")+" · ":""}${label}${props.customerName?": "+props.customerName:""}`} aria-haspopup="dialog"
    onClick={event=>{props.triggerProps?.onClick?.(event);if(!event.defaultPrevented)setOpenId(props.customerId);}}>
-   {props.children??<><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8"/><path d="M7 2v6M17 2v6M3 11h18" fill="none" stroke="currentColor" strokeWidth="1.8"/></svg><span>{label}</span></>}
+   {(!props.children||props.variant==="inline")&&<svg className="cbs-calendar" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8"/><path d="M7 2v6M17 2v6M3 11h18" fill="none" stroke="currentColor" strokeWidth="1.8"/></svg>}
+   {props.children??<span>{label}</span>}
    {(props.isVip===true||props.isVip===1)&&<small className="cbs-vip-badge">VIP</small>}
   </button>
   {open&&<CustomerBillingSettingsDialog key={props.customerId} {...props} onClose={close}/>}
@@ -50,7 +52,7 @@ export function CustomerBillingSettings(props:CustomerBillingSettingsProps){
 }
 
 export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps&{onClose:()=>void}){
- const {language}=useUiLanguage(),bn=language==="bn";
+ const {language,t}=useUiLanguage(),bn=language==="bn";
  const read=useFetcher<CustomerBillingSettingsResult>(),write=useFetcher<CustomerBillingSettingsResult>();
  const dialog=useRef<HTMLDialogElement>(null),firstField=useRef<HTMLInputElement>(null),posting=useRef(false),mounted=useRef(true),initialized=useRef<string|null>(null);
  const requestSequence=useRef(0),previousWrite=useRef<CustomerBillingSettingsResult|undefined>(undefined);
@@ -70,8 +72,10 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   if(data.customer_id!==props.customerId){setError("The returned settings belong to a different customer. Reload.");setNeedsReload(true);return;}
   if(initialized.current===data.version)return;
   initialized.current=data.version;setRecord(data);setDuration(null);setValues({...data.values});setError("");
-  requestAnimationFrame(()=>firstField.current?.focus());
  },[read.data,read.state,props.customerId]);
+ // Focus when the freshly loaded fields mount. A deferred animation frame
+ // could take focus away after the user already started typing a remark.
+ useLayoutEffect(()=>{if(record)firstField.current?.focus();},[record]);
  useEffect(()=>{
   if(!posting.current||write.state!=="idle"||completedRequest!==requestSequence.current)return;
   posting.current=false;setSaving(false);
@@ -111,10 +115,10 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const visible=(key:CustomerBillingField)=>record&&Object.prototype.hasOwnProperty.call(record.values,key);
  return <dialog ref={dialog} className="cbs-dialog" aria-labelledby={`cbs-heading-${props.customerId}`} onCancel={event=>{event.preventDefault();if(!posting.current)dismiss();}}>
   <form className="cbs-content" onSubmit={submit} noValidate data-customer-billing-dialog={props.customerId}>
-   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{bn?"মেয়াদ, গ্রেস ও বিলিং মন্তব্য":"Expiry, Grace & Billing Remarks"}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={dismiss} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
+   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{t("Expiry Date & Billing Remarks Info")}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={dismiss} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
    {!record&&!error&&<p role="status">{bn?"নির্বাচিত গ্রাহকের তথ্য লোড হচ্ছে…":"Loading the selected customer…"}</p>}
    {record&&<>
-    <div className="cbs-identity"><label>{bn?"ক্লায়েন্ট কোড":"Client Code"}<input readOnly value={record.customer.client_code||"—"} aria-label="Client code"/></label><label>{bn?"PPPoE / ব্যবহারকারী ID":"PPPoE / User ID"}<input readOnly value={record.customer.username||"—"} aria-label="PPPoE username"/></label></div>
+    <div className="cbs-identity"><label>{bn?"ক্লায়েন্ট কোড":"Client Code"}<input readOnly value={record.customer.client_code||"—"} aria-label={t("Client code")}/></label><label>{bn?"PPPoE / ব্যবহারকারী ID":"PPPoE / User ID"}<input readOnly value={record.customer.username||"—"} aria-label={t("PPPoE username")}/></label></div>
     <p className="cbs-customer-name">{record.customer.name||`Customer #${props.customerId}`} <small>#{props.customerId}</small></p>
     <fieldset disabled={saving||needsReload}>
      {visible("remarks")&&<label>{bn?"মন্তব্য / নোট":"Remarks / Note"}<textarea name="remarks" value={values.remarks||""} onChange={event=>change("remarks",event.target.value)} readOnly={!record.editable.remarks} maxLength={Math.max(2000,record.values.remarks?.length||0)} rows={3} data-billing-setting="remarks"/></label>}

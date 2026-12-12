@@ -10,7 +10,16 @@ export type Appearance = {
 };
 export const SHORTCUT_PLACEMENTS = ["pin_top_header", "pin_left_sidebar", "pin_dashboard_top_bar", "pin_dashboard_widget", "pin_floating_drawer"] as const;
 export type ShortcutPlacement = (typeof SHORTCUT_PLACEMENTS)[number];
+// Presets are presentation-only. Older records retain the original shape and finish.
+const switchFinishes = {
+  glossy: "inset 0 1px 1px #ffffffab, inset 0 5px 5px -2px #ffffff47, inset 0 -3px 4px #0003, 0 1px 0 #0f172a55, 0 2px 3px #0f172a20",
+  slim: "inset 0 1px 0 #ffffff29, inset 0 -1px 0 #0f172a1a",
+  glass: "inset 0 0 0 1px #ffffff70, inset 0 0 7px #ffffff5c, 0 2px 6px #0f172a26",
+  flat: "none",
+} as const;
 type ConnectionButtonOverrides = {
+  finish?: keyof typeof switchFinishes;
+  showText?: boolean;
   width?: number;
   height?: number;
   circleSize?: number;
@@ -25,17 +34,19 @@ export type ConnectionButtonDesign = ConnectionButtonOverrides & {
   offColor: string;
 };
 export const DEFAULT_CONNECTION_BUTTON_DESIGN: ConnectionButtonDesign = {
-  size: "standard", style: "rounded", onColor: "#047857", offColor: "#B53D4C",
+  size: "standard", style: "rounded", finish: "glossy", onColor: "#047857", offColor: "#B53D4C",
 };
 const buttonFields = ["size", "style", "onColor", "offColor"];
-const overrideFields = ["width", "height", "circleSize", "fontSize", "onTextColor", "offTextColor"];
+const overrideFields = ["finish", "showText", "width", "height", "circleSize", "fontSize", "onTextColor", "offTextColor"];
 export const CONNECTION_BUTTON_LIMITS = { width: [44, 96], height: [20, 40], circleSize: [14, 34], fontSize: [9, 14] } as const;
 export function connectionButtonDimensions(design: ConnectionButtonDesign) {
   const [presetWidth, presetHeight, presetCircle] = {
     compact: [44, 20, 14], standard: [56, 26, 20], large: [70, 32, 26],
   }[design.size];
   const width = design.width ?? presetWidth;
-  const height = design.height ?? presetHeight;
+  // Slim takes less vertical space only for presets. Respect all custom dimensions.
+  const slim = design.finish === "slim" && design.height === undefined && design.circleSize === undefined;
+  const height = design.height ?? (slim ? Math.max(20, presetHeight - 4) : presetHeight);
   // Preserve a 3px vertical inset and at least 22px for OFF after borders and padding.
   const maxCircle = Math.min(CONNECTION_BUTTON_LIMITS.circleSize[1], height - 6, width - 30);
   const circleSize = design.circleSize ?? Math.min(presetCircle, maxCircle);
@@ -50,6 +61,8 @@ export function validConnectionButtonDesign(input: unknown): input is Connection
       !Object.keys(d).every(key => buttonFields.includes(key) || overrideFields.includes(key)) ||
       !["compact", "standard", "large"].includes(d.size) ||
       !["rounded", "square", "tactile"].includes(d.style)) return false;
+  if (Object.hasOwn(d, "finish") && (typeof d.finish !== "string" || !Object.hasOwn(switchFinishes, d.finish))) return false;
+  if (Object.hasOwn(d, "showText") && typeof d.showText !== "boolean") return false;
   for (const key of ["onColor", "offColor", "onTextColor", "offTextColor"] as const) {
     const color = d[key];
     if (Object.hasOwn(d, key) && (typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color))) return false;
@@ -83,13 +96,17 @@ export function lowConnectionContrast(design: ConnectionButtonDesign): boolean {
 export function connectionButtonTokens(input?: ConnectionButtonDesign): Record<string, string> {
   const design = validConnectionButtonDesign(input) ? input : DEFAULT_CONNECTION_BUTTON_DESIGN;
   const { width, height, circleSize, fontSize } = connectionButtonDimensions(design);
+  const shadow = design.finish ? switchFinishes[design.finish] :
+    design.style === "tactile" ? "inset 0 1px 2px #0003, 0 2px 3px #0004" : "none";
   return {
     "--connection-switch-width": width + "px",
     "--connection-switch-height": height + "px",
     "--connection-switch-knob": circleSize + "px",
-    "--connection-switch-font": fontSize + "px",
+    // Keep the user's validated size for re-enabling text. The switch retains
+    // its accessible name, checked state, physical thumb and pending indicator.
+    "--connection-switch-font": design.showText === false ? "0px" : fontSize + "px",
     "--connection-switch-radius": design.style === "square" ? "4px" : "999px",
-    "--connection-switch-shadow": design.style === "tactile" ? "inset 0 1px 2px #0003, 0 2px 3px #0004" : "none",
+    "--connection-switch-shadow": shadow,
     "--connection-switch-on": design.onColor,
     "--connection-switch-off": design.offColor,
     "--connection-switch-on-ink": design.onTextColor ?? connectionLabelInk(design.onColor),

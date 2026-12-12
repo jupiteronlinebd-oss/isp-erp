@@ -220,6 +220,8 @@ async function checkPendingEntries(browser,origin){
         await settleLayout(page);
         assert.equal(await link.locator('.pending-count').innerText(),String(count),label);
         assert.equal(await link.locator('span').innerText(),language==='bn'?'পেন্ডিং':'Pending',label);
+        assert.equal((await link.locator('.pending-approval-caption').textContent()).normalize(),language==='bn'?'অনুমোদনের অপেক্ষায়'.normalize():'Waiting For Approval',label);
+        if(width===1440)assert.ok(await row.locator('[data-ledger-key=received] .ledger-pending-cash').isVisible(),label+' received amount shows the pending cash icon');
         assert.match(await link.getAttribute('aria-label'),language==='bn'?/বিল এন্ট্রি হয়েছে/:/Bill entered/,label);
         assert.equal(await link.getAttribute('href'),`/billing/collections?period=custom&status=pending&filter_customer_id=${id}`+(name==='billing'?'&month=2026-11':''),label+' links to this customer and the same billing period');
         assert.equal(await row.locator('.billing-status-button.'+status).count(),1,label+' a submission does not settle the bill');
@@ -232,11 +234,32 @@ async function checkPendingEntries(browser,origin){
               node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
           };
           return clock.width>=12&&inside(el.querySelector('.pending-count'))&&inside(el.querySelector('span'))&&el.scrollWidth<=el.clientWidth+1&&box.bottom<=button.getBoundingClientRect().top+1&&
-            inside(el)&&inside(button)&&document.documentElement.scrollWidth<=innerWidth+1;
+            inside(el.querySelector('.pending-approval-caption'))&&inside(el)&&inside(button)&&document.documentElement.scrollWidth<=innerWidth+1;
         });
         assert.ok(fits,label+' the clock link and payment button remain clickable inside their own cell');
       }
       await page.screenshot({path:path.join(output,label+'.png')});
+      if(name==='billing'&&width===1440){
+        const totals=table.locator('tfoot.ledger-page-totals');
+        for(const [key,value] of Object.entries({monthly:'3,400.00',received:'2,400.00',vat:'—',due:'1,000.00',advance:'0.00'})){
+          const cell=totals.locator('[data-ledger-key='+key+']');
+          assert.equal(await cell.textContent(),value,label+' totals count only posted amounts');
+          const box=await cell.boundingBox(),header=await table.locator('thead [data-ledger-key='+key+']').boundingBox();
+          assert.ok(box&&header&&Math.abs(box.x-header.x)<1&&Math.abs(box.width-header.width)<1,label+' aligned '+key+' total');
+        }
+        const calendar=table.locator('tbody tr[data-client-id="1"] td[data-ledger-key="expire"] button[title="Click to set"]');
+        assert.ok(await calendar.locator('.cbs-calendar').isVisible());
+        await calendar.click();
+        const dialog=page.locator('dialog.cbs-dialog');
+        await dialog.locator('[data-billing-setting="expiry"]').fill('2026-12-05');
+        assert.equal(await dialog.locator('h2').textContent(),'Expiry Date & Billing Remarks Info');
+        await dialog.locator('[data-menu-key="save-billing-settings"]').click();
+        await dialog.waitFor({state:'hidden'});
+        await calendar.click();
+        await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+        assert.equal(await dialog.locator('[data-billing-setting="expiry"]').inputValue(),'2026-12-05');
+        await dialog.locator('[data-menu-key="close-billing-settings"]').click();
+      }
       const sync=page.locator('[data-selected-sync]'),requests=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url==='/api/mikrotik/sync-selected-clients'));
       assert.equal(await sync.count(),0,label+' no toolbar changes when unselected');
       for(const id of [2,3]){
@@ -267,6 +290,7 @@ async function checkPendingEntries(browser,origin){
       await page.goto(url+'&permissions=payments-denied');
       await table.locator('tbody>tr[data-client-id="2"]').waitFor();
       assert.equal(await links.count(),0,label+' a stale entry count is hidden without payments.view');
+      assert.equal(await table.locator('.ledger-pending-cash').count(),0,label+' no payment hint without payments.view');
       assert.deepEqual(errors,[],label);
       console.log('PASS '+label);
     }
@@ -607,7 +631,15 @@ async function checkSavedCollection(page,name,label){
   assert.match(await advanced.innerText(),/Received By/i);
   const receiver=advanced.locator('[data-collection-receiver]');
   assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
-  await receiver.selectOption('20');
+  const employeePicker=dialog.locator('.compact-picker-panel');
+  await receiver.click();
+  await employeePicker.locator('[data-picker-search]').fill('Scoped');
+  assert.equal(await employeePicker.locator('[data-employee-option]').count(),1);
+  await employeePicker.locator('[data-employee-option="20"]').click();
+  await employeePicker.waitFor({state:'detached'});
+  assert.equal(await receiver.locator('option:checked').textContent(),'Scoped Colleague');
+  await receiver.click(); await employeePicker.waitFor();
+  await note.click(); await employeePicker.waitFor({state:'detached'});
   assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
   assert.equal(await dialog.locator('input[aria-label="Discount"]').count(),0,'Advance-only cannot apply discount');
   assert.match(await dialog.innerText(),/VAT is not tracked/);
@@ -1603,6 +1635,10 @@ async function main() {
         await page.goto(origin+'/?page=daily&theme=light');
         const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
         await trigger.waitFor();
+        assert.deepEqual(await ledger.locator('.tabs .tab').allTextContents(),['Collected Bill','Webhook Payment','PayBill Payment']);
+        assert.deepEqual(await ledger.locator('.stats .stat .muted:first-child').allTextContents(),['Collected Bill','Discount','Due']);
+        assert.match(await ledger.locator('.ledger-page-totals').innerText(),/৳600\.00\s*Advance: ৳100\.00/);
+        assert.equal(await ledger.locator('[data-menu-key="daily-approve"],[data-menu-key="daily-reject"]').count(),0);
         assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
         const current=page.url();
         await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
@@ -1625,6 +1661,31 @@ async function main() {
         await modal.locator('.quick-collect-close').click();
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
+        await page.goto(origin+'/?page=daily&theme=dark&scenario=review-entries');
+        const approve=ledger.locator('[data-menu-key="daily-approve"]'),remove=ledger.locator('[data-menu-key="daily-reject"]');
+        assert.match(await approve.textContent(),/Approve Selected Transaction/);
+        assert.match(await remove.textContent(),/Delete Selected Transaction/);
+        assert.ok(await approve.isDisabled()&&await remove.isDisabled());
+        assert.match(await ledger.locator('.ledger-page-totals .pending-totals').innerText(),/৳150\.00/);
+        assert.match(await ledger.locator('.ledger-page-totals tr').first().innerText(),/৳600\.00/);
+        await ledger.locator('.collection-ledger tbody input[type=checkbox]').check();
+        assert.ok(await approve.isEnabled()&&await remove.isEnabled());
+        const review=page.locator('dialog.entry-review');
+        await ledger.locator('[data-menu-key="daily-approve-entry"]').click();
+        await review.locator('[data-decision="approve"]').waitFor();
+        await page.keyboard.press('Escape');
+        await review.waitFor({state:'hidden'});
+        await ledger.locator('[data-menu-key="daily-delete-entry"]').click();
+        assert.match(await review.innerText(),/Entries move to Rejected. The audit history keeps your reason./);
+        const reason=review.locator('textarea[required]'),confirm=review.locator('[data-decision="reject"]');
+        await reason.fill('   ');
+        assert.ok(await confirm.isDisabled());
+        await reason.fill('Duplicate receipt');
+        assert.ok(await confirm.isEnabled());
+        await page.keyboard.press('Escape');
+        await review.waitFor({state:'hidden'});
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments/approvals')),false,'Cancelling review leaves payments untouched');
+        assert.deepEqual(fixtureErrors,[]);
         console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
@@ -1725,7 +1786,15 @@ async function main() {
         const invoiceBefore=await invoice.inputValue(), cashBefore=await cash.inputValue();
         const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='LOADER').length);
         assert.equal(await dialog.locator('[data-collection-invoice-month]').isVisible(),false);
-        await dialog.locator('.quick-collect-reference-picker summary').click();
+        const picker=dialog.locator('.compact-picker-panel'),trigger=dialog.locator('.quick-collect-reference-picker [data-picker-trigger]');
+        const dimensions=()=>dialog.evaluate(el=>[el.offsetHeight,el.scrollHeight,el.scrollWidth]);
+        const beforePicker=await dimensions();
+        await trigger.click(); await picker.waitFor();
+        const rect=await picker.boundingBox();
+        assert.ok(rect&&rect.x>=0&&rect.x+rect.width<=391&&rect.y>=0&&rect.y+rect.height<=901);
+        await picker.locator('.compact-picker-year button').last().click();
+        await picker.locator('[data-collection-reference-month="2027-08"]').waitFor();
+        await picker.locator('.compact-picker-year button').first().click();
         await dialog.locator('[data-collection-reference-month="2026-08"]').check();
         await dialog.locator('[data-collection-reference-month="2026-11"]').check();
         assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),2);
@@ -1733,7 +1802,14 @@ async function main() {
         assert.equal(await cash.inputValue(),cashBefore);
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='LOADER').length),requestsBefore);
         await page.screenshot({path:path.join(output,label+'-checkbox-list.png'),fullPage:false});
-        await dialog.locator('.quick-collect-reference-picker summary').click();
+        assert.deepEqual(await dimensions(),beforePicker,'The floating month picker and tags must never grow the form');
+        await cash.click();await picker.waitFor({state:'detached'});
+        await trigger.click();await picker.waitFor();
+        await page.keyboard.press('Escape');await picker.waitFor({state:'detached'});
+        assert.ok(await dialog.isVisible(),'Escape closes only the month picker');
+        await trigger.click();await picker.locator('[data-picker-done]').click();await picker.waitFor({state:'detached'});
+        assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),2);
+        assert.deepEqual(await dimensions(),beforePicker,'Selected months survive dismissal on a single line');
         await page.screenshot({path:path.join(output,label+'-chips.png'),fullPage:false});
         await dialog.locator('.quick-collect-month-references ul li button').first().click();
         assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),1);

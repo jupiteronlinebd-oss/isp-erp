@@ -1,4 +1,5 @@
 import { createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode } from "react";
+import { EmployeeOptions, PickerPanel } from "./CompactPicker";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type Issue={field:string;error:string};
@@ -83,4 +84,34 @@ export function CustomerFieldIssues({issue,children}:{issue:Issue|null;children:
     const el=controlFor(event.target);
     if(el && errors[keyFor(el)] && el.validity.valid) update(keyFor(el),"");
   }}>{children}</div></Issues.Provider>;
+}
+
+// Share the original assignment limits and preserve staff-order serialization.
+// Hidden values keep multi-assignment intact during search and while closed.
+export function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{
+  initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string
+}) {
+  const [selected,setSelected]=useState<string[]>(initial);
+  const [anchor,setAnchor]=useState<HTMLButtonElement|null>(null);
+  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
+  const close=()=>setAnchor(null);
+  function choose(next:string[]) {
+    setSelected(next);close();anchor?.focus({preventScroll:true});
+  }
+  return <fieldset className="client-employees">
+    <legend>{label}{required && <em className="client-required"> *</em>}</legend>
+    <button type="button" className="compact-assignment" aria-haspopup="dialog" data-validation-field={name}
+      aria-label={label+" · "+(selected.join(", ") || selectLabel)} onClick={event=>setAnchor(anchor ? null : event.currentTarget)}>
+      <span>{selected.join(", ") || selectLabel}</span><span aria-hidden="true">▾</span>
+    </button>
+    {staff.filter(person=>selected.includes(person)).map(person=><input type="hidden" key={person} name={name} value={person}/>)}
+    <PickerPanel anchor={anchor} label={label} close={close}>
+      <EmployeeOptions multiple items={staff.map(person=>({
+        label:person,value:person,selected:selected.includes(person),
+        disabled:!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)
+      }))} all={canSelectAll?()=>choose(selected.length===staff.length?[]:[...staff]):undefined}
+        change={person=>choose(selected.includes(person)?selected.filter(item=>item!==person):[...selected,person])}/>
+    </PickerPanel>
+    <CustomerFieldMessage name={name} value={selected}/>
+  </fieldset>;
 }

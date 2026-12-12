@@ -597,7 +597,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
         {bulkAction === "set-box" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose Box")}</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.zone_name} / {b.sub_zone_name} / {b.name}</option>)}</select>}
         {bulkAction === "set-district" && <input value={bulkDistrict} onChange={e=>setBulkDistrict(e.target.value)} maxLength={120} placeholder={t("District")} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
         {bulkAction === "set-thana" && <input value={bulkUpazila} onChange={e=>setBulkUpazila(e.target.value)} maxLength={120} placeholder={t("Upazila / Thana")} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
-        {bulkAction === "assign-employee" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose employee")}</option>{staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>}
+        {bulkAction === "assign-employee" && <select data-employee-picker="" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose employee")}</option>{staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>}
         {bulkAction === "set-package" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose package")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select>}
         {bulkAction === "set-profile" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></select>}
         {bulkAction === "set-vip" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="true">{t("Mark VIP")}</option><option value="false">{t("Remove VIP")}</option></select>}
@@ -635,7 +635,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
                 <th>{t("Payment Date")}</th>
                 <th>{t("Server")}</th>
                 <th>{t("M.Status / Last Seen")}</th>
-                <th>C.Status</th><th>R.Days</th>
+                <th>{t("C.Status")}</th><th>{t("R.Days")}</th>
                 <th>{t("B.Status")}</th>
                 <th>{t("Internet ON/OFF")}</th>
                 <th>{t("Action")}</th>
@@ -649,7 +649,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
                   <tr key={customer.id} data-client-id={customer.id} data-ref-expanded={expandedCards.includes(customer.id)}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     {referenceClient&&canShowPresence&&!expandedCards.includes(customer.id)&&<td data-list-col="c19" className="ref-client-presence"><span data-list-col="c20" data-line-state={customer.connection_status}>{t(customer.connection_status==="online"?"Online":customer.connection_status==="offline"?"Offline":"Unverified")}</span></td>}
-                    <StaffLedgerCells list="clients" view={listView} row={customer}/><GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
+                    <StaffLedgerCells list="clients" view={listView} row={customer} canViewPayments={canViewPayments&&filterPayments}/><GroupedListCells groups={rosterGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><div className="client-pppoe-line"><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{canRevealSecret&&sourceFieldVisible("c1")&&<ClientSecretToggle customerId={Number(customer.id)} allowed={canRevealSecret}/>}</div></td>
                     <td><div className="roster-identity"><RosterPhoto id={Number(customer.id)} name={String(customer.name||"?")} photo={Number(customer.has_profile_photo)===1} className="roster-avatar"/><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
@@ -663,7 +663,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, page, tota
                     <td><span className="client-device-id" title={t("Device MAC / Serial")}>{customer.device_serial||"—"}</span>{canShowNetworkDetails&&customer.live_traffic?.live_pppoe_mac&&<span className="client-live-address" data-list-col="c19">{t("Session MAC")}: {customer.live_traffic.live_pppoe_mac}</span>}</td>
                     <td><CustomerBillingSettings customerId={Number(customer.id)} customerName={customer.name} expiry={customer.expire_date} isVip={customer.is_vip===undefined?undefined:Number(customer.is_vip)===1} allowed={listView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="clients" variant="inline"><span className={"roster-expiry "+(customerRemainingDays(customer.expire_date).startsWith("Expired")?"expired":"")}>{t("Exp")}: {customer.expire_date?String(customer.expire_date).slice(0,10):"—"} {customer.expire_date&&`(${customerRemainingDays(customer.expire_date)})`}</span></CustomerBillingSettings></td>
                     <td><strong>{money(customer.monthly_bill)}</strong></td>
-                    <td>{money(customer.received)}</td>
+                    <td>{canViewPayments&&filterPayments&&Number(customer.pending_collection_count)>0&&<ReferenceIcon name="cashInHand" className="ledger-pending-cash" label={t("Waiting For Approval")}/>}{money(customer.received)}</td>
                     <td title={t("VAT is not tracked in the customer ledger")}>—</td>
                     <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>

@@ -846,4 +846,12 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .list-switch-editor button:not(:disabled){cursor:pointer}
 .list-switch-editor button:disabled{opacity:.65}
 .list-switch-editor .connection-design-preview{background:var(--jos-canvas,#eff4f9);border:1px solid var(--jos-line);border-radius:10px;padding:16px}
+fieldset.connection-design-fields .connection-text-option{display:flex;flex-direction:row;align-items:center;gap:9px;min-height:36px;cursor:pointer}
+fieldset.connection-design-fields .connection-text-option input[role=switch]{appearance:none;flex:none;box-sizing:border-box;width:36px;height:21px;min-height:0;padding:2px;margin:0;border-radius:99px;border:1px solid #0002;background:#64748b;cursor:pointer}
+fieldset.connection-design-fields .connection-text-option input[role=switch]::before{content:"";display:block;border-radius:50%;width:15px;height:15px;background:white;box-shadow:0 1px 3px #0003}
+fieldset.connection-design-fields .connection-text-option input[role=switch]:checked{background:var(--jos-action,#0088cc)}
+fieldset.connection-design-fields .connection-text-option input[role=switch]:checked::before{transform:translateX(15px)}
+fieldset.connection-design-fields .connection-text-option input[role=switch]:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+fieldset.connection-design-fields .connection-text-option input[role=switch]:disabled{cursor:not-allowed;opacity:.6}
+fieldset.connection-design-fields [data-connection-field=style]{max-width:100%;min-width:0}
 .list-switch-editor .connection-design-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}

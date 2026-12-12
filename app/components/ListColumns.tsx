@@ -104,7 +104,7 @@ export function ListColumns({list,view,scope}:{list:ListName;view:ListView;scope
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
   return <details className="list-menu list-columns" data-column-visibility={hidden.join(" ")}><summary data-menu-key={displayScope+"-columns"}>{t("Column Visibility")}</summary>
-    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" disabled={!hidden.length} onClick={()=>update([])}>{t("Show all columns")}</button><button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
+    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button><button type="button" data-menu-key={displayScope+"-show-all-fields"} aria-label={t("Show all columns")} disabled={!hidden.length} onClick={()=>update([])}>{t("Show all columns")}</button></div>
     <style>{visibilityCss}</style>
   </details>;
 }
@@ -265,7 +265,7 @@ export function SelectedSync({list,view,ids,disabled=false,onUpdated}:{
   const item=view.items.find(i=>i.id==="sync"&&i.enabled);
   if(!item||!ids.length)return null;
   const label=item.label==="Sync Selected PPPoE Status"
-    ? (language==="bn"?"নির্বাচিত সিঙ্ক":"Selected Sync")
+    ? t("Selected Sync")
     : language==="bn"&&item.labelBn?item.labelBn:t(item.label);
   async function sync(){
     if(disabled||inFlight.current||!ids.length||ids.length>100)return;

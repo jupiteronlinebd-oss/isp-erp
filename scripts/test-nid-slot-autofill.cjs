@@ -44,20 +44,25 @@ createRoot(document.getElementById('root')).render(<Form/>);
 `;
 
 (async()=>{
- const bundle = await build({stdin:{contents:app,resolveDir:repo,loader:"tsx"},bundle:true,write:false,jsx:"automatic",plugins:realOcr?[]:[{
+ const bundle = await build({stdin:{contents:app,resolveDir:repo,loader:"tsx"},bundle:true,write:false,outfile:"app.js",jsx:"automatic",plugins:realOcr?[]:[{
   name:"fixture-recognizer",setup(b){
    b.onResolve({filter:/^tesseract\.js$/},()=>({path:"synthetic-ocr",namespace:"fixture"}));
    b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:mock,loader:"js"}));
   },
  }]});
+ // The shared customer fields can also emit styles. Serve both assets from
+ // the in-memory fixture and never assume a particular esbuild file order.
+ const assets=new Map(bundle.outputFiles.map(file=>["/"+path.basename(file.path),file.contents]));
+ assert.ok(assets.has("/app.js"));
+ const styles=assets.has("/app.css")?'<link rel="stylesheet" href="/app.css">':'';
  const server=http.createServer((req,res)=>{
-  if(req.url==="/app.js"){res.setHeader("Content-Type","application/javascript; charset=utf-8");res.end(bundle.outputFiles[0].contents);}
+  if(assets.has(req.url)){res.setHeader("Content-Type",req.url.endsWith(".css")?"text/css; charset=utf-8":"application/javascript; charset=utf-8");res.end(assets.get(req.url));}
   else if(realOcr && /^\/ocr\/[a-zA-Z0-9._-]+$/.test(req.url)){
    const asset=path.join(repo,"public",req.url);
    if(!fs.existsSync(asset)){res.statusCode=404;res.end();return;}
    res.setHeader("Content-Type",req.url.endsWith(".js")?"application/javascript":req.url.endsWith(".wasm")?"application/wasm":"application/octet-stream");
    fs.createReadStream(asset).pipe(res);
-  } else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/app.js"></script>');}
+  } else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><meta charset="utf-8">'+styles+'<div id="root"></div><script src="/app.js"></script>');}
  });
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const origin="http://127.0.0.1:"+server.address().port;

@@ -223,7 +223,7 @@ function ui(record=fixtureRecord){
   if(name==='../lib/customer-grace')return grace;
   if(name==='./GracePeriodInput')return {GracePeriodInput(){}};
   if(name==='../lib/customer-updates')return{publishCustomerUpdate(id,change){published.push({id,change});}};
-  if(name==='../lib/use-ui-language')return{useUiLanguage:()=>({language:'en'})};
+  if(name==='../lib/use-ui-language')return{useUiLanguage:()=>({language:'en',t:value=>value})};
   if(name.endsWith('.css'))return{};throw Error(name);
  }});
  function render(){current=owner;owner.cursor=0;owner.effects=[];owner.dirty=false;owner.tree=exports[owner.component](owner.props);for(const node of nodes(owner.tree))if(node.props?.ref)node.props.ref.current=node.type==='dialog'?{showModal(){},close(){nativeCloseCount++;}}:{focus(){},closest(){return null;}};for(const effect of owner.effects)effect();}
@@ -231,6 +231,9 @@ function ui(record=fixtureRecord){
 }
 {
  const closed=ui().mount('CustomerBillingSettings');await closed.flush();assert.equal(closed.loads.length,0);assert.equal(find(closed,n=>n.type==='dialog'),undefined);
+ const calendar=ui().mount('CustomerBillingSettings',{variant:'inline',expiry:day(0),children:'28'});await calendar.flush();
+ assert.equal(find(calendar,n=>n.type==='button').props.title,'Click to set');
+ assert.ok(find(calendar,n=>n.type==='svg'&&n.props.className==='cbs-calendar'));assert.equal(calendar.loads.length,0);
  const denied=ui().mount('CustomerBillingSettings',{allowed:false,isVip:undefined});await denied.flush();assert.equal(denied.loads.length,0);assert.equal(find(denied,n=>n.type==='button'),undefined);assert.ok(!content(denied.tree).includes('VIP'));
  const f=ui().mount();await f.flush();assert.deepEqual(f.loads,['/customers/1/billing-date/settings?from=billing&format=json']);assert.equal(f.posts.length,0);assert.equal(find(f,n=>n.props?.['data-billing-setting']==='expiry').props.min,day(0));
  f.edit('vip',true);await f.flush();f.submit();f.submit();await f.flush();assert.equal(f.posts.length,1);assert.deepEqual(f.posts[0].body,{customer_id:1,version:'a'.repeat(64),changes:{isVip:true}});assert.equal(f.posts[0].options.encType,'application/json');assert.equal(find(f,n=>n.props?.['data-menu-key']==='close-billing-settings').props.disabled,true);

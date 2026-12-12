@@ -8,6 +8,7 @@ export const referencePaths={
  paid:"M21 11v1a9 9 0 1 1-5.3-8.2M8 11l3 3 9-9",
  due:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0m-9-5v6m0 3h.01",
  clock:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0m-9-5v5l3 2",
+ cashInHand:"M6 2h15v8H6zM15 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M9 6h.1M18 6h.1M2 13h3v8H2zM5 14h3l2-1h4a2 2 0 0 1 0 4h-3m3 0 6-3a1.6 1.6 0 0 1 2 2.5L15 21H9l-4-1",
  revenue:"M3 20h18M6 16v-5m5 5V7m5 9V4",
  stack:"m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
  network:"M9 2h6v5H9zM3 17h6v5H3zM15 17h6v5h-6zM12 7v5M6 17v-5h12v5",
@@ -17,7 +18,7 @@ export const referencePaths={
  activity:"M2 12h5l3-8 4 16 3-8h5",search:"M16 16l5 5M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
 };
 export type RefIcon=keyof typeof referencePaths;
-export function ReferenceIcon({name}:{name:RefIcon}){return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={referencePaths[name]}/></svg>}
+export function ReferenceIcon({name,label,className}:{name:RefIcon;label?:string;className?:string}){return <svg className={className} aria-hidden={label?undefined:true} role={label?"img":undefined} aria-label={label} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{label&&<title>{label}</title>}<path d={referencePaths[name]}/></svg>}
 export function MetricTile({icon,label,value,tone="blue"}:{icon:RefIcon;label:string;value:string|number;tone?:string}){return <div className={"ref-metric ref-tone-"+tone}><span className="ref-metric-icon"><ReferenceIcon name={icon}/></span><div><strong>{value}</strong><small>{label}</small></div></div>}
 type Sample={router_id?:number|string;interface_name?:string;rx_bps?:number;tx_bps?:number;source_timestamp?:string};
 export function TrafficArea({samples,title,empty,rxLabel,txLabel}:{samples:Sample[];title:string;empty:string;rxLabel:string;txLabel:string}){
