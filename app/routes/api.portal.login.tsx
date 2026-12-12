@@ -1,8 +1,16 @@
+import {loginLocationRequired} from "../lib/login-location.server";
 import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,expiredSessionCookie,hasPermission,type AuthEnv} from "../lib/auth.server";
 import {dueForPortal} from "../lib/billing-portal.server";
 import {expiredClientSessionCookie,getClientSession} from "../lib/client-auth.server";
 import {action as resolveAccount} from "./api.mobile.unified-login";
+
+// Public, account-independent hint only. Both POST handlers check the current
+// installation policy again, including when the page was opened before a change.
+export async function loader({context}:import("react-router").LoaderFunctionArgs) {
+ const locationRequired=await loginLocationRequired(context.cloudflare.env as AuthEnv).catch(()=>true);
+ return Response.json({locationRequired},{headers:{"Cache-Control":"private, no-store"}});
+}
 
 export async function action(args:ActionFunctionArgs) {
  const requestHeaders=new Headers(args.request.headers);

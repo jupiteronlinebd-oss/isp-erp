@@ -10,14 +10,20 @@ import { DatabaseSync } from 'node:sqlite';
 
 const context = vm.createContext({ Response, Request, Headers, URL, Date, crypto, TextEncoder, TextDecoder, Uint8Array, console, setTimeout, atob, btoa });
 const modules = new Map();
-async function load(file) {
+function sourceModule(file) {
   const absolute = path.resolve(file);
   if (modules.has(absolute)) return modules.get(absolute);
   const module = new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(absolute, 'utf8'), { mode: 'strip' }), { context, identifier: absolute });
   modules.set(absolute, module);
-  await module.link((specifier, parent) => {
+  return module;
+}
+async function load(file) {
+  const module=sourceModule(file);
+  // Let the VM link the full graph once. Both login handlers share the
+  // installation policy and must not race two recursive link operations.
+  if(module.status==='unlinked')await module.link((specifier, parent) => {
     const target = path.resolve(path.dirname(parent.identifier), specifier);
-    return load(fs.existsSync(target + '.ts') ? target + '.ts' : target + '.tsx');
+    return sourceModule(fs.existsSync(target + '.ts') ? target + '.ts' : target + '.tsx');
   });
   return module;
 }
@@ -49,7 +55,7 @@ vm.runInNewContext(workerCode, {
       delegated++;
       const pathname = new URL(request.url).pathname;
       const handler = pathname === '/api/mobile/unified-login' ? unified.namespace.action
-        : pathname === '/api/portal/login' ? portalRoute.namespace.action
+        : pathname === '/api/portal/login' ? (request.method==='GET'?portalRoute.namespace.loader:portalRoute.namespace.action)
         : ['/api/session-heartbeat','/api/client/session-heartbeat'].includes(pathname) ? heartbeatRoute.namespace.action
         : pathname === '/api/login' ? staffRoute.action
         : pathname === '/api/client/login' ? clientRoute.action
@@ -78,7 +84,10 @@ sqlite.exec(`
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   CREATE TABLE staff_geo_login_events(staff_id INTEGER,policy_mode TEXT,verdict TEXT,decision TEXT,latitude REAL,longitude REAL,accuracy_m REAL,nearest_location_id INTEGER,nearest_distance_m REAL,ip_address TEXT);
   CREATE TABLE staff_geo_active_sessions(session_digest TEXT,staff_id INTEGER,last_verified_ms INTEGER);
-  CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
+  CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);
+  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  CREATE TABLE staff_direct_pop_scopes(staff_id INTEGER,pop_id INTEGER);
+  CREATE VIEW enterprise_staff_scopes AS SELECT staff_id FROM staff_branch_scopes UNION ALL SELECT staff_id FROM staff_direct_pop_scopes;
   CREATE TABLE roles(id INTEGER);
   CREATE TABLE permissions(id INTEGER,permission_key TEXT);
   CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
@@ -309,13 +318,91 @@ reset(); failSql = 'INSERT INTO staff_login_activity';
 await assert.rejects(signIn('collision'), /Fixture audit unavailable/);
 assert.equal(sessionKeys().length, 0, 'Audit failure must fail closed');
 
- // Exercise the actual unified staff login while the KV binding is unavailable.
- // This uses the isolated DB, never production. Legacy client flow is unchanged.
+// Real SQLite transactions, permissions and both server login paths.
+reset();
+env.DB.batch=async statements=>{sqlite.exec("BEGIN");try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec("COMMIT");return results}catch(e){sqlite.exec("ROLLBACK");throw e}};
+env.PAYMENT_POLICY_MODE="owner_standalone";
+const policy=modules.get(path.resolve('app/lib/login-location.server.ts')).namespace;
+const owner={staffId:1,role:'super_admin'},admin={staffId:2,role:'admin'};
+const portalUrl='https://erp.example.invalid/api/portal/login';
+const hint=async required=>{
+  const response=await invoke(new Request(portalUrl));
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('Cache-Control'),/no-store/);
+  assert.deepEqual(await response.json(),{locationRequired:required});
+};
+const noFix={latitude:undefined,longitude:undefined,accuracy:undefined};
+const webLogin=(identifier,extra={})=>invoke(makeRequest({identifier,password,...extra},{},portalUrl));
+await hint(true);
+for(const identifier of ['admin','C100']){
+  for(const extra of [{locationRequired:false,mode:'off'},input(identifier,{latitude:null}),input(identifier,{longitude:' '}),input(identifier,{accuracy:true})]){
+    const r=await webLogin(identifier,extra);
+    assert.equal(r.status,400);
+    assert.equal((await r.json()).locationRequired,true);
+    assert.equal(r.headers.get('Set-Cookie'),null);
+  }
+}
+const save=(actor,mode,expected)=>policy.saveLoginLocation(env,actor,mode,expected);
+await assert.rejects(save(admin,'off','on'),e=>e.status===403);
+sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id IN (1,2,3); INSERT INTO staff_direct_pop_scopes VALUES(2,22)');
+await assert.rejects(save(admin,'off','on'),e=>e.status===403);
+await assert.rejects(save({staffId:3,role:'manager'},'off','on'),e=>e.status===403);
+await assert.rejects(save(owner,'false','on'),e=>e.status===400);
+failSql='INSERT INTO erp_audit_logs';
+await assert.rejects(save(owner,'off','on'),/Fixture audit unavailable/);
+failSql='';
+await hint(true);
+await save(owner,'off','on');
+await hint(false);
+await assert.rejects(save(owner,'off','on'),e=>e.status===409);
+const log=sqlite.prepare('SELECT * FROM erp_audit_logs').all();
+assert.equal(log.length,1);
+assert.equal(log[0].actor_staff_id,1);
+assert.equal(log[0].entity_id,'owner_standalone');
+assert.deepEqual(JSON.parse(log[0].before_json),{required:true});
+assert.deepEqual(JSON.parse(log[0].after_json),{required:false});
+sqlite.exec("CREATE TABLE tenant_installation_state(tenant_id TEXT); INSERT INTO tenant_installation_state VALUES('fixture-tenant')");
+const managed={...env,PAYMENT_POLICY_MODE:'central_managed',PAYMENT_POLICY_DB:{},PAYMENT_POLICY_TENANT_ID:'fixture-tenant'};
+assert.equal(await policy.loginLocationRequired(managed),true,'Another installation cannot inherit OFF');
+await assert.rejects(policy.loginLocationRequired({...managed,PAYMENT_POLICY_TENANT_ID:'wrong'}),e=>e.status===403);
+failSql='SELECT value FROM settings';
+await hint(true);
+assert.equal((await webLogin('admin')).status,400);
+failSql='';
+for(const identifier of ['superadmin','admin','employee','alert-staff','C100']){
+  reset();
+  const r=await webLogin(identifier);
+  assert.equal(r.status,200);
+  assert.match(r.headers.get('Set-Cookie'),/HttpOnly/);
+  assert.deepEqual(auditRows().map(x=>[x.latitude,x.longitude,x.location_accuracy]),[[null,null,null]]);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM staff_geo_login_events').get().n,0);
+  assert.equal(sqlite.prepare('SELECT count(*) n FROM staff_geo_active_sessions').get().n,0);
+  assert.equal((await signIn(identifier,{password:'wrong',...noFix})).status,401);
+}
+reset();
+assert.equal((await signIn('admin')).status,200);
+assert.equal(auditRows()[0].latitude,null,'Discard unsolicited coordinates when disabled');
+assert.equal((await webLogin('collision')).status,401);
+reset();
+assert.equal((await webLogin('blocked-geo',{password:'wrong'})).status,401);
+response=await webLogin('blocked-geo');
+assert.equal(response.status,428);
+assert.equal((await response.json()).locationRequired,true);
+assert.equal(sessionKeys().length,0);
+assert.equal((await signIn('blocked-geo',{latitude:0,longitude:0})).status,403);
+assert.equal((await signIn('geo-staff')).status,200);
+assert.equal(sqlite.prepare('SELECT count(*) n FROM staff_geo_active_sessions WHERE staff_id=10').get().n,1);
+sqlite.exec('DELETE FROM staff_direct_pop_scopes WHERE staff_id=2');
+await save(admin,'on','off');
+await hint(true);
+assert.equal((await webLogin('C100')).status,400);
+assert.equal((await webLogin('admin')).status,400);
+console.log('PASS login location switch, scoped access, isolation, audit rollback, OFF sessions, explicit staff blocks and ON restoration');
+
+// Exercise the actual unified staff login while the KV binding is unavailable.
 reset();
 sqlite.exec(fs.readFileSync('migrations/2026-11-29-staff-session-d1-authority.sql','utf8'));
-env.DB.batch=async statements=>{sqlite.exec("BEGIN");try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec("COMMIT");return results}catch(e){sqlite.exec("ROLLBACK");throw e}};
 env.STAFF_SESSION_D1_MODE="authoritative";
-env.PAYMENT_POLICY_MODE="owner_standalone";
 const legacyCache=env.CACHE;
 const unavailableKv=async()=>{throw Error("KV temporary timeout")};
 env.CACHE={get:unavailableKv,put:unavailableKv,delete:unavailableKv};
@@ -356,6 +443,12 @@ assert.equal(response.headers.get("Set-Cookie"),null);
 const secondFactor=await response.json();
 assert.equal(secondFactor.mfaRequired,true);
 assert.equal(secondFactor.credentialId,fixtureId);
+await save(owner,'off','on');
+response=await signIn("admin",noFix);
+assert.equal(response.status,428);
+assert.equal((await response.json()).mfaRequired,true);
+assert.equal(response.headers.get("Set-Cookie"),null);
+await save(owner,'on','off');
 response=await signIn("admin",{mfa:{method:"recovery",code:"f0".repeat(16)}});
 assert.equal(response.status,401);
 response=await signIn("admin",{mfa:{method:"recovery",code:fixtureCode}});

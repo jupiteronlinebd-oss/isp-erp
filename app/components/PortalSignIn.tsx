@@ -16,18 +16,31 @@ export function PortalSignIn({previewBrand}:{previewBrand?:UiBrand}) {
    event.preventDefault();
    if(previewBrand||submitting.current)return;
    const form=new FormData(event.currentTarget);
-   if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}
    submitting.current=true;
    setBusy(true);
    setNotice(null);
    try{
-     const position=await new Promise<GeolocationPosition>((ok,fail)=>navigator.geolocation.getCurrentPosition(ok,fail,{enableHighAccuracy:false,maximumAge:60000,timeout:15000}));
-     const {latitude,longitude,accuracy}=position.coords;
-     const base={identifier:form.get("identifier"),password:form.get("password"),rememberMe:form.has("rememberMe"),latitude,longitude,accuracy};
-     const post=async(mfa?:unknown)=>fetch("/api/portal/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...base,...(mfa?{mfa}:{})})});
+     const needsFix=await fetch("/api/portal/login",{cache:"no-store",credentials:"same-origin"})
+       .then(async response=>!response.ok||(await response.json() as {locationRequired?:boolean}).locationRequired!==false)
+       .catch(()=>true);
+     const getFix=async()=>{
+       if(!navigator.geolocation)throw {code:"unsupported"};
+       const position=await new Promise<GeolocationPosition>((ok,fail)=>navigator.geolocation.getCurrentPosition(ok,fail,{enableHighAccuracy:false,maximumAge:60000,timeout:15000}));
+       const {latitude,longitude,accuracy}=position.coords;
+       return {latitude,longitude,accuracy};
+     };
+     let fix=needsFix?await getFix():undefined;
+     const base={identifier:form.get("identifier"),password:form.get("password"),rememberMe:form.has("rememberMe")};
+     const post=async(mfa?:unknown)=>fetch("/api/portal/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...base,...fix,...(mfa?{mfa}:{})})});
      const code=String(form.get("recovery_code")||"").trim();
-     type Result={success?:boolean;error?:string;next?:string;mfaRequired?:boolean;challenge?:string;rpId?:string;credentialId?:string};
-     let response=await post(code?{method:"recovery",code}:undefined),result=await response.json() as Result;
+     type Result={success?:boolean;error?:string;next?:string;locationRequired?:boolean;mfaRequired?:boolean;challenge?:string;rpId?:string;credentialId?:string};
+     const recovery=code?{method:"recovery",code}:undefined;
+     let response=await post(recovery),result=await response.json() as Result;
+     if(!fix&&(response.status===400||response.status===428)&&result.locationRequired===true){
+       fix=await getFix();
+       response=await post(recovery);
+       result=await response.json() as Result;
+     }
      if(response.status===428&&result.mfaRequired===true&&result.challenge&&result.rpId&&result.credentialId){
        try{
          const assertion=await authenticateBrowserPasskey({challenge:result.challenge,rpId:result.rpId,credentialId:result.credentialId});
@@ -39,6 +52,7 @@ export function PortalSignIn({previewBrand}:{previewBrand?:UiBrand}) {
      window.location.assign(["/","/network/nms","/client","/pop/list","/my-profile","/internet-expired"].includes(result.next||"")?result.next!:"/");
    }catch(error){
      const code=typeof error==="object"&&error!==null&&"code" in error?error.code:undefined;
+     if(code==="unsupported"){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}
      const detail=code===1?"Location permission is required. Allow location access in your browser settings, then try again.":code===2?"Your location could not be determined. Enable device location and try again.":code===3?"Location verification timed out. Please try again.":"Could not connect to the server. Please try again.";
      setNotice({text:detail,error:true});
    }finally{

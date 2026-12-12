@@ -113,12 +113,19 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   }, [identity?.kind, identity?.staffId]);
   const login = useCallback(async ({ identifier, password, recoveryCode }: LoginInput) => {
     setError('');
-    const location = await locationPayload();
-    const response = await apiRequest('/api/mobile/unified-login', {
+    const needsFix = await apiRequest('/api/portal/login')
+      .then(async r => !r.ok || (await asJson(r))?.locationRequired !== false)
+      .catch(() => true);
+    const submit = (location?: Awaited<ReturnType<typeof locationPayload>>) => apiRequest('/api/mobile/unified-login', {
       method: 'POST',
       body: JSON.stringify({ identifier: identifier.trim(), password, ...location, ...(recoveryCode?{mfa:{method:"recovery",code:recoveryCode.trim()}}:{}) }),
     });
-    const body = await asJson(response);
+    let response = await submit(needsFix ? await locationPayload() : undefined);
+    let body = await asJson(response);
+    if (!needsFix && (response.status === 400 || response.status === 428) && body.locationRequired === true) {
+      response = await submit(await locationPayload());
+      body = await asJson(response);
+    }
     if (!response.ok || !body.success) throw new Error(body.error || 'Sign in failed.');
     if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
     const kind: ActorKind = body.kind;
