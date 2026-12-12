@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRevalidator } from "react-router";
 import { publishCustomerUpdate } from "../lib/customer-updates";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -12,10 +12,21 @@ export function ReceiveCancel({ customerId, customerName, invoiceId, paymentId, 
   const { language, t } = useUiLanguage(), bn = language === "bn";
   const revalidator = useRevalidator();
   const dialog = useRef<HTMLDialogElement>(null), lock = useRef(false);
+  const titleId = useId();
   const [opened, setOpened] = useState(false);
-  useEffect(() => { if (opened) dialog.current?.showModal(); }, [opened]);
-  const [reason, setReason] = useState("");
   const [review, setReview] = useState(false);
+  const reasonField = useRef<HTMLTextAreaElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (opened) dialog.current?.showModal();
+  }, [opened]);
+  useEffect(() => {
+    if (opened) {
+      if (review) reviewHeading.current?.focus();
+      else reasonField.current?.focus();
+    }
+  }, [opened, review]);
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const unknown = bn ? "বাতিল নিশ্চিত হয়নি। পুনরায় চেষ্টা করার আগে আদায়ের ইতিহাস ও নগদ হিসাব মিলিয়ে নিন।" : "Unable to confirm. Check payment history and the cash ledger before retrying.";
@@ -63,34 +74,38 @@ export function ReceiveCancel({ customerId, customerName, invoiceId, paymentId, 
         <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>
       </svg>
     </button>
-    {opened && <dialog ref={dialog} onClose={()=>setOpened(false)} aria-label={label} data-erp-style="item:profile-receive-cancel"
+    {opened && <dialog ref={dialog} onClose={()=>setOpened(false)} aria-labelledby={titleId} data-erp-style="item:profile-receive-cancel"
       onCancel={event=>{if(busy)event.preventDefault();}}
       style={{ width:"min(410px, 90vw)", maxHeight:"88dvh", overflow:"auto", boxSizing:"border-box", borderRadius:12,
-        padding:20, border:"1px solid var(--jos-line,#dbe4ef)", color:"var(--jos-ink, #1e293b)", background:"var(--jos-paper,#fff)",
+        padding:14, border:"1px solid var(--jos-line,#dbe4ef)", color:"var(--jos-ink, #1e293b)", background:"var(--jos-paper,#fff)",
         textAlign:"start", fontSize:14, lineHeight:1.5, whiteSpace:"normal", overflowWrap:"anywhere", boxShadow:"0 14px 65px #10233f55" }}>
-      <h2 style={{ margin:"0 0 10px", fontSize:18 }}>{label}</h2>
-      <strong>{customerName} · {t("Invoice")} #{invoiceId}</strong>
-      <p>{t("Receipt")} #{paymentId} · {t("Cash")} ৳{amount.toFixed(2)} · {t("Discount")} ৳{discount.toFixed(2)}</p>
-      {review ? <>
-        <p>{bn ? "আদায় বাতিলের কারণ" : "Reason"} · {reason}</p>
-        <p><b>{bn ? "বকেয়া বাড়বে" : "Balance due will increase by"} ৳{(amount+discount).toFixed(2)}</b></p>
-        <p>{bn ? "রসিদের ইতিহাস থাকবে। নগদ হিসাব সংশোধন হবে। কোনো অর্থ পাঠানো হবে না।" : "The cash ledger will be corrected and the original receipt retained. No money will be sent."}</p>
-      </> : <label>{bn ? "বাতিলের কারণ লিখুন" : "Why are you cancelling this receipt?"}
-        <textarea name="receipt_cancel_reason" autoFocus required maxLength={500} rows={3}
-          style={{ width:"100%", boxSizing:"border-box", resize:"vertical", padding:8, marginBlock:6,
-            color:"inherit", background:"transparent", border:"1px solid var(--jos-line,#94a3b8)", borderRadius:6 }}
-          value={reason} onChange={event=>setReason(event.currentTarget.value)} />
-      </label>}
-      {error && <p role="alert">{error}</p>}
-      <div style={{ display:"flex", flexWrap:"wrap", gap:8, justifyContent:"end", marginTop:12 }}>
-        <button type="button" style={button} disabled={busy} onClick={()=>dialog.current?.close()}>{t("Close")}</button>
-        {review && !error && <button type="button" style={button} disabled={busy} onClick={()=>setReview(false)}>{t("Back")}</button>}
-        {!error && (review
-          ? <button key="confirm" type="button" data-menu-key="profile-receive-cancel-confirm"
-              style={{ ...button, background:danger, color:"#fff" }} disabled={busy} onClick={()=>void confirm()}>{busy?"…":bn?"বাতিল নিশ্চিত করুন":"Confirm cancellation"}</button>
-          : <button key="next" type="button" style={{ ...button, background:"var(--jos-action,#0088cc)", color:"var(--jos-action-text,#fff)" }}
-              disabled={!reason.trim()} onClick={()=>setReview(true)}>{t("Next")}</button>)}
-      </div>
+      <form onSubmit={event=>{
+        event.preventDefault();
+        if (!reason.trim()) return;
+        if (review) void confirm();
+        else setReview(true);
+      }}>
+        <h2 id={titleId} ref={reviewHeading} tabIndex={-1} style={{ margin:"0 0 8px", fontSize:16 }}>
+          {review ? (bn ? "রসিদ বাতিল নিশ্চিত করবেন?" : "Cancel this receipt?") : label}
+        </h2>
+        <strong>{customerName} · {t("Receipt")} #{paymentId}</strong>
+        <p style={{marginBlock:"4px 10px"}}>{bn ? "বকেয়া বাড়বে" : "Balance due will increase by"} <b>৳{(amount+discount).toFixed(2)}</b></p>
+        {review ? <p>{bn ? "বাতিলের কারণ" : "Cancellation reason"} · {reason.trim()}</p> : <label>{bn ? "বাতিলের কারণ" : "Cancellation reason"}
+          <textarea ref={reasonField} name="receipt_cancel_reason" required maxLength={500} rows={2}
+            style={{ display:"block", width:"100%", boxSizing:"border-box", resize:"vertical", padding:8,
+              color:"inherit", background:"transparent", border:"1px solid var(--jos-line,#94a3b8)", borderRadius:6 }}
+            value={reason} onChange={event=>setReason(event.currentTarget.value)} />
+        </label>}
+        {error && <p role="alert">{error}</p>}
+        <div style={{ display:"flex", flexWrap:"wrap", gap:8, justifyContent:"end", marginTop:12 }}>
+          <button type="button" style={button} disabled={busy} onClick={()=>dialog.current?.close()}>{t("Close")}</button>
+          {review && !error && <button type="button" style={button} disabled={busy} onClick={()=>setReview(false)}>{t("Back")}</button>}
+          <button key={review ? "confirm" : "next"} type="submit" data-menu-key={review ? "profile-receive-cancel-confirm" : undefined}
+            style={{ ...button, background:review?danger:"var(--jos-action,#0088cc)", color:"#fff" }} disabled={busy || !!error || !reason.trim()}>
+            {busy ? "…" : !review ? t("Next") : bn ? "বাতিল নিশ্চিত করুন" : "Confirm cancellation"}
+          </button>
+        </div>
+      </form>
     </dialog>}
   </>;
 }

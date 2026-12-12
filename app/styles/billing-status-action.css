@@ -173,7 +173,7 @@
  --receive-heading:var(--receive-purple);
  --receive-wash:#eaf0f3;--receive-card-line:var(--bill-receive-border-light,#d2dde2);
  --receive-line:#8496a1;--receive-muted:#495f70;--receive-ink:var(--bill-receive-ink-light,#304456);
- width:min(726px,calc(100vw - 24px));border-radius:5px;box-shadow:0 10px 35px #10243447
+ width:min(600px,calc(100vw - 24px));border-radius:5px;box-shadow:0 10px 35px #10243447
 }
 .quick-collect-dialog::backdrop{background:#10293840;backdrop-filter:none}
 .quick-collect-content{padding:0 18px}
@@ -206,6 +206,7 @@
 .quick-collect-content .quick-collect-allocation small{font-size:11px;line-height:1.25;display:block;text-align:center}
 .quick-collect-approval{text-align:center}
 @media(min-width:720px){
+ .quick-collect-content .quick-collect-method{grid-template-columns:minmax(0,.7fr) minmax(0,1fr)}
  .quick-collect-content .quick-collect-facts :is(input,select),.quick-collect-content .quick-collect-amount-table td :is(input,textarea){font-size:12px;min-height:30px;padding:4px 7px}
  .quick-collect-content .quick-collect-extra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}
  .quick-collect-facts{grid-column:1/-1}
@@ -231,4 +232,14 @@
  .quick-collect-month-references{margin:0;font-size:12px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
  .quick-collect-month-references>small,.quick-collect-month-references>ul{grid-column:1/-1}
  .quick-collect-content .quick-collect-sticky button{width:46%}
+}
+
+
+.quick-collect-reference-panel > button {
+  min-height:32px;
+  padding:4px 12px;
+}
+.quick-collect-month-references li {
+  color:var(--receive-link);
+  border:1px solid var(--receive-card-line);
 }

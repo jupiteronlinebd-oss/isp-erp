@@ -18,3 +18,16 @@
 .customer-bills-panel .cb-invoice-actions .cb-cancel-bill{background:#fff1f2;color:#9f1239;border:1px solid #fda4af}
 .customer-bill-dialog .cb-confirm-cancel{background:#b42339;border-color:#b42339;color:white}
 .cb-state.is-cancelled{color:var(--cb-muted,#64748b);font-weight:700}
+
+.customer-bill-dialog { width:min(460px,calc(100vw - 28px)); border-radius:9px }
+.customer-bill-dialog header {
+  padding:10px 14px; background:var(--jos-mast,#402345); color:#fff;
+}
+.customer-bill-dialog header p { color:#f1e8f5 }
+.customer-bill-dialog header button { color:var(--cb-ink) }
+.customer-bill-dialog h2 { font-size:16px }
+.cb-editor-body { padding:12px 14px }
+.cb-editor-grid { gap:8px }
+.cb-remarks-field { margin-top:9px }
+.cb-remarks-field textarea { min-height:58px }
+.customer-bill-dialog footer { padding:8px 14px }

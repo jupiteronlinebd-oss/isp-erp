@@ -878,7 +878,7 @@ async function verifyClientFormParity(browser) {
   const zones=[{id:10,name:'Fixture zone'}],subZones=[{id:20,parent_id:10,name:'Fixture sub-zone'}],boxes=[{id:30,parent_id:20,sub_zone_id:20,zone_id:10,name:'Fixture box'}];
   const publishedSections=[{key:'fixture',label:{en:'Fixture details',bn:'Fixture details'},visible:true,fields:[{key:'fixture_note',label:{en:'Fixture note',bn:'Fixture note'},source:'custom',type:'text',visible:true,required:false,width:1}]}];
   const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
-  loaderData={...shared,billingMonth:'2026-11',canEditMonthlyBill:true,staff:['Fixture employee']};
+  loaderData={...shared,billingMonth:'2026-11',joiningDate:'2026-11-20',suggestedCode:'JBD-12345678',suggestedUsername:'pppoe-12345678',canEditMonthlyBill:true,staff:['Fixture employee']};
   const addHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
@@ -908,6 +908,14 @@ async function verifyClientFormParity(browser) {
             custom:form.querySelector('[name="custom_11111111-1111-4111-8111-111111111111"]').value,
             published:form.querySelector('[name="ui_field.fixture_note"]').value};
         });
+        if(mode==='add'){
+          const form=page.locator('main.new-customer-page form');
+          for(const [name,value] of Object.entries({client_code:'JBD-12345678',username:'pppoe-12345678',zone:'10',sub_zone:'20',package_id:'1',connection_date:'2026-11-20',billing_start_month:'2026-11'})){
+            assert.equal(await form.locator('[name="'+name+'"]').inputValue(),value,name+' prefilled on Add');
+          }
+          await form.locator('[name="username"]').fill('staff-edited-login');
+          assert.equal(await form.locator('[name="username"]').inputValue(),'staff-edited-login');
+        }
         snapshots[mode]=metric;
         await page.screenshot({path:path.join(output,'client-form-'+mode+'-'+width+'-'+theme+'.png'),fullPage:true});
         assert.equal(metric.forms,1,'One multipart form per route');

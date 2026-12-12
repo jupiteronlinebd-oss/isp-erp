@@ -474,6 +474,7 @@ export default function App() {
                   <div className="j-subnav">
                     {item.label==="Clients"&&monitoringVisible&&<NavLink to={clientMonitoringLink.to} data-menu-key={clientMonitoringLink.key}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
                     {item.children.filter(child=>{
+                      if(item.label==="Clients"&&child.to==="/customers"&&monitoringVisible)return false;
                       if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
                       if(child.to==="/network/collector"||child.to==="/network/collector/ubuntu")return hardwareVisible(child.to);
