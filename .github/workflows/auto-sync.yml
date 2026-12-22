@@ -6,7 +6,7 @@ on:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,5 +22,6 @@ jobs:
           HOST="github.com"
           OWNER="josimbd"
           REPO="isp-erp1"
+          git remote remove target 2>/dev/null || true
           git remote add target "https://x-access-token:${{ secrets.TARGET_REPO_TOKEN }}@${HOST}/${OWNER}/${REPO}.git"
           git push target HEAD:main --force
