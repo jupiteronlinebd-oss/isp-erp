@@ -280,7 +280,10 @@ test('automatic build checks pins and preserves the existing prebuild chain', ()
   }
 });
 
-test('both Oracle build jobs run a blocking fixture step after npm ci and before build', () => {
+const oracleBuildSelector = "runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]";
+const approvedQAPoolSelector = "runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '[\"self-hosted\",\"Linux\",\"erp-qa\"]' || '[\"self-hosted\",\"Linux\",\"ARM64\",\"oracle-dnsb-log\"]') }}";
+
+test('both build jobs run a blocking fixture step after npm ci and before build', () => {
   for (const file of ['validate.yml', 'fast-erp-checks.yml']) {
     const job = fs
       .readFileSync('.github/workflows/' + file, 'utf8')
@@ -290,7 +293,7 @@ test('both Oracle build jobs run a blocking fixture step after npm ci and before
     assert.ok(job, file);
     const cmd = 'run: npm run --silent qa:fixtures -- --ci-build --json';
     const pos = job.indexOf(cmd);
-    assert.ok(job.includes('runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]'), file);
+    assert.ok(job.includes(file === 'validate.yml' ? approvedQAPoolSelector : oracleBuildSelector), file);
     assert.ok(
       job.indexOf('run: npm ci ') >= 0 &&
         job.indexOf('run: npm ci ') < pos &&
@@ -299,5 +302,47 @@ test('both Oracle build jobs run a blocking fixture step after npm ci and before
     );
     assert.equal(job.split(cmd).length, 2);
     assert.ok(job.includes('      - name: Fixture preflight\n        ' + cmd + '\n      - name:'), file);
+  }
+});
+
+test('QA pool is opt-in and confined to five synthetic QA / PR build jobs', () => {
+  const expected = [
+    'fast-erp-checks.yml:client-roster-browser',
+    'fast-erp-checks.yml:dashboard-and-billing-regressions',
+    'fast-erp-checks.yml:network-and-mobile',
+    'fast-erp-checks.yml:security-and-billing',
+    'validate.yml:build',
+  ];
+  const actual = [];
+  for (const file of fs.readdirSync('.github/workflows').filter((x) => /\.ya?ml$/.test(x))) {
+    const lines = fs.readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r', '').split('\n');
+    let inJobs = false;
+    let job = '';
+    for (const line of lines) {
+      if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+      if (inJobs && /^\S/.test(line)) { inJobs = false; }
+      if (!inJobs) continue;
+      const header = /^  ([\w-]+):\s*$/.exec(line);
+      if (header) job = header[1];
+      if (!/^    runs-on:/.test(line)) continue;
+      if (file === 'fast-erp-checks.yml' && job === 'erp-build-only') {
+        assert.equal(line.trim(), oracleBuildSelector);
+      }
+      if (!line.includes('erp-qa') && !line.includes('ERP_QA_POOL_ENABLED')) continue;
+      assert.equal(line.trim(), approvedQAPoolSelector, file + ':' + job);
+      actual.push(file + ':' + job);
+    }
+  }
+  assert.deepEqual(actual.sort(), expected.sort());
+  for (const file of ['validate.yml', 'fast-erp-checks.yml']) {
+    const yaml = fs.readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r', '');
+    const targets = file === 'validate.yml' ? ['build'] : ['client-roster-browser', 'security-and-billing', 'network-and-mobile', 'dashboard-and-billing-regressions'];
+    for (const name of targets) {
+      const body = yaml.split('\n  ' + name + ':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
+      assert.ok(body, file + ':' + name);
+      assert.ok(body.includes("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"), file + ':' + name);
+      assert.ok(body.includes('persist-credentials: false'), file + ':' + name);
+      assert.ok(body.includes('name: Verify QA runner boundary and isolate job scratch'), file + ':' + name);
+    }
   }
 });
