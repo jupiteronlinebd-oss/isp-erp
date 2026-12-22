@@ -684,11 +684,10 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 @media screen {
  .j-shell[data-jupiter-brand][data-theme] { --brand-positive-bg:#d1fae5; --brand-positive-ink:#065f46; --brand-negative-bg:#ffe4e6; --brand-negative-ink:#9f1239; --brand-warning-bg:#fef3c7; --brand-warning-ink:#92400e; }
  .j-shell[data-jupiter-brand="default"][data-theme] :is(.j-content,.jbd-dashboard) {background-color:var(--bg-app)!important}
- /* Both chrome surfaces consume the same saved sidebar tokens. Workspace
-    light/dark colours and intentional tenant/Studio overrides stay independent. */
+ /* Staff chrome shares the saved Appearance Studio primary, including a light sidebar preference. */
  .j-shell[data-jupiter-brand] {
-   --staff-rail-color:var(--bg-sidebar);
-   --staff-rail-ink:var(--color-sidebar-text);
+   --staff-rail-color:color-mix(in srgb,var(--color-primary) 5%,var(--bg-surface,#fff));
+   --staff-rail-ink:var(--color-text-main,#1e293b);
  }
  .j-shell[data-jupiter-brand="tenant"][data-customized="yes"] {
    --staff-rail-color:var(--erp-sidebar);
@@ -700,14 +699,6 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    background:var(--staff-rail-color)!important;
    color:var(--staff-rail-ink)!important;
  }
- /* Neutral chrome edges keep the royal-purple rail/header uniform and readable.
-    Only shell chrome is affected; main-content fields and popovers retain their tokens. */
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] > .j-sidebar {border-inline-end-color:color-mix(in srgb,var(--staff-rail-ink) 23%,var(--staff-rail-color))!important}
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] > .j-sidebar > .j-brand,
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] > .j-main > .j-topbar,
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] .j-content .jbd-dashboard .jbd-command-bar {border-bottom-color:color-mix(in srgb,var(--staff-rail-ink) 23%,var(--staff-rail-color))!important}
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] .j-sidebar .j-mobile-logout button {background:color-mix(in srgb,var(--staff-rail-ink) 12%,var(--staff-rail-color));color:var(--staff-rail-ink);border-color:color-mix(in srgb,var(--staff-rail-ink) 28%,var(--staff-rail-color))}
- .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] .j-main > .j-topbar :is(.ref-mobile-title,.ref-bill-platform,.j-list-mobile-brand) {color:var(--staff-rail-ink)!important}
  /* Use one ink for the default menu, including open and hovered groups. The
     published per-item theme and the established active highlight stay intact. */
  .j-shell[data-jupiter-brand][data-theme] .j-sidebar .j-nav :is(a,summary) {
@@ -727,12 +718,10 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-shell.appearance-shell[data-jupiter-brand="default"][data-theme] :is(.j-sidebar .j-nav a.active,.j-sidebar a[aria-current="page"],.j-staff-dock a.active) {background:color-mix(in srgb,var(--color-primary) 13%,var(--staff-rail-color))!important;color:var(--staff-rail-ink)!important;box-shadow:inset 3px 0 var(--color-primary)!important;border-radius:12px}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-content .jbd-dashboard .jbd-command-bar {background:var(--staff-rail-color)!important;color:var(--staff-rail-ink)!important}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {position:sticky!important;top:0;z-index:95}
- .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar:has(>.j-header-shortcuts) {
-   height:auto!important;min-height:62px;flex-wrap:wrap!important;padding-block:.375rem;
- }
- .j-shell[data-jupiter-brand][data-theme] .j-header-shortcuts {
-   display:flex;flex:1 0 100%;grid-column:1/-1;gap:.375rem;flex-wrap:wrap;align-items:center;
-   width:100%;min-width:0;max-width:100%;box-sizing:border-box;
+ /* Quick actions are a separate content toolbar; the approved sticky header stays one row. */
+ .j-shell[data-jupiter-brand][data-theme] .j-main>.j-header-shortcuts {
+   display:flex;gap:.375rem;flex-wrap:wrap;align-items:center;padding:.375rem .5rem;
+   width:100%;min-width:0;max-width:100%;box-sizing:border-box;background:var(--bg-app);
  }
  .j-shell[data-jupiter-brand][data-theme] .j-header-shortcuts>a {
    display:inline-flex;align-items:center;gap:.375rem;min-height:32px;max-width:100%;padding:.3rem .625rem;
@@ -742,6 +731,9 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  }
  .j-shell[data-jupiter-brand][data-theme] .j-header-shortcuts>a:is(:hover,:focus-visible) {
    background:color-mix(in srgb,var(--staff-rail-ink) 18%,var(--staff-rail-color))!important;
+ }
+ .j-shell[data-jupiter-brand][data-theme] .j-header-shortcuts>a:focus-visible {
+   outline:2px solid var(--color-primary);outline-offset:2px;
  }
  .j-shell[data-jupiter-brand][data-theme] .j-header-shortcuts>a[aria-current="page"] {
    border-color:var(--color-primary);box-shadow:inset 0 -2px var(--color-primary);

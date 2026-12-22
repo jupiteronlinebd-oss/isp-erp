@@ -795,6 +795,7 @@ export default function App() {
             </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
+        </header>
           {(showPendingShortcut||showSupportShortcut||showMonitoringShortcut||headerDashboardPills.length>0)&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
             {showPendingShortcut&&<a data-menu-key={menuToken(inactivePendingClientsLink.to)?.key??inactivePendingClientsLink.key} href={clientLifecycleLinks.pending.to} data-header-shortcut="pending"
               aria-current={clientLifecycleStatus(location.pathname,location.search)==="pending"?"page":undefined}><span>{t("Pending Clients")}</span><b aria-label={pendingBadge.count===null?t("Unavailable"):String(pendingBadge.count)}>{headerBadgeText(pendingBadge.count)}</b></a>}
@@ -802,7 +803,6 @@ export default function App() {
             {showSupportShortcut&&<NavLink data-menu-key={menuToken("/support")?.key} to="/support" data-header-shortcut="support" aria-label={t("Open tickets")}><span>{uiLanguage==="bn"?"টিকিট খুলুন":"Open Ticket"}</span><b aria-label={stats?.openTickets==null?t("Unavailable"):String(stats.openTickets)}>{headerBadgeText(stats?.openTickets)}</b></NavLink>}
             {showMonitoringShortcut&&<NavLink data-menu-key={menuToken(clientMonitoringLink.to)?.key??clientMonitoringLink.key} to={clientMonitoringLink.to} data-header-shortcut="monitoring">{t("Online Client Monitoring")}</NavLink>}
           </nav>}
-        </header>
         <main className="j-content" data-network-page={networkWorkspaceActive||undefined}><UiLanguageContext.Provider value={uiLanguage}>
           <MasterSettingsWorkspace menu={masterSections} enabled={masterActive}>
           {networkWorkspaceActive&&sessionRole&&<NetworkWorkspaceNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}
