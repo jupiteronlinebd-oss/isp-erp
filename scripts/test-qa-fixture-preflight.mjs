@@ -305,7 +305,7 @@ test('both build jobs run a blocking fixture step after npm ci and before build'
   }
 });
 
-test('QA pool is opt-in and confined to five synthetic QA / PR build jobs', () => {
+test('QA pool is opt-in and confined to five QA / PR build jobs plus manual smoke', () => {
   const expected = [
     'fast-erp-checks.yml:client-roster-browser',
     'fast-erp-checks.yml:dashboard-and-billing-regressions',
@@ -314,6 +314,7 @@ test('QA pool is opt-in and confined to five synthetic QA / PR build jobs', () =
     'validate.yml:build',
   ];
   const actual = [];
+  let smokeCount = 0;
   for (const file of fs.readdirSync('.github/workflows').filter((x) => /\.ya?ml$/.test(x))) {
     const lines = fs.readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r', '').split('\n');
     let inJobs = false;
@@ -329,11 +330,22 @@ test('QA pool is opt-in and confined to five synthetic QA / PR build jobs', () =
         assert.equal(line.trim(), oracleBuildSelector);
       }
       if (!line.includes('erp-qa') && !line.includes('ERP_QA_POOL_ENABLED')) continue;
+      if (file === 'qa-runner-pool-smoke.yml' && job === 'synthetic') {
+        assert.equal(line.trim(), 'runs-on: [self-hosted, Linux, erp-qa]');
+        smokeCount++;
+        continue;
+      }
       assert.equal(line.trim(), approvedQAPoolSelector, file + ':' + job);
       actual.push(file + ':' + job);
     }
   }
   assert.deepEqual(actual.sort(), expected.sort());
+  assert.equal(smokeCount, 1);
+  const smoke = fs.readFileSync('.github/workflows/qa-runner-pool-smoke.yml', 'utf8');
+  assert.ok(smoke.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'VERIFY-QA-POOL'"));
+  assert.ok(smoke.includes('permissions: {}'));
+  assert.ok(!smoke.includes('actions/checkout') && !smoke.includes('secrets.'));
+  assert.ok(smoke.includes('max-parallel: 2') && smoke.includes("server.bind(('127.0.0.1', 0))"));
   for (const file of ['validate.yml', 'fast-erp-checks.yml']) {
     const yaml = fs.readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r', '');
     const targets = file === 'validate.yml' ? ['build'] : ['client-roster-browser', 'security-and-billing', 'network-and-mobile', 'dashboard-and-billing-regressions'];
