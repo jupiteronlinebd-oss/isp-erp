@@ -229,7 +229,7 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
       if(!source||typeof source!=="object"||Array.isArray(source))return json({success:false,error:"Credentials required."},400);
       const patch:Record<string,string>={};
       for(const key of [...fields,...Object.keys(source).filter(k=>/^credential_[a-zA-Z0-9_]{1,25}$/.test(k))]){
-        const value=(source as Record<string,unknown>)[key];if(typeof value==="string"&&value.trim())patch[key]=value.trim();
+        const value=(source as Record<string,unknown>)[key];if(typeof value==="string"&&(value.trim()||(selected.provider==="sms_bangladesh"&&key==="senderId"&&Object.hasOwn(source,key))))patch[key]=value.trim();
       }
       const endpoint=String(body.endpoint||"").trim(); 
       try{await updateSmsGatewayCredentials(selected.ctx,selected.provider,patch,endpoint,actor.staffId);}

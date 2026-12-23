@@ -1,4 +1,4 @@
-import { buildMappedSmsRequest, classifyMappedSmsResponse, validateMappedSmsCredentials } from "./sms-http-mapping.server";
+import { buildMappedSmsRequest, classifyMappedSmsResponse, classifySmsBangladeshResponse, normalizeSmsBangladeshRecipient, smsBangladeshResponseCode, validateMappedSmsCredentials } from "./sms-http-mapping.server";
 import { isCustomSmsProvider, isSmsGatewayProvider, type SmsPresetProvider, isSmsModuleEnabled, smsVaultLiveAllowed, SMS_DISABLED_RESULT, SMS_GATEWAY_PRESETS, SMS_OFFICIAL_ENDPOINTS, SMS_PENDING_NATIVE_CONTRACT, SMS_PORTAL_PRESETS, SMS_SERVICE_LABELS, smsServiceAvailable, smsServiceDefault, smsMessagingProvider, smsCatalogRelay, type SmsService, type SmsGatewayControls, type SmsGatewayProvider, type SmsResult } from "./sms";
 import { smsRequestPreview, smsResponsePreview } from "./sms-diagnostics.server";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
@@ -192,7 +192,7 @@ function mappedBangladeshReady(ctx:SmsVaultContext,c:SmsGatewayCredentials){
     const endpoint=approvedSmsEndpoint(ctx,"sms_bangladesh");
     if(endpoint.href!==c.approvedEndpoint||endpoint.href!==SMS_OFFICIAL_ENDPOINTS.sms_bangladesh)return false;
     if(c.smsType!=="masking"&&c.smsType!=="non_masking")return false;
-    validateMappedSmsCredentials(c,["user","password",...(c.smsType==="masking"?["senderId"]:[])]);
+    validateMappedSmsCredentials(c,["user","password",...(c.smsType==="masking"?["senderId"]:[])],{omitBlankBangladeshFrom:true});
     return true;
   }catch{return false;}
 }
@@ -250,7 +250,7 @@ function makeSmsGatewayRequest(ctx:SmsVaultContext,provider:SmsGatewayProvider,c
     if(c.transport!=="mapped_http")throw new Error("Configure custom HTTP profile");
     return buildMappedSmsRequest(validateSmsEndpoint(c.approvedEndpoint),c,to,message,notificationId);
   }
-  if(provider==="sms_bangladesh"&&mappedBangladeshReady(ctx,c))return buildMappedSmsRequest(approvedSmsEndpoint(ctx,provider),c,to,message,notificationId);
+  if(provider==="sms_bangladesh"&&mappedBangladeshReady(ctx,c))return buildMappedSmsRequest(approvedSmsEndpoint(ctx,provider),c,to,message,notificationId,{omitBlankBangladeshFrom:true});
   if(SMS_PENDING_NATIVE_CONTRACT[provider])throw new Error("Provider contract not verified; sending remains OFF");
   const url=approvedSmsEndpoint(ctx,provider);
   if(smsCatalogRelay(provider)){
@@ -370,7 +370,7 @@ function smsOfficialRejected(provider:SmsGatewayProvider,value:unknown):boolean{
  */
 export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayProvider,phone:string,message:string,notificationId?:string):Promise<SmsResult>{
   if(!await isSmsModuleEnabled(ctx.db)||!await smsGatewayEnabled(ctx,provider)||!await smsVaultLiveAllowed(ctx.db,ctx.deploymentLiveSetting))return {...SMS_DISABLED_RESULT,error:"Live SMS delivery or gateway is OFF"};
-  let to=String(phone||"").replace(/\D/g,"");
+  let to=provider==="sms_bangladesh"?(normalizeSmsBangladeshRecipient(String(phone||""))||""):String(phone||"").replace(/\D/g,"");
   if(/^01[3-9]\d{8}$/.test(to))to="88"+to;
   if(!/^[1-9]\d{7,14}$/.test(to)||!message.trim()||message.length>640)return {success:false,error:"Invalid SMS recipient or message"};
   try{
@@ -392,9 +392,14 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
       let data:unknown=null;
       let providerResponseShape:"json_object"|"json_array"|"other"="other";
       try{data=await response.json();if(Array.isArray(data))providerResponseShape="json_array";else if(data&&typeof data==="object")providerResponseShape="json_object";}catch{/* safe unknown response */}
-      const outcome=classifyMappedSmsResponse(credentials,data);
-      if(response.ok&&outcome==="accepted")return {success:true,requestPreview,responsePreview:smsResponsePreview(data),providerHttpStatus:response.status,providerResponseShape};
-      return {success:false,error:outcome==="rejected"?"Gateway rejected message":"Gateway acceptance unconfirmed",definiteRejection:outcome==="rejected",requestPreview,responsePreview:smsResponsePreview(data),providerHttpStatus:response.status,providerResponseShape};
+      const bangladesh=provider==="sms_bangladesh";
+      const outcome=bangladesh?classifySmsBangladeshResponse(credentials,data):classifyMappedSmsResponse(credentials,data);
+      const code=bangladesh?smsBangladeshResponseCode(data):null;
+      const preview=code===null?data:{...(data as Record<string,unknown>),response_code:code};
+      const reason=outcome==="rejected"?"Gateway rejected message":"Gateway acceptance unconfirmed";
+      const detail=code===null?"":` (SMSBangladesh response code ${code}${outcome==="rejected"&&code===103?": recipient number missing":outcome==="rejected"&&code===105?": invalid credentials":""})`;
+      if(response.ok&&outcome==="accepted")return {success:true,requestPreview,responsePreview:smsResponsePreview(preview),providerHttpStatus:response.status,providerResponseShape};
+      return {success:false,error:reason+detail,definiteRejection:outcome==="rejected",requestPreview,responsePreview:smsResponsePreview(preview),providerHttpStatus:response.status,providerResponseShape};
     }
     if(provider==="bulk24_sms_bd"&&credentials.transport===BULK24_NATIVE){
       // POST is documented; successful receipt and DLR schema are not. A real
