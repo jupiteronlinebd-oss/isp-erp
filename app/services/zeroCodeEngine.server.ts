@@ -254,7 +254,7 @@ export async function mutateStudio(
     op = value("op");
   if (
     !["menu", "card", "field", "theme", "text"].includes(kind) ||
-    !["save", "toggle", "up", "down", "archive", "reset"].includes(op)
+    !["save", "toggle", "up", "down", "archive", "check", "reset"].includes(op)
   )
     invalid();
   if(op==="reset"&&kind!=="theme"){
@@ -367,10 +367,11 @@ export async function mutateStudio(
       );
     }
   } else if (op === "toggle") statements.push(update("enabled=1-enabled"));
-  else if (op === "archive") {
+  else if (op === "archive" || op === "check") {
     if(!old)conflict();
     guard=await dependencies(store,old);
-    await assertEmpty(store,guard);
+    await assertEmpty(store,guard,kind==="field");
+    if(op==="check")return;
     statements[0]=archiveGuard(store,guard,old,actor,base+1);
     statements.push(update("archived=1,enabled=0"));
   } else if (op === "reset") {
@@ -465,6 +466,13 @@ export async function mutateStudio(
         invalid();
       spec = { type, required: value("required") === "on", options };
     }
+    // A save that removes a binding has the same race window as archive.
+    if(old&&((kind==="card"&&old.spec.source!==spec.source)||
+       (kind==="field"&&old.spec.type==="dropdown"&&old.spec.options?.some(o=>!spec.options?.includes(o))))){
+      guard=await dependencies(store,old,spec.options);
+      await assertEmpty(store,guard,false);
+      statements[0]=archiveGuard(store,guard,old,actor,base+1,"save");
+    }
     let sort = old?.sort_order;
     if (kind === "field") sort = integer(value("order"), -1000000000);
     if (old)
@@ -549,7 +557,7 @@ export async function mutateStudio(
     await db.batch(statements);
   } catch (error) {
     if (String(error).includes("studio_conflict")) {
-      if(guard)await assertEmpty(store,guard);
+      if(guard)await assertEmpty(store,guard,op==="archive"&&kind==="field");
       conflict();
     }
     throw error;

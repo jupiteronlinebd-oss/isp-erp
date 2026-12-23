@@ -25,21 +25,27 @@ const sources:Record<string,string>={
 export function sourceQuery(key:string){
  return Object.hasOwn(sources,key)?sources[key]:undefined;
 }
-export async function dependencies(store:Store,row:Item):Promise<Query>{
- if(row.kind==="field")return fieldRows(store.tenant,row.scope,row.id);
- const args:Param[]=[store.tenant,row.id],parts=[
-  "SELECT 'child:'||id AS record_id,revision AS version FROM studio_item WHERE tenant_id=? AND kind='menu' AND scope=? AND archived=0"
- ];
+export async function dependencies(store:Store,row:Item,nextOptions?:string[]):Promise<Query>{
+ if(row.kind==="field"){
+  const q=fieldRows(store.tenant,row.scope,row.id);
+  if(!nextOptions)return q;
+  return {sql:q.sql+` AND EXISTS(SELECT 1 FROM json_each(m.metadata) d WHERE d.key=?
+   AND NOT EXISTS(SELECT 1 FROM json_each(?) opt WHERE opt.value=d.value))`,
+   args:[...q.args,row.id,JSON.stringify(nextOptions)]};
+ }
+ const args:Param[]=[],parts:string[]=[];
  if(row.kind==="menu"){
+  parts.push("SELECT 'child:'||id AS record_id,revision AS version FROM studio_item WHERE tenant_id=? AND kind='menu' AND scope=? AND archived=0");
+  args.push(store.tenant,row.id);
   if(await store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='erp_ui_record_links'").first()){
    parts.push("SELECT 'link:'||id,0 FROM erp_ui_record_links WHERE kind='menu' AND resource_key=?");
    args.push(row.id);
   }
  }
  const sql=sourceQuery((row.kind==="menu"?row.spec.route:row.spec.source)??"");
- if(sql)parts.push("SELECT 'record:'||id,0 FROM ("+sql+")");
+ if(sql)parts.push("SELECT 'record:'||id AS record_id,0 AS version FROM ("+sql+")");
  if(row.kind==="card"&&row.spec.type!=="builtin"&&!sql)return changed();
- return {sql:parts.join(" UNION ALL "),args};
+ return {sql:parts.join(" UNION ALL ")||"SELECT 0 AS record_id,0 AS version WHERE 0",args};
 }
 const stamp=(q:Query)=>"SELECT coalesce(group_concat(record_id||':'||version,','),'') FROM ("+q.sql+" ORDER BY record_id)";
 async function state(db:D1Database,q:Query){
@@ -49,16 +55,21 @@ async function state(db:D1Database,q:Query){
  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([q.args,records.ids])));
  return {count:records.n,ids:records.ids,snapshot:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")};
 }
-export async function assertEmpty(store:Store,q:Query){
+export async function assertEmpty(store:Store,q:Query,enableTransfer=true){
+ if(!enableTransfer){
+  const count=await countValues(store.db,q);
+  if(count>0)throw new DependencyConflict(count);
+  return;
+ }
  const {count,snapshot}=await state(store.db,q);
  if(count>0)throw new DependencyConflict(count,snapshot);
 }
 // studio_change_check rejects a non-successor revision, rolling back the
 // entire D1 batch even if a record appeared between the preview and write.
-export function archiveGuard(store:Store,q:Query,row:Item,actor:number,revision:number){
+export function archiveGuard(store:Store,q:Query,row:Item,actor:number,revision:number,op:"archive"|"save"="archive"){
  return store.db.prepare(`INSERT INTO studio_change(tenant_id,revision,actor_id,operation,item_kind,item_id)
- VALUES(?,CASE WHEN EXISTS(${q.sql}) THEN -1 ELSE ? END,?,'archive',?,?)`)
- .bind(store.tenant,...q.args,revision,actor,row.kind,row.id);
+ VALUES(?,CASE WHEN EXISTS(${q.sql}) THEN -1 ELSE ? END,?,?,?,?)`)
+ .bind(store.tenant,...q.args,revision,actor,op,row.kind,row.id);
 }
 export async function relocate(store:Store,actor:number,form:FormData){
  const {db,tenant}=store;
@@ -121,6 +132,18 @@ export function removedBindings(before:UiConfig,after:UiConfig){
  for(const [table,key] of absent)removed.push([table==="clients"?"customer":table,key,"column"]);
  if(removed.length)checks.push({sql:`SELECT 1 FROM erp_ui_field_values f WHERE EXISTS(
   SELECT 1 FROM json_each(?) r WHERE r.value->>0=f.entity AND r.value->>1=f.field_key)`,args:[JSON.stringify(removed)]});
+ const options=(c:UiConfig)=>c.forms.flatMap(f=>f.sections.flatMap(s=>s.fields.flatMap(v=>
+  (v.options??[]).map(o=>[f.entity,v.key,o.key]))));
+ const retained=new Set(options(after).map(k=>JSON.stringify(k)));
+ const dropped=options(before).filter(k=>!retained.has(JSON.stringify(k)));
+ if(dropped.length){
+  const args=[JSON.stringify(dropped)];
+  checks.push({sql:`SELECT 1 FROM erp_ui_record_links l WHERE l.kind='option' AND EXISTS(
+   SELECT 1 FROM json_each(?) r WHERE r.value->>0=l.entity AND r.value->>1=l.field_key AND r.value->>2=l.resource_key)`,args});
+  checks.push({sql:`SELECT 1 FROM erp_ui_field_values f WHERE EXISTS(
+   SELECT 1 FROM json_each(?) r,json_each(f.value_json) v
+    WHERE r.value->>0=f.entity AND r.value->>1=f.field_key AND r.value->>2=v.value)`,args});
+ }
  const menus=menuFlat(after.navigation.items);
  const lost=menuFlat(before.navigation.items).filter(m=>!menus.some(n=>n.key===m.key&&n.routeKey===m.routeKey));
  if(lost.length)checks.push({sql:"SELECT 1 FROM erp_ui_record_links WHERE kind='menu' AND resource_key IN (SELECT value FROM json_each(?))",args:[JSON.stringify(lost.map(m=>m.key))]});

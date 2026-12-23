@@ -168,6 +168,7 @@ export async function action(args: ActionFunctionArgs) {
       return Response.json({key:"saved",moved},{headers:privacyHeaders});
     }
     await mutateStudio(store, actor.staffId, form);
+    if(form.get("op")==="check")return Response.json({key:"empty",count:0},{headers:privacyHeaders});
     return Response.json({ key: "saved" }, { headers: privacyHeaders });
   } catch (e) {
     if(e instanceof DependencyConflict)
@@ -548,10 +549,11 @@ function Controls({
             {row.enabled?(bn?"দেখান":"Show"):(bn?"লুকান":"Hide")}
           </button>
           {archive && button("archive", t("archive"),!!f.data?.count)}
+          {archive && !!f.data?.count && button("check",bn?"আবার যাচাই করুন":"Check again")}
         </>
       )}
-      {f.data&&<output aria-live="polite">{f.data.error??t(f.data.key)}</output>}
-      {f.data?.count&&data.mayMove&&row.kind==="field"?(
+      {f.data&&<output aria-live="polite">{f.data.error??(f.data.key==="empty"?(bn?"কোনো তথ্য নেই।":"No saved entries."):t(f.data.key))}</output>}
+      {f.data?.snapshot&&f.data.count&&data.mayMove&&row.kind==="field"?(
         <div className="studio-group">
          <label>{bn?"অন্য ফিল্ডে তথ্য সরান":"Transfer Data to Another Field"}
           <select value={target} onChange={e=>setTarget(e.target.value)}>
