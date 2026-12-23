@@ -33,7 +33,7 @@ const policies=moduleFrom("app/lib/local-archive-policy.ts");
 let staffId=1;
 const vault=moduleFrom("app/lib/payment-merchant-vault.server.ts");
 const {logControlAction,logControlLoader}=moduleFrom("app/lib/tenant-log-control.server.ts",{"../../packages/portable-log-agent/forensics.mjs":rawExports,"./payment-merchant-vault.server":vault,"./local-archive-policy":policies,"./auth.server":{getStaffSession:async()=>({staffId,role:"admin"}),isSameOrigin:()=>true}});
-const sql=new DatabaseSync(":memory:");sql.exec("PRAGMA foreign_keys=ON;CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);");
+const sql=new DatabaseSync(":memory:");sql.exec("PRAGMA foreign_keys=ON;CREATE TABLE enterprise_staff_scopes(staff_id);CREATE TABLE staff_branch_scopes(staff_id);CREATE TABLE staff_direct_pop_scopes(staff_id);CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);");
 for(const p of ["2026-11-29-tenant-log-control.sql","2026-11-30_btrc_local_archive_policy.sql","2026-12-24-portable-forensic-jobs.sql"])sql.exec(readFileSync("migrations/"+p,"utf8"));
 const db={prepare(q){const stmt=sql.prepare(q);let args=[];return{bind(...v){args=v;return this},async first(){return stmt.get(...args)},async all(){return {results:stmt.all(...args)}},async run(){return {meta:stmt.run(...args)}}}},async batch(items){sql.exec("BEGIN");try{const results=[];for(const s of items)results.push(await s.run());sql.exec("COMMIT");return results}catch(e){sql.exec("ROLLBACK");throw e}}};
 const context={cloudflare:{env:{DB:db,PAYMENT_POLICY_MODE:"owner_standalone",LOG_PAIRING_ROOT_KEY:randomBytes(32).toString("hex")}}};
@@ -70,6 +70,15 @@ assert.ok(!JSON.stringify(atRest).includes("SYNTHETIC PRIVATE MARKER"));assert.o
 staffId=2;assert.equal((await change("remote-result",{id:job.id})).status,404);staffId=1;
 assert.equal((await(await change("remote-result",{id:job.id})).json()).result.rows[0].raw,"=SYNTHETIC PRIVATE MARKER");
 assert.match(await(await change("remote-result",{id:job.id,format:"csv"})).text(),/'=SYNTHETIC PRIVATE MARKER/);
+for(const name of ["enterprise_staff_scopes","staff_branch_scopes","staff_direct_pop_scopes"]){
+ sql.exec("INSERT INTO "+name+" VALUES(1)");
+ for(const format of ["pdf","csv",undefined])assert.equal((await change("remote-result",{id:job.id,format})).status,403);
+ sql.exec("DELETE FROM "+name);
+}
+assert.equal((await change("remote-result",{id:job.id,format:"txt"})).status,400);
+context.cloudflare.env.PAYMENT_POLICY_TENANT_ID="other";
+for(const format of ["csv","pdf"])assert.equal((await change("remote-result",{id:job.id,format})).status,403);
+delete context.cloudflare.env.PAYMENT_POLICY_TENANT_ID;
 const pdf=await change("remote-result",{id:job.id,format:"pdf"});assert.equal(pdf.headers.get("Content-Type"),"application/pdf");assert.ok((await pdf.text()).startsWith("%PDF-1.4"));
 sql.prepare("UPDATE portable_forensic_jobs SET expires_ms=0 WHERE id=?").run(job.id);assert.equal((await change("remote-result",{id:job.id})).status,404);
 assert.ok(!JSON.stringify(sql.prepare("SELECT * FROM erp_audit_logs").all()).includes("SYNTHETIC PRIVATE MARKER"));

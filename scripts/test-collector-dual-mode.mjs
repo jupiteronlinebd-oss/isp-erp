@@ -147,6 +147,10 @@ try{
  const pdf=await post('/pdf',q,headers);assert.equal(pdf.status,200);assert.equal(pdf.headers.get('content-type'),'application/pdf');assert.ok((await pdf.text()).startsWith('%PDF-1.4'));
  const stamp=Date.now(),chunk=path.join(root,'log-'+new Date(stamp).toISOString().slice(0,10)+'-'+stamp+'-'+randomUUID()+'.jsonl.gz'),original=gzipSync('synthetic-only');
  await fs.writeFile(chunk,original);await markOwnChunk(chunk,original);
+ for(const failure of [()=>new Response("",{status:503}),()=>new Response("x".repeat(16385)),()=>Response.json({success:true,verified:true,node:randomUUID(),readback:true}),()=>{throw new Error("timeout")}]){
+  const rejected=archiveOffload({endpoint:"https://synthetic.invalid/",token:mockToken,node:hostNode,prune:true,fetcher:failure});
+  assert.equal(await rejected.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);
+ }
  let verify=false,readbackAllowed=false,puts=0;
  const archive=archiveOffload({endpoint:'https://synthetic.invalid/api?op=heartbeat',token:mockToken,node:hostNode,prune:true,fetcher:async(url,opts)=>{const b=JSON.parse(opts.body);if(url.searchParams.get('op')==='archive-put')puts++;return Response.json({success:true,verified:verify,readback:verify&&readbackAllowed&&b.require_readback===true,digest:b.digest,bytes:b.bytes,node:hostNode});}});
  assert.equal(await archive.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);assert.equal(puts,1);
@@ -177,5 +181,11 @@ class SNMP:
   assert task["host"]=="192.0.2.1" and not public;calls.append("snmp");return {"result":"read","ticks":12}
 rows=module.snapshot({"authorized_sources":["192.0.2.1"],"api":{},"snmp":[{"host":"192.0.2.1"},{"host":"192.0.2.3"}],"private_networks":["192.0.2.0/24"]},API(),SNMP())
 assert calls==["api","snmp"] and [r["status"] for r in rows]==["observed","unavailable","observed","unavailable"]
+class TimeoutAPI(API):
+ def probe(self,*args,**kwargs): raise TimeoutError()
+class TimeoutSNMP(SNMP):
+ def observe(self,*args): raise TimeoutError()
+failed=module.snapshot({"authorized_sources":["192.0.2.1"],"api":{},"snmp":[{"host":"192.0.2.1"},None],"private_networks":[]},TimeoutAPI(),TimeoutSNMP())
+assert len(failed)==4 and all(r["status"]=="unavailable" for r in failed)
 print("PASS existing probe integration, fixed read-only scope and rejection of unauthorized targets")
 `],{stdio:'inherit'});

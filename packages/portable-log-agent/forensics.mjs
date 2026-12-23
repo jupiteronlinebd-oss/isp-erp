@@ -51,14 +51,19 @@ export function remoteForensicClient({endpoint,token,node,search,fetcher=fetch,n
   if(!pending)return true;
   if(pending.expires_ms<=now()){pending=null;return true;}
   const {status,data}=await rpc('remote-complete',pending.payload);
-  if(status===409||data?.accepted===true){pending=null;return true;}return false;
+  if(status===409||data?.accepted===true){pending=null;return true;}
+  if([400,401,403,404,413,422].includes(status))pending=null;
+  throw Error('Remote completion rejected');
  };
  return {async poll(){
   if(busy)return;busy=true;
   try{
    if(!await drain())return;
-   const {data}=await rpc('remote-poll',{}),job=data?.job;
-   if(!job||!uuid.test(job.id)||!uuid.test(job.lease)||!Number.isSafeInteger(job.expires_ms)||job.expires_ms<=now())return;
+   const {data}=await rpc('remote-poll',{});
+   if(data?.success!==true||!Object.hasOwn(data,'job'))throw Error('Remote poll rejected');
+   const job=data.job;
+   if(job===null)return;
+   if(!job||!uuid.test(job.id)||!uuid.test(job.lease)||!Number.isSafeInteger(job.expires_ms)||job.expires_ms<=now())throw Error('Invalid search lease');
    let result;
    try{result=await search(job.query);}catch{result={source:'raw_syslog',rows:[],truncated:false,error:'unavailable'};}
    while((Buffer.byteLength(JSON.stringify(result))>48000||Buffer.byteLength(JSON.stringify({result:JSON.stringify(result)}))>60000)&&result.rows.length){result.rows.pop();result.truncated=true;}

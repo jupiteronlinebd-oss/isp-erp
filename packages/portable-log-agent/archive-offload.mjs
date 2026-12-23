@@ -14,7 +14,16 @@ export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
   if(url.protocol!=='https:'||url.username||url.password)throw Error('Trusted archive endpoint required');
   const res=await fetcher(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(55000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({node,...value})});
   if(!res.ok){await res.body?.cancel();throw Error('Archive service unavailable');}
-  return await res.json();
+  const reader=res.body?.getReader();if(!reader)throw Error('Empty archive reply');
+  const parts=[];let size=0;
+  try{
+   for(;;){
+    const {done,value}=await reader.read();if(done)break;
+    size+=value.byteLength;if(size>16384)throw Error('Archive reply too large');
+    parts.push(value);
+   }
+   return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  }finally{await reader.cancel().catch(()=>{});}
  };
  let busy=false;
  return {async reconcile(file,{pressure=false}={}){
@@ -26,7 +35,8 @@ export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
    const require_readback=prune&&pressure;
    const match=r=>r?.success===true&&r.verified===true&&r.digest===digest&&r.bytes===bytes&&r.node===node&&(!require_readback||r.readback===true);
    let receipt=await request('archive-status',{digest,bytes,require_readback});
-   if(!match(receipt))receipt=await request('archive-put',{digest,bytes,require_readback,data:data.toString('base64')});
+   if(receipt?.success!==true||receipt.node!==node||receipt.digest!==digest||receipt.bytes!==bytes)return false;
+   if(receipt.verified===false)receipt=await request('archive-put',{digest,bytes,require_readback,data:data.toString('base64')});
    if(!match(receipt))return false;
    // Only own unchanged files, only actual pressure, only explicit pruning.
    if(prune&&pressure){

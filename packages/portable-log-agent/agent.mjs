@@ -151,13 +151,31 @@ async function preserveReserve(extra){
 }
 const safeRetention=standalone||process.env.LOG_PRESERVE_UNVERIFIED==='1';
 const offload=!standalone&&safeRetention&&process.env.LOG_ARCHIVE_OFFLOAD_ENABLED==='1'?archiveOffload({endpoint,token,node:id,prune:process.env.LOG_ARCHIVE_PRUNE_ENABLED==='1'}):null;
-let archiveBusy=false;const verifiedOffload=new Set();
+// A bounded cursor advances past verified chunks without retaining one path
+// per file. Under pressure always re-read the oldest before explicit pruning.
+let archiveBusy=false,archiveCursor=null,retryAfter=0,retryDelay=0;
 async function offloadOldest(){
- if(!offload||archiveBusy||!cfg||stopped)return;archiveBusy=true;
- try{const list=await segments(),volume=await diskInfo(dir),used=list.reduce((n,f)=>n+f.bytes,0),pressure=used+batchLimit>cfg.cap||!admitsWrite(volume,batchLimit,cfg.threshold);
-  // Select oldest *owned* chunk only. Older imported logs retain authority.
-  for(const f of list){if(!pressure&&verifiedOffload.has(f.file))continue;const marker=await fs.lstat(f.file+'.owner.json').catch(()=>null);if(marker?.isFile()&&!marker.isSymbolicLink()){const ok=await offload.reconcile(f.file,{pressure});if(ok){if(verifiedOffload.size>=1000)verifiedOffload.delete(verifiedOffload.values().next().value);verifiedOffload.add(f.file);}observeAlert('archive-offload',pressure&&!ok,'Archive verification pending; local evidence retained');break;}}
- }catch{observeAlert('archive-offload',true,'Archive verification unavailable');}finally{archiveBusy=false;}
+ if(!offload||archiveBusy||!cfg?.enabled||stopped||Date.now()<retryAfter)return;
+ archiveBusy=true;
+ try{
+  const list=await segments(),volume=await diskInfo(dir),used=list.reduce((n,f)=>n+f.bytes,0);
+  const pressure=used+batchLimit>cfg.cap||!admitsWrite(volume,batchLimit,cfg.threshold);
+  const prune=pressure&&process.env.LOG_ARCHIVE_PRUNE_ENABLED==='1';
+  for(const f of list){
+   if(!prune&&archiveCursor&&(f.at<archiveCursor.at||f.at===archiveCursor.at&&f.file.localeCompare(archiveCursor.file)<=0))continue;
+   const marker=await fs.lstat(f.file+'.owner.json').catch(error=>{if(error.code!=='ENOENT')throw error;});
+   if(!marker?.isFile()||marker.isSymbolicLink())continue;
+   if(!await offload.reconcile(f.file,{pressure}))throw Error('Unverified archive');
+   if(!prune)archiveCursor=f;
+   retryDelay=retryAfter=0;
+   observeAlert('archive-offload',false,'');
+   break;
+  }
+ }catch{
+  retryDelay=Math.min(300000,retryDelay?retryDelay*2:30000);
+  retryAfter=Date.now()+retryDelay;
+  observeAlert('archive-offload',true,'Archive verification pending; local evidence retained');
+ }finally{archiveBusy=false;}
 }
 const checkCapacity=extra=>safeRetention?preserveReserve(extra):reserve(extra);
 function flush(){
@@ -222,7 +240,7 @@ async function search(q){
   for(const line of raw.split('\n')){
    if(!line)continue;const row=JSON.parse(line),at=Date.parse(row.received_at);
    const tokens=row.raw.toLowerCase().split(/[\s,;=()[\]{}"<>]+/).flatMap(x=>[x,...(x.includes(':')&&!/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(x)?x.split(':'):[])]);
-   if(at>=from&&at<to&&terms.every(t=>tokens.includes(t.toLowerCase()))){rows.push(row);if(rows.length>=100)return {rows,truncated:true,source:'raw_syslog'};}
+   if((standalone||allow.has(row.source_ip))&&at>=from&&at<to&&terms.every(t=>tokens.includes(t.toLowerCase()))){rows.push(row);if(rows.length>=100)return {rows,truncated:true,source:'raw_syslog'};}
   }
  }
  return {rows,truncated:false,source:'raw_syslog'};
@@ -234,11 +252,10 @@ async function heartbeat(){
   try{ips=Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address);}catch{/* Sandboxed hosts may deny interface enumeration; report unknown, not a fabricated IP. */}
   const publicIP=process.env.LOG_PUBLIC_IP||null;if(publicIP&&net.isIP(publicIP)!==4)throw Error('Invalid public IP');
   const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({id,archive_policy_version:2,applied_config_version:cfg?.version||0,detected_lan_ip:ips[0]||null,detected_public_ip:publicIP,status:paused&&cfg?.enabled?'degraded':'online',disk_used_bytes:d.total-d.free,disk_total_bytes:d.total,dropped_records:dropped})});
-  if(!r.ok){if(r.status===401||r.status===403){paused=true;cfg=null;await close();}throw Error('Heartbeat rejected');}
+  if(!r.ok){await r.body?.cancel().catch(()=>{});if(r.status===401||r.status===403){lastHeartbeat=null;paused=true;cfg=null;await close();}throw Error('Heartbeat rejected');}
   const data=await r.json();if(data.success!==true)throw Error('Invalid heartbeat');
   await apply(config(data.desired_config,data.settings,data.archive_policy));lastHeartbeat=Date.now();observeAlert('cloud-heartbeat',false,'');
-  // ERP 5A has no authenticated remote forensic job/result protocol.
-  // Do not execute unsolicited search commands or return private evidence to arbitrary destinations.
+  // Searches run only on the separately enabled, authenticated job channel.
  }catch{observeAlert('cloud-heartbeat',Date.now()-(lastHeartbeat??startedAt)>90000,'ERP heartbeat missed');}finally{busy=false;}
 }
 if(opts.search){console.log(JSON.stringify(await search(JSON.parse(opts.search))));process.exit(0);}
@@ -249,7 +266,7 @@ if(!standalone&&process.env.LOG_HOST_MANAGEMENT_ENABLED==='1'){
  localStopped=hostSync.receiverStopped;
 }
 const remoteForensics=!standalone&&process.env.LOG_REMOTE_FORENSICS_ENABLED==='1'?remoteForensicClient({endpoint,token,node:id,search}):null;
-async function syncForensics(){if(!remoteForensics||stopped||!lastHeartbeat||Date.now()-lastHeartbeat>=90000)return;try{await remoteForensics.poll();observeAlert('remote-forensic',false,'');}catch{observeAlert('remote-forensic',true,'Remote forensic channel unavailable');}}
+async function syncForensics(){if(!remoteForensics||!cfg?.enabled||stopped||!lastHeartbeat||Date.now()-lastHeartbeat>=90000)return;try{await remoteForensics.poll();observeAlert('remote-forensic',false,'');}catch{observeAlert('remote-forensic',true,'Remote forensic channel unavailable');}}
 async function syncHost(){
  if(!hostSync||stopped)return;
  try{await hostSync.poll();observeAlert('host-control',false,'');}catch{observeAlert('host-control',true,'Host control communication unavailable');}
@@ -272,11 +289,12 @@ if(process.env.LOG_PANEL_PORT){
 
 void readOnlyTelemetry();
 const telemetryTimer=setInterval(()=>void readOnlyTelemetry(),60000);
-const beat=setInterval(()=>{if(!standalone)void heartbeat().then(syncHost).then(syncForensics).then(offloadOldest)},30000),write=setInterval(()=>{
+const beat=setInterval(()=>{if(!standalone)void heartbeat().then(syncHost).then(syncForensics).then(offloadOldest).catch(()=>console.error('Collector synchronization unavailable'))},30000),write=setInterval(()=>{
  if(license&&Date.now()>=license.expiresAt){localStopped=true;paused=true;observeAlert('license-expired',true,'Standalone entitlement expired');}
  const sources=routerStore?routerStore.snapshot().routers.filter(r=>r.enabled):[...allow].map(source=>({source,expectedInterval}));
  for(const {source,expectedInterval} of sources)if(expectedInterval>0)observeAlert('router-silent:'+source,Date.now()-(lastSeen.get(source)??admittedAt.get(source)??startedAt)>expectedInterval*1000,'Expected syslog missing from '+source);
  if(!configuring)void flush();
 },5000);
 async function shutdown(){if(stopped)return;stopped=true;clearInterval(beat);clearInterval(write);clearInterval(telemetryTimer);paused=true;await close();await flush();panel?.close();process.exit(0);}
-process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
+const stop=()=>void shutdown().catch(()=>{console.error('Collector shutdown failed');process.exitCode=1;panel?.close();});
+process.on('SIGTERM',stop);process.on('SIGINT',stop);

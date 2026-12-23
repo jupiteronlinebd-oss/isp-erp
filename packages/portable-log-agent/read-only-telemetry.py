@@ -31,20 +31,20 @@ def snapshot(config, api, snmp):
                 # verified TLS/approved private plaintext policy. No ping/set.
                 measured = api.probe(router, ip, ca, False, measure=True)
                 output.append({"id": str(router["erp_inventory_router_id"]), "protocol": "api", "status": "observed", "metrics": measured.get("measured")})
-            except (OSError, ValueError, EOFError, KeyError, TypeError):
+            except (OSError, ValueError, EOFError, KeyError, TypeError, RuntimeError):
                 output.append({"id": str(router.get("erp_inventory_router_id", "unknown")), "protocol":"api", "status":"unavailable"})
     entries = config.get("snmp", [])
     if not isinstance(entries,list) or len(entries)>8:
         raise ValueError("Probe limit")
     for i, task in enumerate(entries):
         try:
-            if task.get("host") not in allowed or task.get("access","private")!="private":
+            if not isinstance(task,dict) or task.get("host") not in allowed or task.get("access","private")!="private":
                 raise ValueError("Scope denied")
             # Reuse existing fixed three scalar GETs, explicit private CIDR
             # allowlist, identity pins, and authPriv handling.
             result=snmp.observe(task,config["private_networks"],False)
             output.append({"id": str(i+1), "protocol":"snmp", "status": "observed" if result.get("result")=="read" else "unavailable", **({"uptime_ticks":result["ticks"]} if result.get("result")=="read" else {})})
-        except (OSError,ValueError,KeyError,TypeError):
+        except (OSError,ValueError,EOFError,KeyError,TypeError,RuntimeError):
             output.append({"id":str(i+1),"protocol":"snmp","status":"unavailable"})
     return output
 

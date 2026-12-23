@@ -140,6 +140,9 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
  }
  if(!isSameOrigin(request))return fail(403,"Cross-origin request denied");
  const staff=await admin(env,request);
+ const scoped=await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? UNION ALL SELECT 1 FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? LIMIT 1")
+   .bind(staff.staffId,staff.staffId,staff.staffId).first();
+ if(scoped)return fail(403,"Raw logs require installation-wide access");
  if(op==="remote-request"){
   const node=rawUuid(v.node),id=crypto.randomUUID(),query=JSON.stringify(rawQuery(v)),expiry=now+600000;
   const encrypted=await envelope(env,rawScope(t,node,staff.staffId,id,"query"),query);
@@ -152,13 +155,15 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
   await audit(db,staff.staffId,t,"btrc.remote.request",id);return reply({success:true,id,expires_ms:expiry},201);
  }
  if(op==="remote-result"){
+  if(v.format!==undefined&&v.format!=="pdf"&&v.format!=="csv")return fail(400,"Unknown format");
   const id=rawUuid(v.id);
   const job=await db.prepare("SELECT * FROM portable_forensic_jobs j WHERE tenant_id=? AND id=? AND staff_id=? AND expires_ms>? AND EXISTS(SELECT 1 FROM tenant_log_servers n WHERE n.tenant_id=j.tenant_id AND n.id=j.node_id AND n.pairing_token_digest=j.node_token_digest)").bind(t,id,staff.staffId,now).first<RawJob>();
   if(!job)return fail(404,"Request unavailable");
   if(!job.result_envelope)return reply({success:true,status:job.status});
   const result=await openEnvelope(env,rawScope(t,job.node_id,staff.staffId,id,"result"),job.result_envelope);
   if(await digest(result)!==job.result_digest)return fail(409,"Result integrity failed");
-  await audit(db,staff.staffId,t,"btrc.remote.result",id);
+  if(v.format&&job.status!=="ready")return fail(409,"Result unavailable");
+  await audit(db,staff.staffId,t,v.format?"btrc.remote.export."+v.format:"btrc.remote.result",id);
   const decoded=JSON.parse(result);
   if(v.format==="csv")return new Response(rawCsv(decoded),{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=raw-syslog.csv"}});
   if(v.format==="pdf")return new Response(rawPdf(decoded),{headers:{...headers,"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=raw-syslog.pdf"}});
@@ -184,6 +189,8 @@ async function rawArchive(env:Env,t:string,request:Request,op:string,v:Record<st
  }
  const readback=v.require_readback===true;
  const verified=await storage.verifiedDynamicBinaryReceipt(storageEnv,"backup",id,sha,size,readback);
+ if(verified&&!await env.DB.prepare("SELECT id FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest=?").bind(t,node,hash).first())
+  return fail(401,"Agent registration changed");
  return reply({success:true,verified,readback:verified&&readback,digest:sha,bytes:size,node});
 }
 export async function logControlLoader({context,request}:LoaderFunctionArgs){
