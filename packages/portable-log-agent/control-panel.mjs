@@ -13,11 +13,12 @@ async function body(req){
 export async function openPanel({host,port,tlsCert,tlsKey,authFile,status,search,control,saveRouters}){
  if(!Number.isInteger(port)||port<1||port>65535||!host)throw Error('Explicit panel bind and port required');
  const tls=!!(tlsCert&&tlsKey);
+ if(!!tlsCert!==!!tlsKey)throw Error('Complete TLS key and certificate required');
  if(!tls&&!['localhost','127.0.0.1','::1'].includes(host))throw Error('Non-loopback control requires trusted TLS');
  const auth=await loadPanelAuth(authFile);
  const scheme=tls?'https:':'http:';
  const dispatch=async(req,res)=>{
-  const json=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+  const json=(code,value)=>{if(res.headersSent||res.destroyed){res.destroy();return;}res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
   res.setHeader('Referrer-Policy','no-referrer');
@@ -27,13 +28,14 @@ export async function openPanel({host,port,tlsCert,tlsKey,authFile,status,search
    if(url.origin!==expected.origin||req.headers.host!==expected.host)return json(403,{error:'Host denied'});
    if(req.method==='GET'&&assets.has(url.pathname)){
     const name=assets.get(url.pathname);
+    const asset=await fs.readFile(new URL(name,import.meta.url));
     res.writeHead(200,{'Content-Type':name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html; charset=utf-8'});
-    res.end(await fs.readFile(new URL(name,import.meta.url)));return;
+    res.end(asset);return;
    }
    if(req.method==='POST'&&req.headers.origin!==url.origin)return json(403,{error:'Origin denied'});
    if(req.method==='POST'&&req.headers['content-type']!=='application/json')return json(415,{error:'JSON required'});
    if(url.pathname==='/login'&&req.method==='POST'){
-    const {password}=await body(req),token=auth.login(password);
+    const {password}=await body(req),token=await auth.login(password);
     if(!token)return json(401,{error:'Login denied'});
     res.setHeader('Set-Cookie','session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800'+(tls?'; Secure':''));
     return json(200,{ok:true});

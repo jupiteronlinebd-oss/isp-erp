@@ -109,8 +109,13 @@ function rawQuery(v:Record<string,unknown>){
  return q;
 }
 const rawUuid=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v)?v:fail(400,"Invalid request ID");
+// Raw evidence may include subscribers from any POP. Until portable log
+// source ownership is mapped per POP, never admit a scoped staff account.
+const rawStaffFence=(id:string)=>`EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE s.id=${id} AND s.is_active=1 AND s.role IN ('admin','super_admin') AND COALESCE(c.login_enabled,1)=1 AND NOT EXISTS(SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=s.id) AND NOT EXISTS(SELECT 1 FROM staff_branch_scopes WHERE staff_id=s.id) AND NOT EXISTS(SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=s.id))`;
+async function rawStaffAllowed(env:Env,id:number){return !!await env.DB.prepare("SELECT 1 WHERE "+rawStaffFence("?")).bind(id).first().catch(()=>null);}
 async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<string,unknown>){
  const db=env.DB,now=Date.now();rawKey(env);
+ if((await settings(db,t)).log_module_enabled!==1)return fail(403,"Log module disabled");
  if(op==="remote-poll"||op==="remote-complete"){
   const token=request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return fail(401,"Agent authentication required");
   const node=rawUuid(v.node),hash=await digest(token);
@@ -119,13 +124,13 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
   const fence="EXISTS(SELECT 1 FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest=?)";
   if(op==="remote-poll"){
    const lease=crypto.randomUUID();
-   const job=await db.prepare("UPDATE portable_forensic_jobs SET status='claimed',lease=? WHERE tenant_id=? AND node_id=? AND id=(SELECT id FROM portable_forensic_jobs WHERE tenant_id=? AND node_id=? AND node_token_digest=? AND status='pending' AND expires_ms>? ORDER BY created_ms LIMIT 1) AND "+fence+" RETURNING id,node_id,staff_id,query_envelope,expires_ms").bind(lease,t,node,t,node,hash,now,t,node,hash).first<RawJob>();
+   const job=await db.prepare("UPDATE portable_forensic_jobs SET status='claimed',lease=? WHERE tenant_id=? AND node_id=? AND id=(SELECT id FROM portable_forensic_jobs WHERE tenant_id=? AND node_id=? AND node_token_digest=? AND status='pending' AND expires_ms>? AND "+rawStaffFence("portable_forensic_jobs.staff_id")+" ORDER BY created_ms LIMIT 1) AND "+fence+" RETURNING id,node_id,staff_id,query_envelope,expires_ms").bind(lease,t,node,t,node,hash,now,t,node,hash).first<RawJob>();
    if(!job)return reply({success:true,job:null});
    const query=JSON.parse(await openEnvelope(env,rawScope(t,node,job.staff_id,job.id,"query"),job.query_envelope));
    return reply({success:true,job:{id:job.id,lease,expires_ms:job.expires_ms,query}});
   }
   const id=rawUuid(v.id),lease=rawUuid(v.lease);
-  const job=await db.prepare("SELECT * FROM portable_forensic_jobs WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND node_token_digest=? AND expires_ms>? AND "+fence).bind(t,node,id,lease,hash,now,t,node,hash).first<RawJob>();
+  const job=await db.prepare("SELECT * FROM portable_forensic_jobs WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND node_token_digest=? AND expires_ms>? AND "+rawStaffFence("portable_forensic_jobs.staff_id")+" AND "+fence).bind(t,node,id,lease,hash,now,t,node,hash).first<RawJob>();
   if(!job)return fail(409,"Request expired or lease changed");
   const value=v.result;
   if(typeof value!=="string"||new TextEncoder().encode(value).byteLength>48000)return fail(400,"Bounded result required");
@@ -135,11 +140,12 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
   const hashResult=await digest(value);if(v.digest!==hashResult)return fail(400,"Result digest mismatch");
   if(["ready","failed"].includes(job.status))return job.result_digest===hashResult?reply({success:true,accepted:true}):fail(409,"Already completed");
   const encrypted=await envelope(env,rawScope(t,node,job.staff_id,id,"result"),value),state=result.error?"failed":"ready";
-  const update=await db.prepare("UPDATE portable_forensic_jobs SET result_envelope=?,result_digest=?,status=? WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND status='claimed' AND expires_ms>? AND "+fence).bind(encrypted,hashResult,state,t,node,id,lease,now,t,node,hash).run();
+  const update=await db.prepare("UPDATE portable_forensic_jobs SET result_envelope=?,result_digest=?,status=? WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND status='claimed' AND expires_ms>? AND "+rawStaffFence("portable_forensic_jobs.staff_id")+" AND "+fence).bind(encrypted,hashResult,state,t,node,id,lease,now,t,node,hash).run();
   return Number(update.meta.changes)===1?reply({success:true,accepted:true}):fail(409,"Request changed");
  }
  if(!isSameOrigin(request))return fail(403,"Cross-origin request denied");
  const staff=await admin(env,request);
+ if(!await rawStaffAllowed(env,staff.staffId))return fail(403,"Unscoped active administrator required");
  if(op==="remote-request"){
   const node=rawUuid(v.node),id=crypto.randomUUID(),query=JSON.stringify(rawQuery(v)),expiry=now+600000;
   const encrypted=await envelope(env,rawScope(t,node,staff.staffId,id,"query"),query);
@@ -147,13 +153,13 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
   // At most 20 live jobs per tenant and two per requester.
   const [_,write]=await db.batch([
    db.prepare("DELETE FROM portable_forensic_jobs WHERE tenant_id=? AND expires_ms<=?").bind(t,now),
-   db.prepare("INSERT INTO portable_forensic_jobs(tenant_id,id,node_id,node_token_digest,staff_id,created_ms,expires_ms,status,query_envelope) SELECT ?,?,?,pairing_token_digest,?,?,?,'pending',? FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest IS NOT NULL AND status='online' AND last_heartbeat_at>=datetime('now','-5 minutes') AND (SELECT count(*) FROM portable_forensic_jobs WHERE tenant_id=? AND expires_ms>?)<20 AND (SELECT count(*) FROM portable_forensic_jobs WHERE tenant_id=? AND staff_id=? AND expires_ms>?)<2").bind(t,id,node,staff.staffId,now,expiry,encrypted,t,node,t,now,t,staff.staffId,now)]);
+   db.prepare("INSERT INTO portable_forensic_jobs(tenant_id,id,node_id,node_token_digest,staff_id,created_ms,expires_ms,status,query_envelope) SELECT ?,?,?,pairing_token_digest,?,?,?,'pending',? FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest IS NOT NULL AND status='online' AND last_heartbeat_at>=datetime('now','-5 minutes') AND (SELECT count(*) FROM portable_forensic_jobs WHERE tenant_id=? AND expires_ms>?)<20 AND (SELECT count(*) FROM portable_forensic_jobs WHERE tenant_id=? AND staff_id=? AND expires_ms>?)<2 AND "+rawStaffFence("?")).bind(t,id,node,staff.staffId,now,expiry,encrypted,t,node,t,now,t,staff.staffId,now,staff.staffId)]);
   if(Number(write.meta.changes)!==1)return fail(409,"Collector unavailable or request limit reached");
   await audit(db,staff.staffId,t,"btrc.remote.request",id);return reply({success:true,id,expires_ms:expiry},201);
  }
  if(op==="remote-result"){
   const id=rawUuid(v.id);
-  const job=await db.prepare("SELECT * FROM portable_forensic_jobs j WHERE tenant_id=? AND id=? AND staff_id=? AND expires_ms>? AND EXISTS(SELECT 1 FROM tenant_log_servers n WHERE n.tenant_id=j.tenant_id AND n.id=j.node_id AND n.pairing_token_digest=j.node_token_digest)").bind(t,id,staff.staffId,now).first<RawJob>();
+  const job=await db.prepare("SELECT * FROM portable_forensic_jobs j WHERE tenant_id=? AND id=? AND staff_id=? AND expires_ms>? AND EXISTS(SELECT 1 FROM tenant_log_servers n WHERE n.tenant_id=j.tenant_id AND n.id=j.node_id AND n.pairing_token_digest=j.node_token_digest) AND "+rawStaffFence("j.staff_id")).bind(t,id,staff.staffId,now).first<RawJob>();
   if(!job)return fail(404,"Request unavailable");
   if(!job.result_envelope)return reply({success:true,status:job.status});
   const result=await openEnvelope(env,rawScope(t,job.node_id,staff.staffId,id,"result"),job.result_envelope);
@@ -167,6 +173,7 @@ async function rawForensic(env:Env,t:string,request:Request,op:string,v:Record<s
  return fail(400,"Unsupported remote operation");
 }
 async function rawArchive(env:Env,t:string,request:Request,op:string,v:Record<string,unknown>){
+ if((await settings(env.DB,t)).log_module_enabled!==1)return fail(403,"Log module disabled");
  const token=request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return fail(401,"Agent authentication required");
  const node=rawUuid(v.node),hash=await digest(token),registration=await env.DB.prepare("SELECT id FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest=?").bind(t,node,hash).first();
  if(!registration)return fail(401,"Agent registration denied");
@@ -183,7 +190,8 @@ async function rawArchive(env:Env,t:string,request:Request,op:string,v:Record<st
   await storage.enqueueDynamicBinary(storageEnv,"backup",id,bytes,"portable-raw-syslog-jsonl-gzip");
  }
  const readback=v.require_readback===true;
- const verified=await storage.verifiedDynamicBinaryReceipt(storageEnv,"backup",id,sha,size,readback);
+ let verified=await storage.verifiedDynamicBinaryReceipt(storageEnv,"backup",id,sha,size,readback);
+ if(verified){const unchanged=await env.DB.prepare("SELECT 1 FROM tenant_log_servers WHERE tenant_id=? AND id=? AND pairing_token_digest=?").bind(t,node,hash).first();verified=!!unchanged&&(await settings(env.DB,t)).log_module_enabled===1;}
  return reply({success:true,verified,readback:verified&&readback,digest:sha,bytes:size,node});
 }
 export async function logControlLoader({context,request}:LoaderFunctionArgs){
@@ -198,7 +206,9 @@ export async function logControlLoader({context,request}:LoaderFunctionArgs){
 }
 export async function logControlAction({context,request}:ActionFunctionArgs){
  try{if(request.method!=="POST")return fail(405,"Method not allowed");
- const env=context.cloudflare.env as Env,t=tenant(env),db=env.DB,op=new URL(request.url).searchParams.get("op"),v=await body(request,op==="archive-put"?820000:op==="remote-complete"?65536:8192);
+ const env=context.cloudflare.env as Env,t=tenant(env),db=env.DB,op=new URL(request.url).searchParams.get("op");
+ if(["archive-put","archive-status","remote-poll","remote-complete"].includes(op??"")&&!/^Bearer [a-f0-9]{64}$/.test(request.headers.get("Authorization")??""))return fail(401,"Agent authentication required");
+ const v=await body(request,op==="archive-put"?820000:op==="remote-complete"?65536:8192);
  if(op?.startsWith("remote-"))return await rawForensic(env,t,request,op,v);
  if(op==="archive-put"||op==="archive-status")return await rawArchive(env,t,request,op,v);
  if(op==="heartbeat"){

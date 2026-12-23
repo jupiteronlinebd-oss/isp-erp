@@ -14,7 +14,9 @@ export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
   if(url.protocol!=='https:'||url.username||url.password)throw Error('Trusted archive endpoint required');
   const res=await fetcher(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(55000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({node,...value})});
   if(!res.ok){await res.body?.cancel();throw Error('Archive service unavailable');}
-  return await res.json();
+  const reader=res.body?.getReader();if(!reader)throw Error('Archive response unavailable');let size=0,parts=[];
+  try{for(;;){const r=await reader.read();if(r.done)break;size+=r.value.length;if(size>4096)throw Error('Archive response too large');parts.push(r.value);}}finally{await reader.cancel().catch(()=>{});}
+  return JSON.parse(Buffer.concat(parts));
  };
  let busy=false;
  return {async reconcile(file,{pressure=false}={}){

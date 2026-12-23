@@ -23,15 +23,15 @@ const {values:opts}=parseArgs({options:{url:{type:'string'},token:{type:'string'
 const mode=process.env.LOG_MODE||'erp';
 if(!['erp','standalone'].includes(mode))throw Error('Unsupported collector mode');
 const standalone=mode==='standalone';
-const dir=await selectDataDirectory(process.env.LOG_DATA_DIR,process.env.LOG_AUTO_DISK==='1');
+const license=standalone?await verifyStandaloneLicense(process.env.LOG_LICENSE_PUBLIC_KEY_FILE,process.env.LOG_LICENSE_FILE):null;
+const dir=await selectDataDirectory(process.env.LOG_DATA_DIR,process.env.LOG_AUTO_DISK==='1',standalone?license.licenseId:opts.id||process.env.LOG_SERVER_ID);
 const alerts=new CriticalAlerts();
 const transports=await loadAlertTransports(process.env.LOG_ALERT_PROFILES_FILE);
-function observeAlert(key,condition,label){const event=alerts.observe(key,condition,label);if(event)void transports.send(event);}
+function observeAlert(key,condition,label){const event=alerts.observe(key,condition,label);if(event)void transports.send(event).catch(()=>{});}
 const lastSeen=new Map(),admittedAt=new Map();
 const expectedInterval=Number(process.env.LOG_EXPECTED_ROUTER_INTERVAL_SECONDS||0);
 if(!Number.isInteger(expectedInterval)||expectedInterval<0||expectedInterval>86400)throw Error('Invalid router expected interval');
 const startedAt=Date.now();
-const license=standalone?await verifyStandaloneLicense(process.env.LOG_LICENSE_PUBLIC_KEY_FILE,process.env.LOG_LICENSE_FILE):null;
 const token=opts.token||process.env.ERP_PAIRING_TOKEN||process.env.LOG_PAIRING_TOKEN;
 const id=opts.id||process.env.LOG_SERVER_ID;
 const endpoint=standalone?null:new URL('/api/dnsb-collectors',opts.url||process.env.ERP_LOG_URL);
@@ -203,7 +203,9 @@ async function controlReceiver(action){
 }
 // Literal field-token search, not a vendor-specific parser or verified NAT join.
 // No user-supplied regular expressions, paths or arbitrary remote commands.
-async function search(q){
+let searching=false;
+async function search(q){if(searching)throw Error("Another search is in progress");searching=true;try{return await searchRaw(q);}finally{searching=false;}}
+async function searchRaw(q){
  const from=Date.parse(q.from),to=Date.parse(q.to);
  if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>86400000)throw Error('Search window must be <=24 hours');
  const terms=[];
@@ -212,17 +214,22 @@ async function search(q){
  if(q.mac!=null){if(typeof q.mac!=='string'||!/^(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}$/i.test(q.mac))throw Error('Invalid MAC');terms.push(q.mac.toLowerCase());}
  if(q.pppoe!=null){if(typeof q.pppoe!=='string'||!q.pppoe.length||q.pppoe.length>128||/[\s\x00-\x1f]/.test(q.pppoe))throw Error('Invalid PPPoE');terms.push(q.pppoe);}
  if(!terms.length)throw Error('At least one filter required');
- const rows=[];let scanned=0;
+ const rows=[];let scanned=0,resultBytes=0;
  for(const f of (await segments()).reverse()){
   if(f.at<from)break;if(f.at>to+60000)continue;
   if(++scanned>128)return {rows,truncated:true,source:'raw_syslog'};
-  const compressed=await fs.readFile(f.file).catch(error=>{if(error.code!=='ENOENT')throw error});
-  if(!compressed)continue;
+  const handle=await fs.open(f.file,'r').catch(error=>{if(error.code!=='ENOENT')throw error;});
+  if(!handle)continue;
+  let compressed;
+  try{const st=await handle.stat();if(!st.isFile()||st.size>batchLimit+65536)continue;const bytes=Buffer.alloc(batchLimit+65537);const {bytesRead}=await handle.read(bytes,0,bytes.length,0);if(bytesRead>batchLimit+65536)continue;compressed=bytes.subarray(0,bytesRead);}finally{await handle.close();}
+  if(!compressed?.length)continue;
   const raw=gunzipSync(compressed,{maxOutputLength:batchLimit*2}).toString('utf8');
   for(const line of raw.split('\n')){
-   if(!line)continue;const row=JSON.parse(line),at=Date.parse(row.received_at);
+   if(!line)continue;let row;try{row=JSON.parse(line);}catch{continue;}
+   if(!row||typeof row.raw!=='string'||Buffer.byteLength(row.raw)>recordLimit||typeof row.source_ip!=='string'||net.isIP(row.source_ip)!==4||typeof row.received_at!=='string')continue;
+   const at=Date.parse(row.received_at);if(!Number.isFinite(at))continue;const clean={received_at:row.received_at,source_ip:row.source_ip,raw:row.raw};
    const tokens=row.raw.toLowerCase().split(/[\s,;=()[\]{}"<>]+/).flatMap(x=>[x,...(x.includes(':')&&!/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(x)?x.split(':'):[])]);
-   if(at>=from&&at<to&&terms.every(t=>tokens.includes(t.toLowerCase()))){rows.push(row);if(rows.length>=100)return {rows,truncated:true,source:'raw_syslog'};}
+   if(at>=from&&at<to&&terms.every(t=>tokens.includes(t.toLowerCase()))){const bytes=Buffer.byteLength(JSON.stringify(clean));if(resultBytes+bytes>48000)return {rows,truncated:true,source:'raw_syslog'};resultBytes+=bytes;rows.push(clean);if(rows.length>=100)return {rows,truncated:true,source:'raw_syslog'};}
   }
  }
  return {rows,truncated:false,source:'raw_syslog'};
@@ -279,4 +286,4 @@ const beat=setInterval(()=>{if(!standalone)void heartbeat().then(syncHost).then(
  if(!configuring)void flush();
 },5000);
 async function shutdown(){if(stopped)return;stopped=true;clearInterval(beat);clearInterval(write);clearInterval(telemetryTimer);paused=true;await close();await flush();panel?.close();process.exit(0);}
-process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
+process.on('SIGTERM',()=>void shutdown().catch(()=>process.exit(1)));process.on('SIGINT',()=>void shutdown().catch(()=>process.exit(1)));
