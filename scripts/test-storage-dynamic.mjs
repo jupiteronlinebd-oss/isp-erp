@@ -143,6 +143,16 @@ await assert.rejects(()=>verifiedDynamicBinaryReceipt(a.env,"backup","portable-f
 assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture","0".repeat(64),by.length),false);
 assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,100),false);
 assert.equal(await verifiedDynamicBinaryReceipt(b.env,"backup","portable-fixture",hash,by.length),false);
+const beforeReset=await loadDynamicStorage(a.env);
+const originalRule=beforeReset.rules.find(rule=>rule.family==="backup");
+const resetRule={op:"save_rule",family:"backup",enabled:false,providerIds:[],revision:originalRule.revision};
+const cleared=await call(a.env,resetRule);
+assert.deepEqual(cleared.state.providers,beforeReset.providers);
+assert.deepEqual(cleared.state.rules.filter(r=>r.family!=="backup"),beforeReset.rules.filter(r=>r.family!=="backup"));
+assert.equal(cleared.state.rules.find(r=>r.family==="backup").enabled,false);
+await assert.rejects(()=>call(a.env,resetRule),e=>e.status===409);
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),false);
+await call(a.env,{...resetRule,revision:cleared.state.rules.find(r=>r.family==="backup").revision,enabled:true,providerIds});
 for(const p of (await loadDynamicStorage(a.env)).providers)await call(a.env,{op:"set_enabled",id:p.id,revision:p.revision,enabled:false,password:authPassword});
 assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),false);
 console.log("PASS exact portable archive group receipt only after all fragments read back, scope, digest, byte count and currently enabled provider rule");

@@ -415,6 +415,13 @@ host audit result is deliberately not repurposed for sensitive log content.
 
 #### Portable remote search, read-only telemetry, and archive admission
 
+New ERP chunks written while remote search or verified offload is enabled
+carry a private ownership marker bound to the ERP origin, collector ID,
+size and content digest. A collector reassigned to another installation
+must use a separate data directory. Older or unmarked evidence stays local.
+The agent skips such files during remote searches and verified offload.
+Keep the original directory and its markers together when backing it up.
+
 Remote raw search is optional on an enrolled ERP portable agent
 (`LOG_REMOTE_FORENSICS_ENABLED=1`); standalone archives are never silently
 uploaded or searched. The existing authenticated BTRC page has a separate

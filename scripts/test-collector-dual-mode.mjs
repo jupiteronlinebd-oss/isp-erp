@@ -146,7 +146,12 @@ try{
  await assert.rejects(openHostSync({...options,logToken:hostToken}));
  const pdf=await post('/pdf',q,headers);assert.equal(pdf.status,200);assert.equal(pdf.headers.get('content-type'),'application/pdf');assert.ok((await pdf.text()).startsWith('%PDF-1.4'));
  const stamp=Date.now(),chunk=path.join(root,'log-'+new Date(stamp).toISOString().slice(0,10)+'-'+stamp+'-'+randomUUID()+'.jsonl.gz'),original=gzipSync('synthetic-only');
- await fs.writeFile(chunk,original);await markOwnChunk(chunk,original);
+ await fs.writeFile(chunk,original);await markOwnChunk(chunk,original,"https://synthetic.invalid/",hostNode);
+ const {ownsChunk}=await import("../packages/portable-log-agent/archive-offload.mjs");
+ assert.equal(await ownsChunk(chunk,"https://synthetic.invalid/",hostNode,original),true);
+ assert.equal(await ownsChunk(chunk,"https://other.invalid/",hostNode,original),false);
+ assert.equal(await ownsChunk(chunk,"https://synthetic.invalid/",randomUUID(),original),false);
+ assert.equal(await ownsChunk(chunk,"https://synthetic.invalid/",hostNode,gzipSync("other")),false);
  for(const failure of [()=>new Response("",{status:503}),()=>new Response("x".repeat(16385)),()=>Response.json({success:true,verified:true,node:randomUUID(),readback:true}),()=>{throw new Error("timeout")}]){
   const rejected=archiveOffload({endpoint:"https://synthetic.invalid/",token:mockToken,node:hostNode,prune:true,fetcher:failure});
   assert.equal(await rejected.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);
@@ -189,3 +194,25 @@ failed=module.snapshot({"authorized_sources":["192.0.2.1"],"api":{},"snmp":[{"ho
 assert len(failed)==4 and all(r["status"]=="unavailable" for r in failed)
 print("PASS existing probe integration, fixed read-only scope and rejection of unauthorized targets")
 `],{stdio:'inherit'});
+
+// A lost acknowledgement must never repeat a search or send the result
+// after its lease. A refused poll must not clear the channel failure alert.
+{
+ const {remoteForensicClient}=await import('../packages/portable-log-agent/forensics.mjs');
+ let t=10,searches=0,acks=0,polls=0;
+ const job={id:randomUUID(),lease:randomUUID(),expires_ms:20,query:{}};
+ const client=remoteForensicClient({endpoint:"https://synthetic.invalid/",node:randomUUID(),token:"test",now:()=>t,
+  search:async()=>{searches++;return {source:"raw_syslog",rows:[],truncated:false};},
+  fetcher:async(url)=>{
+   if(url.searchParams.get("op")==="remote-complete"){acks++;return new Response(null,{status:503});}
+   polls++;
+   return polls===1?Response.json({success:true,job}):new Response(null,{status:403});
+  }});
+ await assert.rejects(()=>client.poll(),/completion rejected/);
+ await assert.rejects(()=>client.poll(),/completion rejected/);
+ assert.deepEqual([searches,acks,polls],[1,2,1]);
+ t=20;
+ await assert.rejects(()=>client.poll(),/poll rejected/);
+ assert.deepEqual([searches,acks,polls],[1,2,2]);
+ console.log("PASS lost forensic receipt, lease expiry, no repeated search, denied channel alert");
+}

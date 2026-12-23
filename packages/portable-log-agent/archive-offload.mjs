@@ -4,9 +4,14 @@ import {createHash} from 'node:crypto';
 import {readPrivateJson,writePrivateJson} from './standalone-store.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const validName=n=>/^log-\d{4}-\d\d-\d\d-\d{13}-[a-f0-9-]{36}\.jsonl\.gz$/.test(n);
-export async function markOwnChunk(file,data){
- if(!validName(path.basename(file)))throw Error('Invalid archive chunk');
- await writePrivateJson(file+'.owner.json',{digest:sha(data),bytes:data.length});
+export async function ownsChunk(file,endpoint,node,data){
+ const own=await readPrivateJson(file+'.owner.json').catch(()=>null);
+ return !!own&&!!node&&own.node===node&&own.origin===new URL(endpoint).origin&&
+  (!data||own.digest===sha(data)&&own.bytes===data.length);
+}
+export async function markOwnChunk(file,data,endpoint,node){
+ if(!node||!validName(path.basename(file)))throw Error('Invalid archive chunk');
+ await writePrivateJson(file+'.owner.json',{node,origin:new URL(endpoint).origin,digest:sha(data),bytes:data.length});
 }
 export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
  const request=async(op,value)=>{
@@ -30,8 +35,8 @@ export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
   if(busy||!validName(path.basename(file)))return false;busy=true;
   try{
    const stat=await fs.lstat(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>600000)return false;
-   const own=await readPrivateJson(file+'.owner.json'),data=await fs.readFile(file);
-   const digest=sha(data),bytes=data.length;if(own.digest!==digest||own.bytes!==bytes)return false;
+   const data=await fs.readFile(file);
+   const digest=sha(data),bytes=data.length;if(!await ownsChunk(file,endpoint,node,data))return false;
    const require_readback=prune&&pressure;
    const match=r=>r?.success===true&&r.verified===true&&r.digest===digest&&r.bytes===bytes&&r.node===node&&(!require_readback||r.readback===true);
    let receipt=await request('archive-status',{digest,bytes,require_readback});
@@ -41,7 +46,7 @@ export function archiveOffload({endpoint,token,node,prune=false,fetcher=fetch}){
    // Only own unchanged files, only actual pressure, only explicit pruning.
    if(prune&&pressure){
     const final=await fs.lstat(file);
-    if(!final.isFile()||final.isSymbolicLink()||final.ino!==stat.ino||final.dev!==stat.dev||sha(await fs.readFile(file))!==digest)return false;
+    if(!await ownsChunk(file,endpoint,node,data)||!final.isFile()||final.isSymbolicLink()||final.ino!==stat.ino||final.dev!==stat.dev||sha(await fs.readFile(file))!==digest)return false;
     await fs.unlink(file);
     await fs.unlink(file+'.owner.json').catch(()=>{});
    }

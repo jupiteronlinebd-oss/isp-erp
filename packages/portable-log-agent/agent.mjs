@@ -18,7 +18,7 @@ import {loadAlertTransports} from './alert-transports.mjs';
 import {openRouterStore} from './standalone-store.mjs';
 import {openHostSync} from './cloud-sync.mjs';
 import {remoteForensicClient} from './forensics.mjs';
-import {archiveOffload,markOwnChunk} from './archive-offload.mjs';
+import {archiveOffload,markOwnChunk,ownsChunk} from './archive-offload.mjs';
 const {values:opts}=parseArgs({options:{url:{type:'string'},token:{type:'string'},id:{type:'string'},search:{type:'string'}},strict:true});
 const mode=process.env.LOG_MODE||'erp';
 if(!['erp','standalone'].includes(mode))throw Error('Unsupported collector mode');
@@ -26,7 +26,7 @@ const standalone=mode==='standalone';
 const dir=await selectDataDirectory(process.env.LOG_DATA_DIR,process.env.LOG_AUTO_DISK==='1');
 const alerts=new CriticalAlerts();
 const transports=await loadAlertTransports(process.env.LOG_ALERT_PROFILES_FILE);
-function observeAlert(key,condition,label){const event=alerts.observe(key,condition,label);if(event)void transports.send(event);}
+function observeAlert(key,condition,label){const event=alerts.observe(key,condition,label);if(event)void transports.send(event).catch(()=>console.error('Alert dispatch unavailable'));}
 const lastSeen=new Map(),admittedAt=new Map();
 const expectedInterval=Number(process.env.LOG_EXPECTED_ROUTER_INTERVAL_SECONDS||0);
 if(!Number.isInteger(expectedInterval)||expectedInterval<0||expectedInterval>86400)throw Error('Invalid router expected interval');
@@ -164,7 +164,7 @@ async function offloadOldest(){
   for(const f of list){
    if(!prune&&archiveCursor&&(f.at<archiveCursor.at||f.at===archiveCursor.at&&f.file.localeCompare(archiveCursor.file)<=0))continue;
    const marker=await fs.lstat(f.file+'.owner.json').catch(error=>{if(error.code!=='ENOENT')throw error;});
-   if(!marker?.isFile()||marker.isSymbolicLink())continue;
+   if(!marker?.isFile()||marker.isSymbolicLink()||!await ownsChunk(f.file,endpoint,id))continue;
    if(!await offload.reconcile(f.file,{pressure}))throw Error('Unverified archive');
    if(!prune)archiveCursor=f;
    retryDelay=retryAfter=0;
@@ -191,7 +191,7 @@ async function writeBatch(){
   const data=gzipSync(batch.join('\n')+'\n',{level:3});
   if(!await checkCapacity(data.length)){dropped+=batch.length;paused=true;return;}
   const date=new Date(),name=path.join(dir,'log-'+date.toISOString().slice(0,10)+'-'+date.getTime()+'-'+randomUUID()+'.jsonl.gz');
-  try{await fs.writeFile(name+'.tmp',data,{mode:0o600,flag:'wx'});if(safeRetention&&!await preserveReserve(0)) {paused=true;throw Error('Disk capacity changed during write');}await fs.rename(name+'.tmp',name);if(offload)await markOwnChunk(name,data).catch(()=>observeAlert('archive-marker',true,'Archive ownership marker unavailable; local evidence retained'));}catch(e){await fs.unlink(name+'.tmp').catch(()=>{});dropped+=batch.length;throw e;}
+  try{await fs.writeFile(name+'.tmp',data,{mode:0o600,flag:'wx'});if(safeRetention&&!await preserveReserve(0)) {paused=true;throw Error('Disk capacity changed during write');}await fs.rename(name+'.tmp',name);if(offload||remoteForensics)await markOwnChunk(name,data,endpoint,id).catch(()=>observeAlert('archive-marker',true,'Archive ownership marker unavailable; local evidence retained'));}catch(e){await fs.unlink(name+'.tmp').catch(()=>{});dropped+=batch.length;throw e;}
  }catch{paused=true;console.error('Log storage unavailable');}
 }
 async function apply(next){
@@ -221,7 +221,7 @@ async function controlReceiver(action){
 }
 // Literal field-token search, not a vendor-specific parser or verified NAT join.
 // No user-supplied regular expressions, paths or arbitrary remote commands.
-async function search(q){
+async function search(q,remote=false){
  const from=Date.parse(q.from),to=Date.parse(q.to);
  if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>86400000)throw Error('Search window must be <=24 hours');
  const terms=[];
@@ -234,8 +234,9 @@ async function search(q){
  for(const f of (await segments()).reverse()){
   if(f.at<from)break;if(f.at>to+60000)continue;
   if(++scanned>128)return {rows,truncated:true,source:'raw_syslog'};
+  if(remote&&!await ownsChunk(f.file,endpoint,id))continue;
   const compressed=await fs.readFile(f.file).catch(error=>{if(error.code!=='ENOENT')throw error});
-  if(!compressed)continue;
+  if(!compressed||remote&&!await ownsChunk(f.file,endpoint,id,compressed))continue;
   const raw=gunzipSync(compressed,{maxOutputLength:batchLimit*2}).toString('utf8');
   for(const line of raw.split('\n')){
    if(!line)continue;const row=JSON.parse(line),at=Date.parse(row.received_at);
@@ -265,7 +266,7 @@ if(!standalone&&process.env.LOG_HOST_MANAGEMENT_ENABLED==='1'){
   metrics:async()=>{const d=await diskInfo(dir);const total=os.totalmem(),free=os.freemem(),up=Math.floor(os.uptime());return {disk_percent:Math.max(0,Math.min(100,100*(1-d.free/d.total))),...(total>0&&free>=0&&free<=total?{ram_percent:100*(1-free/total)}:{}),...(up>=0&&up<=0xffffffff?{uptime_seconds:up}:{})};}});
  localStopped=hostSync.receiverStopped;
 }
-const remoteForensics=!standalone&&process.env.LOG_REMOTE_FORENSICS_ENABLED==='1'?remoteForensicClient({endpoint,token,node:id,search}):null;
+const remoteForensics=!standalone&&process.env.LOG_REMOTE_FORENSICS_ENABLED==='1'?remoteForensicClient({endpoint,token,node:id,search:q=>search(q,true)}):null;
 async function syncForensics(){if(!remoteForensics||!cfg?.enabled||stopped||!lastHeartbeat||Date.now()-lastHeartbeat>=90000)return;try{await remoteForensics.poll();observeAlert('remote-forensic',false,'');}catch{observeAlert('remote-forensic',true,'Remote forensic channel unavailable');}}
 async function syncHost(){
  if(!hostSync||stopped)return;
