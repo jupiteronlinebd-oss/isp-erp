@@ -5,6 +5,10 @@
 type Credentials = Readonly<Record<string, string>>;
 type Scalar = string | number | boolean | null;
 type Rule = Record<string, Scalar>;
+type MappingOptions = {balance?:boolean; omitBlankBangladeshFrom?:boolean};
+function omitBlankFrom(c:Credentials, options:MappingOptions, key:string, value:string) {
+  return options.omitBlankBangladeshFrom === true && !options.balance && c.smsType === "non_masking" && key === "from" && value === "senderId" && !(c.senderId || "").trim();
+}
 const fieldPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const semantic = new Set(["user", "password", "apiKey", "apiSecret", "senderId", "to", "message", "notificationId"]);
 const confidential = new Set(["user", "password", "apiKey", "apiSecret"]);
@@ -54,7 +58,7 @@ function valueFor(key: string, c: Credentials, to: string, message: string, noti
   return value;
 }
 /** Pure local validation; does not test the provider or make network calls. */
-export function validateMappedSmsCredentials(c: Credentials, requiredSemantic: readonly string[] = [], options: {balance?:boolean} = {}) {
+export function validateMappedSmsCredentials(c: Credentials, requiredSemantic: readonly string[] = [], options: MappingOptions = {}) {
   const parameters = readMap(c.parameterMap);
   const headers = readMap(c.headerMap, true);
   const method = c.requestMethod;
@@ -68,16 +72,16 @@ export function validateMappedSmsCredentials(c: Credentials, requiredSemantic: r
   const acceptance = readRule(c.acceptanceRule);
   const rejection = readRule(c.rejectionRule);
   if (Object.keys(acceptance).length && Object.entries(acceptance).every(([key, value]) => Object.hasOwn(rejection, key) && rejection[key] === value)) throw new Error("Contradictory SMS result rules");
-  for (const key of new Set([...values, ...Object.values(headers)])) valueFor(key, c, "0", "configuration check", "configuration-check");
+  for (const key of new Set([...Object.entries(parameters).filter(([key,value])=>!omitBlankFrom(c,options,key,value)).map(([,value])=>value), ...Object.values(headers)])) valueFor(key, c, "0", "configuration check", "configuration-check");
   return {parameters, headers, method};
 }
 /** Callers must never log the returned URL or body without masking all mapped
  * values. Fetch is HTTPS only and cannot follow a credential-bearing redirect. */
-export function buildMappedSmsRequest(endpoint: URL, c: Credentials, to: string, message: string, notificationId?: string, options: {balance?:boolean} = {}) {
+export function buildMappedSmsRequest(endpoint: URL, c: Credentials, to: string, message: string, notificationId?: string, options: MappingOptions = {}) {
   const url = validateEndpoint(endpoint);
   const {parameters, headers: mapping, method} = validateMappedSmsCredentials(c, [], options);
   const id = notificationId || crypto.randomUUID();
-  const mapped = Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, valueFor(value, c, to, message, id)]));
+  const mapped = Object.fromEntries(Object.entries(parameters).filter(([key,value])=>!omitBlankFrom(c,options,key,value)).map(([key, value]) => [key, valueFor(value, c, to, message, id)]));
   const headers = new Headers({"Accept":"application/json","Cache-Control":"no-store","Pragma":"no-cache"});
   for (const [key, value] of Object.entries(mapping)) headers.set(key, valueFor(value, c, to, message, id));
   let body: string | undefined;
@@ -113,3 +117,42 @@ export function classifyMappedSmsResponse(c: Credentials,data: unknown): "accept
   } catch { return "unknown"; }
 }
 
+
+/** SMSBangladesh only: Bangladeshi mobile MSISDN without a leading plus. */
+export function normalizeSmsBangladeshRecipient(phone:string):string|null {
+  const input=phone.trim();
+  if(!/^\+?[0-9 -]+$/.test(input))return null;
+  const compact=input.replace(/[ -]/g,"");
+  if(/^01[3-9]\d{8}$/.test(compact))return "88"+compact;
+  if(/^\+?8801[3-9]\d{8}$/.test(compact))return compact.replace(/^\+/,"");
+  return null;
+}
+/** Parse only a bounded numeric response code; no provider text is trusted. */
+export function smsBangladeshResponseCode(data:unknown):number|null {
+  if(!data||typeof data!=="object"||Array.isArray(data))return null;
+  const value=(data as Record<string,unknown>).response_code;
+  if(typeof value==="number"&&Number.isInteger(value)&&value>=100&&value<=999)return value;
+  return typeof value==="string"&&/^\d{3}$/.test(value)&&Number(value)>=100?Number(value):null;
+}
+function normalizeBangladeshRule(raw:string|undefined):string {
+  const rule=readRule(raw);
+  const code=smsBangladeshResponseCode(rule);
+  return JSON.stringify(code===null?rule:{...rule,response_code:code});
+}
+/** Positive code 100 alone is not acceptance; the explicit success flag and
+ * configured rule must agree. 103/105 are documented rejections with a
+ * negative flag. 110/112 keep their numeric identity, not guessed meanings. */
+export function classifySmsBangladeshResponse(c:Credentials,data:unknown):"accepted"|"rejected"|"unknown" {
+  const code=smsBangladeshResponseCode(data);
+  if(code===null)return "unknown";
+  try{
+    const row:Record<string,unknown>={...(data as Record<string,unknown>),response_code:code};
+    const cfg={...c,acceptanceRule:normalizeBangladeshRule(c.acceptanceRule),rejectionRule:normalizeBangladeshRule(c.rejectionRule)};
+    const result=classifyMappedSmsResponse(cfg,row);
+    const positive=row.success===1||row.success==="1"||row.success===true;
+    const negative=row.success===0||row.success==="0"||row.success===false;
+    if(result==="accepted")return code===100&&positive?"accepted":"unknown";
+    if(result==="rejected")return positive?"unknown":"rejected";
+    return (code===103||code===105)&&negative?"rejected":"unknown";
+  }catch{return "unknown";}
+}

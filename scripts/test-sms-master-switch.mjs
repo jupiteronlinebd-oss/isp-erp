@@ -355,6 +355,32 @@ assert.equal(await khudeVault.smsGatewayEnabled(khudeCtx,pendingProvider),false,
 await khudeVault.setSmsGatewayEnabled(khudeCtx,pendingProvider,true,1);
 assert.equal((await khudeVault.sendSmsViaVault(khudeCtx,pendingProvider,"01700000000","fixture বাংলা")).success,true);
 assert.deepEqual(JSON.parse(khudeCalls.at(-1).init.body),{user:mapFields.user,password:mapFields.password,from:"FIXTURE",to:"8801700000000",text:"fixture বাংলা"});
+// Explicit empty from on Non-Masking is omitted in both approved POST formats.
+await khudeVault.updateSmsGatewayCredentials(khudeCtx,pendingProvider,{senderId:"",requestMethod:"POST_FORM"},"",1);
+assert.equal(await khudeVault.smsGatewayEnabled(khudeCtx,pendingProvider),false);
+await khudeVault.setSmsGatewayEnabled(khudeCtx,pendingProvider,true,1);
+providerResponse={success:1,response_code:"100"};
+assert.equal((await khudeVault.sendSmsViaVault(khudeCtx,pendingProvider,"+8801700000000","fixture")).success,true);
+assert.equal(new URLSearchParams(khudeCalls.at(-1).init.body).has("from"),false);
+assert.equal(new URLSearchParams(khudeCalls.at(-1).init.body).get("to"),"8801700000000");
+for(const code of [103,105,110,112]){
+ providerResponse={success:0,response_code:String(code),message:"synthetic-secret-not-logged"};
+ const result=await khudeVault.sendSmsViaVault(khudeCtx,pendingProvider,"01700000000","fixture");
+ assert.equal(result.success,false);assert.equal(result.definiteRejection,[103,105].includes(code));
+ assert.equal(JSON.parse(result.responsePreview).response_code,code);
+ assert.match(result.error,new RegExp("response code "+code));
+ assert.doesNotMatch(JSON.stringify(result),/synthetic-secret-not-logged/);
+}
+const beforeInvalid=khudeCalls.length;
+assert.equal((await khudeVault.sendSmsViaVault(khudeCtx,pendingProvider,"+12025550100","fixture")).success,false);
+assert.equal(khudeCalls.length,beforeInvalid);
+await assert.rejects(khudeVault.updateSmsGatewayCredentials(khudeCtx,pendingProvider,{smsType:"masking",senderId:""},"",1),/Invalid SMSBangladesh parameter mapping/);
+await khudeVault.updateSmsGatewayCredentials(khudeCtx,pendingProvider,{requestMethod:"POST_JSON"},"",1);
+assert.equal(await khudeVault.smsGatewayEnabled(khudeCtx,pendingProvider),false);
+await khudeVault.setSmsGatewayEnabled(khudeCtx,pendingProvider,true,1);
+providerResponse={success:1,response_code:100};
+assert.equal((await khudeVault.sendSmsViaVault(khudeCtx,pendingProvider,"8801700000000","fixture বাংলা")).success,true);
+assert.deepEqual(JSON.parse(khudeCalls.at(-1).init.body),{user:mapFields.user,password:mapFields.password,to:"8801700000000",text:"fixture বাংলা"});
 const beforeBadEndpoint=khudeCalls.length;
 assert.equal((await khudeVault.sendSmsViaVault({...khudeCtx,approvedEndpoints:{sms_bangladesh:"https://wrong.example.com/api"}},pendingProvider,"01700000000","fixture")).success,false);
 assert.equal(khudeCalls.length,beforeBadEndpoint);
