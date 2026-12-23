@@ -257,11 +257,11 @@ async function checkRestoredClientColumns(browser,origin){
   };
   const assertLeftCurrent=async(sidebar,view)=>{
    if(view!=="left")return;
-   const links=sidebar.locator('a[href="/network/online-clients"],a[href="/customers/left"]');
-   assert.equal(await links.count(),2,"Both permitted Client Monitoring and Left list destinations remain available");
-   assert.equal(await sidebar.locator('a[href="/customers"]').count(),0,"Client Monitoring replaces the duplicate ordinary roster link");
+   const links=sidebar.locator('a[href="/customers"],a[href="/network/online-clients"],a[href="/customers/left"]');
+   assert.equal(await links.count(),3,"Exactly one ordinary roster, Client Monitoring and Left list link must remain available");
    const states=await links.evaluateAll(nodes=>nodes.map(a=>({path:new URL(a.href).pathname,current:a.getAttribute("aria-current")==="page",active:a.classList.contains("active")})));
-   assert.deepEqual(states.filter(s=>s.current||s.active).map(s=>s.path),["/customers/left"],"Left roster must not also highlight Client Monitoring");
+   assert.deepEqual(states.map(s=>s.path),["/customers","/network/online-clients","/customers/left"],"Owner-approved Clients lifecycle retains unique ordered ordinary, monitoring and Left destinations");
+   assert.deepEqual(states.filter(s=>s.current||s.active).map(s=>s.path),["/customers/left"],"Left roster must not also highlight ordinary Client List or Client Monitoring");
   };
   const visibleChrome=async(page,width,view)=>{
    const sidebar=page.locator(".j-sidebar").first();

@@ -14,19 +14,20 @@ async function expectedChrome(page,theme,primary="#0088CC") {
  },{theme,primary});
 }
 async function checkShellShade(page,theme,label,primary="#0088CC"){
- const {rail:expected}=await expectedChrome(page,theme,primary);
+ const {rail:expected,ink}=await expectedChrome(page,theme,primary);
  const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
   const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
   if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
   return {theme:shell.dataset.theme,colors:parts.map(selector=>{
    const style=getComputedStyle(shell.querySelector(selector));
-   return {selector,color:style.backgroundColor,image:style.backgroundImage};
+   return {selector,color:style.backgroundColor,image:style.backgroundImage,ink:style.color};
   })};
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
- for(const {selector,color,image} of surfaces.colors){
+ for(const {selector,color,image,ink:actualInk} of surfaces.colors){
   assert.equal(image,"none",label+" "+selector+" has a solid background");
   assert.equal(color,expected,label+" "+selector+" matches the sidebar shade exactly");
+  assert.equal(actualInk,ink,label+" "+selector+" matches the approved rail ink");
  }
 }
 
@@ -142,6 +143,34 @@ async function checkLedgerSources(page,table,start,expected,view){
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||process.env.BROWSER_BIN||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const page=await browser.newPage();page.on("pageerror",err=>console.error("Preview error",page.url(),err.message));await page.route("**/*",req=>new URL(req.request().url()).origin===origin?req.continue():req.abort());
+  for(const width of [360,1440]){
+   await page.setViewportSize({width,height:860});
+   await page.goto(origin+"/?page=customers&theme=light");
+   const pills=page.locator(".j-header-shortcuts");
+   await pills.waitFor();
+   const topbar=page.locator(".j-main>.j-topbar");
+   assert.equal(await topbar.locator(".j-header-shortcuts").count(),0,"Quick actions cannot enlarge the locked header");
+   assert.equal(await page.locator(".j-main>.j-topbar+.j-header-shortcuts").count(),1,"One reachable quick-action toolbar follows the header");
+   if(width===360)assert.ok(await topbar.evaluate(el=>el.getBoundingClientRect().height)<=56,"Phone client header remains a single 56px row");
+   assert.deepEqual(await pills.locator("a").evaluateAll(links=>links.map(a=>[a.dataset.headerShortcut,a.getAttribute("href"),a.querySelector("b")?.textContent??null])),[["pending","/customers/inactive-pending?billing_status=pending","4"],["support","/support","3"],["monitoring","/network/online-clients",null]]);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Header pills fit "+width);
+   await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=unknown");
+   await page.locator('[data-header-shortcut="pending"] b').waitFor();
+   assert.equal(await page.locator('[data-header-shortcut="pending"] b').innerText(),"—","Unavailable count is not fabricated zero");
+   await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=off");
+   await page.locator(".j-shell[data-jupiter-brand]").waitFor();
+   assert.equal(await page.locator(".j-header-shortcuts").count(),0,"OFF routes have no header pills in DOM");
+   await page.goto(origin+"/?page=dashboard&theme=light");
+   await page.locator('[data-header-shortcut="routers"]').waitFor();
+   assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
+   assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
+   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["pending","routers","newClient","receive","support","monitoring"]);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Dashboard pills fit "+width);
+   await page.goto(origin+"/?page=dashboard&theme=light&dashboard_role=billing");
+   await page.locator('[data-header-shortcut="receive"]').waitFor();
+   assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Billing Dashboard");
+   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["receive"],"Role-denied pills are absent");
+  }
   for (const [width, mode, language] of [[360,"dark","bn"],[1440,"light","en"]]) {
    await page.setViewportSize({width,height:width===360?800:900});
    const masterUrl=origin+"/?page=master&menu=published&theme="+mode+"&language="+language;
@@ -333,7 +362,7 @@ async function checkLedgerSources(page,table,start,expected,view){
    assert.equal(metrics.dockVisible,width===360);assert.equal(metrics.top,"sticky");if(metrics.overflow>1)console.error(view,width,await page.evaluate(()=>[...document.querySelectorAll(".j-content *")].filter(e=>e.getBoundingClientRect().right>innerWidth+2).slice(0,12).map(e=>[e.tagName,e.className,Math.round(e.getBoundingClientRect().width)])));assert.ok(metrics.overflow<=1,view+" "+width+" "+JSON.stringify(metrics));
    if(width===360)assert.equal(metrics.dock,"fixed");
    if(view==="customers"){
-    // The approved default chrome and active menu use soft primary tints, not a gradient.
+    // Approved staff chrome and active menu follow the saved primary tint.
     const active=page.locator('.j-sidebar a[aria-current="page"]').first();
     async function checkActive(primary){
      const expected=await expectedChrome(page,"light",primary);
