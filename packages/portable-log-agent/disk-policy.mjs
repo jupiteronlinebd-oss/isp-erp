@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
+import {readPrivateJson,writePrivateJson} from './standalone-store.mjs';
 const exec=promisify(execFile);
 const localFS=new Set(['ext2','ext3','ext4','xfs','btrfs','zfs','apfs','hfs','ntfs','ntfs3','fuseblk','ufs']);
 export async function safeDirectory(dir){
@@ -51,7 +53,7 @@ export async function listEligibleMounts(){
  }
  return eligible.sort((a,b)=>b.free-a.free);
 }
-export async function selectDataDirectory(configured,auto=false){
+export async function selectDataDirectory(configured,auto=false,autoKey=null,discover=listEligibleMounts,stateDir=process.cwd()){
  // Explicit existing paths remain authoritative. Never migrate or delete old stores.
  if(configured||!auto){
   const dir=path.resolve(configured||'./data');
@@ -63,10 +65,33 @@ export async function selectDataDirectory(configured,auto=false){
   for(const name of missing.reverse()){await safeDirectory(path.dirname(name));await fs.mkdir(name,{mode:0o700});}
   return safeDirectory(dir);
  }
- for(const {mount} of await listEligibleMounts()){
-  const candidate=path.join(mount,'jupiterbd-portable-log-agent');
-  try{await fs.mkdir(candidate,{mode:0o700});return await safeDirectory(candidate);}
-  catch{/* Existing paths are never adopted implicitly */}
+ if(typeof autoKey!=='string'||!autoKey||autoKey.length>256)throw Error('Explicit installation identity required for automatic disk selection');
+ const marker=createHash('sha256').update(autoKey).digest('hex');
+ const eligible=await discover(),owned=[];
+ const pointer=path.join(await safeDirectory(stateDir),'.jupiterbd-volume-'+marker.slice(0,16)+'.json');
+ const prior=await readPrivateJson(pointer).catch(e=>{if(e.code!=='ENOENT')throw e;});
+ if(prior){
+  if(prior.identity!==marker||typeof prior.dir!=='string'||!eligible.some(({mount})=>path.join(mount,'jupiterbd-portable-log-agent-'+marker.slice(0,16))===prior.dir))throw Error('Previously selected data volume unavailable; preserve it and configure explicit recovery');
+  await safeDirectory(prior.dir);const owner=await readPrivateJson(path.join(prior.dir,'.volume-owner.json'));
+  if(owner.identity!==marker)throw Error('Previously selected data volume ownership changed');
+  return prior.dir;
+ }
+ for(const {mount} of eligible){
+  const candidate=path.join(mount,'jupiterbd-portable-log-agent-'+marker.slice(0,16));
+  try{
+   const exists=await fs.lstat(candidate).catch(e=>{if(e.code!=='ENOENT')throw e;});
+   if(!exists)continue;
+   await safeDirectory(candidate);
+   const owner=await readPrivateJson(path.join(candidate,'.volume-owner.json'));
+   if(owner.identity===marker)owned.push(candidate);
+  }catch{/* Unknown or unowned paths are never implicitly adopted. */}
+ }
+ if(owned.length>1)throw Error('Multiple owned data volumes detected; choose one explicitly');
+ if(owned.length===1){await writePrivateJson(pointer,{identity:marker,dir:owned[0]});return owned[0];}
+ for(const {mount} of eligible){
+  const candidate=path.join(mount,'jupiterbd-portable-log-agent-'+marker.slice(0,16));
+  try{await fs.mkdir(candidate,{mode:0o700});await safeDirectory(candidate);await writePrivateJson(path.join(candidate,'.volume-owner.json'),{identity:marker});await writePrivateJson(pointer,{identity:marker,dir:candidate});return candidate;}
+  catch{/* Never modify an existing path without its ownership marker. */}
  }
  throw Error('No eligible writable local disk; configure an approved directory');
 }

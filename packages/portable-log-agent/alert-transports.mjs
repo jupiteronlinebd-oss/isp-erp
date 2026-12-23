@@ -3,7 +3,7 @@ const kinds=new Set(['webhook','telegram','discord','slack','sms','email','whats
 export async function loadAlertTransports(file,{fetcher=fetch,now=Date.now}={}){
  if(!file)return new AlertTransports([],{fetcher,now});
  const st=await fs.lstat(file);
- if(!st.isFile()||st.isSymbolicLink()||(process.platform!=='win32'&&(st.mode&0o077)))throw Error('Alert configuration must be privately provisioned');
+ if(!st.isFile()||st.isSymbolicLink()||st.size>65536||(process.platform!=='win32'&&(st.mode&0o077)))throw Error('Alert configuration must be privately provisioned');
  return new AlertTransports(JSON.parse(await fs.readFile(file,'utf8')),{fetcher,now});
 }
 export class AlertTransports{
@@ -32,7 +32,8 @@ export class AlertTransports{
     // Reports carry event class only; never raw syslog, router IP, license, or PII.
     const type=event.key.split(':')[0],key=p.id+':'+type,at=this.now();
     if((this.cooldowns.get(key)??-Infinity)+300000>at)continue;
-    if(this.cooldowns.size>=128&&!this.cooldowns.has(key))continue;
+    for(const [previous,when] of this.cooldowns)if(when+300000<=at)this.cooldowns.delete(previous);
+    if(this.cooldowns.size>=256&&!this.cooldowns.has(key))continue;
     this.cooldowns.set(key,at);
     let status='outcome_unknown';
     try{

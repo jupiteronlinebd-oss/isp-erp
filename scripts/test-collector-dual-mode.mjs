@@ -24,6 +24,12 @@ try{
  await fs.mkdir(path.join(root,'data'));
  await fs.symlink(path.join(root,'data'),path.join(root,'linked'));
  await assert.rejects(selectDataDirectory(path.join(root,'linked')));
+ const mountA=path.join(root,'mount-a'),mountB=path.join(root,'mount-b');await fs.mkdir(mountA);await fs.mkdir(mountB);
+ const firstPath=await selectDataDirectory(null,true,'synthetic-install',async()=>[{mount:mountA,free:200},{mount:mountB,free:100}],root);
+ assert.equal(await selectDataDirectory(null,true,'synthetic-install',async()=>[{mount:mountB,free:300},{mount:mountA,free:100}],root),firstPath);
+ await assert.rejects(selectDataDirectory(null,true,'synthetic-install',async()=>[{mount:mountB,free:500}],root));
+ assert.notEqual(await selectDataDirectory(null,true,'other-install',async()=>[{mount:mountA,free:200}],root),firstPath);
+ await assert.rejects(selectDataDirectory(null,true,null,async()=>[]));
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const pub=path.join(root,'trusted.pub'),license=path.join(root,'license.json');
  await fs.writeFile(pub,publicKey.export({type:'spki',format:'pem'}));
