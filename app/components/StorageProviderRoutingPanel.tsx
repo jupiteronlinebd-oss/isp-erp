@@ -1,3 +1,4 @@
+import {RestoreSectionDefaults} from "./RestoreSectionDefaults";
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 
@@ -171,6 +172,9 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
       <option value="">{t("Select provider")}</option>
       {options.filter(p=>!shown.includes(p.id)).map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
      </select></label>
+     <RestoreSectionDefaults busy={busy}
+      description={["Turn off only "+name+" routing. Keep providers and all stored files.",t(name)+" রুট বন্ধ হবে। প্রোভাইডার ও সংরক্ষিত ফাইল থাকবে।"]}
+      restore={()=>request({op:"save_rule",family,providerIds:[],enabled:false,revision:rule.revision},()=>setNotice({error:false,text:language==="bn"?"রুট আগের অবস্থায় ফিরেছে।":"Route reset."}))}/>
      <div><button type="button" disabled={busy||rule.enabled&&!shown.length} onClick={()=>void request({op:"save_rule",family,providerIds:shown,enabled:rule.enabled,revision:rule.revision},()=>setNotice({error:false,text:t("Routing priority saved.")}))}>{t("Save routing priority")}</button></div>
     </fieldset>;
    })}

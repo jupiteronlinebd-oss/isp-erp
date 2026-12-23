@@ -128,3 +128,31 @@ await enqueueDynamicBinary(a.env,"backup","testgroup",by,"application/octet-stre
 assert.equal(a.box.prepare("SELECT count(*) AS n FROM storage_dynamic_outbox_v1 WHERE object_id LIKE 'testgroup-p%'").get().n,2);
 assert.equal(a.box.prepare("SELECT count(*) AS n FROM storage_dynamic_outbox_v1 WHERE tenant_id='tenant-b'").get().n,0);
 console.log("PASS dynamic storage: AES-encrypted endpoints/credentials and records, RBAC/tenant fence, strict quota, ordered failover, no retry on ambiguous writes, fragment idempotency.");
+const {verifiedDynamicBinaryReceipt}=m;
+// Existing enabled non-expiring backup rule is used for required log archives.
+const hash=Buffer.from(await crypto.subtle.digest("SHA-256",by)).toString("hex");
+await enqueueDynamicBinary(a.env,"backup","portable-fixture",by,"portable-raw-syslog-jsonl-gzip");
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),false);
+ambiguous=false;constrained=false;
+for(let i=0;i<6;i++){await new Promise(r=>setTimeout(r,10));await drainDynamicStorage(a.env,provider);}
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),true);
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length,true,provider),true);
+const missing=[...stored.keys()].find(k=>k.includes("portable-fixture-p0")),saved=stored.get(missing);stored.delete(missing);
+await assert.rejects(()=>verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length,true,provider));stored.set(missing,saved);
+
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture","0".repeat(64),by.length),false);
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,100),false);
+assert.equal(await verifiedDynamicBinaryReceipt(b.env,"backup","portable-fixture",hash,by.length),false);
+const beforeReset=await loadDynamicStorage(a.env);
+const originalRule=beforeReset.rules.find(rule=>rule.family==="backup");
+const resetRule={op:"save_rule",family:"backup",enabled:false,providerIds:[],revision:originalRule.revision};
+const cleared=await call(a.env,resetRule);
+assert.deepEqual(cleared.state.providers,beforeReset.providers);
+assert.deepEqual(cleared.state.rules.filter(r=>r.family!=="backup"),beforeReset.rules.filter(r=>r.family!=="backup"));
+assert.equal(cleared.state.rules.find(r=>r.family==="backup").enabled,false);
+await assert.rejects(()=>call(a.env,resetRule),e=>e.status===409);
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),false);
+await call(a.env,{...resetRule,revision:cleared.state.rules.find(r=>r.family==="backup").revision,enabled:true,providerIds});
+for(const p of (await loadDynamicStorage(a.env)).providers)await call(a.env,{op:"set_enabled",id:p.id,revision:p.revision,enabled:false,password:authPassword});
+assert.equal(await verifiedDynamicBinaryReceipt(a.env,"backup","portable-fixture",hash,by.length),false);
+console.log("PASS exact portable archive group receipt only after all fragments read back, scope, digest, byte count and currently enabled provider rule");

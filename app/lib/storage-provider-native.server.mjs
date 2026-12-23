@@ -322,6 +322,19 @@ export async function createNativeStorageAdapter(profile,credentials,tenant,fetc
   kind:p.kind,
   async test(){await ready();return {state:"verified_read",write_verified:false,applied:false}},
   async get(record){const k=await validateRecord(record,tenant,p.kind);await ready();const actual=await read(k);if(actual===null)return null;if(await sha256(actual)!==record.digest)fail("integrity");return actual},
+  // Read only an exact content-addressed object in this admitted tenant,
+  // family and object ID. Verify the downloaded wire digest and envelope
+  // before giving the internal restore verifier the encrypted record.
+  async readVerifiedKey(family,id,key){
+   if(!allow[p.kind].includes(family)||!segment(id,128))fail("record");
+   const prefix="erp-v1/"+tenant+"/"+family+"/"+id+"/";
+   if(typeof key!=="string"||!key.startsWith(prefix)||! /^[a-f0-9]{64}\.json$/.test(key.slice(prefix.length)))fail("record");
+   const digest=key.slice(prefix.length,-5);
+   await ready();const wire=await read(key);if(wire===null||await sha256(wire)!==digest)fail("integrity");
+   let v;try{v=JSON.parse(wire)}catch{fail("integrity")}
+   const record={tenant,family,id,createdAt:v.createdAt,expiresAt:v.expiresAt,wire,digest};
+   if(await validateRecord(record,tenant,p.kind)!==key)fail("integrity");return record;
+  },
   async put(record){
    const k=await validateRecord(record,tenant,p.kind);
    // Redis is only a short-lived live cache. All providers are content-addressed.
