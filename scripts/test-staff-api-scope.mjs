@@ -66,7 +66,7 @@ function loaderDeclaration(original,name="loader") {
   }
   throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
 }
-async function load(filename) {
+async function load(filename,dependency=false) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
   const mock = mocks[path.basename(absolute)];
@@ -83,22 +83,29 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(pending-collections.server|ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,14,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(cascade.server|pending-collections.server|ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,15,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original)+'\n'+loaderDeclaration(original,'loadCustomerDirectory')+'\nexport default null;';
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});
   modules.set(absolute,module);
-  await module.link(async(specifier,owner)=>{
+  if(dependency)return module;
+  // Node links the dependency graph recursively. Linking each child again
+  // races when two modules import the same tenant policy.
+  if(module.status==="unlinked")await module.link(async(specifier,owner)=>{
     const base=path.resolve(path.dirname(owner.identifier),specifier);
     const target=[base,base+'.ts',base+'.tsx'].find(candidate=>fs.existsSync(candidate));
     if(!target)throw new Error('Unexpected import: '+specifier);
-    return load(target);
+    return load(target,true);
   });
   return module;
 }
-async function route(name) {const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
+async function route(name) {
+  const module=await load('app/routes/'+name);
+  if(module.status!=='evaluated')await module.evaluate();
+  return module.namespace;
+}
 const sqlite = new DatabaseSync(':memory:');
 const textColumns = 'customer_photo_key name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
 sqlite.exec(`
@@ -117,6 +124,8 @@ sqlite.exec(`
   CREATE TABLE package_changes(id INTEGER,customer_id INTEGER,old_package_name TEXT,new_package_name TEXT,change_type TEXT,old_price REAL,new_price REAL,price_difference REAL,requested_by TEXT,created_at TEXT);
   CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+  CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER);
+  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
   CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id INTEGER,field_name TEXT,old_value TEXT,new_value TEXT,changed_by INTEGER);
   INSERT INTO erp_mikrotik_routers VALUES(1,10,1,1),(2,10,2,1),(3,20,3,1),(4,10,1,0);
   INSERT INTO packages(id,name,mikrotik_router_id) VALUES(1,'North A',1),(2,'North B',2),(3,'South',3),(4,'Inactive',4),(5,'Unmapped',NULL);
@@ -163,7 +172,7 @@ function statement(sql,args=[]) {
 const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
 const permissions=['customers.view','billing.view','payments.view','billing.create_invoice','payments.create','payments.remarks.edit','customers.create'];
 const actor=(id=100,role='manager',grants=permissions)=>({staffId:id,role,name:'Fixture',email:'fixture@example.invalid',permissions:grants});
-const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db}}}});
+const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db,PAYMENT_POLICY_MODE:'owner_standalone'}}}});
 const customerApi=await route('api.customers.tsx');
 const invoiceApi=await route('api.invoices.tsx');
 const paymentApi=await route('api.payments.tsx');
@@ -468,6 +477,7 @@ sqlite.exec("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(1
 principal=actor();
 for(const id of [2,3,4,5,6,8])assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id='+id))).status,404,'Profile drawer rejects foreign, conflicting, archived or unmapped clients');
 let profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer.phone,undefined,"Customer access alone does not grant phone disclosure");
 assert.equal(profile.customer_id,1);assert.equal(profile.customer.name,'Customer 1');assert.ok(!('pppoe_secret' in profile.customer));
 setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());

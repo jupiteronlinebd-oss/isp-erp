@@ -34,9 +34,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if(!listActionGranted(session,layout,"profile"))return Response.json({success:false,message:"Profile action permission required"},{status:403});
       await listForStaff(env.DB,session,list,[customer],layout);
     }
-    if(!(await cascade(env,session)).allowed.has("clients.phone"))for(const row of result.data)Object.assign(row,{phone:null,mobile_number:null});
-  if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){delete customer.monthly_bill;delete customer.billing_status;}
-    if(!(await cascade(env,session)).allowed.has("clients.phone"))Object.assign(customer,{phone:null,mobile_number:null});
+    if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){delete customer.monthly_bill;delete customer.billing_status;}
+    if(!(await cascade(env,session)).allowed.has("clients.phone")){delete customer.phone;delete customer.mobile_number;}
     return Response.json({success:true,customer_id:id,customer,canViewBilling:hasPermission(session,"billing.view")},{headers:{"Cache-Control":"no-store"}});
   }
   const rawPage = url.searchParams.get("page") ?? "1";
@@ -57,7 +56,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return Response.json({ success: false, message: "Invalid customer status" }, { status: 400 });
   }
   const result = await getCustomersPaginated(env.DB, search, page, limit, status, {}, "default", "desc", session);
-  if(!(await cascade(env,session)).allowed.has("clients.phone"))for(const row of result.data)Object.assign(row,{phone:null,mobile_number:null});
+  if(!(await cascade(env,session)).allowed.has("clients.phone"))for(const row of result.data){Reflect.deleteProperty(row,"phone");Reflect.deleteProperty(row,"mobile_number");}
   if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){
     for(const row of result.data)delete (row as Record<string,unknown>).list_payment_status;
   }
