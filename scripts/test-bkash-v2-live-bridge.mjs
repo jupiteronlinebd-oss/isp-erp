@@ -181,7 +181,17 @@ async function pay(invoice,amount,gateway,merchant,tx){
  console.log("PASS Nagad dedicated live proof, sandbox/PayBill/amount/scope denial, one paid invoice and duplicate renewal protection");
  sql.exec("INSERT INTO invoices VALUES(8,2,2,100,'unpaid',NULL,NULL); INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,invoice_id,customer_id,amount_minor,currency,environment,status) VALUES('nagad-in-progress',4,'nagad',8,2,10000,'BDT','live','pending')");
  const beforeCount=sql.prepare("SELECT COUNT(*) n FROM bkash_v2_transactions").get().n;
- await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",{customerId:2,invoiceId:8,merchantId:3,sandboxInvoice:null,amount:10000}),/NAGAD_PAYMENT_ALREADY_PENDING/);
+ const uatInput={customerId:2,invoiceId:8,merchantId:3,sandboxInvoice:null,amount:10000};
+ await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",uatInput),/PRODUCTION_UAT_ONLY/);
+ sql.exec("ALTER TABLE customers ADD COLUMN client_code TEXT; UPDATE customers SET client_code='SYNTHETIC-UAT' WHERE id=2; INSERT INTO invoices VALUES(1008,2,2,100,'unpaid',NULL,NULL),(1009,2,2,500,'unpaid',NULL,NULL)");
+ const {prepareLiveUat,liveUatKey}=await import("../app/lib/bkash-v2-live-uat.server.ts");
+ const scope=await prepareLiveUat(runtime,"owner_standalone","SYNTHETIC-UAT",[8,1008,1009]);assert.ok(scope);
+ sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(liveUatKey("owner_standalone"),JSON.stringify(scope));
+ await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",{...uatInput,customerId:1}),/PRODUCTION_UAT_ONLY/);
+ await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",{...uatInput,amount:9999}),/PRODUCTION_UAT_ONLY/);
+ await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",uatInput),/NAGAD_PAYMENT_ALREADY_PENDING/);
+ sql.prepare("UPDATE settings SET value='{}' WHERE key=?").run(liveUatKey("owner_standalone"));
+ await assert.rejects(()=>launchCheckout(runtime,"owner_standalone",uatInput),/PRODUCTION_UAT_ONLY/);
  assert.equal(sql.prepare("SELECT COUNT(*) n FROM bkash_v2_transactions").get().n,beforeCount);
  console.log("PASS Nagad pending order blocks bKash live reservation atomically");
  // Full real Nagad adapter -> vault -> scoped attempt -> callback -> settlement,

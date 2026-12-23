@@ -6,7 +6,7 @@ import {DatabaseSync} from "node:sqlite";
 import {registerHooks} from "node:module";
 import {readFileSync} from "node:fs";
 const stub={
- "auth.server":'export const getStaffSession=async(e,r)=>r.headers.get("x-test-user")==="none"?null:{staffId:1,role:"admin",permissions:r.headers.get("x-test-user")==="owner"?["payment.reveal_secret"]:[]}; export const isSameOrigin=r=>r.headers.get("Origin")===new URL(r.url).origin; export const hasPermission=(s,p)=>s.permissions.includes(p); export const verifyPassword=async(p)=>p==="fixture-owner-password";',
+ "auth.server":'export const getStaffSession=async(e,r)=>r.headers.get("x-test-user")==="none"?null:{staffId:1,role:r.headers.get("x-test-user")==="staff"?"staff":"admin",permissions:r.headers.get("x-test-user")==="owner"?["payment.reveal_secret"]:[]}; export const isSameOrigin=r=>r.headers.get("Origin")===new URL(r.url).origin; export const hasPermission=(s,p)=>s.permissions.includes(p); export const verifyPassword=async(p)=>p==="fixture-owner-password";',
  "client-auth.server":'export const getClientSession=async()=>null;',
  "payment-settings-access.server":'export const settingsTabAccess=async()=>({mfs:true});',
  "payment-tenant-policy.server":'export const paymentPortalTenant=()=>"fixture"; export const readPaymentPolicy=async()=>new Set(); export const permitsFeature=()=>true; export const permitsGateway=()=>true; export const permitsMerchantPortal=async()=>false;',
@@ -42,6 +42,26 @@ assert.equal(JSON.stringify(db.prepare("SELECT * FROM erp_audit_logs").all()).in
 assert.equal(JSON.stringify(db.prepare("SELECT * FROM erp_audit_logs").all()).includes("fixture-owner-password"),false);
 assert.equal(db.prepare("SELECT count(*) n FROM bkash_v2_mode_control").get().n,0);
 console.log("PASS encrypted save before endpoint configuration, separate profiles, exact readback, unauthorized/cross-origin/wrong-password reveal rejection, authorized no-store reveal and secret-free audit; no activation or provider calls.");
+
+db.exec("ALTER TABLE customers ADD COLUMN client_code TEXT; ALTER TABLE customers ADD COLUMN archived_at TEXT; ALTER TABLE invoices ADD COLUMN customer_id INTEGER; ALTER TABLE invoices ADD COLUMN amount REAL; ALTER TABLE invoices ADD COLUMN status TEXT; ALTER TABLE invoices ADD COLUMN archived_at TEXT; CREATE TABLE payments(invoice_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT); INSERT INTO customers VALUES(1,'SYNTHETIC-UAT',NULL); INSERT INTO invoices VALUES(11,1,100,'unpaid',NULL),(12,1,100,'unpaid',NULL),(13,1,500,'unpaid',NULL)");
+const uatRequest={enabled:true,customerCode:"SYNTHETIC-UAT",invoiceIds:[11,12,13],confirmation:"APPROVE RESTRICTED UAT",adminPassword:"fixture-owner-password"};
+assert.equal((await api("uat-control",uatRequest,"none")).status,403);
+assert.equal((await api("uat-control",uatRequest,"staff")).status,403);
+assert.equal((await api("uat-control",uatRequest,"owner","https://foreign.example.test")).status,403);
+assert.equal((await api("uat-control",{...uatRequest,adminPassword:"incorrect"})).status,401);
+assert.equal((await api("uat-control",{...uatRequest,invoiceIds:[11,12,12]})).status,409);
+const approvedUat=await api("uat-control",uatRequest);
+assert.equal(approvedUat.status,200,JSON.stringify(approvedUat.data));
+assert.equal(approvedUat.data.enabled,true);
+assert.equal(approvedUat.data.scope.customerId,1);
+assert.equal(approvedUat.data.scope.invoices.length,3);
+assert.equal(db.prepare("SELECT count(*) n FROM bkash_v2_mode_control").get().n,0);
+assert.equal(db.prepare("SELECT count(*) n FROM payments").get().n,0);
+assert.equal(JSON.stringify(db.prepare("SELECT * FROM erp_audit_logs").all()).includes("fixture-owner-password"),false);
+assert.equal((await api("uat-control",{enabled:false})).data.enabled,false);
+assert.equal(db.prepare("SELECT value FROM settings WHERE key LIKE 'payments:bkash-v2:live-uat:v1:%'").get().value,"{}");
+console.log("PASS Production UAT owner-only API, same-origin POST, re-authentication, exact invoice validation, atomic audited approval and immediate revocation; no provider payment or Master activation.");
+
 
 // Live verification is explicitly owner-driven, with matching encrypted merchant
 // scope. A wrong branch merchant context cannot be activated by another valid token.

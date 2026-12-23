@@ -28,6 +28,7 @@ export function moduleFor(href:string):Group {
 // aliases, labels, route targets, and the five contextual Network workspaces.
 export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinations:Catalog) {
   const buckets=new Map<Group,Bucket>()
+  let hasPayments=false
   for(const {id} of sidebarMenuConfig)buckets.set(id,{items:[],settings:[]})
   const link=(n:UiNavItem)=>n.routeKey?destinations[n.routeKey]?.path:undefined
   function identify(node:UiNavItem):Group|undefined {
@@ -43,6 +44,13 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
     const settings=id!=="system"&&id!=="overview"&&(section||
       !!href&&(/^\/(?:settings|configuration|btrc\/settings|backup-settings|storage-governance)(?:\/|$)/.test(href)
       ||href==="/modules/configuration"||href==="/security-geofence"||href==="/modules/inventory?tab=settings"))
+    // Payments remains an authorized catalog entry for the existing gated
+    // Payment Gateways settings link; suppress only its redundant staff menu.
+    if(href==="/payments"){
+      hasPayments=true
+      for(const child of node.children)place(child,section,parent)
+      return
+    }
     const copy:UiNavItem={...node,children:[]}
     for(const child of node.children)place(child,section,{id,settings,children:copy.children})
     if(!href&&!copy.children.length)return
@@ -71,7 +79,7 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
   }
   return sidebarMenuConfig.flatMap(group=>{
     const {items,settings}=buckets.get(group.id)!
-    if("settings" in group && settings.length)items.push({key:"section."+group.id+".settings",
+    if("settings" in group && (settings.length||group.id==="billing"&&hasPayments))items.push({key:"section."+group.id+".settings",
       routeKey:null,label:group.settings,icon:"settings",visible:true,children:settings})
     return items.length?[{...group,items}]:[]
   })

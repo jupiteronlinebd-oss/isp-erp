@@ -1,3 +1,4 @@
+import {readLiveUat} from "../lib/bkash-v2-live-uat.server";
 import {testState,testRuntime,type TestEnv} from "../lib/bkash-v2-erp-test-policy.server";
 import {activeMode,configuredProfiles,v2ConnectionObservations,readV2Preference,liveEndpoint,type VaultEnv} from "../lib/bkash-v2-vault.server";
 import {useEffect,useRef,useState,type FormEvent} from "react";
@@ -36,7 +37,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const selectedLiveMerchant=tenant&&migrated?await one<{merchant_account_id:number|null}>(e,"SELECT merchant_account_id FROM bkash_v2_settings WHERE tenant_id=? AND environment='live'",tenant).catch(()=>null):null;
  const productionBase=tenant?await liveEndpoint(e,tenant).then(v=>v.baseUrl).catch(()=>""):"";
  const preference=tenant&&migrated?await readV2Preference(e,tenant).catch(()=>null):null;
- return data({preference,connections,environment,enabled,migrated,profiles,history,archive,erpTestAllowed,erpTest,liveMerchants,selectedLiveMerchant:selectedLiveMerchant?.merchant_account_id??Number(e.BKASH_V2_MERCHANT_ACCOUNT_ID||0),productionBase,liveEndpointReady:!!productionBase,canReveal:hasPermission(s,"payment.reveal_secret"),runtimeEnabled:e.BKASH_V2_ENABLED==="true",vaultReady:!!e.BKASH_V2_CREDENTIAL_VAULT_KEY},{headers:{"Cache-Control":"private, no-store"}});
+ const liveUat=tenant?(await readLiveUat(e,tenant))?.scope??null:null;
+ return data({liveUat,preference,connections,environment,enabled,migrated,profiles,history,archive,erpTestAllowed,erpTest,liveMerchants,selectedLiveMerchant:selectedLiveMerchant?.merchant_account_id??Number(e.BKASH_V2_MERCHANT_ACCOUNT_ID||0),productionBase,liveEndpointReady:!!productionBase,canReveal:hasPermission(s,"payment.reveal_secret"),runtimeEnabled:e.BKASH_V2_ENABLED==="true",vaultReady:!!e.BKASH_V2_CREDENTIAL_VAULT_KEY},{headers:{"Cache-Control":"private, no-store"}});
 }
 type Demo={invoiceId:string;customerCode:string;amount:string};
 type InvoiceRow={id:number;invoice_number:string;due:number};
@@ -52,6 +54,7 @@ export default function BkashV2Settings(){
  const [desiredEnabled,setDesiredEnabled]=useState(cfg.preference?.desiredEnabled??false);
  const [liveMerchant,setLiveMerchant]=useState(String(cfg.selectedLiveMerchant||""));
  const [productionBase,setProductionBase]=useState(cfg.productionBase);
+ const [uatCode,setUatCode]=useState(cfg.liveUat?.clientCode??""),[uatIds,setUatIds]=useState(cfg.liveUat?.invoices.map(i=>i.id).join(", ")??""),[uatPassword,setUatPassword]=useState(""),[uatConfirmed,setUatConfirmed]=useState(false);
  useEffect(()=>setEnabled(cfg.enabled),[cfg.enabled]);
  const historyFetcher=useFetcher<typeof loader>(),revalidator=useRevalidator();
  const history=historyFetcher.data?historyFetcher.data.history:cfg.history;
@@ -146,7 +149,7 @@ export default function BkashV2Settings(){
    if(!res.ok){const msg=typeof result.errorMessageEn==="string"&&result.errorMessageEn||"Request failed";setError(msg.includes("V2_NOT_CONFIGURED")||msg.includes("ALL_CREDENTIAL_FIELDS_REQUIRED")?"আগে Credentials দিন":msg.includes("ENVIRONMENT_ENDPOINT_CONFIG_REQUIRED")?"Production endpoint not configured. Credentials remain saved; no Live request was sent.":msg);return;}
    if(op==="sandbox-evidence-export")setS3Report(JSON.stringify(raw,null,2));
    if(op==="settings"){if(typeof result.enabled!=="boolean")throw Error("Unexpected settings response");setEnabled(result.enabled);void revalidator.revalidate();}
-   if(op==="mode"||op==="credentials"||op==="profile-preference"||op==="verify-live-merchant"||op==="production-endpoint")void revalidator.revalidate();
+   if(op==="mode"||op==="credentials"||op==="profile-preference"||op==="verify-live-merchant"||op==="production-endpoint"||op==="uat-control")void revalidator.revalidate();
    if(op==="profile-preference"&&typeof result.desiredEnabled==="boolean")setDesiredEnabled(result.desiredEnabled);
    if(op==="erp-test-control"){
     if(typeof result.enabled!=="boolean"||typeof result.count!=="number"||typeof result.approved!=="boolean")throw Error("Unexpected test control response");
@@ -204,9 +207,21 @@ export default function BkashV2Settings(){
     <section className="pg-panel rounded border p-4 space-y-2">
      <h2 className="font-semibold">Payment Enabling/Disabling Status</h2>
      {editingMode==="live"&&<label className="block text-sm">Production settlement account<select className="block w-full rounded border p-2" value={liveMerchant} onChange={e=>setLiveMerchant(e.target.value)}><option value="">Select verified merchant account</option>{cfg.liveMerchants.map(m=><option key={m.id} value={m.id}>{m.account_name} · {m.status}</option>)}</select>{!cfg.liveMerchants.length&&<p className="pg-muted">No valid Production merchant settlement account yet. Create a branch merchant draft with matching credentials and validity dates; global credentials and connection may be managed separately.</p>}{liveMerchant&&cfg.liveMerchants.some(m=>String(m.id)===liveMerchant&&m.status==="draft")&&<button type="button" className={button} disabled={busy} onClick={()=>void call("verify-live-merchant",{merchantAccountId:Number(liveMerchant)})}>Verify settlement account</button>}</label>}
-     <fieldset className="pg-radio flex flex-wrap gap-2"><legend>Master switch</legend><label><input type="radio" checked={editingMode===cfg.environment?enabled:desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন");return;}if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:true});return;}if(sandbox)void call("settings",{enabled:true});else if(!liveMerchant){setError("Select a verified Production settlement account");return;}else if(window.confirm("Enable verified production payments?"))void call("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:Number(liveMerchant)});}}/>Payment Enabled</label><label><input type="radio" checked={editingMode===cfg.environment?!enabled:!desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:false});return;}void call("settings",{enabled:false});}}/>Payment Disabled</label></fieldset>
+     <fieldset className="pg-radio flex flex-wrap gap-2"><legend>Master switch</legend><label><input type="radio" checked={editingMode===cfg.environment?enabled:desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন");return;}if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:true});return;}if(sandbox)void call("settings",{enabled:true});else if(!liveMerchant){setError("Select a verified Production settlement account");return;}else if(!cfg.liveUat){setError("Configure restricted Production UAT access first.");return;}else if(window.confirm("Enable verified production payments for the approved UAT invoices only?"))void call("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:Number(liveMerchant)});}}/>Payment Enabled</label><label><input type="radio" checked={editingMode===cfg.environment?!enabled:!desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:false});return;}void call("settings",{enabled:false});}}/>Payment Disabled</label></fieldset>
      <p>Actual gateway: {enabled?"Enabled":"Disabled"} ({cfg.environment}). {editingMode!==cfg.environment?"The requested profile preference is saved; payment remains subject to provider verification.":""}</p><p>Master OFF stops new checkout and ERP Sandbox settlement. Previously authorized Live transactions may still be verified.</p><p>Pending payments must be resolved before switching environments; the new mode starts OFF.</p>
     </section>
+    {editingMode==="live"&&<section className="pg-panel rounded border p-4 space-y-2" aria-label="Restricted Production UAT">
+     <h2 className="font-semibold">Restricted Production UAT</h2>
+     <p className="pg-muted">Public checkout is disabled. Approve a dedicated test customer and three existing unpaid invoices only: two equal outstanding amounts and one larger amount. Approval expires after 24 hours. No customer or invoice is created.</p>
+     <p>{cfg.liveUat?"Approved until "+new Date(cfg.liveUat.expiresAtMs).toLocaleString():"Access OFF — public and unapproved customers denied"}</p>
+     <label className="block text-sm">Dedicated UAT customer code<input className="block w-full rounded border p-2" value={uatCode} onChange={ev=>setUatCode(ev.target.value)} autoComplete="off"/></label>
+     <label className="block text-sm">Three test invoice IDs, comma-separated<input className="block w-full rounded border p-2" value={uatIds} onChange={ev=>setUatIds(ev.target.value)} autoComplete="off"/></label>
+     <label className="block text-sm"><input type="checkbox" checked={uatConfirmed} onChange={ev=>setUatConfirmed(ev.target.checked)}/> I confirm this dedicated UAT account and invoices belong only to the approved test scope.</label>
+     <label className="block text-sm">ERP admin password<input type="password" autoComplete="current-password" className="block w-full rounded border p-2" value={uatPassword} onChange={ev=>setUatPassword(ev.target.value)}/></label>
+     <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||enabled||!uatConfirmed||!uatPassword||!uatCode||!uatIds} onClick={()=>{const ids=uatIds.split(",").map(v=>Number(v.trim()));const password=uatPassword;setUatPassword("");setUatConfirmed(false);void call("uat-control",{enabled:true,customerCode:uatCode.trim(),invoiceIds:ids,adminPassword:password,confirmation:"APPROVE RESTRICTED UAT"});}}>Approve 24-hour UAT access</button>
+     <button type="button" className={button} disabled={busy} onClick={()=>{setUatPassword("");setUatConfirmed(false);void call("uat-control",{enabled:false});}}>Revoke UAT access</button></div>
+     <p className="pg-muted">Master OFF is required to approve access. Revoking only blocks new checkout; already authorized orders continue to reconcile. This does not enable the gateway or send a payment.</p>
+    </section>}
     <section className="pg-panel rounded border p-4 space-y-2"><h2 className="font-semibold">Activation and Expiry Date</h2><p>Global V2 credentials are not branch merchant accounts. Validity dates apply to branch-scoped merchant drafts only.</p><a className="pg-sv-link underline" href="/payments?provider=bkash">Manage branch merchant validity</a></section>
    </div>
   </div>
