@@ -223,6 +223,17 @@ async function checkLedgerSources(page,table,start,expected,view){
     return a.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
    });
   }),"Phone header actions remain tappable when scrolled to Client status");
+  await page.goto(origin+"/?page=dashboard&theme=light&published=custom");
+  await shortcuts.first().waitFor();
+  const customInk=await topbar.evaluate(bar=>{
+   const dock=document.querySelector(".j-staff-dock");
+   return [getComputedStyle(bar).backgroundColor,getComputedStyle(dock).backgroundColor,
+    getComputedStyle(bar.querySelector(".j-menu-toggle svg")).stroke,getComputedStyle(dock.querySelector("button svg")).fill];
+  });
+  assert.deepEqual(customInk,["rgb(226, 238, 229)","rgb(226, 238, 229)","rgb(22, 57, 37)","rgb(22, 57, 37)"],"Use the published light navigation palette on both menu controls");
+  await page.setViewportSize({width:412,height:860});
+  await page.goto(origin+"/?page=billing&theme=light&published=custom");
+  assert.ok(await topbar.locator(".ref-mobile-title").evaluate(title=>title.scrollWidth<=title.clientWidth+1),"Company name fits next to the ticket shortcut");
   console.log("PASS dashboard header, mobile controls, scoped Pending Clients and saved menu across themes and languages");
   for (const [width, mode, language] of [[360,"dark","bn"],[1440,"light","en"]]) {
    await page.setViewportSize({width,height:width===360?800:900});

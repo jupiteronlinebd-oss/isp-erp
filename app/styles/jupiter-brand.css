@@ -709,7 +709,8 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    background:color-mix(in srgb,var(--staff-rail-ink) 12%,var(--staff-rail-color))!important;
    color:var(--staff-rail-ink)!important;
  }
- .j-shell[data-jupiter-brand="default"][data-theme] .j-staff-dock {background:var(--staff-rail-color)!important;color:var(--staff-rail-ink)!important}
+ .j-shell[data-jupiter-brand="default"][data-theme] .j-staff-dock,
+ .j-shell[data-jupiter-brand="tenant"][data-theme="light"] .j-staff-dock {background:var(--staff-rail-color)!important;color:var(--staff-rail-ink)!important}
  .j-shell[data-jupiter-brand][data-theme] .j-sidebar :is(.j-nav a,.j-nav summary,.j-nav-label,.j-brand-name,.j-brand-sub) {color:var(--staff-rail-ink)!important}
  .j-shell[data-jupiter-brand="tenant"][data-customized="yes"] .j-sidebar .j-nav a[aria-current="page"] {
    background:var(--jos-nav-active)!important;

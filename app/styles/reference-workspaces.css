@@ -365,7 +365,7 @@
 
 @media(max-width:850px){
 .j-shell[data-jupiter-brand] .j-topbar .ref-bill-platform{display:block;white-space:nowrap;line-height:1.2;font-size:9px;font-weight:400;color:var(--mobile-header-ink,#deeffc)}
-.j-shell[data-jupiter-brand] .j-topbar .ref-mobile-title:has(.ref-bill-platform){display:block!important;line-height:1.2}
+.j-shell[data-jupiter-brand] .j-topbar .ref-mobile-title:has(.ref-bill-platform){display:block!important;line-height:1.1;font-size:clamp(14px,3vw,18px);white-space:normal;overflow-wrap:anywhere}
 }
 @media(max-width:600px){
 .j-shell[data-jupiter-brand][data-theme=light]:has(.bl-page[data-reference-invoice=true]) .j-staff-dock{background:#fff!important;border-top:1px solid #e2e8f0!important}
