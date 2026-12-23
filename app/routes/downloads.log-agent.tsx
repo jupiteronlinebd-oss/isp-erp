@@ -14,6 +14,11 @@ import asset4 from "../../packages/portable-log-agent/control-panel.mjs?raw";
 import asset5 from "../../packages/portable-log-agent/panel.html?raw";
 import asset6 from "../../packages/portable-log-agent/panel.js?raw";
 import asset7 from "../../packages/portable-log-agent/panel.css?raw";
+import telemetryBridge from "../../packages/portable-log-agent/read-only-telemetry.py?raw";
+import routerProbe from "../../scripts/mikrotik/oracle-api-ssl-probe.py?raw";
+import snmpProbe from "../../scripts/mikrotik/oracle-inspector-snmp.py?raw";
+import archiveOffload from "../../packages/portable-log-agent/archive-offload.mjs?raw";
+import forensics from "../../packages/portable-log-agent/forensics.mjs?raw";
 import cloudSync from "../../packages/portable-log-agent/cloud-sync.mjs?raw";
 import standaloneStore from "../../packages/portable-log-agent/standalone-store.mjs?raw";
 import transports from "../../packages/portable-log-agent/alert-transports.mjs?raw";
@@ -35,6 +40,11 @@ const files:Record<string,{body:string;type:string;name:string}>={
  macos:{body:macos,type:"text/plain; charset=utf-8",name:"install-macos.sh"},
  "standalone-store.mjs":{body:standaloneStore,type:"text/plain; charset=utf-8",name:"standalone-store.mjs"},
  "cloud-sync.mjs":{body:cloudSync,type:"text/plain; charset=utf-8",name:"cloud-sync.mjs"},
+ "forensics.mjs":{body:forensics,type:"text/plain; charset=utf-8",name:"forensics.mjs"},
+ "archive-offload.mjs":{body:archiveOffload,type:"text/plain; charset=utf-8",name:"archive-offload.mjs"},
+ "read-only-telemetry.py":{body:telemetryBridge,type:"text/plain; charset=utf-8",name:"read-only-telemetry.py"},
+ "oracle-api-ssl-probe.py":{body:routerProbe,type:"text/plain; charset=utf-8",name:"oracle-api-ssl-probe.py"},
+ "oracle-inspector-snmp.py":{body:snmpProbe,type:"text/plain; charset=utf-8",name:"oracle-inspector-snmp.py"},
  agent:{body:agent,type:"text/javascript; charset=utf-8",name:"agent.mjs"},
  ubuntu:{body:ubuntu,type:"text/plain; charset=utf-8",name:"install-ubuntu.sh"},
  windows:{body:windows,type:"text/plain; charset=utf-8",name:"install-windows.ps1"},

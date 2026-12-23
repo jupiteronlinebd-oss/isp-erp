@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs/promises';
 import {loadPanelAuth} from './standalone-auth.mjs';
+import {rawCsv,rawPdf} from './forensics.mjs';
 const assets=new Map([['/','panel.html'],['/panel.js','panel.js'],['/panel.css','panel.css']]);
 const cookie=req=>req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('session='))?.slice(8);
 async function body(req){
@@ -9,7 +10,6 @@ async function body(req){
  for await(const c of req){n+=c.length;if(n>16384)throw Error('Request too large');chunks.push(c);}
  return JSON.parse(Buffer.concat(chunks));
 }
-function csvCell(v){let s=String(v??'');if(/^[\s\u0000-\u001f]*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 export async function openPanel({host,port,tlsCert,tlsKey,authFile,status,search,control,saveRouters}){
  if(!Number.isInteger(port)||port<1||port>65535||!host)throw Error('Explicit panel bind and port required');
  const tls=!!(tlsCert&&tlsKey);
@@ -43,11 +43,11 @@ export async function openPanel({host,port,tlsCert,tlsKey,authFile,status,search
    if(req.method==='GET'&&url.pathname==='/status')return json(200,{...await status(),csrf:session.csrf});
    if(req.method!=='POST'||req.headers['x-csrf-token']!==session.csrf)return json(403,{error:'Denied'});
    if(url.pathname==='/logout'){auth.revoke(cookie(req));return json(200,{ok:true});}
-   if(url.pathname==='/search'||url.pathname==='/export'){
+   if(url.pathname==='/search'||url.pathname==='/export'||url.pathname==='/pdf'){
     const result=await search(await body(req));
     if(url.pathname==='/search')return json(200,result);
-    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="raw-syslog.csv"'});
-    res.end(['evidence_type,received_at,source_ip,raw',...result.rows.map(r=>['raw_syslog',r.received_at,r.source_ip,r.raw].map(csvCell).join(','))].join('\r\n'));return;
+    if(url.pathname==='/pdf'){const pdf=rawPdf(result);res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="raw-syslog.pdf"'});res.end(pdf);return;}
+    const csv=rawCsv(result);res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="raw-syslog.csv"'});res.end(csv);return;
    }
    if(url.pathname==='/routers'){if(!saveRouters)return json(403,{error:'ERP manages router configuration'});return json(200,await saveRouters(await body(req)));}
    if(url.pathname==='/control'){

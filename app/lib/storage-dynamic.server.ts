@@ -1,7 +1,7 @@
 import { installationTenant } from "./installation-identity.server";
 import { type AuthEnv, type StaffSession, verifyPassword } from "./auth.server";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
-import { createNativeStorageAdapter, makeStorageRecord, type StorageRecord, type ArchiveAdmission } from "./storage-provider-native.server.mjs";
+import { createNativeStorageAdapter, makeStorageRecord, openStorageRecord, type StorageRecord, type ArchiveAdmission } from "./storage-provider-native.server.mjs";
 import { canWriteD1Telemetry, readD1BindingBytes, D1_TELEMETRY_ADMISSION_BYTES } from "./storage-governance.server";
 import { readStorageRoutingJson } from "./storage-routing-draft.server";
 
@@ -353,4 +353,46 @@ export async function enqueueDynamicBinary(env:DynamicStorageEnv,family:"backup"
   const prior=await db.prepare("SELECT digest FROM storage_dynamic_group_v1 WHERE tenant_id=? AND family=? AND object_id=?").bind(t,family,id).first<string>("digest");
   if(prior!==whole)throw Error("Storage queue full or fragment conflict");
  }
+}
+
+// A complete immutable binary group's verified fragments must all match
+// the exact source hash, byte count and currently enabled destinations.
+// Queue acceptance alone is never a release/pruning receipt.
+export async function verifiedDynamicBinaryReceipt(env:DynamicStorageEnv,family:"backup",id:string,digest:string,bytes:number,readback=false,fetcher:typeof fetch=fetch){
+ if(!dynamicProducerEnabled(env)||!env.STORAGE_DYNAMIC_OUTBOX)return false;
+ if(!/^[a-zA-Z0-9_-]{1,64}$/.test(id)||! /^[a-f0-9]{64}$/.test(digest)||!Number.isSafeInteger(bytes)||bytes<1||bytes>8*1024*1024)return false;
+ const tenant=await installationTenant(env),db=env.STORAGE_DYNAMIC_OUTBOX;
+ await ensureOutbox(db,tenant);
+ const {raw,value}=await config(env,tenant),rule=value.rules.find(r=>r.family===family);
+ if(!rule?.enabled)return false;
+ const group=await db.prepare("SELECT digest FROM storage_dynamic_group_v1 WHERE tenant_id=? AND family=? AND object_id=?").bind(tenant,family,id).first<{digest:string}>();
+ if(group?.digest!==digest)return false;
+ const total=Math.ceil(bytes/30000);
+ const rows=(await db.prepare("SELECT object_id,logical_digest,provider_id,verified_key,state FROM storage_dynamic_outbox_v1 WHERE tenant_id=? AND family=? AND substr(object_id,1,?)=?").bind(tenant,family,id.length+2,id+"-p").all<{object_id:string;logical_digest:string;provider_id:string;verified_key:string;state:string}>()).results;
+ if(rows.length!==total)return false;
+ for(let i=0;i<total;i++){
+  const row=rows.find(r=>r.object_id===id+"-p"+i);
+  if(!row||row.logical_digest!==digest+":"+i+":"+total||row.state!=="verified"||!row.verified_key||!rule.providerIds.includes(row.provider_id)||!value.providers.some(p=>p.id===row.provider_id&&p.enabled&&allowed[p.kind]?.includes(family)))return false;
+ }
+ if(readback){
+  // Restore every fragment from its verified destination. Neither historical
+  // acceptance nor a missing/expired/corrupt provider object permits pruning.
+  const output=new Uint8Array(bytes),drivers=new Map<string,Awaited<ReturnType<typeof connect>>>();
+  for(let i=0;i<total;i++){
+   const row=rows.find(r=>r.object_id===id+"-p"+i)!;
+   const provider=value.providers.find(p=>p.id===row.provider_id&&p.enabled)!;
+   let driver=drivers.get(provider.id);
+   if(!driver){driver=await connect(env,tenant,provider,await readBox(env,tenant,provider),fetcher);drivers.set(provider.id,driver);}
+   const record=await driver.adapter.readVerifiedKey("backup",row.object_id,row.verified_key);
+   if(record.expiresAt!==0)return false;
+   const data=JSON.parse(await openStorageRecord(record,keyFor(env)));
+   if(data.kind!=="storage-fragment-v1"||data.source!==id||data.index!==i||data.total!==total||data.sha256!==digest||data.bytes!==bytes||data.format!=="portable-raw-syslog-jsonl-gzip"||typeof data.data!=="string")return false;
+   const fragment=Uint8Array.from(atob(data.data),c=>c.charCodeAt(0));
+   if(fragment.length!==Math.min(30000,bytes-i*30000))return false;
+   output.set(fragment,i*30000);
+  }
+  const verified=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",output)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(verified!==digest||(await config(env,tenant)).raw!==raw)return false;
+ }
+ return true;
 }

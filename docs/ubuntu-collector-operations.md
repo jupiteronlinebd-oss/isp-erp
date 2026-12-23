@@ -412,3 +412,51 @@ other host actions remain on the existing separately authorized agents. The
 optional host-management credential is not used at all in standalone mode.
 Remote search needs an approved secure isolated result protocol; the existing
 host audit result is deliberately not repurposed for sensitive log content.
+
+#### Portable remote search, read-only telemetry, and archive admission
+
+Remote raw search is optional on an enrolled ERP portable agent
+(`LOG_REMOTE_FORENSICS_ENABLED=1`); standalone archives are never silently
+uploaded or searched. The existing authenticated BTRC page has a separate
+remote raw search panel. Only an admin in the verified isolated owner
+installation can enqueue a bounded 24-hour query for an online collector.
+The existing log pairing token authenticates a distinct outbound poll and
+lease; the result is encrypted in its own temporary additive queue table,
+bound to the exact tenant, node credential digest, requesting staff, job and
+purpose. A replacement token cannot claim or retrieve an old job. Jobs and
+results expire after ten minutes. There is no raw evidence in host action ACKs
+or audit payloads; canonical attribution remains separately labelled. Download
+PDF or CSV only as the original requester. PDF escapes non-ASCII/control
+characters as code points and rejects oversized exports rather than silently
+truncating; CSV retains original field text with formula safety. A failed or
+expired agent claim is not automatically re-executed. No production migration
+has been applied by the development task.
+
+Optional `LOG_READONLY_TELEMETRY_CONFIG` points to a privately provisioned
+configuration JSON with explicit authorized_sources, private_networks,
+the existing Oracle API probe's validated api configuration, and SNMP
+task profiles for the existing fixed scalar inspector. Python 3 and its
+existing platform transports must be available. The same approved helper
+sources are included in the downloadable package; no RouterOS script or
+protocol implementation is replaced. API/API-SSL measurement uses fixed
+read-only commands, pinned identity, and trusted TLS when required; SNMP
+uses only the existing private scoped GETs. Unsupported/failed probes are
+reported unavailable, not invented as online. The local panel receives bounded
+observations; it does not write raw telemetry or credentials to ERP. Existing
+ERP network collectors remain authoritative for ERP dashboards. Never use
+production polling as a development test; actual device/platform acceptance
+still requires authorized hardware and a maintenance plan.
+
+For ERP-connected safe-retention mode, `LOG_ARCHIVE_OFFLOAD_ENABLED=1`
+permits marked new owned compressed chunks to enter the existing independently
+provisioned Storage Manager encrypted non-expiring backup outbox. An enabled backup
+rule and provider, fresh quota admission, exact source digest and every
+fragment's verified readback are required. Queue insertion alone never permits
+pruning. `LOG_ARCHIVE_PRUNE_ENABLED=1` additionally permits removal of the
+oldest marked unchanged owned chunk only under actual disk/quota pressure,
+after a fresh full fragment restore/readback and source digest verification against the currently enabled non-expiring destination. Existing
+unmarked chunks, other paths, symlinks and protected BTRC source data are
+never automatically adopted or deleted. Standalone without ERP cannot offload
+via this bridge; it pauses under pressure. Storage providers must be
+configured and admitted separately; real provider restore/recovery proof
+and native installation tests remain release requirements.

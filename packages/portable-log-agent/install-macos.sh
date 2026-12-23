@@ -19,7 +19,7 @@ PLIST="/Library/LaunchDaemons/$LABEL.plist"
 [ ! -e "$ROOT" ] || { echo 'Existing installation detected; do not replace its data'; exit 1; }
 install -d -o root -g wheel -m 0755 "$ROOT"
 install -d -o "$USER_NAME" -m 0700 "$DATA"
-for asset in agent.mjs disk-policy.mjs critical-alerts.mjs alert-transports.mjs standalone-auth.mjs standalone-store.mjs cloud-sync.mjs standalone-license.mjs control-panel.mjs panel.html panel.js panel.css; do
+for asset in agent.mjs disk-policy.mjs critical-alerts.mjs alert-transports.mjs standalone-auth.mjs standalone-store.mjs cloud-sync.mjs forensics.mjs archive-offload.mjs read-only-telemetry.py oracle-api-ssl-probe.py oracle-inspector-snmp.py standalone-license.mjs control-panel.mjs panel.html panel.js panel.css; do
  [ -f "$HERE/$asset" ] && [ ! -L "$HERE/$asset" ] || exit 1
  install -o root -g wheel -m 0644 "$HERE/$asset" "$ROOT/$asset"
 done

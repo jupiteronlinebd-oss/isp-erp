@@ -11,6 +11,8 @@ import {generateKeyPairSync,sign,randomBytes,scryptSync,randomUUID} from 'node:c
 import {admitsWrite,selectDataDirectory} from '../packages/portable-log-agent/disk-policy.mjs';
 import {verifyStandaloneLicense} from '../packages/portable-log-agent/standalone-license.mjs';
 import {AlertTransports} from '../packages/portable-log-agent/alert-transports.mjs';
+import {archiveOffload,markOwnChunk} from '../packages/portable-log-agent/archive-offload.mjs';
+import {gzipSync} from 'node:zlib';
 import {CriticalAlerts} from '../packages/portable-log-agent/critical-alerts.mjs';
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'portable-collector-synthetic-'));
 let child;
@@ -142,8 +144,38 @@ try{
  let adapter=await openHostSync(options);await adapter.poll();assert.equal(executions,1);assert.equal(adapter.receiverStopped,true);assert.equal(ackCalls,1);
  adapter=await openHostSync(options);assert.equal(adapter.receiverStopped,true);await adapter.poll();assert.equal(executions,1);assert.equal(ackCalls,2);assert.equal(polls,2);
  await assert.rejects(openHostSync({...options,logToken:hostToken}));
+ const pdf=await post('/pdf',q,headers);assert.equal(pdf.status,200);assert.equal(pdf.headers.get('content-type'),'application/pdf');assert.ok((await pdf.text()).startsWith('%PDF-1.4'));
+ const stamp=Date.now(),chunk=path.join(root,'log-'+new Date(stamp).toISOString().slice(0,10)+'-'+stamp+'-'+randomUUID()+'.jsonl.gz'),original=gzipSync('synthetic-only');
+ await fs.writeFile(chunk,original);await markOwnChunk(chunk,original);
+ let verify=false,readbackAllowed=false,puts=0;
+ const archive=archiveOffload({endpoint:'https://synthetic.invalid/api?op=heartbeat',token:mockToken,node:hostNode,prune:true,fetcher:async(url,opts)=>{const b=JSON.parse(opts.body);if(url.searchParams.get('op')==='archive-put')puts++;return Response.json({success:true,verified:verify,readback:verify&&readbackAllowed&&b.require_readback===true,digest:b.digest,bytes:b.bytes,node:hostNode});}});
+ assert.equal(await archive.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);assert.equal(puts,1);
+ verify=true;assert.equal(await archive.reconcile(chunk,{pressure:false}),true);assert.deepEqual(await fs.readFile(chunk),original);
+ assert.equal(await archive.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);
+ readbackAllowed=true;assert.equal(await archive.reconcile(chunk,{pressure:true}),true);await assert.rejects(fs.stat(chunk));
+ // A legacy chunk without the ownership marker is never deleted.
+ await fs.writeFile(chunk,original);assert.equal(await archive.reconcile(chunk,{pressure:true}),false);assert.deepEqual(await fs.readFile(chunk),original);
  console.log('PASS standalone signed entitlement, expiry/tamper, disk cap and symlink rejection, authenticated local panel, same-origin and CSRF, actual UDP ingest, raw query/CSV formula protection, receiver controls and alert deduplication, outbound authenticated HTTPS heartbeat/config activation, actual typed restart/lease/ACK, revision-fenced router edits, disabled-source exclusion, durable ACK replay and six named JSON relay contracts');
 }finally{
  if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(r=>child.once('exit',r));}
  await fs.rm(root,{recursive:true,force:true});
 }
+// Existing Python read-only probe implementations are reused by the portable
+// bridge. Injected fixture methods ensure no real router/socket calls occur.
+const {execFileSync:runPython}=await import('node:child_process');
+runPython('python3',['-I','-B','-c',`
+import importlib.util
+spec=importlib.util.spec_from_file_location("portable", "packages/portable-log-agent/read-only-telemetry.py")
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+calls=[]
+class API:
+ def validate(self,c): return [({"erp_inventory_router_id":1},"192.0.2.1",None),({"erp_inventory_router_id":2},"192.0.2.2",None)]
+ def probe(self,r,ip,ca,ping,measure=False):
+  assert ip=="192.0.2.1" and not ping and measure;calls.append("api");return {"measured":{"cpu_percent":5}}
+class SNMP:
+ def observe(self,task,networks,public):
+  assert task["host"]=="192.0.2.1" and not public;calls.append("snmp");return {"result":"read","ticks":12}
+rows=module.snapshot({"authorized_sources":["192.0.2.1"],"api":{},"snmp":[{"host":"192.0.2.1"},{"host":"192.0.2.3"}],"private_networks":["192.0.2.0/24"]},API(),SNMP())
+assert calls==["api","snmp"] and [r["status"] for r in rows]==["observed","unavailable","observed","unavailable"]
+print("PASS existing probe integration, fixed read-only scope and rejection of unauthorized targets")
+`],{stdio:'inherit'});

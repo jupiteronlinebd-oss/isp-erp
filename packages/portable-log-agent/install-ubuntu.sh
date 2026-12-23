@@ -13,7 +13,7 @@ chown root:root /etc/jupiterbd-log-agent.env
 chmod 600 /etc/jupiterbd-log-agent.env
 getent passwd jupiterbd-log-agent >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin jupiterbd-log-agent
 install -d -o root -g root -m 0755 /opt/jupiterbd-log-agent
-for asset in agent.mjs disk-policy.mjs critical-alerts.mjs alert-transports.mjs standalone-auth.mjs standalone-store.mjs cloud-sync.mjs standalone-license.mjs control-panel.mjs panel.html panel.js panel.css; do
+for asset in agent.mjs disk-policy.mjs critical-alerts.mjs alert-transports.mjs standalone-auth.mjs standalone-store.mjs cloud-sync.mjs forensics.mjs archive-offload.mjs read-only-telemetry.py oracle-api-ssl-probe.py oracle-inspector-snmp.py standalone-license.mjs control-panel.mjs panel.html panel.js panel.css; do
   [ -f "$HERE/$asset" ] && [ ! -L "$HERE/$asset" ] || exit 1
   install -o root -g root -m 0644 "$HERE/$asset" "/opt/jupiterbd-log-agent/$asset"
 done

@@ -40,4 +40,4 @@ el('controls').onclick=async e=>{const action=e.target.dataset.action;if(action)
 const criteria=()=>{const q=Object.fromEntries([...new FormData(el('search'))].filter(([,v])=>v));q.from=new Date(q.from).toISOString();q.to=new Date(q.to).toISOString();if(q.port)q.port=Number(q.port);return q;};
 el('search').onsubmit=async e=>{e.preventDefault();try{el('results').textContent=JSON.stringify(await (await api('/search',criteria())).json(),null,2);}catch(e){error(e);}};
 el('export').onclick=async()=>{try{const url=URL.createObjectURL(await (await api('/export',criteria())).blob());const a=document.createElement('a');a.href=url;a.download='raw-syslog.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){error(e);}};
-el('print').onclick=()=>print();
+el('print').onclick=async()=>{try{const url=URL.createObjectURL(await (await api('/pdf',criteria())).blob());const a=document.createElement('a');a.href=url;a.download='raw-syslog.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){error(e);}};

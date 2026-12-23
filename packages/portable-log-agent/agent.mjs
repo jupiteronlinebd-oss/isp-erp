@@ -7,7 +7,9 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {randomUUID} from 'node:crypto';
-import {parseArgs} from 'node:util';
+import {parseArgs,promisify} from 'node:util';
+import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {selectDataDirectory,diskInfo,admitsWrite} from './disk-policy.mjs';
 import {verifyStandaloneLicense} from './standalone-license.mjs';
 import {openPanel} from './control-panel.mjs';
@@ -15,6 +17,8 @@ import {CriticalAlerts} from './critical-alerts.mjs';
 import {loadAlertTransports} from './alert-transports.mjs';
 import {openRouterStore} from './standalone-store.mjs';
 import {openHostSync} from './cloud-sync.mjs';
+import {remoteForensicClient} from './forensics.mjs';
+import {archiveOffload,markOwnChunk} from './archive-offload.mjs';
 const {values:opts}=parseArgs({options:{url:{type:'string'},token:{type:'string'},id:{type:'string'},search:{type:'string'}},strict:true});
 const mode=process.env.LOG_MODE||'erp';
 if(!['erp','standalone'].includes(mode))throw Error('Unsupported collector mode');
@@ -44,7 +48,18 @@ function refreshRouters(){
  allow.clear();for(const source of next)allow.add(source);
 }
 refreshRouters();
-let localStopped=false,lastHeartbeat=null,received=0,panel=null,hostSync=null;
+let localStopped=false,lastHeartbeat=null,received=0,panel=null,hostSync=null,telemetry=null,telemetryBusy=false;
+async function readOnlyTelemetry(){
+ if(!process.env.LOG_READONLY_TELEMETRY_CONFIG||telemetryBusy||stopped)return;
+ telemetryBusy=true;
+ try{
+  const file=fileURLToPath(new URL('./read-only-telemetry.py',import.meta.url));
+  const {stdout}=await promisify(execFile)(process.platform==='win32'?'python.exe':'python3',['-I','-B',file,process.env.LOG_READONLY_TELEMETRY_CONFIG],{timeout:45000,maxBuffer:65536});
+  const rows=JSON.parse(stdout);if(!Array.isArray(rows)||rows.length>16)throw Error('Invalid probe result');
+  telemetry={at:new Date().toISOString(),rows};
+  observeAlert('telemetry-failed',rows.some(r=>r.status==='unavailable'),'One or more configured read-only telemetry probes unavailable');
+ }catch{telemetry=null;observeAlert('telemetry-failed',true,'Read-only telemetry unavailable');}finally{telemetryBusy=false;}
+}
 let cfg=null,udp=null,tcp=null,clients=new Set(),pending=[],size=0,dropped=0,paused=true,busy=false,configuring=false,stopped=false;
 const batchLimit=512*1024,recordLimit=8192;
 const integer=(x,a,b)=>Number.isSafeInteger(x)&&x>=a&&x<=b;
@@ -135,6 +150,15 @@ async function preserveReserve(extra){
  return safe;
 }
 const safeRetention=standalone||process.env.LOG_PRESERVE_UNVERIFIED==='1';
+const offload=!standalone&&safeRetention&&process.env.LOG_ARCHIVE_OFFLOAD_ENABLED==='1'?archiveOffload({endpoint,token,node:id,prune:process.env.LOG_ARCHIVE_PRUNE_ENABLED==='1'}):null;
+let archiveBusy=false;const verifiedOffload=new Set();
+async function offloadOldest(){
+ if(!offload||archiveBusy||!cfg||stopped)return;archiveBusy=true;
+ try{const list=await segments(),volume=await diskInfo(dir),used=list.reduce((n,f)=>n+f.bytes,0),pressure=used+batchLimit>cfg.cap||!admitsWrite(volume,batchLimit,cfg.threshold);
+  // Select oldest *owned* chunk only. Older imported logs retain authority.
+  for(const f of list){if(!pressure&&verifiedOffload.has(f.file))continue;const marker=await fs.lstat(f.file+'.owner.json').catch(()=>null);if(marker?.isFile()&&!marker.isSymbolicLink()){const ok=await offload.reconcile(f.file,{pressure});if(ok){if(verifiedOffload.size>=1000)verifiedOffload.delete(verifiedOffload.values().next().value);verifiedOffload.add(f.file);}observeAlert('archive-offload',pressure&&!ok,'Archive verification pending; local evidence retained');break;}}
+ }catch{observeAlert('archive-offload',true,'Archive verification unavailable');}finally{archiveBusy=false;}
+}
 const checkCapacity=extra=>safeRetention?preserveReserve(extra):reserve(extra);
 function flush(){
  if(!flushWork)flushWork=writeBatch().finally(()=>{flushWork=null});
@@ -149,7 +173,7 @@ async function writeBatch(){
   const data=gzipSync(batch.join('\n')+'\n',{level:3});
   if(!await checkCapacity(data.length)){dropped+=batch.length;paused=true;return;}
   const date=new Date(),name=path.join(dir,'log-'+date.toISOString().slice(0,10)+'-'+date.getTime()+'-'+randomUUID()+'.jsonl.gz');
-  try{await fs.writeFile(name+'.tmp',data,{mode:0o600,flag:'wx'});if(safeRetention&&!await preserveReserve(0)) {paused=true;throw Error('Disk capacity changed during write');}await fs.rename(name+'.tmp',name);}catch(e){await fs.unlink(name+'.tmp').catch(()=>{});dropped+=batch.length;throw e;}
+  try{await fs.writeFile(name+'.tmp',data,{mode:0o600,flag:'wx'});if(safeRetention&&!await preserveReserve(0)) {paused=true;throw Error('Disk capacity changed during write');}await fs.rename(name+'.tmp',name);if(offload)await markOwnChunk(name,data).catch(()=>observeAlert('archive-marker',true,'Archive ownership marker unavailable; local evidence retained'));}catch(e){await fs.unlink(name+'.tmp').catch(()=>{});dropped+=batch.length;throw e;}
  }catch{paused=true;console.error('Log storage unavailable');}
 }
 async function apply(next){
@@ -224,6 +248,8 @@ if(!standalone&&process.env.LOG_HOST_MANAGEMENT_ENABLED==='1'){
   metrics:async()=>{const d=await diskInfo(dir);const total=os.totalmem(),free=os.freemem(),up=Math.floor(os.uptime());return {disk_percent:Math.max(0,Math.min(100,100*(1-d.free/d.total))),...(total>0&&free>=0&&free<=total?{ram_percent:100*(1-free/total)}:{}),...(up>=0&&up<=0xffffffff?{uptime_seconds:up}:{})};}});
  localStopped=hostSync.receiverStopped;
 }
+const remoteForensics=!standalone&&process.env.LOG_REMOTE_FORENSICS_ENABLED==='1'?remoteForensicClient({endpoint,token,node:id,search}):null;
+async function syncForensics(){if(!remoteForensics||stopped||!lastHeartbeat||Date.now()-lastHeartbeat>=90000)return;try{await remoteForensics.poll();observeAlert('remote-forensic',false,'');}catch{observeAlert('remote-forensic',true,'Remote forensic channel unavailable');}}
 async function syncHost(){
  if(!hostSync||stopped)return;
  try{await hostSync.poll();observeAlert('host-control',false,'');}catch{observeAlert('host-control',true,'Host control communication unavailable');}
@@ -232,10 +258,10 @@ if(standalone){
  const bind=process.env.LOG_BIND_IP,port=Number(process.env.LOG_SYSLOG_PORT),cap=Number(process.env.LOG_MAX_STORAGE_GB);
  if(net.isIP(bind)!==4||!integer(port,1,65535)||!integer(cap,1,100000))throw Error('Standalone bind, syslog port and quota required');
  await apply({version:1,bind,port,cap:cap*1e9,threshold:90,enabled:true,purge:false,days:null});
-}else {await heartbeat();await syncHost();}
+}else {await heartbeat();await syncHost();await syncForensics();}
 if(process.env.LOG_PANEL_PORT){
  panel=await openPanel({host:process.env.LOG_PANEL_BIND,port:Number(process.env.LOG_PANEL_PORT),tlsCert:process.env.LOG_PANEL_TLS_CERT,tlsKey:process.env.LOG_PANEL_TLS_KEY,authFile:process.env.LOG_PANEL_AUTH_FILE,
-  status:async()=>({mode,receiver:paused?'paused':'running',disk:await disk(),received,dropped,lastHeartbeat,routerProfiles:routerStore?.snapshot()??null,routers:[...allow].map(source=>({source,lastReceivedAt:lastSeen.has(source)?new Date(lastSeen.get(source)).toISOString():null,status:lastSeen.has(source)?'observed':'unknown'})),alerts:alerts.snapshot(),deliveryAttempts:transports.snapshot()}),
+  status:async()=>({mode,receiver:paused?'paused':'running',disk:await disk(),received,dropped,lastHeartbeat,routerProfiles:routerStore?.snapshot()??null,routers:[...allow].map(source=>({source,lastReceivedAt:lastSeen.has(source)?new Date(lastSeen.get(source)).toISOString():null,status:lastSeen.has(source)?'observed':'unknown'})),alerts:alerts.snapshot(),deliveryAttempts:transports.snapshot(),readOnlyTelemetry:telemetry}),
   saveRouters:routerStore?async(input)=>{if(Date.now()>=license.expiresAt)throw Error('Entitlement expired');const next=await routerStore.save(input);refreshRouters();return next;}:null,
   search,
   control:async(action)=>{
@@ -244,11 +270,13 @@ if(process.env.LOG_PANEL_PORT){
   }});
 }
 
-const beat=setInterval(()=>{if(!standalone)void heartbeat().then(syncHost)},30000),write=setInterval(()=>{
+void readOnlyTelemetry();
+const telemetryTimer=setInterval(()=>void readOnlyTelemetry(),60000);
+const beat=setInterval(()=>{if(!standalone)void heartbeat().then(syncHost).then(syncForensics).then(offloadOldest)},30000),write=setInterval(()=>{
  if(license&&Date.now()>=license.expiresAt){localStopped=true;paused=true;observeAlert('license-expired',true,'Standalone entitlement expired');}
  const sources=routerStore?routerStore.snapshot().routers.filter(r=>r.enabled):[...allow].map(source=>({source,expectedInterval}));
  for(const {source,expectedInterval} of sources)if(expectedInterval>0)observeAlert('router-silent:'+source,Date.now()-(lastSeen.get(source)??admittedAt.get(source)??startedAt)>expectedInterval*1000,'Expected syslog missing from '+source);
  if(!configuring)void flush();
 },5000);
-async function shutdown(){if(stopped)return;stopped=true;clearInterval(beat);clearInterval(write);paused=true;await close();await flush();panel?.close();process.exit(0);}
+async function shutdown(){if(stopped)return;stopped=true;clearInterval(beat);clearInterval(write);clearInterval(telemetryTimer);paused=true;await close();await flush();panel?.close();process.exit(0);}
 process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
