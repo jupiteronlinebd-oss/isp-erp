@@ -95,3 +95,27 @@ assert.equal(guard.removedBindings(next,next).length,0);
 await assert.rejects(()=>db.batch([db.prepare("INSERT INTO payments VALUES(99)"),...guard.transactionChecks(db,checks)]));
 assert.equal(sql.prepare("SELECT count(*) AS n FROM payments").get().n,1);
 console.log("PASS section reset isolation, existing value preservation, legacy column checks and atomic rollback");
+// Call the actual POST handler. Only the session, entitlement and database
+// bindings come from the synthetic installation above.
+const routeSource=readFileSync("app/routes/settings.nocode-studio.tsx","utf8");
+const routeCode=routeSource.slice(routeSource.indexOf("const privacyHeaders"),routeSource.indexOf("async function adminData"))+
+ routeSource.slice(routeSource.indexOf("export async function action"),routeSource.indexOf("type Data ="));
+let privileged=true,wide=true;
+const bindings={requireUi:async()=>({staffId:3,role:"admin"}),hasPermission:(_a,k)=>k==="ui.publish"||privileged,
+ settingsAreaAccess:async()=>wide,tenantSettingsAdmin:async()=>true,tenantStudioKindAllowed:()=>false,
+ platformSettingsOwner:async()=>privileged,openStudio:async()=>store,mutateStudio,
+ DependencyConflict:guard.DependencyConflict,relocate:guard.relocate,StudioError:class extends Error{}};
+const action=Function(...Object.keys(bindings),stripTypeScriptTypes(routeCode).replace("export ","")+"\nreturn action;")(...Object.values(bindings));
+const post=values=>action({context:{cloudflare:{env:{DB:db}}},request:new Request("https://fixture.invalid/settings/nocode-studio",
+ {method:"POST",body:form({kind:"field",op:"archive",id:"new",revision:6,...values})})});
+const reply=await post({});
+assert.equal(reply.status,409);assert.match(reply.headers.get("cache-control"),/no-store/);
+const info=await reply.json();
+assert.equal(info.count,2);assert.equal(info.error,guard.dependencyMessage(2));assert.ok(!JSON.stringify(info).includes("12.5"));
+privileged=false;
+await assert.rejects(()=>post({op:"purge",snapshot:info.snapshot,confirm:"new",erase:"DELETE"}),e=>e.status===403);
+await assert.rejects(()=>post({op:"transfer",snapshot:info.snapshot,confirm:"new",target:"race"}),e=>e.status===403);
+wide=false;
+await assert.rejects(()=>post({}),e=>e.status===403);
+assert.equal(row("a",1).new,0);
+console.log("PASS Studio POST 409 with exact BN/EN count, no values, blocked unauthorized purge, move and archive");
