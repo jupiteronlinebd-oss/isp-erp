@@ -1,3 +1,5 @@
+import {checkPublication,transactionChecks,removedBindings,customerValues} from "./studio-dependencies.server";
+import {entryValueTable} from "./customer-entry-storage";
 import type {Item as StudioItem} from "../services/zeroCodeEngine.server";
 import {inventorySuiteMenu,isRetiredInventoryRoute,networkMenu,paymentsSuiteMenu,smsSuiteMenu,menuAliases,menuNodes,type MenuAliases} from "./sidebar-menu";
 import {sidebarTenant,menuState,readMenu,draftMenuWrite,revisionMenuWrite,revisionNavigation} from "./sidebar-store.server";
@@ -232,7 +234,13 @@ export async function persist(env:UiEnv,request:Request){
  const id=String(body.requestId||"");if(!/^[a-f0-9-]{36}$/i.test(id))throw Error("Invalid publication ID");
  const replay=await db.prepare("SELECT id,parent_id,operation,actor_id,config_json FROM erp_ui_revisions WHERE request_id=?").bind(id).first<any>();
  if(replay){if(replay.actor_id!==staff.staffId||replay.parent_id!==base||replay.operation!==op||replay.config_json!==json)throw new Response("Request ID conflict",{status:409});return {revision:replay.id,version:0};}
- const statements:D1PreparedStatement[]=[];
+ const priorConfig={...live.config,navigation:currentMenu.navigation};
+ const checks=removedBindings(priorConfig,config);
+ const removedColumns=priorConfig.tables.flatMap(table=>table.columns.filter(c=>c.key.startsWith("custom_")&&
+  !config.tables.some(t=>t.key===table.key&&t.columns.some(n=>n.key===c.key))).map(c=>c.key));
+ if(removedColumns.length)checks.push(customerValues(await entryValueTable(db),removedColumns));
+ await checkPublication(db,checks);
+ const statements:D1PreparedStatement[]=transactionChecks(db,checks);
  for(const form of config.forms)for(const section of form.sections)for(const f of section.fields)if(f.source==="custom"){
  statements.push(db.prepare("INSERT INTO erp_ui_field_keys(entity,field_key,value_type) VALUES(?,?,?) ON CONFLICT(entity,field_key) DO UPDATE SET value_type=excluded.value_type WHERE value_type<>excluded.value_type").bind(form.entity,f.key,f.type));}
  statements.push(db.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) VALUES(?,?,?,?,?) RETURNING id").bind(base,id,op,staff.staffId,json));
@@ -240,7 +248,10 @@ export async function persist(env:UiEnv,request:Request){
  statements.push(revisionMenuWrite(db,tenant,id,state));
  if(config.branding.loginLogoAsset)statements.push(db.prepare("INSERT OR IGNORE INTO erp_ui_asset_refs(revision_id,asset_id) SELECT id,? FROM erp_ui_revisions WHERE request_id=?").bind(config.branding.loginLogoAsset,id));
  statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));
- const result=await db.batch(statements);
+ const result=await db.batch(statements).catch(async error=>{
+  await checkPublication(db,checks);
+  throw error;
+ });
  return {revision:Number((result[at].results[0] as {id:number}).id),version:0};
 }
 

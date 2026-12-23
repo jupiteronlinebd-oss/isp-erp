@@ -1,3 +1,4 @@
+import {RestoreSectionDefaults} from "../components/RestoreSectionDefaults";
 import {dateValue,emptyValidity} from "../lib/payment-validity";
 import {checkoutMerchant} from "../lib/bkash-v2-live-uat.server";
 import {testState,testRuntime,type TestEnv} from "../lib/bkash-v2-erp-test-policy.server";
@@ -212,6 +213,7 @@ export default function BkashV2Settings(){
     <section className="pg-panel rounded border p-4 space-y-2">
      <h2 className="font-semibold">Payment Enabling/Disabling Status</h2>
      {editingMode==="live"&&<div className="space-y-2"><label className="block text-sm">Production settlement account<select className="block w-full rounded border p-2" value={liveMerchant} onChange={e=>setLiveMerchant(e.target.value)}><option value="">Select saved merchant account</option>{profiles.live.configured&&<option value="global">Global / All Branches · encrypted credentials profile</option>}{cfg.liveMerchants.map(m=><option key={m.id} value={m.id}>{m.account_name} · {m.branch_name??("Branch "+m.branch_id)} · {m.status}</option>)}</select></label>{liveMerchant==="global"&&<p className="pg-muted">Global profile is saved configuration. Actual settlement requires an individually verified branch merchant.</p>}{chosenMerchant&&chosenMerchant.provider==="BKASH_TOKENIZED_CHECKOUT"&&chosenMerchant.status==="draft"&&<button type="button" className={button} disabled={busy} onClick={()=>void call("verify-live-merchant",{merchantAccountId:chosenMerchant.id})}>Verify settlement account</button>}</div>}
+     {cfg.migrated&&<RestoreSectionDefaults busy={busy} description={["Stop new bKash V2 checkouts. Keep the environment, credentials and transactions.","নতুন বিকাশ পেমেন্ট বন্ধ হবে। পরিবেশ, সংরক্ষিত তথ্য ও লেনদেন থাকবে।"]} restore={()=>call("settings",{enabled:false})}/>}
      <fieldset className="pg-radio flex flex-wrap gap-2"><legend>Master switch · {sandbox?"Sandbox":"Live / Production"}</legend>
       <button type="button" role="switch" aria-checked={enabled} className={button+" pg-primary"} disabled={busy} onClick={()=>{
        if(enabled){void call("settings",{enabled:false});return;}

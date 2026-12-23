@@ -1,4 +1,6 @@
-import {presets} from "../lib/access-levels";
+import {RestoreSectionDefaults} from "../components/RestoreSectionDefaults";
+import {StudioShell} from "../components/StudioShell";
+import {useUiLanguage} from "../lib/use-ui-language";
 import {useState} from "react";
 import {useFetcher,useLoaderData,type ActionFunctionArgs,type LoaderFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -16,6 +18,10 @@ export async function loader(args:LoaderFunctionArgs){
 export async function action(args:ActionFunctionArgs){
  if(args.request.method!=="POST"||!isSameOrigin(args.request))throw new Response(null,{status:403});
  const rights=await policy(args),form=await args.request.formData();
+ if(form.get("op")==="restore-access"){
+  await rights.restoreAccess(String(form.get("id")));
+  return {saved:true};
+ }
  const value=form.get("on");
  if(!form.has("level")&&value!=="0"&&value!=="1")throw new Response(null,{status:400});
  const level=form.get("level");
@@ -27,37 +33,76 @@ export default function TeamAccess(){
  const [selected,select]=useState("");
  const [filter,setFilter]=useState("");
  const target=targets.find(t=>t.id===selected)??targets[0];
- return <main style={{maxWidth:760,margin:"auto",padding:18}}>
-  <h1>Team access</h1>
-  <p>{tier==="ISP"?"Set branch ceilings first, then POPs, roles and staff. Staff choices override roles.":"Manage staff within your assigned area."}</p>
-  {target?<><label>Manage <select value={target.id} onChange={e=>select(e.target.value)}>
-   {targets.map(t=><option value={t.id} key={t.id}>{t.label}</option>)}</select></label>
-   <p><input type="search" placeholder="Find menu, card or action" aria-label="Filter permissions" value={filter} onChange={e=>setFilter(e.target.value)}/></p>
-   {["page","widget","card"].map(group=><details key={group}><summary>{{page:"Menus and submenus",widget:"Dashboard widgets",card:"Summary cards"}[group]}</summary>
-    {pages.filter(p=>p.key.startsWith(group+".")&&(p.label+" "+p.path).toLowerCase().includes(filter.toLowerCase())).map(p=>
-     <save.Form key={p.key} method="post" style={{margin:"12px 0",paddingInlineStart:p.parent?14:0}}>
+ const bn=useUiLanguage().language==="bn";
+ const l=(en:string,bd:string)=>bn?bd:en;
+ const levels=bn?["লুকান","দেখুন","লিখুন","পূর্ণ"]:["Hide","Read","Write","Full"];
+ const matches=(text:string)=>text.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase());
+ const groups=[
+  ["page",l("Menus and submenus","মেনু ও সাবমেনু")],
+  ["widget",l("Dashboard widgets","ড্যাশবোর্ড উইজেট")],
+  ["card",l("Summary cards","সারাংশ কার্ড")]
+ ];
+ const readable=(text:string)=>text.replace(/[_.-]+/g," ").replace(/^./,c=>c.toUpperCase());
+ const busy=save.state!=="idle";
+ return <StudioShell active="access" actions={<span role="status" className="pg-muted">
+  {busy?l("Saving…","সংরক্ষণ হচ্ছে…"):save.data?.saved?l("Saved","সংরক্ষিত"):l("Changes save automatically","পরিবর্তন নিজে থেকেই সংরক্ষিত হয়")}
+ </span>}>
+  <p>{tier==="ISP"?l("Choose a branch, POP, role or person. Access stays within the limits set above them.","শাখা, পপ, দায়িত্ব বা কর্মী বেছে নিন। ওপরের স্তরে যতটুকু অনুমতি আছে, তার মধ্যেই দেওয়া যাবে।"):
+    l("Manage staff in your area.","আপনার এলাকার কর্মীদের অনুমতি ঠিক করুন।")}</p>
+  {target?<div>
+   <div className="studio-grid">
+    <label>{l("Set access for","যাঁকে অনুমতি দেবেন")}
+     <select value={target.id} onChange={e=>select(e.target.value)} disabled={busy}>
+      {targets.map(t=><option value={t.id} key={t.id}>{t.label}</option>)}
+     </select>
+    </label>
+    <label>{l("Find a menu, card or action","মেনু, কার্ড বা কাজ খুঁজুন")}
+     <input type="search" value={filter} onChange={e=>setFilter(e.target.value)}/>
+    </label>
+   </div>
+   <RestoreSectionDefaults busy={busy} description={["Remove explicit grants for "+target.label+" and keep existing restrictions. Other assignments stay unchanged.",target.label+" এর আলাদাভাবে দেওয়া অনুমতি বন্ধ হবে। আগের সীমা ও অন্যদের অনুমতি থাকবে।"]}
+    restore={()=>save.submit({id:target.id,op:"restore-access"},{method:"post"})}/>
+   {groups.map(([group,label])=>{
+    const items=pages.filter(p=>p.key.startsWith(group+".")&&matches(p.label+" "+p.path));
+    return items.length?<details className="studio-group" key={group} open={group==="page"||!!filter}>
+     <summary>{label}</summary>
+     {items.map(p=><save.Form className="studio-row" key={p.key} method="post" style={{paddingInlineStart:p.parent?16:0}}>
       <input type="hidden" name="id" value={target.id}/><input type="hidden" name="key" value={p.key}/>
-      <div>{p.label} <small>{p.path}</small></div>
-      {presets.slice(0,p.max+1).map((label,i)=><button key={label} name="level" value={i} disabled={save.state!=="idle"} aria-pressed={target.levels[p.key]===i}>{target.levels[p.key]===i?"✓ ":""}{label}</button>)}
+      <span>{p.label}</span>
+      <div className="pg-pills" role="group" aria-label={p.label}>
+       {levels.slice(0,p.max+1).map((name,i)=>
+        <button key={i} type="submit" name="level" value={i} disabled={busy} aria-pressed={target.levels[p.key]===i}>
+         {target.levels[p.key]===i?"✓ ":""}{name}
+        </button>)}
+      </div>
      </save.Form>)}
-   </details>)}
-   <h2>Action limits</h2><p>These limits apply within the assigned role and parent permissions.</p>
-   {[...new Set(actions.map(p=>p.module))].map(module=>{
-    const rows=actions.filter(p=>p.module===module&&(module+" "+p.label).toLowerCase().includes(filter.toLowerCase()));
-    return rows.length?<details key={module}><summary>{module}</summary>{rows.map(p=>{
-     const permitted=target.levels[p.key]!==0;
-     return <label key={p.key} style={{display:"block",margin:8}}><input type="checkbox" checked={permitted} disabled={save.state!=="idle"} onChange={()=>save.submit({id:target.id,key:p.key,level:permitted?"0":"3"},{method:"post"})}/> {p.label}</label>;
-    })}</details>:null;
+    </details>:null;
    })}
-   <h2>Data access and delegation</h2>
-   {target.options.map(key=>{
+   {actions.length>0&&<h3>{l("Allowed actions within this role","এই দায়িত্বের আওতায় যা করতে পারবেন")}</h3>}
+   {[...new Set(actions.map(p=>p.module))].map(module=>{
+    const rows=actions.filter(p=>p.module===module&&matches(module+" "+readable(p.label)));
+    return rows.length?<details className="studio-group" key={module} open={!!filter}>
+     <summary>{readable(module)}</summary>
+     {rows.map(p=>{
+      const allowed=target.levels[p.key]!==0;
+      return <label key={p.key} className="studio-row">
+       {readable(p.label)}
+       <input type="checkbox" checked={allowed} disabled={busy} onChange={()=>save.submit({id:target.id,key:p.key,level:allowed?"0":"3"},{method:"post"})}/>
+      </label>;
+     })}
+    </details>:null;
+   })}
+   {target.options.length>0&&<h3>{l("Data and staff access","তথ্য ও কর্মী ব্যবস্থাপনা")}</h3>}
+   {target.options.filter(key=>matches(labels[key])).map(key=>{
     const on=target.on.includes(key);
-    return <save.Form method="post" key={target.id+key} style={{display:"flex",justifyContent:"space-between",padding:"12px 0",borderBottom:"1px solid #94a3b844"}}>
+    return <save.Form method="post" className="studio-row" key={target.id+key}>
      <input type="hidden" name="id" value={target.id}/><input type="hidden" name="key" value={key}/>
      <span>{labels[key]}</span>
-     <button role="switch" aria-label={labels[key]} aria-checked={on} disabled={save.state!=="idle"} name="on" value={on?"0":"1"}>{on?"ON":"OFF"}</button>
+     <button className="studio-toggle" role="switch" aria-label={labels[key]} aria-checked={on} disabled={busy} name="on" value={on?"0":"1"}>
+      {on?l("On","চালু"):l("Off","বন্ধ")}
+     </button>
     </save.Form>;
    })}
-   <p role="status">{save.state!=="idle"?"Saving…":save.data?.saved?"Saved":""}</p></>:<p>No eligible assignments.</p>}
- </main>;
+  </div>:<p>{l("No staff or groups available.","কোনো কর্মী বা দল পাওয়া যায়নি।")}</p>}
+ </StudioShell>;
 }

@@ -1,3 +1,4 @@
+import {RestoreSectionDefaults} from "../components/RestoreSectionDefaults";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { data, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
@@ -144,6 +145,7 @@ export default function BkashPayBillV14Settings() {
       </p>
       <button type="button" disabled={busy} onClick={()=>void check()}>{label("Check local setup","সেটআপ যাচাই")}</button>
       {status&&<>
+        <RestoreSectionDefaults busy={busy} description={["Turn off PayBill. Keep credentials and previous transactions.","পেবিল বন্ধ হবে। সংরক্ষিত তথ্য ও লেনদেন থাকবে।"]} restore={()=>check(false)}/>
         <button type="button" role="switch" aria-checked={status.enabled} disabled={busy} onClick={()=>void check(!status.enabled)}>PayBill {status.enabled?"ON":"OFF"}</button>
         <p>{status.ingress?label("Inbound route configured","ইনবাউন্ড রুট সেট করা আছে"):label("Inbound route unavailable","ইনবাউন্ড রুট সেট করা নেই")}</p>
       </>}

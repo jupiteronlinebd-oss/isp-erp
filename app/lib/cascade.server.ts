@@ -157,11 +157,28 @@ export async function cascade(env:AuthEnv,actor:StaffSession){
    if(!owner&&prior&&!prior.delegated&&(!prior.on&&on||levelValue!==undefined&&levelValue>(prior.level??3)))return denied();
    const choice={on,level:levelValue,by:me.id,at:new Date().toISOString(),delegated:!owner,assignment:person?signature(person):""};
    policy[id]={...policy[id],[key]:choice};
+   await persistPolicy(id,{key,on,level:levelValue});
+ }
+ async function restoreAccess(id:string){
+   if(!canManage||id===member(me.id))return denied();
+   const target=(await editor()).targets.find(t=>t.id===id);
+   if(!target)return denied();
+   const next={...policy[id]};
+   for(const [key,prior] of Object.entries(next)){
+    if(!prior.on||(!owner&&(!prior.delegated||prior.by!==me.id)))continue;
+    // Removing an override could revive a broader inherited grant. Keep
+    // restrictions in place and reset only explicit grants on this subject.
+    next[key]={...prior,on:false,level:prior.level===undefined?undefined:0,by:me.id,at:new Date().toISOString()};
+   }
+   policy[id]=next;
+   await persistPolicy(id,{operation:"restore-access"});
+ }
+ async function persistPolicy(id:string,details:Record<string,unknown>){
    const [write]=await db.batch([
     db.prepare(`INSERT INTO settings(key,value) SELECT ?,? WHERE (SELECT value FROM settings WHERE key=?) IS ?
        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`).bind(store,JSON.stringify(policy),store,raw),
     db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'access.change','security','permission',?,? WHERE changes()=1")
-      .bind(me.id,id,JSON.stringify({tenant,tier,role:me.role,key,on,level:levelValue}))]);
+      .bind(me.id,id,JSON.stringify({tenant,tier,role:me.role,...details}))]);
    if(write.meta.changes!==1)throw new Response("Permissions changed. Refresh.",{status:409});
  }
  async function auditAction(key:string,fileType?:string){
@@ -173,5 +190,5 @@ export async function cascade(env:AuthEnv,actor:StaffSession){
    if(!allowed.has(key))return denied();
    await auditAction(key,fileType);
  }
- return {allowed,canManage,editor,save,audit,auditAction,owner,level,pathLevel,cards,permission};
+ return {allowed,canManage,editor,save,restoreAccess,audit,auditAction,owner,level,pathLevel,cards,permission};
 }

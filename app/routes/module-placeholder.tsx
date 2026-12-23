@@ -1,3 +1,4 @@
+import {RestoreSectionDefaults} from "../components/RestoreSectionDefaults";
 import "../styles/settings-workspace.css";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import {InventoryDeviceForm} from "../components/DeviceForm";
@@ -982,11 +983,11 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
   }catch{setNotice("Delivery logs unavailable");setKpi(null);setLogs(null);setBalances({});setLogCoverage(false);}
  };
  useEffect(()=>{void loadLogs();},[]);
- const perform=async(action:"reveal"|"profile-save"|"profile-toggle"|"profile-delete"|"live-toggle"|"test"|"individual"|"bulk"|"custom",targetOverride?:typeof provider)=>{
+ const perform=async(action:"reveal"|"profile-save"|"profile-toggle"|"profile-delete"|"live-toggle"|"test"|"individual"|"bulk"|"custom",targetOverride?:typeof provider,forceOff=false)=>{
   if(busy)return;setBusy(true);setNotice("");setRevealed(null);
   try{
    const target=targetOverride??(action==="profile-delete"?toggleTarget||provider:provider),targetStatus=status.find(row=>row.provider===target);
-   const payload=action==="live-toggle"?{action,enabled:!liveEnabled}:action==="reveal"||action==="profile-save"||action==="profile-toggle"||action==="profile-delete"?{action,provider:target,...(action==="reveal"||action==="profile-delete"?{password}:{}),credentials:action==="profile-save"?(isCustomSmsGateway(target)?{...profile,endpoint}:profile):undefined,endpoint,enabled:!targetStatus?.enabled}:action==="custom"?{action,provider,request_id:crypto.randomUUID(),mobile_numbers:customNumbers,consent_confirmed:consent,message}:{action,provider,request_id:crypto.randomUUID(),customer_id:ids[0],customer_ids:ids,consent_confirmed:consent,message};
+   const payload=action==="live-toggle"?{action,enabled:forceOff?false:!liveEnabled}:action==="reveal"||action==="profile-save"||action==="profile-toggle"||action==="profile-delete"?{action,provider:target,...(action==="reveal"||action==="profile-delete"?{password}:{}),credentials:action==="profile-save"?(isCustomSmsGateway(target)?{...profile,endpoint}:profile):undefined,endpoint,enabled:!targetStatus?.enabled}:action==="custom"?{action,provider,request_id:crypto.randomUUID(),mobile_numbers:customNumbers,consent_confirmed:consent,message}:{action,provider,request_id:crypto.randomUUID(),customer_id:ids[0],customer_ids:ids,consent_confirmed:consent,message};
    const result=await request(payload);
    if(action==="reveal"){setRevealed(result.credentials||null);if(mappedGateway&&result.credentials){const c=result.credentials;setProfile(prev=>({...Object.fromEntries(Object.entries(c).filter(([k])=>SMS_MAPPED_PUBLIC_FIELDS.includes(k))),...prev}));}}
    else if(action==="live-toggle"){setNotice("Live SMS setting saved");void revalidator.revalidate();}
@@ -1046,6 +1047,7 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  <nav id="sms-settings-rail" aria-label={t("SMS sections")} className="sms-tabs settings-rail-nav" onKeyDown={event=>{if(event.key==="Escape"&&railOpen){setRailOpen(false);railToggle.current?.focus();}}}>{tabs.map(name=><button key={name} type="button" aria-pressed={tab===name} onClick={()=>{setTab(name);if(name===tabs[3])void loadLogs(true);if(railToggle.current?.offsetWidth){setRailOpen(false);railToggle.current.focus();}}}>{t(name)}{name===tabs[1]?" ("+templates.filter(row=>row.id!=="monthly_bill").length+")":""}</button>)}</nav>
  <div className="settings-rail-panel">
  {notice&&<p role="status" className="sms-notice">{t(notice)}</p>}
+ {tab===tabs[0]&&vaultAvailable&&<RestoreSectionDefaults busy={busy} description={["Turn off live SMS delivery. Keep providers, templates and history.","সরাসরি এসএমএস পাঠানো বন্ধ হবে। গেটওয়ে, টেমপ্লেট ও ইতিহাস থাকবে।"]} restore={()=>perform("live-toggle",undefined,true)}/>}
  {tab===tabs[0]&&<div className="sms-card sms-title-row"><div><strong>{t("Live SMS delivery")}</strong><p>{t(liveGateLocked?"Locked OFF by deployment policy":liveEnabled?"Live SMS enabled; recipient consent required.":"OFF · Configuration and previews remain available.")}</p></div><button role="switch" aria-label={t("Live SMS delivery")} aria-checked={liveEnabled} type="button" className="sms-switch" disabled={busy||!vaultAvailable||(liveGateLocked&&!liveEnabled)} onClick={()=>void perform("live-toggle")}><span/></button></div>}
  {(!liveEnabled||!masterEnabled)&&tab!==tabs[0]&&<p className="sms-notice">{t("Live SMS delivery is disabled. Configuration, template editing and previews remain available.")}</p>}
  {tab===tabs[0]?<div className="sms-gateway-grid">

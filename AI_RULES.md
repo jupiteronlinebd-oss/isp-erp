@@ -413,3 +413,11 @@ Apply the three tiers above to every new or existing resource, including direct 
   - 403 Access Denied: এই মডিউল বা পেজটি দেখার অনুমতি আপনার নেই।
   - Read-Only Access: আপনার শুধুমাত্র তথ্য দেখার (Read) অনুমতি আছে। পরিবর্তন বা এক্সপোর্ট করার অনুমতি নেই।
   - Write Permission Limited: আপনি তথ্য যোগ বা এডিট করতে পারবেন, কিন্তু ডিলিট, এক্সপোর্ট বা সেটিংস পরিবর্তনের অনুমতি নেই।
+
+## Data-dependency protection for Studio and all settings
+
+- No delete while data exists. Before removing, archiving, replacing, resetting, restoring or importing over a menu, submenu, form field, table column or dashboard card, resolve its stable ID and underlying record dependencies in the authenticated installation. Include disabled items, children and indirect references. Preserve separate tenant, branch and POP ownership. Hiding an item is reversible and must retain its data.
+- Count actual non-empty records on the server. Numeric zero, false and file references count. Never trust a client-supplied count. Recheck in the write transaction and reject any positive count with HTTP 409 and a bilingual message. Never interpret a read failure or an unknown binding as zero.
+- Use “Cannot Delete: এই ফিল্ড বা মেনুতে বর্তমানে [N]টি তথ্য জমা আছে। এটি ডিলিট করতে হলে আগে তথ্যগুলো অন্য ফিল্ডে ট্রান্সফার করুন অথবা খালি করুন।” Replace [N] with the current count. Offer a permitted transfer only when the record owner, target, type and options are compatible. Never overwrite an occupied target, infer a cross-module record mapping or leak values in previews or logs.
+- Moves and explicitly confirmed clearing of custom values require separate authorization, current schema and data versions, an atomic D1 transaction, actor audit and a fresh count before deletion. Never purge customer, billing, payment, audit or log records through the builder. Only a confirmed zero dependency count permits removal.
+- Restore Default Settings requires a named section, current edit entitlement and one explicit confirmation. Reset only that section. Preserve stored records, credentials, scoped access ceilings and other settings. Never grant permissions, enable delivery or activate payments as a reset side effect. Test simultaneous edits, ownership, rollback and isolation.
