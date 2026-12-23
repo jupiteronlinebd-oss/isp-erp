@@ -70,6 +70,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:tabs.roles},
       {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:studio&&hasPermission(session,"ui.customize")},
       {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:hasPermission(session,invoiceBrandPermission)},
+      {title:"AI & System Rules",description:"Private owner-only constitution",to:"/settings/ai-constitution",show:platform},
       {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:platform&&(tabs.roles||hasPermission(session,"backup.view"))},
     ]
   };

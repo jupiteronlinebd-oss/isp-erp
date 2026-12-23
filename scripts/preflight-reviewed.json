@@ -257,7 +257,8 @@
     "migrations/enterprise/0005_inv_industry.sql": "f58758043d3bac95a618a8ad4c4b0b4219e062a19e4f31a79058f076f679770c",
     "migrations/enterprise/0006_inv_products.sql": "5866a7de15706a9b9852749b606954ea6eb2cffd27d3124c7380467e259bf26f",
     "migrations/enterprise/0007_inv_standalone_presets.sql": "c7d19e33123e8ebdf550106b85acc780a6ab9dc73aef314f311cbe591e44d77c",
-    "migrations/enterprise/0008_inv_vendor_purchase_links.sql": "abfa7d367d1c79b7d95223f10a832a53d44964e4c3472188ca8c02c08b688de5"
+    "migrations/enterprise/0008_inv_vendor_purchase_links.sql": "abfa7d367d1c79b7d95223f10a832a53d44964e4c3472188ca8c02c08b688de5",
+    "migrations/2026-12-24-ai-constitution.sql": "d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c"
   },
   "edges": [
     "app/lib/auto-suspend.ts -> app/lib/sms.ts",
@@ -393,5 +394,5 @@
     "workers/app.ts runAutoSuspend 2",
     "workers/app.ts sendSms 5"
   ],
-  "tests": "21939638a6b355f6cb1823386d29bc5df1d3459d13c155c845d3f478c131af9f"
+  "tests": "47a245e068131e9e2b590826798a1bd851277a79b93b8db796675d879acab90c"
 }

@@ -36,6 +36,8 @@ export default [
   route("settings/nocode-studio","routes/settings.nocode-studio.tsx"),
   route("settings", "routes/settings.master.tsx"),
   route("settings/master", "routes/settings.master.tsx", {id:"settings-master"}),
+  route("settings/ai-constitution","routes/settings.ai-constitution.tsx"),
+  route("api/ai-constitution","routes/api.ai-constitution.ts"),
   route("settings/automatic-activity", "routes/automatic-activity.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
   route("billing/payment-receipt", "routes/billing-payment-receipt.tsx"),

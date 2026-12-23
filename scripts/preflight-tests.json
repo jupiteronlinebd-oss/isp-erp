@@ -5,7 +5,7 @@
     "test-route-error-boundary.cjs", "test-mobile-unified-login.py", "test-staff-api-scope.mjs", "test-sms-master-switch.mjs"
   ],
   "sms": ["test-sms-preview.mjs","test-sms-dispatch-policy.mjs","test-field-dispatch.mjs","test-phase2-business.mjs","test-collector-schedule-hook.mjs"],
-  "auth": ["test-session-location-guard.mjs","test-native-staff-passkey.mjs","test-pop-authorization.mjs","test-tenant-business-boundaries.mjs","test-master-settings-isolation.mjs"],
+  "auth": ["test-session-location-guard.mjs","test-native-staff-passkey.mjs","test-pop-authorization.mjs","test-tenant-business-boundaries.mjs","test-master-settings-isolation.mjs","test-ai-constitution.mjs","test-source-privacy.mjs"],
   "network": [
     "test-pppoe-control-bridge.py","test-jos-r5-pppoe-control.py","test-mikrotik-pppoe-agent-migration.py",
     "test-router-agent-schema-compat.mjs","test-pppoe-agent-online-duration.mjs","test-pppoe-accounting-customer-scope.mjs",

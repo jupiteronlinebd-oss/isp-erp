@@ -154,6 +154,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       // Preserve the original menu IDs used by published layouts and role grants.
       {to:"/settings",label:"General Settings"},
       {to:"/settings/master",label:"Master Settings",bn:"মাস্টার সেটিংস",menuKey:"settings.master"},
+      {to:"/settings/ai-constitution",label:"AI & System Rules",bn:"এআই ও সিস্টেম নিয়ম",menuKey:"settings.ai-constitution"},
       {to:"/settings/customizer",catalogIndex:1,label:"Menu Organizer"},
       {to:"/settings/invoice-brand",catalogIndex:2,label:"Invoice settings"},
       {to:"/settings/billing-grace",catalogIndex:3,label:"Default grace period"},

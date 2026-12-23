@@ -7,7 +7,7 @@ export const masterGroups = [
  {id:"staff",en:"Staff, Security & UI Studio",bn:"স্টাফ, নিরাপত্তা ও ডিজাইন"},
 ] as const;
 export type MasterGroupId=(typeof masterGroups)[number]["id"];
-export type PlatformSettingsArea="subscription"|"collector"|"storage"|"recovery"|"ui_studio";
+export type PlatformSettingsArea="subscription"|"collector"|"storage"|"recovery"|"ui_studio"|"constitution";
 export const mobileSettingsPaths=["/mobile-app","/downloads/android","/settings/mobile-presentation"] as const;
 export function isMobileSettingsLink(to:string){
  const path=to.split(/[?#]/,1)[0].replace(/\/$/,"");
@@ -18,6 +18,7 @@ export const platformSettingsRoutes:Readonly<Record<string,PlatformSettingsArea>
  "/network/collector/ubuntu":"collector",
  "/storage-governance":"storage",
  "/settings/disaster-recovery":"recovery",
+ "/settings/ai-constitution":"constitution",
  "/settings/customizer":"ui_studio",
  "/settings/nocode-studio":"ui_studio",
 };
@@ -33,7 +34,7 @@ export const masterGroupTargets:Readonly<Record<MasterGroupId,readonly string[]>
  server:["/settings/network-connectors","/network/collector/ubuntu","/storage-governance","/btrc/settings","/backup-settings","/settings/disaster-recovery"],
  network:["/settings/upstream-failover","/network/collector","/configuration/zone","/configuration/sub-zone","/configuration/box","/configuration/district","/configuration/upazila","/configuration/package","/configuration/protocol-type","/configuration/connection-type","/configuration/client-type","/configuration/billing-status","/network/ip-management"],
  notifications:["/settings/list-layout/clients","/settings/list-layout/billing","/settings/master#report-export-controls"],
- staff:["/staff-permissions","/settings/attendance-shifts","/security-geofence","/settings/master#login-location","/security-activity","/field/tasks","/settings/customizer?tab=menu","/settings/nocode-studio?tab=menu","/settings/nocode-studio?tab=card","/settings/nocode-studio?tab=inspect","/settings/nocode-studio?tab=field","/modules/settings#appearance-display","/settings/nocode-studio?tab=theme","/settings/nocode-studio?tab=text","/settings/nocode-studio"],
+ staff:["/settings/ai-constitution","/staff-permissions","/settings/attendance-shifts","/security-geofence","/settings/master#login-location","/security-activity","/field/tasks","/settings/customizer?tab=menu","/settings/nocode-studio?tab=menu","/settings/nocode-studio?tab=card","/settings/nocode-studio?tab=inspect","/settings/nocode-studio?tab=field","/modules/settings#appearance-display","/settings/nocode-studio?tab=theme","/settings/nocode-studio?tab=text","/settings/nocode-studio"],
 };
 export function groupMasterRows<T extends {href:string}>(rows:readonly T[]){
  const byHref=new Map<string,T>();
