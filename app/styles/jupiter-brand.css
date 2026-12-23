@@ -851,6 +851,8 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 /* The responsive drawer and its backdrop must form one ordered layer even
    when a phone reports a desktop-sized CSS viewport. */
 @media screen and (max-width:1100px), screen and (max-device-width:760px){
+ /* Clip the closed drawer without creating a scroll container above the sticky dashboard header. */
+ .j-shell[data-jupiter-brand]:has(>.j-main>.j-topbar[data-dashboard="true"]){overflow-x:clip}
  .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar-backdrop{position:fixed!important;inset:0!important;z-index:1400!important}
  /* A closed drawer must not paint independently visible descendants during
     its exit transition. The closed backdrop must not cover or intercept the page. */

@@ -215,6 +215,14 @@ async function checkLedgerSources(page,table,start,expected,view){
    await page.keyboard.press("Escape");
    await page.locator(".j-sidebar.j-sidebar-open").waitFor({state:"detached"});
   }
+  await pending.evaluate(link=>link.scrollIntoView({block:"center",behavior:"instant"}));
+  assert.ok(await topbar.evaluate(bar=>{
+   const actions=bar.querySelectorAll("[data-header-shortcut]");
+   return scrollY>0&&Math.abs(bar.getBoundingClientRect().top)<1&&actions.length===4&&[...actions].every(a=>{
+    const box=a.getBoundingClientRect();
+    return a.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
+   });
+  }),"Phone header actions remain tappable when scrolled to Client status");
   console.log("PASS dashboard header, mobile controls, scoped Pending Clients and saved menu across themes and languages");
   for (const [width, mode, language] of [[360,"dark","bn"],[1440,"light","en"]]) {
    await page.setViewportSize({width,height:width===360?800:900});
