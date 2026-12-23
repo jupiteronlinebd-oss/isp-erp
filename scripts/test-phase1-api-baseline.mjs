@@ -381,6 +381,32 @@ const uniformApproval={
   ],
   "acceptance_evidence": "Exact mandatory ERP checks and focused provider/runtime regression before live publication; no existing database or settlement mutation."
 };
+const paymentFormApproval={
+  "id": "owner-20261223-payment-gateway-form-uat-config",
+  "status": "approved-pending-live-confirmation",
+  "owner_warning": "PR #1098 exact isolated Phase 1 guard rejected settings-payments.tsx drift from 13d72a004b9b180a6b8ea51fe0fc0e3e13fd683c2c40799c6f799f6b9bbd2c17 to df251c86610fca0bb8d9117694948f11325b02a6ac5a4f42aaa72d8664763170. Only the exact candidate may be authorized; no other security lock or vault changes.",
+  "owner_approval": "2026-12-23 Asia/Dhaka: হ্যাঁ, আমি অনুমোদন দিচ্ছি। app/routes/settings-payments.tsx ফাইলের এই নির্দিষ্ট Candidate SHA-256 (df251c86610fca0bb8d9117694948f11325b02a6ac5a4f42aaa72d8664763170) অনুমোদিত। অন্য সব security lock ও encrypted vault সুরক্ষা অক্ষত রেখে এখন QA, Main Merge এবং erp.jupiterbd.net-এ নিরাপদ Production Release সম্পন্ন করো।",
+  "reason": "Record the exact PR #1098 payment settings form candidate only. Scoped credential/endpoint edits, UTC validity metadata and saved merchant selection; encrypted vault, tenant isolation, UAT allowlist and verified settlement safeguards remain enforced.",
+  "source_commit": "877a60675db1422922c424c4295d373211541850",
+  "previous_baseline": "f19548f91310f26ffc4816a11ace2a3c04d7cc8a; retain historical accepted settings-payments.tsx baseline and prior owner-approved candidate 13d72a004b9b180a6b8ea51fe0fc0e3e13fd683c2c40799c6f799f6b9bbd2c17.",
+  "affected_boundaries": [
+    "phase1-additional-payment-gateway-form-uat-config"
+  ],
+  "affected_files": [
+    "app/routes/settings-payments.tsx",
+    "docs/mikrotik-pppoe-installer-freeze.json",
+    "scripts/test-phase1-api-baseline.mjs"
+  ],
+  "approved_changes": [
+    {
+      "path": "app/routes/settings-payments.tsx",
+      "baseline_sha256": "61a56067c9fa1b5244efb0e318d4d4ad043d74af7a4c063c7905eddb86b1090a",
+      "previous_candidate_sha256": "13d72a004b9b180a6b8ea51fe0fc0e3e13fd683c2c40799c6f799f6b9bbd2c17",
+      "candidate_sha256": "df251c86610fca0bb8d9117694948f11325b02a6ac5a4f42aaa72d8664763170"
+    }
+  ],
+  "acceptance_evidence": "Exact source 877a60675db1422922c424c4295d373211541850: Validate ERP Build run 51344908027 passed; push ERP Preflight 51344895790 passed. PR isolated check 51344907686 rejected the previous owner-locked hash. Revised exact PR and Main checks, safe production release and post-live verification still required."
+};
 const vaultApproval={
   "id": "owner-20261222-payment-merchant-vault-exact",
   "status": "approved-pending-live-confirmation",
@@ -414,7 +440,7 @@ function verifyVaultApproval(value){
 }
 function verifyV2Approval(value){
   const paths=v2Approval.approved_changes.map(c=>c.path);
-  const records=value.owner_unfreeze_records.filter(r=>r&&r.id!==previewApproval.id&&r.id!==erpTestApproval.id&&r.id!==v2RuntimeApproval.id&&r.id!==paymentUiApproval.id&&r.id!==nagadApproval.id&&r.id!==nagadEgressApproval.id&&r.id!==nagadAuditApproval.id&&r.id!==upayApproval.id&&r.id!==uniformApproval.id&&(
+  const records=value.owner_unfreeze_records.filter(r=>r&&r.id!==previewApproval.id&&r.id!==erpTestApproval.id&&r.id!==v2RuntimeApproval.id&&r.id!==paymentUiApproval.id&&r.id!==nagadApproval.id&&r.id!==nagadEgressApproval.id&&r.id!==nagadAuditApproval.id&&r.id!==upayApproval.id&&r.id!==uniformApproval.id&&r.id!==paymentFormApproval.id&&(
     r.id===v2Approval.id||r.affected_boundaries?.some(b=>v2Approval.affected_boundaries.includes(b))||
     r.approved_changes?.some(c=>paths.includes(c?.path))||paths.includes(r.approved_change?.path)
   ));
@@ -438,6 +464,10 @@ function verifyV2Approval(value){
   const uniformRecords=value.owner_unfreeze_records.filter(r=>r&&(r.id===uniformApproval.id||r.affected_boundaries?.includes(uniformApproval.affected_boundaries[0])));
   assert.equal(uniformRecords.length,1);assert.deepEqual(uniformRecords[0],uniformApproval);
   assert.equal(uniformApproval.approved_changes[0].previous_candidate_sha256,upayApproval.approved_changes[0].candidate_sha256);
+  const paymentFormRecords=value.owner_unfreeze_records.filter(r=>r&&(r.id===paymentFormApproval.id||r.affected_boundaries?.includes(paymentFormApproval.affected_boundaries[0])));
+  assert.equal(paymentFormRecords.length,1,"Exactly one scoped approved payment form candidate");
+  assert.deepEqual(paymentFormRecords[0],paymentFormApproval,"Payment form exception exceeds exact owner-approved scope");
+  assert.equal(paymentFormApproval.approved_changes[0].previous_candidate_sha256,uniformApproval.approved_changes[0].candidate_sha256);
   const upayRecords=value.owner_unfreeze_records.filter(r=>r&&(r.id===upayApproval.id||r.affected_boundaries?.includes(upayApproval.affected_boundaries[0])));
   assert.equal(upayRecords.length,1,"Exactly one upay scoped approval");assert.deepEqual(upayRecords[0],upayApproval);
   assert.equal(upayApproval.approved_changes[0].previous_candidate_sha256,nagadAuditApproval.approved_changes[0].candidate_sha256);
@@ -520,7 +550,9 @@ function verify(value,read){
     if(uniform)assert.equal(entry.sha256,uniform.baseline_sha256);
     const vault=vaultApproval.approved_changes.find(change=>change.path===entry.path);
     if(vault)assert.equal(entry.sha256,vault.baseline_sha256,"Historical merchant vault baseline changed");
-    const expected=vault?.candidate_sha256??uniform?.candidate_sha256??upay?.candidate_sha256??audit?.candidate_sha256??egress?.candidate_sha256??nagad?.candidate_sha256??paymentUi?.candidate_sha256??(publisher?recoveryPublisherApproval.approved_changes[0].candidate_sha256:timer?.candidate_sha256??v2Runtime?.candidate_sha256??erpTest?.candidate_sha256??preview?.candidate_sha256??v2?.candidate_sha256??entry.sha256);
+    const paymentForm=paymentFormApproval.approved_changes.find(change=>change.path===entry.path);
+    if(paymentForm)assert.equal(entry.sha256,paymentForm.baseline_sha256,"Historical Payments form baseline changed");
+    const expected=paymentForm?.candidate_sha256??vault?.candidate_sha256??uniform?.candidate_sha256??upay?.candidate_sha256??audit?.candidate_sha256??egress?.candidate_sha256??nagad?.candidate_sha256??paymentUi?.candidate_sha256??(publisher?recoveryPublisherApproval.approved_changes[0].candidate_sha256:timer?.candidate_sha256??v2Runtime?.candidate_sha256??erpTest?.candidate_sha256??preview?.candidate_sha256??v2?.candidate_sha256??entry.sha256);
     assert.equal(hash(read(entry.path).replace(/\r\n/g,"\n")),expected,`Owner-locked Phase 1 baseline changed: ${entry.path}`);
   }
 }
@@ -617,6 +649,19 @@ reject(value=>{vaultRecord(value).approved_changes[0].candidate_sha256="0".repea
 reject(value=>{vaultRecord(value).affected_boundaries.push("unapproved-boundary");});
 reject(value=>{vaultRecord(value).affected_files.push("app/lib/payment-settlement.server.ts");});
 reject(value=>{vaultRecord(value).status="accepted-live";});
+const paymentFormRecord=value=>value.owner_unfreeze_records.find(r=>r.id===paymentFormApproval.id);
+const paymentFormPath=paymentFormApproval.approved_changes[0].path;
+reject(value=>{value.owner_unfreeze_records=value.owner_unfreeze_records.filter(r=>r.id!==paymentFormApproval.id);});
+reject(value=>{value.owner_unfreeze_records.push(structuredClone(paymentFormRecord(value)));});
+reject(value=>{value.owner_unfreeze_records.push({id:"unapproved-payment-form",approved_changes:[paymentFormApproval.approved_changes[0]]});});
+reject(value=>{paymentFormRecord(value).approved_changes[0].path="app/lib/payment-merchant-vault.server.ts";});
+reject(value=>{paymentFormRecord(value).approved_changes[0].baseline_sha256="0".repeat(64);});
+reject(value=>{paymentFormRecord(value).approved_changes[0].previous_candidate_sha256="0".repeat(64);});
+reject(value=>{paymentFormRecord(value).approved_changes[0].candidate_sha256="0".repeat(64);});
+reject(value=>{paymentFormRecord(value).affected_boundaries.push("unapproved-boundary");});
+reject(value=>{paymentFormRecord(value).affected_files.push("app/lib/payment-merchant-vault.server.ts");});
+reject(value=>{paymentFormRecord(value).status="accepted-live";});
+reject(()=>{},path=>path===paymentFormPath?read(path)+"\n// unapproved drift\n":read(path));
 verify(manifest,path=>read(path).replace(/\r\n/g,"\n").replace(/\n/g,"\r\n"));
 console.log(`PASS Phase 1 owner-confirmed 2044cc4 baseline: 67 canonical boundaries retained; 14 additional files verified against historical or explicitly approved exact candidate hashes, including merchant vault; ${rejected} rejection fixtures and CRLF checkout passed. New post-live lifetime acceptance remains pending.`);
 
