@@ -1,3 +1,5 @@
+import {cascade} from "../lib/cascade.server";
+import {authorizedExport} from "../lib/transfer-access";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import { loadPendingCollections } from "../lib/pending-collections.server";
 import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
@@ -275,6 +277,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     for(const row of rows.results as any[]){row.connection_history=history.get(Number(row.id));row.online_since=row.connection_history?.currentSessionStartedAt??null;}
   }
   const listView=await listForStaff(db,session,"billing",rows.results,layout,env);
+  const rights=await cascade(env,session);
+  if(!rights.allowed.has("clients.phone"))for(const row of rows.results){
+    Object.assign(row,{phone:null,mobile_number:null,customer_phone:null});
+  }
+  listView.items=listView.items.filter(i=>{
+    if(["excel","csv","print"].includes(i.id))return rights.allowed.has("billing.export");
+    if(i.id==="download")return rights.allowed.has("billing.print");
+    if(i.id==="import")return rights.allowed.has("clients.import");
+    if(i.id.startsWith("bulk-"))return rights.allowed.has("clients.bulk");
+    return true;
+  });
   // New presentation aliases obey the original column's server-side permissions.
   const canNetworkDetails=(adminScope||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&readable("Server")&&readable("M.Status / Last Seen");
   if(canNetworkDetails&&rows.results.length){
@@ -387,7 +400,7 @@ export default function BillingListPage(){
     } finally { setBulkBusy(false); }
   };
   const pageCommands={
-    excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
+    excel:<button onClick={()=>void authorizedExport("billing.export","xls",excel)}/>,csv:<button onClick={()=>void authorizedExport("billing.export","csv",csv)}/>,print:<button onClick={()=>void authorizedExport("billing.export","print/pdf",()=>window.print())}/>,
     refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
     download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
     sms:d.canNotify&&d.smsConfigured&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,

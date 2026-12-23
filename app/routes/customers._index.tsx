@@ -1,3 +1,5 @@
+import {cascade} from "../lib/cascade.server";
+import {authorizedExport} from "../lib/transfer-access";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import { loadPendingCollections } from "../lib/pending-collections.server";
 import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
@@ -243,6 +245,17 @@ async function loadCustomerDirectory({ context, request }: LoaderFunctionArgs, i
   const popOptions=[...new Map(networkOptions.filter((row:any)=>row.pop_id&&row.pop_name).map((row:any)=>[Number(row.pop_id),{id:Number(row.pop_id),branch_id:Number(row.branch_id),name:String(row.pop_name)}] as const)).values()];
 
   const listView = await listForStaff(db,session,"clients",data,layout,env);
+  const rights=await cascade(env,session);
+  if(!rights.allowed.has("clients.phone"))for(const row of data){
+    Object.assign(row,{phone:null,mobile_number:null,customer_phone:null});
+  }
+  listView.items=listView.items.filter(i=>{
+    if(["excel","csv","print"].includes(i.id))return rights.allowed.has("clients.export");
+    if(i.id==="download")return rights.allowed.has("billing.print");
+    if(i.id==="import")return rights.allowed.has("clients.import");
+    if(i.id.startsWith("bulk-"))return rights.allowed.has("clients.bulk");
+    return true;
+  });
   if(hasPermission(session,"payments.view")&&filterPayments&&mayReadColumn("B.Status"))
     await loadPendingCollections(db,session,data);
   const ledgerNetwork=allowedLedgerNetwork(canNetworkDetails&&ledgerFieldOn(listView,"c18")&&ledgerFieldOn(listView,"c19"),canSearchMac&&ledgerFieldOn(listView,"c10"),adminScope,(adminScope||hasPermission(session,"network.olt.view"))&&listView.items.some(i=>i.id==="laser"),ledgerFieldOn(listView,"c8"));
@@ -504,7 +517,7 @@ const { allowedSort, preferenceOwner, listView, data, search, status, inactivePe
         <BillingReferenceActions className="customer-reference-actions">
           {configuring&&listView.canManage&&<Link data-menu-key="clients-visible-settings" className="list-config-link" to="/settings/list-layout/clients">⚙ {t("List settings")}</Link>}
           <ListActions compact list="clients" mode="page" view={listView} selected={selected.length} commands={{
-            excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
+            excel:<button onClick={()=>void authorizedExport("clients.export","xls",downloadExcel)}/>,csv:<button onClick={()=>void authorizedExport("clients.export","csv",downloadCsv)}/>,print:<button onClick={()=>void authorizedExport("clients.export","print/pdf",()=>window.print())}/>,
             refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
             download:canBillingView&&<button disabled={downloadInvoicesDisabled} onClick={downloadInvoices}/>,
             sms:canNotify&&smsConfigured&&<button disabled={!selected.length||!smsConfigured||bulkBusy} onClick={()=>void notifySelected("sms")}/>,

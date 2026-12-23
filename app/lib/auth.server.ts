@@ -259,7 +259,16 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
    }else await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
   }
   stage="permissions";
-  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staffId,staff.role)};
+  // Scope takes precedence over legacy administrator wildcards. Recompute
+  // on session verification so moving a manager to a POP drops global rights.
+  const scoped=admin&&await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(staffId).first();
+  const role=scoped?"scoped_admin":staff.role;
+  const current={staffId:Number(staff.id),name:staff.name,email:staff.email,role,permissions:await currentStaffPermissions(env.DB,staffId,role)};
+  if(env.PAYMENT_POLICY_MODE&&!current.permissions.includes("*")){
+   const rights=await import("./cascade.server").then(m=>m.cascade(env,current));
+   current.permissions=current.permissions.filter(rights.permission);
+  }
+  return current;
  }catch(error){console.error("staff_session_verify_failed",{stage,reason:sessionVerifyReason(error),ray:request.headers.get("CF-Ray")||undefined});if(options.throwOnError)throw error;return null;}
 }
 export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}

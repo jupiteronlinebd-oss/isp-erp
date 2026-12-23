@@ -72,13 +72,19 @@ export async function saveGlobalProfile(env:GlobalEnv,tenant:string,input:{id:st
  if(["nagad","NAGAD_CHECKOUT"].includes(input.provider))Object.assign(values,normalizedNagadKeys(values,input.environment as NagadMode));
  if(input.validity&&!parseValidity(dateValue(input.validity.activationAtMs),dateValue(input.validity.expiryAtMs)))throw Error("INVALID_MERCHANT_VALIDITY_DATES");
  const validity=input.validity??(previous?{activationAtMs:previous.metadata.activationAtMs??null,expiryAtMs:previous.metadata.expiryAtMs??null}:undefined);
- const now=new Date().toISOString();
- const metadata:GlobalMerchantDraft={id:previous?.metadata.id??crypto.randomUUID(),provider:input.provider,environment:input.environment,accountName:input.accountName,createdAt:previous?.metadata.createdAt??now,updatedAt:now,desiredEnabled:input.desiredEnabled,configured:true,...validity};
+ // A switch alone doesn't change the credential revision verified by Nagad.
+ const prior=previous?.metadata;
+ const unchanged=!!previous&&!!prior&&prior.accountName===input.accountName&&
+  (prior.activationAtMs??null)===(validity?.activationAtMs??null)&&(prior.expiryAtMs??null)===(validity?.expiryAtMs??null)&&
+  Object.keys(previous.values).length===Object.keys(values).length&&Object.entries(values).every(([k,v])=>previous.values[k]===v);
+ const stamp=prior?.updatedAt??prior?.createdAt;
+ const now=unchanged&&stamp?stamp:new Date(Math.max(Date.now(),(Date.parse(stamp??"")||0)+1)).toISOString();
+ const metadata:GlobalMerchantDraft={id:previous?.metadata.id??crypto.randomUUID(),provider:input.provider,environment:input.environment,accountName:input.accountName,createdAt:previous?.metadata.createdAt??now,updatedAt:now,desiredEnabled:input.desiredEnabled,configured:true,...(unchanged?{connection:prior?.connection}:{}),...validity};
  const encrypted=await encryptMerchant(values,secret,scope(tenant,metadata));
  // Explicit save only, no merchant activation, scope, settlement or proxy mutation.
  await env.DB.batch([env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(vaultKey(tenant,metadata.id,metadata.provider,metadata.environment),JSON.stringify({metadata,box:encrypted})),env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'payments.global_profile.saved','payments','global_merchant_profile',?,?)").bind(staffId,metadata.id,JSON.stringify({provider:metadata.provider,environment:metadata.environment,desiredEnabled:metadata.desiredEnabled}))]);
  const saved=await loadGlobalProfile(env,tenant,metadata.id,metadata.provider,metadata.environment);
- if(saved.metadata.updatedAt!==now||JSON.stringify(saved.values)!==JSON.stringify(values))throw Error("Profile save not confirmed");
+ if(saved.metadata.updatedAt!==now||saved.metadata.desiredEnabled!==input.desiredEnabled||JSON.stringify(saved.values)!==JSON.stringify(values))throw Error("Profile save not confirmed");
  return metadata;
 }
 export async function checkGlobalProfile(env:GlobalEnv,tenant:string,id:string,provider:string,environment:string,staffId:number,clientIPv4?:string){

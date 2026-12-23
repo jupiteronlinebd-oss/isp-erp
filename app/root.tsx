@@ -1,3 +1,4 @@
+import {resources} from "./lib/access-levels";
 import {inventoryPanels,inventoryPanelHref} from "./lib/inventory-navigation";
 import {hasStudioTables} from "./lib/ui-fields.server";
 import {StudioWorkspace} from "./components/StudioWorkspace";
@@ -13,6 +14,7 @@ import {canManageLicenses} from "./lib/commercial-license-registry.server";
 import {openStudio,studioState,dictionary,nativeTools,pageGrid} from "./services/zeroCodeEngine.server";
 import {StudioGridContext} from "./components/StudioTable";
 import {StudioDictionaryContext} from "./lib/ui-language-context";
+import {moduleAccess} from "./lib/module-access.server";
 import {centralControls} from "./lib/enterprise-controls.server";
 import {canonicalRoute,menuNodes} from "./lib/sidebar-menu";
 import type {UiNavItem} from "./lib/ui-types";
@@ -184,6 +186,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
+  const access=await moduleAccess(env);
+  const rights=await import("./lib/cascade.server").then(m=>m.cascade(env,session));
+  if(!rights.allowed.has("clients.import"))hiddenEnterpriseRoutes.add("/customers/bulk-import");
+  for(const to of [...Object.values(destinations).map(d=>d.path),"/payments","/settings/payments","/settings/payments/bkash-v2","/settings/payments/bkash-paybill-v14","/backup-settings","/storage-governance","/settings/attendance-shifts","/modules/sms","/branches","/finance/journal","/finance/reseller-wallets","/field/tasks","/settings/enterprise-control"]){
+    if(!access.pathAllowed(to)||!rights.pathLevel(to))hiddenEnterpriseRoutes.add(to);
+  }
+  for(const r of Object.values(resources)){
+    if(r.path&&!rights.pathLevel(r.path))hiddenEnterpriseRoutes.add(r.path);
+  }
+  if(!isAdmin||!await tenantSettingsAdmin(env,session))hiddenEnterpriseRoutes.add("/staff-permissions");
   const centralMenu=await centralControls(env).catch(()=>null);
   const delegatedStudio=!platformOwner&&await settingsAreaAccess(env,session,"ui_studio",centralMenu);
   const [paymentTabs,paymentPolicy,masterInlineControls,licenseManager]=await Promise.all([
@@ -226,8 +238,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const hiddenMenuPaths = projectedItems ? [...new Set(menuNodes(configuredItems).flatMap(item =>
     item.routeKey && !visibleKeys.has(canonicalRoute(item.routeKey)) && destinations[item.routeKey]
       ? [destinations[item.routeKey].path] : []))] : [];
-  const smsModuleEnabled = await isSmsModuleEnabled(env.DB);
-  const canManageSms = isAdmin && hasPermission(session, "roles.manage");
+  const smsModuleEnabled = access.has("notifications") && await isSmsModuleEnabled(env.DB);
+  const canManageSms = access.has("notifications") && isAdmin && hasPermission(session, "roles.manage");
   if ((!canManageSms || !smsModuleEnabled) && !hiddenMenuPaths.includes("/modules/sms")) hiddenMenuPaths.push("/modules/sms");
   for(const to of hiddenEnterpriseRoutes)if(!hiddenMenuPaths.includes(to))hiddenMenuPaths.push(to);
   // Badge reads share the actual pending scope and projected menu visibility.
@@ -239,7 +251,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const approvedPages=new Set(projectedNodes.flatMap(item=>item.routeKey&&destinations[item.routeKey]?[destinations[item.routeKey].path]:[]));
   const studioPages=studio?(await env.DB.prepare("SELECT id,en,bn FROM studio_default WHERE kind='inspector_page' ORDER BY en,id").all<{id:string;en:string;bn:string}>()).results
     .filter(page=>isAdmin||approvedPages.has(page.id)):[];
-  return { grid,groupedSidebar:!!projectedItems,showSmsVisibilityControl:canManageSms&&visibleKeys.has("modules-sms")&&!hiddenEnterpriseRoutes.has("/modules/sms"),studioPages:platformOwner||delegatedStudio?studioPages:[],studioTools:studio?(await nativeTools(env.DB)).filter(tool=>!hiddenMenuPaths.includes(tool.href)&&!isMobileSettingsLink(tool.href)&&(!tool.permission||hasPermission(session,tool.permission))):undefined,studioWords:studio?dictionary(studio.items):undefined,studioTheme:studio?.items.find(i=>i.kind==="theme"),studioCards:studio?.items.filter(i=>i.kind==="card"),watchLicense,collectorManager,collectorOperator,platformOwner,delegatedStudio,tenantStudioTools,vendorMib,paymentTabs,canSeeNagad,masterInlineControls,licenseManager,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { grid,hiddenWidgets:Object.keys(resources).filter(k=>k.startsWith("widget.")&&!rights.cards(k)).map(k=>k.slice(7)),canManageTeam:rights.canManage,capabilities:[...rights.allowed],groupedSidebar:!!projectedItems,showSmsVisibilityControl:canManageSms&&visibleKeys.has("modules-sms")&&!hiddenEnterpriseRoutes.has("/modules/sms"),studioPages:platformOwner||delegatedStudio?studioPages:[],studioTools:studio?(await nativeTools(env.DB)).filter(tool=>!hiddenMenuPaths.includes(tool.href)&&!isMobileSettingsLink(tool.href)&&(!tool.permission||hasPermission(session,tool.permission))):undefined,studioWords:studio?dictionary(studio.items):undefined,studioTheme:studio?.items.find(i=>i.kind==="theme"),studioCards:studio?.items.filter(i=>i.kind==="card"),watchLicense,collectorManager,collectorOperator,platformOwner,delegatedStudio,tenantStudioTools,vendorMib,paymentTabs,canSeeNagad,masterInlineControls,licenseManager,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:access.has("backup_restore")&&!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:(platformOwner||delegatedStudio)&&!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled,canManageSms,language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null,
     pendingShortcutAllowed:pendingBadge?.allowed===true,pendingClientCount:pendingBadge?.allowed?pendingBadge.count:null},
@@ -788,6 +800,7 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
+            {sessionRole&&rootData&&"canManageTeam" in rootData&&rootData.canManageTeam&&<NavLink to="/team-access">{t("Team access")}</NavLink>}
             {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
 
             <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>

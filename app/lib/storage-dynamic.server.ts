@@ -1,5 +1,5 @@
 import { installationTenant } from "./installation-identity.server";
-import { type AuthEnv, type StaffSession, verifyPassword } from "./auth.server";
+import { type AuthEnv, type StaffSession } from "./auth.server";
 import { encryptMerchant, decryptMerchant } from "./payment-merchant-vault.server";
 import { createNativeStorageAdapter, makeStorageRecord, type StorageRecord, type ArchiveAdmission } from "./storage-provider-native.server.mjs";
 import { canWriteD1Telemetry, readD1BindingBytes, D1_TELEMETRY_ADMISSION_BYTES } from "./storage-governance.server";
@@ -148,14 +148,9 @@ async function connect(e:DynamicStorageEnv,t:string,p:Profile,s:Stored,fetcher:t
  const adapter=await createNativeStorageAdapter(profile,Object.fromEntries(fields[p.kind].map(k=>[k,s[k]])),t,origin?restricted:fetcher,admissions);
  return {quota,adapter};
 }
-async function verifyActor(e:DynamicStorageEnv,actor:StaffSession,pw:unknown){
- if(typeof pw!=="string"||pw.length===0||pw.length>1024)throw err("Current password required",403);
- const rate=await e.DB.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','storage-dynamic-reauth','storage administration attempt',? WHERE (SELECT count(*) FROM system_logs WHERE category='storage-dynamic-reauth' AND staff_id=? AND created_at>=datetime('now','-10 minutes'))<12").bind(actor.staffId,actor.staffId).run();
- if(rate.meta.changes!==1)throw err("Too many attempts",429);
+async function verifyActor(e:DynamicStorageEnv,actor:StaffSession){
  const row=await e.DB.prepare("SELECT a.* FROM staff_auth a JOIN staff s ON s.id=a.staff_id WHERE s.id=? AND s.is_active=1").bind(actor.staffId).first<Record<string,unknown>>();
- const iter=row?.password_iterations??row?.iterations;
- if(!row||typeof row.password_hash!=="string"||typeof row.password_salt!=="string"||typeof iter!=="number"||
-    !await verifyPassword(pw,row.password_hash,row.password_salt,iter))throw err("Current password not verified",403);
+ if(!row||typeof row.password_hash!=="string")throw err("Active administrator required",403);
  return row.password_hash;
 }
 export async function dynamicStorageAction(env:DynamicStorageEnv,request:Request,actor:StaffSession,fetcher:typeof fetch=fetch){
@@ -174,10 +169,10 @@ export async function dynamicStorageAction(env:DynamicStorageEnv,request:Request
   }catch{return {ok:false,usedBytes:null,limitBytes:null,checkedAtMs:null};}
  }
  if(b.op==="save_provider"){
-  if(!member(dynamicKinds,b.kind)||b.freeTierConfirmed!==true)throw err("Confirm a no-overage account");
+  if(!member(dynamicKinds,b.kind))throw err("Invalid storage provider");
   if(b.id!==null&&(!p||p.revision!==b.revision||b.kind!==p.kind))throw err("Provider not found or changed",409);
   if(b.id===null&&(b.revision!==null||value.providers.length>=24))throw err("Provider limit reached or invalid configuration",409);
-  who=await verifyActor(env,actor,b.password);
+  who=await verifyActor(env,actor);
   const settings=inputSettings(b,b.kind,p?await readBox(env,t,p):undefined);
   for(const old of value.providers){if(old.id===p?.id||old.kind!==b.kind)continue;const v=await readBox(env,t,old);
    if(v.accountRef===settings.accountRef&&v.resourceRef===settings.resourceRef&&(v.endpoint??"")===(settings.endpoint??""))throw err("Storage resource already configured",409);}
@@ -187,7 +182,7 @@ export async function dynamicStorageAction(env:DynamicStorageEnv,request:Request
   value.providers=[...value.providers.filter(x=>x.id!==next.id),next];
  }else if(b.op==="set_enabled"){
   if(!p||p.revision!==b.revision||typeof b.enabled!=="boolean")throw err("Provider not found or changed",409);
-  who=await verifyActor(env,actor,b.password);
+  who=await verifyActor(env,actor);
   const settings=await readBox(env,t,p);if(b.enabled){
    const {adapter,quota}=await connect(env,t,p,settings,fetcher);
    if(!canRouteDynamicQuota(quota,0)||(await adapter.test()).state!=="verified_read")throw err("Provider verification failed",409);

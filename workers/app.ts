@@ -1,3 +1,4 @@
+import {forbidden,denial,actionLevel} from "../app/lib/access-levels";
 import {invoiceOutcome,smsFailure} from "../src/core/retryQueue";
 import {installationTenant} from "../app/lib/installation-identity.server";
 import {storeRouterTelemetry,type CollectorTelemetryEnv} from "../app/lib/collector-telemetry.server";
@@ -6,6 +7,7 @@ import {protectedPlatformRequest} from "../app/lib/master-settings-groups";
 import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {commercialGate,requireLicensedAction} from "../app/lib/commercial-license.server";
 import {isInventoryVerifyPath} from "../app/lib/inventory-public-path";
+import {moduleGate} from "../app/lib/module-access.server";
 import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
@@ -1761,7 +1763,11 @@ export default {
     if(licenseResponse)return securityHeaders(licenseResponse);
     const gate=await installationGate(env,url.origin);
     if(gate)return securityHeaders(gate);
+    const moduleResponse=await moduleGate(env,path);
+    if(moduleResponse)return securityHeaders(moduleResponse);
     const page = documentPath(path);
+    const transfer=await import("../app/lib/transfer-access.server").then(m=>m.transferRequest(env,request));
+    if(transfer)return securityHeaders(transfer);
     const inventoryVerification=(page.startsWith("/verify/") || page.startsWith("/inventory/verify/"));
     if(inventoryVerification&&request.method!=="GET"&&request.method!=="HEAD")return securityHeaders(new Response(null,{status:405,headers:{Allow:"GET, HEAD","Referrer-Policy":"no-referrer"}}));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
@@ -1943,8 +1949,14 @@ export default {
         !await import("../app/lib/master-settings-access.server").then(m=>m.platformSettingsOwner(env as AuthEnv,session)))
         return securityHeaders(Response.json({error:"Platform settings access required"},{status:403,headers:{"Cache-Control":"private, no-store"}}));
       const permission = requiredPermission(page, request.method);
-      if (permission && !hasPermission(session, permission)) {
-        return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
+      const rights=await import("../app/lib/cascade.server").then(m=>m.cascade(env as AuthEnv,session));
+      const level=rights.pathLevel(page);
+      const mutation=!["GET","HEAD"].includes(request.method);
+      const required=mutation?(request.method==="DELETE"||!permission?3:Math.max(2,actionLevel(permission))):1;
+      if(level<required)return securityHeaders(forbidden(denial[level]));
+      if (permission && (!rights.permission(permission)||!hasPermission(session, permission))) {
+        if(permission==="payments.create"||permission.includes("credit"))return securityHeaders(forbidden("Bill Receive / Credit Permission Required · বিল গ্রহণ বা ক্রেডিটের অনুমতি প্রয়োজন।"));
+        return securityHeaders(forbidden());
       }
       const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
       if (page === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
@@ -1956,9 +1968,15 @@ export default {
       const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
       const staffSearchRead = (page === "/settings/nocode-studio" || page === "/search" || path === "/api/global-search") && ["GET","HEAD"].includes(request.method);
       const staffNoc = page === "/support/noc" && ["GET","HEAD","POST"].includes(request.method);
-      if (!permission && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && page !== "/team-access" && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
+      if(mutation){
+        const action=page==="/api/payments"?"payments.create":page==="/finance/reseller-wallets"?"reseller.credit":
+          page==="/api/customers/bulk"?"customers.bulk":/^\/customers\/[^/]+\/edit$/.test(page)?"customers.update":null;
+        if(action)await rights.auditAction(action);
+      }
+
       // Identity and location endpoints must work before business modules are provisioned.
       if(!sessionLocationRequest && page!=="/api/mobile/session"){
         try{await ensureScopeSchema(env.DB);}

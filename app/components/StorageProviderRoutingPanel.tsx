@@ -39,7 +39,7 @@ function ruleDrafts(state:ProviderRoutingState):Record<string,RouteRule>{
  return Object.fromEntries(state.rules.map(r=>[r.family,{...r,providerIds:[...r.providerIds]}]));
 }
 function initialForm(p?:Provider){
- return {id:p?.id??null,revision:p?.revision??null,label:p?.label??"",kind:p?.kind??"cloudflare_r2",accountRef:"",resourceRef:"",credentials:"",usageEndpoint:"",usageToken:"",password:"",free:false};
+ return {id:p?.id??null,revision:p?.revision??null,label:p?.label??"",kind:p?.kind??"cloudflare_r2",accountRef:"",resourceRef:"",credentials:"",usageEndpoint:"",usageToken:""};
 }
 
 export default function StorageProviderRoutingPanel({initial}:{initial:ProviderRoutingState}){
@@ -48,7 +48,6 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
  const [rules,setRules]=useState(()=>ruleDrafts(initial));
  const [form,setForm]=useState<ReturnType<typeof initialForm>|null>(null);
  const [manageDisabled,setManageDisabled]=useState(false);
- const [toggle,setToggle]=useState<{provider:Provider;password:string}|null>(null);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState<{error:boolean;text:string}|null>(null);
  const [probes,setProbes]=useState<Record<string,QuotaProbe>>({});
@@ -78,7 +77,7 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
    if(activeRequest.current===controller){activeRequest.current=null;if(!controller.signal.aborted)setBusy(false);}
   }
  }
- function edit(p?:Provider){setNotice(null);setToggle(null);setForm(initialForm(p));}
+ function edit(p?:Provider){setNotice(null);setForm(initialForm(p));}
  function submit(e:FormEvent){
   e.preventDefault();if(!form||busy)return;
   let credentials:Record<string,unknown>|null;
@@ -86,18 +85,16 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
   const profile=form.accountRef||form.resourceRef||!form.id?{accountRef:form.accountRef.trim(),resourceRef:form.resourceRef.trim()}:null;
   const usageProfile=form.usageEndpoint||form.usageToken||!form.id?{endpoint:form.usageEndpoint.trim(),token:form.usageToken}:null;
   const id=form.id;
-  const values={op:"save_provider",id,revision:form.revision,kind:form.kind,label:form.label.trim(),profile,credentials,usageProfile,password:form.password,freeTierConfirmed:form.free};
+  const values={op:"save_provider",id,revision:form.revision,kind:form.kind,label:form.label.trim(),profile,credentials,usageProfile};
   void request(values,()=>{setForm(null);if(id)setProbes(prev=>{const next={...prev};delete next[id];return next;});setNotice({error:false,text:t("Provider settings saved.")});});
-  setForm({...form,accountRef:"",resourceRef:"",credentials:"",usageEndpoint:"",usageToken:"",password:""});
+  setForm({...form,accountRef:"",resourceRef:"",credentials:"",usageEndpoint:"",usageToken:""});
  }
- function submitToggle(e:FormEvent){
-  e.preventDefault();if(!toggle||busy)return;
-  const p=toggle.provider;
-  void request({op:"set_enabled",id:p.id,revision:p.revision,enabled:!p.enabled,password:toggle.password},()=>{
-   setToggle(null);setProbes(prev=>{const next={...prev};delete next[p.id];return next;});
+ function submitToggle(p:Provider){
+  if(busy)return;
+  void request({op:"set_enabled",id:p.id,revision:p.revision,enabled:!p.enabled},()=>{
+   setProbes(prev=>{const next={...prev};delete next[p.id];return next;});
    setNotice({error:false,text:t("Provider status saved.")});
   });
-  setToggle({...toggle,password:""});
  }
  function probe(p:Provider){
   void request({op:"probe",id:p.id,revision:p.revision},reply=>{
@@ -113,7 +110,7 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
    <div style={row}>
     <button disabled={busy} type="button" onClick={()=>edit(p)}>{t("Edit")}</button>
     <button disabled={busy||!p.configured} type="button" onClick={()=>probe(p)}>{t("Test Connection / Live Usage")}</button>
-    <button disabled={busy} type="button" onClick={()=>{setForm(null);setNotice(null);setToggle({provider:p,password:""});}}>{t(p.enabled?"Disable":"Enable")}</button>
+    <button disabled={busy} type="button" onClick={()=>{setForm(null);setNotice(null);submitToggle(p);}}>{t(p.enabled?"Disable":"Enable")}</button>
    </div>
    {usage&&<div role={usage.ok?"status":"alert"}>
     <strong>{t(usage.ok?"Connection verified":"Connection or quota unavailable")}</strong>
@@ -138,11 +135,6 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
   {!state.ready?<p role="status">{t("Dynamic storage setup is unavailable for this installation.")}</p>:<>
    <div style={row}><button type="button" disabled={busy} onClick={()=>edit()}>{t("Add storage provider")}</button></div>
    {notice&&<p role={notice.error?"alert":"status"}>{notice.text}</p>}
-   {toggle&&<form style={group} onSubmit={submitToggle}>
-    <strong>{t(toggle.provider.enabled?"Disable provider":"Enable provider")}: {toggle.provider.label}</strong>
-    <label style={labelStyle}>{t("Current administrator password")}<input style={field} required type="password" autoComplete="current-password" value={toggle.password} onChange={e=>setToggle({...toggle,password:e.target.value})}/></label>
-    <div style={row}><button disabled={busy}>{t("Confirm")}</button><button type="button" disabled={busy} onClick={()=>setToggle(null)}>{t("Cancel")}</button></div>
-   </form>}
    {form&&<form style={group} onSubmit={submit} autoComplete="off">
     <h3 style={{margin:0}}>{t(form.id?"Edit storage provider":"Add storage provider")}</h3>
     <p style={{margin:0}}>{t(form.id?"Leave protected fields blank to keep saved values. Saved endpoints and secrets are never displayed. After saving, enable the provider again.":"Endpoints and credentials are encrypted. Use a free plan with verified limits; do not enter paid credentials. Enable the provider after saving.")}</p>
@@ -153,10 +145,8 @@ export default function StorageProviderRoutingPanel({initial}:{initial:ProviderR
      <label style={labelStyle}>{t("Resource reference / storage endpoint")}<input style={field} type="password" autoComplete="new-password" maxLength={1024} value={form.resourceRef} onChange={e=>setForm({...form,resourceRef:e.target.value})}/></label>
      <label style={labelStyle}>{t("Credentials (JSON object)")}<input style={field} type="password" autoComplete="new-password" spellCheck={false} maxLength={26000} value={form.credentials} onChange={e=>setForm({...form,credentials:e.target.value})}/><small><code>{providerCredentials[form.kind]}</code></small></label>
      <label style={labelStyle}>{t("Quota endpoint (HTTPS)")}<input style={field} type="password" autoComplete="new-password" maxLength={1024} required={!form.id} value={form.usageEndpoint} onChange={e=>setForm({...form,usageEndpoint:e.target.value})}/></label>
-     <label style={labelStyle}>{t("Current administrator password")}<input style={field} required type="password" autoComplete="current-password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>
      <label style={labelStyle}>{t("Quota endpoint token")}<input style={field} type="password" autoComplete="new-password" maxLength={8192} required={!form.id} value={form.usageToken} onChange={e=>setForm({...form,usageToken:e.target.value})}/></label>
     </div>
-    <label><input type="checkbox" checked={form.free} required onChange={e=>setForm({...form,free:e.target.checked})}/> {t("I confirm this storage account is approved for free-tier use.")}</label>
     <div style={row}><button disabled={busy}>{t("Save provider")}</button><button type="button" disabled={busy} onClick={()=>setForm(null)}>{t("Cancel")}</button></div>
    </form>}
    <div style={{display:"grid",gap:8}}>

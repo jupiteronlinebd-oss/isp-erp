@@ -85,18 +85,18 @@ async function provider(url,opts={}){
  return str===undefined?new Response(null,{status:404}):new Response(str);
 }
 const call=(env,data)=>dynamicStorageAction(env,new Request("https://erp.example.invalid/storage-governance?dynamicStorage=1",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)}),actor,provider);
-const a1=await call(a.env,{op:"save_provider",id:null,revision:null,kind:"cloudflare_r2",label:"Fixture primary",profile:{accountRef:acc,resourceRef:"first-bucket"},credentials:{token:"synthetic-provider-token-1"},usageProfile:{endpoint:quotaDom+"first",token:"synthetic-meter-token-1"},freeTierConfirmed:true,password:authPassword});
-const a2=await call(a.env,{op:"save_provider",id:null,revision:null,kind:"cloudflare_r2",label:"Fixture fallback",profile:{accountRef:other,resourceRef:"backup-bucket"},credentials:{token:"synthetic-provider-token-2"},usageProfile:{endpoint:quotaDom+"other",token:"synthetic-meter-token-2"},freeTierConfirmed:true,password:authPassword});
+const a1=await call(a.env,{op:"save_provider",id:null,revision:null,kind:"cloudflare_r2",label:"Fixture primary",profile:{accountRef:acc,resourceRef:"first-bucket"},credentials:{token:"synthetic-provider-token-1"},usageProfile:{endpoint:quotaDom+"first",token:"synthetic-meter-token-1"}});
+const a2=await call(a.env,{op:"save_provider",id:null,revision:null,kind:"cloudflare_r2",label:"Fixture fallback",profile:{accountRef:other,resourceRef:"backup-bucket"},credentials:{token:"synthetic-provider-token-2"},usageProfile:{endpoint:quotaDom+"other",token:"synthetic-meter-token-2"}});
 assert.equal(a1.state.providers[0].enabled,false);
 const raw=a.db.prepare("SELECT value FROM settings").get().value;
 for(const s of ["first-bucket","backup-bucket",acc,quotaDom,"synthetic-provider-token","synthetic-meter-token"])assert.ok(!raw.includes(s));
 assert.ok(raw.includes("hkdf-v1"));
 assert.equal((await loadDynamicStorage(b.env)).providers.length,0);
-await assert.rejects(()=>call(b.env,{op:"set_enabled",id:a1.state.providers[0].id,revision:a1.state.providers[0].revision,enabled:true,password:authPassword}),e=>e.status===409);
+await assert.rejects(()=>call(b.env,{op:"set_enabled",id:a1.state.providers[0].id,revision:a1.state.providers[0].revision,enabled:true}),e=>e.status===409);
 const providerIds=a2.state.providers.map(p=>p.id);
 for(const p of a2.state.providers){
  const probe=await call(a.env,{op:"probe",id:p.id,revision:p.revision});assert.equal(probe.ok,true);
- await call(a.env,{op:"set_enabled",id:p.id,revision:p.revision,enabled:true,password:authPassword});
+ await call(a.env,{op:"set_enabled",id:p.id,revision:p.revision,enabled:true});
 }
 a.db.exec("INSERT INTO staff_branch_scopes VALUES(1)");
 await assert.rejects(()=>call(a.env,{op:"save_rule",family:"backup",providerIds,enabled:true,revision:null}),e=>e.status===409);
