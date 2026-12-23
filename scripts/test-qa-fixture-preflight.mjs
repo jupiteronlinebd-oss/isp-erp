@@ -308,6 +308,7 @@ test('CI root installs preserve the lockfile; only isolated Playwright may use n
     '.github/workflows/fast-erp-checks.yml',
     '.github/workflows/preflight-check.yml',
     '.github/workflows/github-ubuntu-deploy.yml',
+    '.github/workflows/deploy.yml',
     'scripts/cloudflare-workers-build.sh',
   ]) {
     const src = fs.readFileSync(file, 'utf8');
