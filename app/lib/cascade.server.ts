@@ -1,4 +1,5 @@
 import {resources,allowedLevel,resourceOf,forbidden,actionLevel} from "./access-levels";
+import actions from "../config/access-actions.json" with {type:"json"};
 import catalog from "../config/access-capabilities.json" with {type:"json"};
 import type {AuthEnv,StaffSession} from "./auth.server";
 import {installationTenant} from "./installation-identity.server";
@@ -96,6 +97,15 @@ export async function cascade(env:AuthEnv,actor:StaffSession){
     network:"/network",backup:"/backup-settings",inventory:"/modules/inventory",hrm:"/modules/hr-payroll",sms:"/modules/sms",roles:"/staff-permissions",branches:"/branches"};
    return limit("action."+key)>0&&(!Object.hasOwn(paths,area)||pathLevel(paths[area])>=actionLevel(key));
  };
+ // Resolve the wildcard before serializing a managed ISP session. Otherwise
+ // UI and route-level hasPermission checks could revive a revoked action.
+ async function interactivePermissions(granted:string[]){
+   if(!granted.includes("*"))return granted.filter(permission);
+   if(env.PAYMENT_POLICY_MODE!=="central_managed")return granted;
+   const records=await db.prepare("SELECT permission_key FROM permissions").all<{permission_key:string}>();
+   const known=new Set([...actions,...records.results.map(p=>p.permission_key)]);
+   return [...known].filter(k=>k!=="*"&&permission(k));
+ }
  const cards=(id:string)=>access.has("dashboard")&&level(id)>0;
  const exportPaths:Partial<Record<Capability,string>>={"clients.export":"/customers","clients.import":"/customers/bulk-import","billing.export":"/billing/list","payments.export":"/billing/collections","payments.print":"/billing/payment-receipt","billing.print":"/billing/invoices/print","clients.bulk":"/customers","notifications.export":"/modules/sms","btrc_logs.export":"/reports/btrc-ip-log","payments.secrets":"/settings/payments"};
  for(const [k,path] of Object.entries(exportPaths))if(pathLevel(path)<3)allowed.delete(k as Capability);
@@ -190,5 +200,5 @@ export async function cascade(env:AuthEnv,actor:StaffSession){
    if(!allowed.has(key))return denied();
    await auditAction(key,fileType);
  }
- return {allowed,canManage,editor,save,restoreAccess,audit,auditAction,owner,level,pathLevel,cards,permission};
+ return {interactivePermissions,allowed,canManage,editor,save,restoreAccess,audit,auditAction,owner,level,pathLevel,cards,permission};
 }

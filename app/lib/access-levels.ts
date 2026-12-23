@@ -11,6 +11,7 @@ export function forbidden(message=denial[0]){
 }
 const byPath=new Map(Object.entries(resources).filter(([,r])=>r.path).map(([k,v])=>[v.path.toLowerCase(),k]));
 const aliases:Record<string,string>={
+ "/payments/bkash-v2":"/settings/payments/bkash-v2","/payments/bkash-paybill-v14":"/settings/payments/bkash-paybill-v14",
  "/api/payments":"/billing/collections","/api/invoices":"/billing/list","/api/monthly-billing-settings":"/billing/list",
  "/api/roles/permissions":"/staff-permissions","/api/staff/roles":"/staff-permissions","/api/hrm/staff-permissions":"/staff-permissions",
  "/api/dashboard":"/","/api/dashboard-layout":"/","/api/customers-bulk-preview":"/customers/bulk-import",
@@ -41,4 +42,11 @@ export function actionLevel(permission:string){
  if(/^(view|read|list|history|search|status)$/.test(last))return 1;
  if(/^(create|add|edit|update|create_invoice)$/.test(last)&&!/(settings|credential|permission|roles|config)/.test(permission))return 2;
  return 3;
+}
+
+
+export function checkAction(level:number,method:string,permission:string|null){
+ if(method==="GET"||method==="HEAD")return level>=1;
+ if(method==="DELETE"||!permission)return level>=3;
+ return level>=Math.max(2,actionLevel(permission));
 }

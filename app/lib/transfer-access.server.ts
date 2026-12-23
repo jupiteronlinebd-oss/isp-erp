@@ -37,7 +37,7 @@ export async function transferRequest(env:AuthEnv,request:Request){
  if(path==="/api/sms-logs"&&(url.searchParams.has("export")||url.searchParams.has("format"))){key="notifications.export";format="csv";}
  if(path==="/api/sms-send"&&post&&isSameOrigin(request)){
    const b=await request.clone().json<{action?:string}>().catch(()=>null);
-   if(b?.action==="reveal")key="notifications.secrets";
+   if((b?.action??url.searchParams.get("action"))==="reveal")key="notifications.secrets";
  }
  if(/^\/api\/payments\/(?:provider-profile|bkash-v2)\/(?:profile-reveal|credentials-reveal)$/.test(path))key="payments.secrets";
  if(post&&["/settings/payments","/payments"].includes(path)&&isSameOrigin(request)){

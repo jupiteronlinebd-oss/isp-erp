@@ -1,3 +1,4 @@
+import actions from "../../app/config/access-actions.json" with {type:"json"};
 import resources from "../../app/config/access-resources.json" with {type:"json"};
 import access from "../../app/config/access-capabilities.json" with {type:"json"};
 import features from "../../app/config/enterprise-features.json" with {type:"json"};
@@ -8,7 +9,7 @@ export async function enterpriseMatrix(request,db,actor,origin,reply,parse,escap
  const tenant=await db.prepare("SELECT display_name FROM saas_tenants WHERE tenant_id=?").bind(id).first();
  if(!tenant)return reply("ISP unavailable",404);
  const keys=Object.keys(features).map(k=>"feature."+k);
- const capKeys=Object.keys(access).map(k=>"access."+k);
+ const capKeys=[...Object.keys(access).map(k=>"access."+k),...actions.map(k=>"action."+k)];
  const levels=Object.keys(resources).map(k=>"level."+k);
  const valid=k=>levels.includes(k)||keys.includes(k)||capKeys.includes(k)||/^menu\.[A-Za-z0-9_.:-]{1,96}$/.test(k);
  if(request.method==="POST"){
@@ -60,8 +61,8 @@ export async function enterpriseMatrix(request,db,actor,origin,reply,parse,escap
  const byKey=new Map(records.results.map(r=>[r.control_key,r]));
  const select=policy=>'<select name="policy">'+modes.map(m=>'<option value="'+m+'"'+(m===policy?' selected':'')+'>'+m.replaceAll('_',' ')+'</option>').join('')+'</select>';
  const permissions=capKeys.map(k=>{
-  const r=byKey.get(k),shown=r?.policy==="allow"||r?.policy==="default_on";
-  return '<form method="post"><input type="hidden" name="key" value="'+escape(k)+'"><input type="hidden" name="revision" value="'+(r?.revision||0)+'"><button name="policy" value="'+(shown?'locked':'allow')+'">'+(shown?'OFF / Hide':'ON / Show')+'</button> '+escape(access[k.slice(7)])+' · '+(shown?'Shown':'Hidden')+'</form>';
+  const r=byKey.get(k),shown=k.startsWith("action.")?r?.policy!=="locked":r?.policy==="allow"||r?.policy==="default_on";
+  return '<form method="post"><input type="hidden" name="key" value="'+escape(k)+'"><input type="hidden" name="revision" value="'+(r?.revision||0)+'"><button name="policy" value="'+(shown?'locked':'allow')+'">'+(shown?'OFF / Hide':'ON / Show')+'</button> '+escape(k.startsWith("action.")?k.slice(7).replaceAll("."," · ").replaceAll("_"," "):access[k.slice(7)])+' · '+(shown?'Shown':'Hidden')+'</form>';
  }).join('');
  const choices=[["locked","None (Hide)"],["default_off","Read"],["default_on","Write"],["allow","Full Access"]];
  const resourcesForm=levels.map(k=>{

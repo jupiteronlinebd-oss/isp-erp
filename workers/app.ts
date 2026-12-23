@@ -1,4 +1,4 @@
-import {forbidden,denial,actionLevel} from "../app/lib/access-levels";
+import {forbidden,denial,checkAction} from "../app/lib/access-levels";
 import {invoiceOutcome,smsFailure} from "../src/core/retryQueue";
 import {installationTenant} from "../app/lib/installation-identity.server";
 import {storeRouterTelemetry,type CollectorTelemetryEnv} from "../app/lib/collector-telemetry.server";
@@ -1952,8 +1952,7 @@ export default {
       const rights=await import("../app/lib/cascade.server").then(m=>m.cascade(env as AuthEnv,session));
       const level=rights.pathLevel(page);
       const mutation=!["GET","HEAD"].includes(request.method);
-      const required=mutation?(request.method==="DELETE"||!permission?3:Math.max(2,actionLevel(permission))):1;
-      if(level<required)return securityHeaders(forbidden(denial[level]));
+      if(!checkAction(level,request.method,permission))return securityHeaders(forbidden(denial[level]));
       if (permission && (!rights.permission(permission)||!hasPermission(session, permission))) {
         if(permission==="payments.create"||permission.includes("credit"))return securityHeaders(forbidden("Bill Receive / Credit Permission Required · বিল গ্রহণ বা ক্রেডিটের অনুমতি প্রয়োজন।"));
         return securityHeaders(forbidden());
@@ -1973,7 +1972,7 @@ export default {
       }
       if(mutation){
         const action=page==="/api/payments"?"payments.create":page==="/finance/reseller-wallets"?"reseller.credit":
-          page==="/api/customers/bulk"?"customers.bulk":/^\/customers\/[^/]+\/edit$/.test(page)?"customers.update":null;
+          page==="/api/customers/bulk"?"customers.bulk":page==="/api/customers"?"customers.change":/^\/customers\/[^/]+\/edit$/.test(page)?"customers.update":null;
         if(action)await rights.auditAction(action);
       }
 

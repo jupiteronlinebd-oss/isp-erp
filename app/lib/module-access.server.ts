@@ -48,13 +48,14 @@ export async function moduleAccess(env:AuthEnv){
  const managed=env.PAYMENT_POLICY_MODE==="central_managed";
  const grants=new Set<string>();
  const levels=new Map<string,number>();
+ const deniedActions=new Set<string>();
  const capabilities=new Set<string>();
  let policy:ReadonlySet<string>=new Set();
  if(managed){
   const id=await installationTenant(env),db=env.PAYMENT_POLICY_DB,now=Date.now();
   if(!db)throw Error("Module registry unavailable");
   const [rules,rows,payments]=await Promise.all([
-    db.prepare("SELECT control_key,policy FROM saas_enterprise_controls WHERE tenant_id=? AND (control_key LIKE 'level.%' OR control_key LIKE 'access.%')").bind(id).all<{control_key:string;policy:string}>(),
+    db.prepare("SELECT control_key,policy FROM saas_enterprise_controls WHERE tenant_id=? AND (control_key LIKE 'level.%' OR control_key LIKE 'access.%' OR control_key LIKE 'action.%')").bind(id).all<{control_key:string;policy:string}>(),
     db.prepare(`SELECT g.module_key FROM saas_module_grants g
    JOIN saas_tenants t ON t.tenant_id=g.tenant_id JOIN saas_licenses l ON l.tenant_id=t.tenant_id
    WHERE g.tenant_id=? AND g.enabled=1 AND t.state='active' AND l.starts_at_ms<=?
@@ -62,6 +63,9 @@ export async function moduleAccess(env:AuthEnv){
   for(const r of rows.results)grants.add(r.module_key);
   for(const r of rules.results){
    if(r.control_key.startsWith("level."))levels.set(r.control_key.slice(6),["locked","default_off","default_on","allow"].indexOf(r.policy));
+   else if(r.control_key.startsWith("action.")){
+    if(r.policy==="locked")deniedActions.add(r.control_key.slice(7));
+   }
    else if(["allow","default_on"].includes(r.policy))capabilities.add(r.control_key.slice(7));
   }
   policy=payments;
@@ -75,6 +79,7 @@ export async function moduleAccess(env:AuthEnv){
  }
  function permissionAllowed(module:string,permission:string){
   if(!managed)return true;
+  if(deniedActions.has(permission))return false;
   return [module,permission].every(value=>{
    const prefix=value.toLowerCase().replace(/^network\./,"").split(".")[0];
    const owner=Object.hasOwn(owners,prefix)?owners[prefix]:prefix;

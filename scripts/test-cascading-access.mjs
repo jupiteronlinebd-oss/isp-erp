@@ -10,6 +10,19 @@ registerHooks({resolve(spec,ctx,next){
 }});
 const {moduleGate}=await import("../app/lib/module-access.server.ts");
 const {cascade,containsScope}=await import("../app/lib/cascade.server.ts");
+const {checkAction,denial,forbidden:response}=await import("../app/lib/access-levels.ts");
+for (const [level,method,permission,ok] of [
+ [0,"GET","customers.view",false],[1,"GET","customers.view",true],[1,"POST","customers.create",false],
+ [2,"POST","customers.create",true],[2,"PUT","customers.update",true],[2,"POST","settings.update",false],
+ [2,"POST","customers.export",false],[2,"DELETE","customers.delete",false],[3,"DELETE","customers.delete",true]
+])assert.equal(checkAction(level,method,permission),ok);
+for (const message of denial){
+ const result=response(message);
+ assert.equal(result.status,403);
+ assert.equal((await result.json()).message,message);
+ assert.match(message,/[A-Za-z]/);
+ assert.match(message,/[\u0980-\u09FF]/);
+}
 function memory(){
  const sql=new DatabaseSync(":memory:");
  function prepare(q,v=[]){return {bind:(...args)=>prepare(q,args),first:()=>sql.prepare(q).get(...v)??null,
@@ -49,6 +62,16 @@ for(const path of ["/customers","/customers.data","/api/customers","/api/%63usto
  assert.equal((await moduleGate(env,path)).status,403,path);
 await toggle("clients",1);await toggle("branches",1);
 assert.equal(await moduleGate(env,"/api/customers"),null);
+assert.equal((await matrix({key:"action.customers.view",policy:"locked",revision:"0"})).status,303);
+for(const id of [1,2,3]){
+ const ceiling=await user(id);
+ assert.equal(ceiling.permission("customers.view"),false);
+ const effective=await ceiling.interactivePermissions(id===1?["*"]:["customers.view"]);
+ assert.ok(!effective.includes("*")&&!effective.includes("customers.view"));
+}
+assert.equal((await matrix({key:"action.customers.view",policy:"allow",revision:"1"})).status,303);
+assert.equal((await user(3)).permission("customers.view"),true);
+assert.ok((await (await user(1)).interactivePermissions(["*"])).includes("customers.view"));
 assert.equal(registry.sql.prepare("SELECT count(*) n FROM saas_module_grants WHERE tenant_id='b'").get().n,0);
 assert.equal((await moduleGate({...env,PAYMENT_POLICY_TENANT_ID:"b"},"/customers")).status,503);
 assert.ok(!(await user(1)).allowed.has("clients.export"));
