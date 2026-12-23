@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import https from 'node:https';
+import {execFileSync} from 'node:child_process';
+import dgram from 'node:dgram';
+import {spawn} from 'node:child_process';
+import {generateKeyPairSync,sign,randomBytes,scryptSync,randomUUID} from 'node:crypto';
+import {admitsWrite,selectDataDirectory} from '../packages/portable-log-agent/disk-policy.mjs';
+import {verifyStandaloneLicense} from '../packages/portable-log-agent/standalone-license.mjs';
+import {AlertTransports} from '../packages/portable-log-agent/alert-transports.mjs';
+import {CriticalAlerts} from '../packages/portable-log-agent/critical-alerts.mjs';
+const root=await fs.mkdtemp(path.join(os.tmpdir(),'portable-collector-synthetic-'));
+let child;
+try{
+ const gib=1024**3;
+ assert.equal(admitsWrite({total:10*gib,free:gib},1),false);
+ assert.equal(admitsWrite({total:10*gib,free:2*gib},1),true);
+ assert.equal(admitsWrite({total:10*gib,free:2*gib},1,95),false);
+ await fs.mkdir(path.join(root,'data'));
+ await fs.symlink(path.join(root,'data'),path.join(root,'linked'));
+ await assert.rejects(selectDataDirectory(path.join(root,'linked')));
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const pub=path.join(root,'trusted.pub'),license=path.join(root,'license.json');
+ await fs.writeFile(pub,publicKey.export({type:'spki',format:'pem'}));
+ const payload=Buffer.from(JSON.stringify({product:'jupiterbd-log-server',license_id:'synthetic-test',not_before:new Date(Date.now()-1000).toISOString(),expires_at:new Date(Date.now()+3600000).toISOString()}));
+ const envelope={payload:payload.toString('base64url'),signature:sign(null,payload,privateKey).toString('base64url')};
+ await fs.writeFile(license,JSON.stringify(envelope));
+ assert.equal((await verifyStandaloneLicense(pub,license)).licenseId,'synthetic-test');
+ await assert.rejects(verifyStandaloneLicense(pub,license,Date.now()+7200000));
+ await fs.writeFile(license,JSON.stringify({...envelope,signature:Buffer.alloc(64).toString('base64url')}));
+ await assert.rejects(verifyStandaloneLicense(pub,license));
+ await fs.writeFile(license,JSON.stringify(envelope));
+ const auth=path.join(root,'panel-auth.json'),salt=randomBytes(16),password=randomBytes(24).toString('hex');
+ await fs.writeFile(auth,JSON.stringify({salt:salt.toString('hex'),verifier:scryptSync(password,salt,32).toString('hex')}),{mode:0o600});
+ const port=()=>new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const n=server.address().port;server.close(()=>resolve(n));});});
+ const panelPort=await port();let syslogPort=await port();while(syslogPort===panelPort)syslogPort=await port();
+ const origin='http://127.0.0.1:'+panelPort;
+ child=spawn(process.execPath,['packages/portable-log-agent/agent.mjs'],{env:{PATH:process.env.PATH,HOME:root,NO_PROXY:'127.0.0.1,localhost',LOG_MODE:'standalone',LOG_DATA_DIR:path.join(root,'data'),LOG_ALLOWED_SOURCE_IPS:'127.0.0.1',LOG_BIND_IP:'127.0.0.1',LOG_SYSLOG_PORT:String(syslogPort),LOG_MAX_STORAGE_GB:'1',LOG_LICENSE_FILE:license,LOG_LICENSE_PUBLIC_KEY_FILE:pub,LOG_PANEL_BIND:'127.0.0.1',LOG_PANEL_PORT:String(panelPort),LOG_PANEL_AUTH_FILE:auth},stdio:['ignore','pipe','pipe']});
+ let started=false;
+ for(let i=0;i<40;i++){try{if((await fetch(origin)).ok){started=true;break;}}catch{}await new Promise(r=>setTimeout(r,100));}
+ assert.ok(started,'standalone local panel started without ERP');
+ assert.equal((await fetch(origin+'/status')).status,401);
+ const post=(route,value,extra={})=>fetch(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(value)});
+ assert.equal((await post('/login',{password},{Origin:'https://other.invalid'})).status,403);
+ assert.equal((await post('/login',{password:'wrong'})).status,401);
+ const login=await post('/login',{password});assert.equal(login.status,200);
+ const cookie=login.headers.get('set-cookie').split(';')[0];
+ const status=await (await fetch(origin+'/status',{headers:{Cookie:cookie}})).json();
+ assert.equal(status.mode,'standalone');assert.equal(status.receiver,'running');
+ const headers={Cookie:cookie,'X-CSRF-Token':status.csrf};
+ assert.equal((await post('/control',{action:'stop'},{Cookie:cookie})).status,403);
+ const socket=dgram.createSocket('udp4');
+ await new Promise((resolve,reject)=>socket.send(Buffer.from('=SYNTHETIC 192.0.2.17:12345 test-user'),syslogPort,'127.0.0.1',e=>e?reject(e):resolve()));
+ socket.close();
+ await new Promise(r=>setTimeout(r,5500));
+ const q={from:new Date(Date.now()-60000).toISOString(),to:new Date(Date.now()+60000).toISOString(),ip:'192.0.2.17',port:12345};
+ const result=await (await post('/search',q,headers)).json();assert.equal(result.source,'raw_syslog');assert.equal(result.rows.length,1);
+ const exported=await (await post('/export',q,headers)).text();assert.ok(exported.includes('raw_syslog'));assert.ok(exported.includes("'=SYNTHETIC"));
+ assert.equal((await post('/control',{action:'shell'},headers)).status,400);
+ assert.equal((await post('/control',{action:'stop'},headers)).status,200);
+ assert.equal((await (await fetch(origin+'/status',{headers:{Cookie:cookie}})).json()).receiver,'paused');
+ assert.equal((await post('/control',{action:'start'},headers)).status,200);
+ const initialProfiles=(await (await fetch(origin+'/status',{headers:{Cookie:cookie}})).json()).routerProfiles;
+ const originalRouter=initialProfiles.routers[0];assert.equal(originalRouter.source,'127.0.0.1');
+ const editing={revision:initialProfiles.revision,routers:[{...originalRouter,enabled:false},{name:'Synthetic router II',source:'192.0.2.18',enabled:true,expectedInterval:0}]};
+ assert.equal((await post('/routers',editing,{Cookie:cookie})).status,403);
+ const newProfiles=await (await post('/routers',editing,headers)).json();assert.equal(newProfiles.revision,initialProfiles.revision+1);
+ assert.equal((await post('/routers',editing,headers)).status,400);
+ assert.equal((await post('/routers',{revision:newProfiles.revision,routers:[originalRouter,{...originalRouter,id:randomUUID()}]},headers)).status,400);
+ assert.equal((await (await fetch(origin+'/status',{headers:{Cookie:cookie}})).json()).routers.some(r=>r.source==='127.0.0.1'),false);
+ const stored=JSON.parse(await fs.readFile(path.join(root,'data','standalone-router-profiles.json'),'utf8'));assert.deepEqual(stored,newProfiles);
+ const disabledSocket=dgram.createSocket('udp4');await new Promise((resolve,reject)=>disabledSocket.send(Buffer.from('192.0.2.17:12345 should-not-collect'),syslogPort,'127.0.0.1',e=>e?reject(e):resolve()));disabledSocket.close();
+ await new Promise(r=>setTimeout(r,5200));
+ assert.equal((await (await post('/search',q,headers)).json()).rows.length,1);
+
+ let t=0;const alerts=new CriticalAlerts({now:()=>t,cooldownMs:100});
+ assert.ok(alerts.observe('r',true,'silent'));assert.equal(alerts.observe('r',true,'silent'),null);t=100;assert.ok(alerts.observe('r',true,'silent'));alerts.observe('r',false,'silent');assert.equal(alerts.snapshot().length,0);
+ const calls=[];const mock=new AlertTransports([{id:'off',enabled:false,url:'invalid'},{id:'custom',enabled:true,kind:'webhook',url:'https://synthetic.invalid/alert',headers:{authorization:'Bearer synthetic'}}],{fetcher:async(url,options)=>{calls.push({url,options});return new Response(null,{status:202});},now:()=>1000});
+ await mock.send({key:'router-silent:192.0.2.17',at:new Date().toISOString()});await mock.send({key:'router-silent:192.0.2.17',at:new Date().toISOString()});
+ assert.equal(calls.length,1);assert.ok(!calls[0].options.body.includes('192.0.2.17'));assert.equal(calls[0].options.redirect,'error');assert.equal(mock.snapshot()[0].status,'http_accepted');
+ assert.throws(()=>new AlertTransports([{id:'sms',enabled:true,kind:'sms',url:'https://synthetic.invalid'}]));
+ const relays=new AlertTransports(['telegram','discord','slack','sms','email','whatsapp'].map(kind=>({id:kind,kind,transport:'json-relay',relay_profile:'synthetic-'+kind,enabled:true,url:'https://synthetic.invalid/relay'})),{fetcher:async(url,options)=>{calls.push({url,options});return new Response(null,{status:202});},now:()=>5000});
+ await relays.send({key:'router-silent:192.0.2.17',at:new Date().toISOString()});assert.equal(relays.snapshot().length,6);
+ assert.ok(calls.slice(1).every(c=>JSON.parse(c.options.body).relay_profile.startsWith('synthetic-')&&!c.options.body.includes('192.0.2.17')));
+ // The existing cloud heartbeat is exercised with an isolated trusted HTTPS
+ // fixture. A reply's unsolicited search field does not become an executable job.
+ const cert=path.join(root,'fixture.crt'),key=path.join(root,'fixture.key');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'});
+ const cloudDir=path.join(root,'cloud-data');await fs.mkdir(cloudDir);
+ const cloudPort=await port(),cloudSyslog=await port(),mockToken=randomBytes(32).toString('hex');
+ const hostNode=randomUUID(),hostToken=randomBytes(32).toString('hex'),hostCredentials=path.join(root,'host-credentials.json');
+ await fs.writeFile(hostCredentials,JSON.stringify({node:hostNode,token:hostToken}),{mode:0o600});
+ const job={id:randomUUID(),lease:randomUUID(),operation:'restart',target:'collector',expires_ms:Date.now()+30000};
+ let hostPoll,hostAck,heartbeatBody;const fixture=https.createServer({cert:await fs.readFile(cert),key:await fs.readFile(key)},async(req,res)=>{
+  const chunks=[];for await(const c of req)chunks.push(c);
+  if(req.url==='/api/collector/node'){
+   assert.equal(req.headers.authorization,'Bearer '+hostToken);
+   const b=JSON.parse(Buffer.concat(chunks));assert.equal(b.node,hostNode);
+   res.writeHead(200,{'Content-Type':'application/json'});
+   if(b.op==='poll'){hostPoll=b;res.end(JSON.stringify({job}));return;}
+   assert.equal(b.op,'ack');hostAck=b;res.end(JSON.stringify({accepted:true}));return;
+  }
+  assert.equal(req.headers.authorization,'Bearer '+mockToken);
+  assert.equal(req.url,'/api/dnsb-collectors?suite=logs&op=heartbeat');
+  heartbeatBody=JSON.parse(Buffer.concat(chunks));
+  res.writeHead(200,{'Content-Type':'application/json'});
+  res.end(JSON.stringify({success:true,desired_config:{config_version:1,listen_bind_ip:'127.0.0.1',syslog_port:cloudSyslog,max_storage_gb:1,retention_days:1},settings:{max_local_log_gb:1,retention_days:1,local_btrc_disk_log_enabled:1,log_module_enabled:1,auto_purge_enabled:0},search:{arbitrary:'ignored'}}));
+ });
+ await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.listen(cloudPort,'127.0.0.1',resolve);});
+ let cloud;
+ try{
+  cloud=spawn(process.execPath,['packages/portable-log-agent/agent.mjs'],{env:{PATH:process.env.PATH,HOME:root,NO_PROXY:'127.0.0.1,localhost',LOG_MODE:'erp',LOG_DATA_DIR:cloudDir,LOG_ALLOWED_SOURCE_IPS:'127.0.0.1',ERP_LOG_URL:'https://127.0.0.1:'+cloudPort,LOG_SERVER_ID:'synthetic-cloud-node',ERP_PAIRING_TOKEN:mockToken,NODE_EXTRA_CA_CERTS:cert,LOG_PANEL_PORT:'',LOG_HOST_MANAGEMENT_ENABLED:'1',LOG_HOST_CREDENTIALS_FILE:hostCredentials,LOG_PRESERVE_UNVERIFIED:'1',LOG_ALERT_PROFILES_FILE:''},stdio:['ignore','pipe','pipe']});
+  for(let i=0;i<40&&!heartbeatBody;i++)await new Promise(r=>setTimeout(r,100));
+  assert.equal(heartbeatBody?.id,'synthetic-cloud-node');
+  assert.ok(!Object.hasOwn(heartbeatBody,'raw'));
+  let connected=false;
+  for(let i=0;i<40&&!connected;i++){
+   connected=await new Promise(resolve=>{const c=net.createConnection({host:'127.0.0.1',port:cloudSyslog});c.on('connect',()=>{c.destroy();resolve(true);});c.on('error',()=>resolve(false));});
+   if(!connected)await new Promise(r=>setTimeout(r,100));
+  }
+  assert.ok(connected,'trusted cloud config activated authorized listener');
+  for(let i=0;i<40&&!hostAck;i++)await new Promise(r=>setTimeout(r,100));
+  assert.deepEqual(hostPoll.capabilities,['start','stop','restart']);assert.deepEqual(hostPoll.targets,['collector']);
+  assert.equal(hostAck.id,job.id);assert.equal(hostAck.lease,job.lease);assert.equal(hostAck.ok,true);assert.equal(hostAck.result,'Receiver restarted');
+  assert.equal((await fs.readFile(path.join(cloudDir,'portable-host-control.json'),'utf8')).includes(hostToken),false);
+ }finally{
+  if(cloud&&cloud.exitCode===null){cloud.kill('SIGTERM');await new Promise(r=>cloud.once('exit',r));}
+  await new Promise(resolve=>fixture.close(resolve));
+ }
+ const {openHostSync}=await import('../packages/portable-log-agent/cloud-sync.mjs');
+ const retryDir=path.join(root,'host-retry');await fs.mkdir(retryDir);
+ const stopJob={id:randomUUID(),lease:randomUUID(),operation:'stop',target:'collector',expires_ms:Date.now()+60000};
+ let executions=0,ackCalls=0,polls=0;
+ const fetcher=async(_url,opts)=>{const body=JSON.parse(opts.body);
+  if(body.op==='ack'){ackCalls++;return new Response(JSON.stringify({accepted:ackCalls>1}),{status:ackCalls===1?503:200});}
+  polls++;return new Response(JSON.stringify({job:stopJob}));
+ };
+ const options={dir:retryDir,origin:'https://synthetic.invalid',credentialsFile:hostCredentials,logToken:mockToken,control:async action=>{assert.equal(action,'stop');executions++;return true;},metrics:async()=>({disk_percent:1}),available:()=>true,fetcher};
+ let adapter=await openHostSync(options);await adapter.poll();assert.equal(executions,1);assert.equal(adapter.receiverStopped,true);assert.equal(ackCalls,1);
+ adapter=await openHostSync(options);assert.equal(adapter.receiverStopped,true);await adapter.poll();assert.equal(executions,1);assert.equal(ackCalls,2);assert.equal(polls,2);
+ await assert.rejects(openHostSync({...options,logToken:hostToken}));
+ console.log('PASS standalone signed entitlement, expiry/tamper, disk cap and symlink rejection, authenticated local panel, same-origin and CSRF, actual UDP ingest, raw query/CSV formula protection, receiver controls and alert deduplication, outbound authenticated HTTPS heartbeat/config activation, actual typed restart/lease/ACK, revision-fenced router edits, disabled-source exclusion, durable ACK replay and six named JSON relay contracts');
+}finally{
+ if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(r=>child.once('exit',r));}
+ await fs.rm(root,{recursive:true,force:true});
+}

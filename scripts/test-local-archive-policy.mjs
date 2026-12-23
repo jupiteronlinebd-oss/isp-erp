@@ -48,3 +48,5 @@ const current=(await get()).servers[0],custom={...current,retention_days:30,rete
 assert.equal((await change("configure",custom)).status,200);assert.equal((await change("configure",{...custom,retention_days:1})).status,409);
 assert.equal((await(await change("heartbeat",beat,token)).json()).archive_policy.retention_days,30);
 console.log("PASS retention presets, lifetime, thresholds, physical free-space checks, unchanged backup and active files, isolated configuration, stale revision and old-agent safeguards.");
+
+await import("./test-collector-dual-mode.mjs");
