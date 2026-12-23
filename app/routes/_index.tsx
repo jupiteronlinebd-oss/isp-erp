@@ -656,7 +656,7 @@ export default function DashboardPage() {
     olt:isSuperUser || (allowedCards.has("network.view") && allowedCards.has("network.olt.view")),
     inventory:canViewModule("inventory"),reports:isSuperUser || ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key=>allowedCards.has(key))
   };
-  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;showMenuManager?:boolean;setDashboardHeaderPills?:(receipt:DashboardHeaderReceipt|null)=>void}|null>();
+  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;pendingStatus?:{count:number|null;menuKey:string}|null;showMenuManager?:boolean;setDashboardHeaderPills?:(receipt:DashboardHeaderReceipt|null)=>void}|null>();
   const masterDashboard=["admin","super_admin"].includes(dashboardData.dashboardRole);
   const roleDashboard=shell?.dashboardTitle??dashboardRoleTitle(dashboardData.dashboardRole,[],lang);
   const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>menuAccess[id]);
@@ -668,7 +668,10 @@ export default function DashboardPage() {
     formatRate(Number(latestTraffic.rx_bps)+Number(latestTraffic.tx_bps)):null;
   const headerPills=visibleMenu.map(id=>{
     const item=topMenuItems.find(option=>option.id===id)!;
-    return {id,to:item.to,label:id==="routers"?(observedRouters===null?"○ —":("● "+observedRouters))+" "+tr(observedRouters===1?"Router Online":"Routers Online")+" · "+(observedTraffic??tr("Traffic unavailable")):((id==="newClient"?"＋ ":id==="receive"?"৳ ":"")+tr(item.label))};
+    if(id==="routers")return {id,to:item.to,
+      label:(observedRouters===null?"○ —":("● "+observedRouters))+" "+tr(observedRouters===1?"Router Online":"Routers Online"),
+      title:observedTraffic??tr("Traffic unavailable")};
+    return {id,to:item.to,label:(id==="newClient"?"＋ ":id==="receive"?"৳ ":"")+tr(item.label)};
   });
   const headerPillsJson=JSON.stringify({staffId:dashboardData.staffId,permissions:JSON.stringify([...cardPermissions].sort()),pills:headerPills});
   const setHeaderPills=shell?.setDashboardHeaderPills;
@@ -680,9 +683,12 @@ export default function DashboardPage() {
     !dashboardAccess?.hiddenMenuPaths?.includes("/billing/list");
   const showPendingClients=masterDashboard&&dashboardData.pendingClientAccess?.read===true&&
     !dashboardAccess?.hiddenMenuPaths?.includes("/customers/inactive-pending");
-  const pendingCardVisible=showPendingClients&&!cardLayout.cardProps("pending-clients").hidden&&
+  const pendingEnabled=!cardLayout.cardProps("pending-clients").hidden&&
     !dashboardAccess?.ui?.widgets?.some(widget=>widget.page==="dashboard"&&widget.renderer!=="shortcut"&&widget.key==="pending-clients"&&!widget.visible)&&
     !studioCards.some(card=>card.id==="pending-clients"&&(!card.enabled||card.archived));
+  const pendingCardVisible=showPendingClients&&pendingEnabled;
+  // The scoped total has its own grant. The separate review table is limited to five rows.
+  const pendingStatus=pendingEnabled?shell?.pendingStatus:null;
   const revalidator=useRevalidator();
   useEffect(()=>{
     if(!pendingCardVisible||revalidator.state!=="idle")return;
@@ -1132,7 +1138,13 @@ export default function DashboardPage() {
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={(cardTitles.get("status")??tr("Client status"))}>
-        <h2>{(cardTitles.get("status")??tr("Client status"))}</h2>
+        <div className="jbd-client-status-heading">
+          <h2>{cardTitles.get("status")??tr("Client status")}</h2>
+          {pendingStatus&&<Link to={clientLifecycleLinks.pending.to} data-menu-key={pendingStatus.menuKey} data-status="pending">
+            {cardTitles.get("pending-clients")??tr("Pending Clients")}
+            <b aria-label={pendingStatus.count===null?tr("Unavailable"):undefined}>{pendingStatus.count===null?"—":countLabel(pendingStatus.count)}</b>
+          </Link>}
+        </div>
         <div className="jbd-client-status-grid">
           <div title={tr("Registered this month")}><span>{tr("New connection")} <small>({tr("This month")})</small></span><b>{monthlyAvailable ? countLabel(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total ?? 0) : "—"}</b></div>
           {(["active","inactive","left"] as const).map(status=><Link to={"/customers?status="+status} key={status} data-status={status}><span>{tr(status[0].toUpperCase()+status.slice(1))}</span><b>{statusesAvailable ? countLabel(customerStatusCount(status)) : "—"}</b></Link>)}

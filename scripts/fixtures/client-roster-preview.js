@@ -69,6 +69,8 @@ const routeLocation={pathname:routePath,search:operationalColumns?location.searc
 const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2,pendingShortcutAllowed:true,pendingClientCount:4},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin',staffId:1,hardware:['mikrotik.view']};
 if(search.get('header_shortcuts')==='off')rootData.hiddenMenuPaths=['/customers/inactive-pending','/support','/network/online-clients'];
 if(search.get('header_shortcuts')==='unknown')rootData.stats.pendingClientCount=null;
+if(search.get('header_shortcuts')==='zero')rootData.stats.pendingClientCount=0;
+if(search.get('header_shortcuts')==='denied')rootData.stats.pendingShortcutAllowed=false;
 if(page==='dashboard'&&search.get('dashboard_role')==='billing')Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['dashboard.view','billing.view'],assignedRoleNames:['Billing Staff'],hardware:[]});
 if(operationalColumns)rootData.studioTools=[{id:'billing-columns',href:'/billing/list',en:'Billing List',bn:'বিলিং তালিকা',groups:['/billing/list'],preview:true,permission:null}];
 if(operationalColumns&&search.get('permissions')==='billing-only')Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['billing.view'],assignedRoleNames:['Staff']});
@@ -250,7 +252,12 @@ window.fetch=async(url,options={})=>{
    return Response.json({success:true,customer_id:2,ip:"100.64.1.12"});
   return Response.json({success:false},{status:409});
  }
- if(page==="dashboard"&&method==="GET"&&u.pathname==="/api/network-ingest/status")return Response.json({success:true,routers:[],trafficSamples:[...trafficPreview].reverse(),pingSamples:[]});
+ if(page==="dashboard"&&method==="GET"&&u.pathname==="/api/network-ingest/status"){
+  const fresh=search.get("header_shortcuts")==="fresh",now=new Date().toISOString();
+  const trafficSamples=[...trafficPreview].reverse();
+  if(fresh)trafficSamples[0]={...trafficSamples[0],received_at:now};
+  return Response.json({success:true,routers:fresh?[{is_active:1,last_seen_at:now}]:[],trafficSamples,pingSamples:[]});
+ }
  if(page==="dashboard"&&method==="GET"&&u.pathname.includes("overview"))return Response.json(analyzerPreview);
  if(page==='collector'&&method==='GET'){return Response.json(u.pathname.includes("evidence")?{profiles:[]}:{nodes:collectorPreview,devices:[],actions:[],pops:[],vaultDownloads:false,scope:{selected:"all",options:[],multiTenant:false},health:{enrollment_required:false,enrolled:3,online:2}})}
  if(page==='network'&&method==='GET')return Response.json({success:true,routers:[],data:[]});
@@ -523,6 +530,7 @@ const configPreview={type:configType,category:{title:configType==='package'?'Pac
 const demoHealth={online:3,offline:1,stale:0,unknown:0};
 const analyzerPreview={asOf:Date.now(),customers:{total:6,active:5,expired:1},billingStatuses:demoLabels.map((label,i)=>({label,value:label.toLowerCase(),count:i===0?4:i===2?2:0})),cash:{today:500,month:2900},debt:{amount:1000},routers:demoHealth,collector:demoHealth,tunnels:demoHealth,olt:demoHealth,spikes:{total:0},paybill:{stamp:null},monthly:{stamp:null},preflight:{stamp:null},canOpenCollector:true};
 const dashboardPreview={centralOverview:analyzerPreview,staffId:1,staffDisplayName:"Operator",dashboardRole:"super_admin",cardPermissions:["*"],canPunchAttendance:false,optical:{},popExpenses:[],readPopExpenses:false,recentCollections:[],expiringClients:1,sharedLayout:null,todayCollection:{total:500,cash:500,digital:0,other:0},billingHistory:[{month:new Date().toISOString().slice(0,7),billed:3900,collected:2900,due:1000}],zoneSummary:[],stats:{customers:6,activeCustomers:5},tickets:[],unpaid:[],unpaidClientCount:1,monthly:[],monthlyAvailable:true,finance:{collected:2900,due:1000,billed:3900},billingCounts:{billingClients:6,paidClients:4,partialClients:1,unpaidClients:1},statuses:[],statusesAvailable:true,presence:{total:6,available:true,online:4,offline:2,unknown:0},network:{onlineRouters:2},operations:[]};
+if(page==='dashboard'&&search.get('header_shortcuts')==='saved')dashboardPreview.sharedLayout={order:[],extras:[],revision:'',topMenu:['tickets','onlineClients','receive']};
 if(page==='dashboard'&&search.get('dashboard_role')==='billing')Object.assign(dashboardPreview,{dashboardRole:'staff',cardPermissions:rootData.sessionPermissions,centralOverview:null});
 const leftRows=[
  {history_id:8101,customer_id:911,client_code:'LEFT-HISTORY-911',username:'left-history',name:'Former Client History',phone:'01700000911',zone_name:'Sadhona',sub_zone_name:'South',box_name:'Box-04',connection_type:'PPPoE',client_type:'Regular',protocol_type:'pppoe',package_name:'20 Mbps',speed_mbps:20,monthly_bill:700,balance:150,server_name:'JOS-R5',billing_status:'Inactive',customer_status:'left',left_at:'2026-11-09T10:00:00Z',recovery_status:'nonrecovered',assigned_name:'Fixture Staff',recovered_by_name:null},

@@ -143,34 +143,79 @@ async function checkLedgerSources(page,table,start,expected,view){
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||process.env.BROWSER_BIN||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const page=await browser.newPage();page.on("pageerror",err=>console.error("Preview error",page.url(),err.message));await page.route("**/*",req=>new URL(req.request().url()).origin===origin?req.continue():req.abort());
+  const topbar=page.locator(".j-main>.j-topbar");
+  const shortcuts=topbar.locator(".j-header-shortcuts a");
+  const pending=page.locator('.jbd-client-status[data-dash-card="status"] a[data-status="pending"]');
+  const shortcutKeys=()=>shortcuts.evaluateAll(links=>links.map(a=>a.dataset.headerShortcut));
   for(const width of [360,1440]){
    await page.setViewportSize({width,height:860});
    await page.goto(origin+"/?page=customers&theme=light");
-   const pills=page.locator(".j-header-shortcuts");
-   await pills.waitFor();
-   const topbar=page.locator(".j-main>.j-topbar");
-   assert.equal(await topbar.locator(".j-header-shortcuts").count(),0,"Quick actions cannot enlarge the locked header");
-   assert.equal(await page.locator(".j-main>.j-topbar+.j-header-shortcuts").count(),1,"One reachable quick-action toolbar follows the header");
+   await shortcuts.first().waitFor();
+   assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0,"No detached toolbar below the header");
    if(width===360)assert.ok(await topbar.evaluate(el=>el.getBoundingClientRect().height)<=56,"Phone client header remains a single 56px row");
-   assert.deepEqual(await pills.locator("a").evaluateAll(links=>links.map(a=>[a.dataset.headerShortcut,a.getAttribute("href"),a.querySelector("b")?.textContent??null])),[["pending","/customers/inactive-pending?billing_status=pending","4"],["support","/support","3"],["monitoring","/network/online-clients",null]]);
-   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Header pills fit "+width);
-   await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=unknown");
-   await page.locator('[data-header-shortcut="pending"] b').waitFor();
-   assert.equal(await page.locator('[data-header-shortcut="pending"] b').innerText(),"—","Unavailable count is not fabricated zero");
+   assert.deepEqual(await shortcutKeys(),["support"]);
+   assert.equal(await shortcuts.getAttribute("href"),"/support");
+   assert.equal(await shortcuts.locator("b").innerText(),"3");
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Header fits "+width);
    await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=off");
    await page.locator(".j-shell[data-jupiter-brand]").waitFor();
    assert.equal(await page.locator(".j-header-shortcuts").count(),0,"OFF routes have no header pills in DOM");
-   await page.goto(origin+"/?page=dashboard&theme=light");
-   await page.locator('[data-header-shortcut="routers"]').waitFor();
-   assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
-   assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
-   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["pending","routers","newClient","receive","support","monitoring"]);
-   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Dashboard pills fit "+width);
+   for(const [scenario,count] of [["unknown","—"],["zero","0"],["off",null],["denied",null],["saved","4"]]){
+    await page.goto(origin+"/?page=dashboard&theme=light&header_shortcuts="+scenario);
+    await shortcuts.first().waitFor();
+    assert.equal(await pending.count(),count===null?0:1,scenario+" pending visibility");
+    if(count!==null)assert.equal(await pending.locator("b").innerText(),count,scenario+" pending total");
+    if(scenario==="saved")assert.deepEqual(await shortcutKeys(),["support","receive"],"Keep saved order and exclude monitoring");
+   }
    await page.goto(origin+"/?page=dashboard&theme=light&dashboard_role=billing");
-   await page.locator('[data-header-shortcut="receive"]').waitFor();
+   await topbar.locator('[data-header-shortcut="receive"]').waitFor();
    assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Billing Dashboard");
-   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["receive"],"Role-denied pills are absent");
+   assert.deepEqual(await shortcutKeys(),["receive"],"Role-denied pills are absent");
+   assert.equal(await pending.count(),0);
   }
+  for(const [theme,language] of [["light","en"],["light","bn"],["dark","en"],["dark","bn"]]){
+   await page.goto(origin+"/?page=dashboard&theme="+theme+"&language="+language+"&header_shortcuts=fresh");
+   await topbar.locator('[data-header-shortcut="routers"] small').filter({hasText:"Gbps"}).waitFor();
+   await page.locator('.j-shell[data-theme="'+theme+'"]').waitFor();
+   if(language==="en")assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
+   assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
+   assert.deepEqual(await shortcutKeys(),["routers","newClient","receive","support"]);
+   assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(a=>a.getAttribute("href"))),["/modules/mikrotik","/customers/new","/billing/collections","/support"]);
+   assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0);
+   assert.equal(await pending.getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
+   assert.equal(await pending.locator("b").innerText(),language==="bn"?"৪":"4");
+   for(const width of [360,390,412,768,980,1101,1280,1440,1536]){
+    await page.setViewportSize({width,height:860});
+    const metrics=await topbar.evaluate(async bar=>{
+     await document.fonts.ready;
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect();
+     const links=Array.from(nav.children,a=>a.getBoundingClientRect());
+     const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
+     const more=document.querySelector(".j-staff-dock button svg");
+     return {fits:document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+       links.every((box,i)=>box.width>0&&box.height>0&&box.top>=rect.top-1&&box.bottom<=rect.bottom+1&&(!i||box.left>=links[i-1].right-1)),
+       ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".ref-mobile-title")).color,
+       search:getComputedStyle(search,"::after").backgroundColor,dots:getComputedStyle(more).fill};
+    });
+    assert.ok(metrics.fits,[width,theme,language,"dashboard actions fit in one header row"].join(" "));
+    if(width<=412&&theme==="light"){
+     const {ink}=await expectedChrome(page,theme);
+     for(const key of ["ink","menu","title","search","dots"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
+    }
+   }
+  }
+  await page.setViewportSize({width:360,height:860});
+  await page.goto(origin+"/?page=dashboard&theme=light");
+  await topbar.locator('[data-header-shortcut="routers"]').waitFor();
+  assert.equal(await page.locator('.j-staff-dock a[href="/network/online-clients"]').count(),1,"Monitoring remains available from mobile navigation");
+  for(const trigger of [topbar.locator(".j-menu-toggle"),page.locator(".j-staff-dock button")]){
+   await trigger.click();
+   await page.locator(".j-sidebar.j-sidebar-open").waitFor();
+   await page.keyboard.press("Escape");
+   await page.locator(".j-sidebar.j-sidebar-open").waitFor({state:"detached"});
+  }
+  console.log("PASS dashboard header, mobile controls, scoped Pending Clients and saved menu across themes and languages");
   for (const [width, mode, language] of [[360,"dark","bn"],[1440,"light","en"]]) {
    await page.setViewportSize({width,height:width===360?800:900});
    const masterUrl=origin+"/?page=master&menu=published&theme="+mode+"&language="+language;
