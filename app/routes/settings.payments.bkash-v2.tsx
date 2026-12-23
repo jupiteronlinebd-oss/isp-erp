@@ -1,6 +1,7 @@
+import {dateValue,emptyValidity} from "../lib/payment-validity";
 import {readLiveUat} from "../lib/bkash-v2-live-uat.server";
 import {testState,testRuntime,type TestEnv} from "../lib/bkash-v2-erp-test-policy.server";
-import {activeMode,configuredProfiles,v2ConnectionObservations,readV2Preference,liveEndpoint,type VaultEnv} from "../lib/bkash-v2-vault.server";
+import {activeMode,configuredProfiles,v2ConnectionObservations,readV2Preference,liveEndpoint,readV2Validity,type VaultEnv} from "../lib/bkash-v2-vault.server";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {data,useFetcher,useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission} from "../lib/auth.server";
@@ -33,12 +34,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const erpTestAllowed=!!tenant&&testRuntime(scopeEnv,tenant)&&(s.role==="admin"||s.role==="super_admin");
  const erpTest=erpTestAllowed?await testState(scopeEnv,tenant!).catch(()=>({enabled:false,count:0,approved:false})):{enabled:false,count:0,approved:false};
  const connections=tenant&&migrated?await v2ConnectionObservations(e,tenant).catch(()=>({sandbox:null,live:null})):{sandbox:null,live:null};
- const liveMerchants=tenant&&migrated?await all<{id:number;account_name:string;status:string}>(e,"SELECT id,account_name,status FROM payment_merchant_accounts WHERE provider='BKASH_TOKENIZED_CHECKOUT' AND environment='live' AND status IN('draft','verified') AND (activation_at_ms<=? OR (status='draft' AND activation_at_ms IS NULL)) AND (expiry_at_ms IS NULL OR expiry_at_ms>?) ORDER BY account_name,id",Date.now(),Date.now()).catch(()=>[]):[];
+ const liveMerchants=tenant&&migrated?await all<{id:number;account_name:string;status:string;provider:string;branch_id:number;pop_id:number|null;activation_at_ms:number|null;expiry_at_ms:number|null;branch_name:string|null}>(e,"SELECT m.id,m.account_name,m.status,m.provider,m.branch_id,m.pop_id,m.activation_at_ms,m.expiry_at_ms,b.name AS branch_name FROM payment_merchant_accounts m LEFT JOIN branches b ON b.id=m.branch_id WHERE m.provider IN('BKASH_TOKENIZED_CHECKOUT','bkash') AND m.environment='live' AND NOT EXISTS(SELECT 1 FROM payment_gateway_extended_scopes x WHERE x.merchant_account_id=m.id AND x.tenant_id<>?) ORDER BY m.account_name,m.id",tenant).catch(()=>[]):[];
+ const validity=tenant?{sandbox:await readV2Validity(e,tenant,"sandbox").catch(()=>emptyValidity),live:await readV2Validity(e,tenant,"live").catch(()=>emptyValidity)}:{sandbox:emptyValidity,live:emptyValidity};
  const selectedLiveMerchant=tenant&&migrated?await one<{merchant_account_id:number|null}>(e,"SELECT merchant_account_id FROM bkash_v2_settings WHERE tenant_id=? AND environment='live'",tenant).catch(()=>null):null;
  const productionBase=tenant?await liveEndpoint(e,tenant).then(v=>v.baseUrl).catch(()=>""):"";
  const preference=tenant&&migrated?await readV2Preference(e,tenant).catch(()=>null):null;
  const liveUat=tenant?(await readLiveUat(e,tenant))?.scope??null:null;
- return data({liveUat,preference,connections,environment,enabled,migrated,profiles,history,archive,erpTestAllowed,erpTest,liveMerchants,selectedLiveMerchant:selectedLiveMerchant?.merchant_account_id??Number(e.BKASH_V2_MERCHANT_ACCOUNT_ID||0),productionBase,liveEndpointReady:!!productionBase,canReveal:hasPermission(s,"payment.reveal_secret"),runtimeEnabled:e.BKASH_V2_ENABLED==="true",vaultReady:!!e.BKASH_V2_CREDENTIAL_VAULT_KEY},{headers:{"Cache-Control":"private, no-store"}});
+ return data({validity,liveUat,preference,connections,environment,enabled,migrated,profiles,history,archive,erpTestAllowed,erpTest,liveMerchants,selectedLiveMerchant:selectedLiveMerchant?.merchant_account_id??Number(e.BKASH_V2_MERCHANT_ACCOUNT_ID||0),productionBase,liveEndpointReady:!!productionBase,canReveal:hasPermission(s,"payment.reveal_secret"),runtimeEnabled:e.BKASH_V2_ENABLED==="true",vaultReady:!!e.BKASH_V2_CREDENTIAL_VAULT_KEY},{headers:{"Cache-Control":"private, no-store"}});
 }
 type Demo={invoiceId:string;customerCode:string;amount:string};
 type InvoiceRow={id:number;invoice_number:string;due:number};
@@ -52,7 +54,10 @@ export default function BkashV2Settings(){
  const sandbox=cfg.environment==="sandbox";
  const [editingMode,setEditingMode]=useState<"sandbox"|"live">(cfg.preference?.environment??(sandbox?"sandbox":"live"));
  const [desiredEnabled,setDesiredEnabled]=useState(cfg.preference?.desiredEnabled??false);
- const [liveMerchant,setLiveMerchant]=useState(String(cfg.selectedLiveMerchant||""));
+ const [liveMerchant,setLiveMerchant]=useState(String(cfg.selectedLiveMerchant||(cfg.profiles.live.configured?"global":"")));
+ const chosenMerchant=cfg.liveMerchants.find(m=>String(m.id)===liveMerchant);
+ const [activationDate,setActivationDate]=useState(""),[expiryDate,setExpiryDate]=useState("");
+ useEffect(()=>{const window=editingMode==="live"&&chosenMerchant?{activationAtMs:chosenMerchant.activation_at_ms,expiryAtMs:chosenMerchant.expiry_at_ms}:cfg.validity[editingMode];setActivationDate(dateValue(window.activationAtMs));setExpiryDate(dateValue(window.expiryAtMs));},[editingMode,chosenMerchant?.id,chosenMerchant?.activation_at_ms,chosenMerchant?.expiry_at_ms,cfg.validity]);
  const [productionBase,setProductionBase]=useState(cfg.productionBase);
  const [uatCode,setUatCode]=useState(cfg.liveUat?.clientCode??""),[uatIds,setUatIds]=useState(cfg.liveUat?.invoices.map(i=>i.id).join(", ")??""),[uatPassword,setUatPassword]=useState(""),[uatConfirmed,setUatConfirmed]=useState(false);
  useEffect(()=>setEnabled(cfg.enabled),[cfg.enabled]);
@@ -81,7 +86,6 @@ export default function BkashV2Settings(){
   if(busy)return;
   setError("");setSaveNotice("");
   if(!cfg.vaultReady||!cfg.migrated){setError("Credential storage is not ready. Check the existing encrypted vault configuration.");return;}
-  if(enabled){setError("Disable payment before changing credentials");return;}
   const mode=editingMode,form=event.currentTarget,formData=new FormData(form);
   // Read the actual visible form at submit time, including pasted/autofilled
   // browser values which may not have dispatched a React change event.
@@ -89,15 +93,16 @@ export default function BkashV2Settings(){
   if(fields.some(k=>!values[k].trim())){setError("আগে Credentials দিন — all four fields are required ("+fields.filter(k=>!values[k].trim()).join(", ")+")");return;}
   setBusy(true);
   try{
-   const res=await fetch("/api/payments/bkash-v2/profile-save",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"manual",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({...values,environment:mode})});
+   const res=await fetch("/api/payments/bkash-v2/profile-save",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"manual",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({...values,environment:mode,formPause:true})});
    if(res.type==="opaqueredirect"||res.status===401){setError("Credential save not confirmed: ERP session expired. Sign in and retry.");return;}
    const obj=await res.json().catch(()=>null) as Record<string,unknown>|null;
    if(!res.ok||obj?.configured!==true){setError("Credential save not confirmed (HTTP "+res.status+"): "+String(obj?.error??obj?.errorMessageEn??"UNKNOWN_RESPONSE"));return;}
    form.reset();setShowSecrets(false);setRevealed(null);setAdminPassword("");
    setProfiles(p=>({...p,[mode]:{configured:true,updatedAt:typeof obj.updatedAt==="number"?obj.updatedAt:p[mode].updatedAt}}));
-   setSaveNotice((mode==="sandbox"?"Sandbox":"Production")+" credentials saved and verified in encrypted vault. Test Connection checks the provider separately.");
+   if(obj.paused===true)setEnabled(false);
+   setSaveNotice((mode==="sandbox"?"Sandbox":"Production")+" credentials saved and verified in encrypted vault. "+(obj.paused===true?"Checkout paused; re-enable only after verification. ":"")+"Test Connection checks the provider separately.");
    void revalidator.revalidate();
-  }catch{setError("Credential save not confirmed. Refresh profile status before retrying.");}finally{setBusy(false);}
+  }catch{setError("Credential save not confirmed. Refresh profile status before retrying.");}finally{setBusy(false);void revalidator.revalidate();}
  }
  async function revealProfile(){
   if(!revealMode||!adminPassword||busy)return;const mode=revealMode;
@@ -143,13 +148,14 @@ export default function BkashV2Settings(){
  async function call(op:string,body:Record<string,unknown>={}){
   setBusy(true);setError("");
   try{
-   const res=await fetch("/api/payments/bkash-v2/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+   const res=await fetch("/api/payments/bkash-v2/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(op==="production-endpoint"?{...body,formPause:true}:body)});
    const raw:unknown=await res.json();setOutput(JSON.stringify(raw,null,2)??"");
    const result=raw!==null&&typeof raw==="object"?raw as Record<string,unknown>:{};
    if(!res.ok){const msg=typeof result.errorMessageEn==="string"&&result.errorMessageEn||"Request failed";setError(msg.includes("V2_NOT_CONFIGURED")||msg.includes("ALL_CREDENTIAL_FIELDS_REQUIRED")?"আগে Credentials দিন":msg.includes("ENVIRONMENT_ENDPOINT_CONFIG_REQUIRED")?"Production endpoint not configured. Credentials remain saved; no Live request was sent.":msg);return;}
    if(op==="sandbox-evidence-export")setS3Report(JSON.stringify(raw,null,2));
    if(op==="settings"){if(typeof result.enabled!=="boolean")throw Error("Unexpected settings response");setEnabled(result.enabled);void revalidator.revalidate();}
-   if(op==="mode"||op==="credentials"||op==="profile-preference"||op==="verify-live-merchant"||op==="production-endpoint"||op==="uat-control")void revalidator.revalidate();
+   if(result.paused===true)setEnabled(false);
+   if(op==="mode"||op==="credentials"||op==="profile-preference"||op==="verify-live-merchant"||op==="production-endpoint"||op==="uat-control"||op==="profile-validity"||op==="merchant-validity")void revalidator.revalidate();
    if(op==="profile-preference"&&typeof result.desiredEnabled==="boolean")setDesiredEnabled(result.desiredEnabled);
    if(op==="erp-test-control"){
     if(typeof result.enabled!=="boolean"||typeof result.count!=="number"||typeof result.approved!=="boolean")throw Error("Unexpected test control response");
@@ -168,7 +174,7 @@ export default function BkashV2Settings(){
     if(typeof result.merchantInvoiceNumber!=="string")throw Error("Unexpected create response");
     setOrder(result.merchantInvoiceNumber);setCheckout(typeof result.checkoutUrl==="string"?result.checkoutUrl:"");
    }
-  }catch{setError("Request failed; check payment history before retrying.");}finally{setBusy(false);if(["create","demo","query","search","refund","refund-status","connection"].includes(op))void revalidator.revalidate();}
+  }catch{setError("Request failed; check payment history before retrying.");}finally{setBusy(false);if(["create","demo","query","search","refund","refund-status","connection","production-endpoint","profile-validity","merchant-validity"].includes(op))void revalidator.revalidate();}
  }
  const button="rounded border px-3 py-2 text-sm disabled:opacity-50";
  return <main className="pg-v2-workspace mx-auto max-w-5xl space-y-4 p-4">
@@ -181,7 +187,7 @@ export default function BkashV2Settings(){
     </fieldset>
     <p className="pg-muted">Active environment: {cfg.environment==="sandbox"?"Sandbox":"Live / Production"} · Editing: {editingMode==="sandbox"?"Sandbox":"Live / Production"}</p>
     {editingMode!==cfg.environment&&<div className="space-y-1"><button type="button" className={button} disabled={busy||!cfg.migrated} onClick={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন");return;}void call("mode",{environment:editingMode});}}>Use selected environment</button>{editingMode==="live"&&!cfg.liveEndpointReady&&<p className="pg-muted">Production endpoint configuration is pending. You may select the mode and save credentials now; provider connection and payment remain unavailable until verified.</p>}</div>}
-    {editingMode==="live"&&<div className="rounded border p-3 space-y-2"><label className="block text-sm">Production Base URL<input type="url" className="block w-full rounded border p-2" value={productionBase} onChange={e=>setProductionBase(e.target.value)} autoComplete="off" spellCheck={false}/></label><button type="button" className={button} disabled={busy} onClick={()=>void call("production-endpoint",{baseUrl:productionBase})}>Save Production endpoint</button><p className="pg-muted">HTTPS bKash domains and V2 checkout path only. Saving does not establish a provider connection.</p></div>}
+    {editingMode==="live"&&<div className="rounded border p-3 space-y-2"><label className="block text-sm">Production Base URL<input type="url" className="block w-full rounded border p-2" value={productionBase} onChange={e=>setProductionBase(e.target.value)} autoComplete="off" spellCheck={false}/></label><button type="button" className={button} disabled={busy} onClick={()=>void call("production-endpoint",{baseUrl:productionBase})}>{enabled?"Save endpoint (pause checkout if changed)":"Save Production endpoint"}</button><p className="pg-muted">HTTPS bKash domains and V2 checkout path only. Saving does not establish a provider connection.</p></div>}
     <label className="block">Gateway Type<select className="block w-full rounded border p-2" defaultValue="without"><option value="without">bKash Tokenized API (Without Agreement)</option><option value="with" disabled>With Agreement (not enabled)</option></select></label>
     <form key={editingMode} ref={credentialForm} className="rounded border p-3" aria-label={`${editingMode==="sandbox"?"Sandbox":"Production"} credentials`} autoComplete="off" noValidate onSubmit={saveProfile}>
      <h3 className="font-semibold">{editingMode==="sandbox"?"Sandbox credentials":"Production credentials"} · {profiles[editingMode].configured?"Configured":"Missing"}</h3>
@@ -191,9 +197,8 @@ export default function BkashV2Settings(){
       <div className="pg-full-field"><strong style={{color:cfg.connections[editingMode]?.status==="connected"?"#15803d":"#b91c1c"}}>{cfg.connections[editingMode]?.status==="connected"&&profiles[editingMode].configured?"Connected":profiles[editingMode].configured?"Configured · Pending Verify":"Not Configured"}</strong><p className="pg-muted">{cfg.connections[editingMode]?.checkedAt?"Last checked: "+new Date(cfg.connections[editingMode]!.checkedAt).toLocaleString():"Not checked yet"} · {cfg.connections[editingMode]?.detail??"No provider verification evidence"}{cfg.connections[editingMode]?.providerCheckedAt&&<> · Last remote response: {new Date(cfg.connections[editingMode]!.providerCheckedAt!).toLocaleString()}</>}</p>{cfg.connections[editingMode]&&<button type="button" className={button} onClick={()=>void navigator.clipboard.writeText(JSON.stringify({provider:"bkash",environment:editingMode,connection:cfg.connections[editingMode]},null,2)).catch(()=>setError("Copy failed"))}>Copy connection JSON</button>}</div>
       <div className="pg-full-field flex flex-wrap gap-2"><button type="button" className={button} onClick={()=>{if(showSecrets)clearRevealed();else setShowSecrets(true);}}>{showSecrets?"Hide":"Show"} typed values</button>
       {cfg.canReveal&&profiles[editingMode].configured&&<button type="button" className={button} disabled={busy} onClick={()=>{clearRevealed();setRevealMode(editingMode);}}>Reveal saved credentials</button>}
-      <button type="submit" className={button+" pg-primary"} disabled={busy}>Save encrypted credentials</button>
+      <button type="submit" className={button+" pg-primary"} disabled={busy}>{enabled?"Save credentials (pause checkout if changed)":"Save encrypted credentials"}</button>
       <button type="button" className={button} disabled={busy} onClick={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন — save this profile before Test Connection");return;}void call("connection",{environment:editingMode});}}>Test Connection</button></div>
-      {enabled&&<div className="pg-full-field space-y-2"><p className="pg-muted" role="status">Disable payment before saving credentials. This does not delete saved credentials.</p><button type="button" className={button} disabled={busy||!cfg.migrated||!cfg.runtimeEnabled} onClick={()=>void call("settings",{enabled:false})}>Disable payment to save credentials</button></div>}
       {(!cfg.vaultReady||!cfg.migrated)&&<p className="pg-full-field pg-muted" role="status">Credential storage is not ready. Saving requires the existing vault and database.</p>}
      </div>
     </form>
@@ -201,13 +206,13 @@ export default function BkashV2Settings(){
     {saveNotice&&<p role="status" className="pg-muted">{saveNotice}</p>}
     {error&&<p role="alert" className="text-red-700">{error}</p>}
     {revealMode&&<section className="rounded border p-3 space-y-2" aria-label="Confirm credential reveal"><p>Re-enter your ERP admin password to reveal the saved {revealMode} profile. Values clear after 60 seconds.</p><label>ERP admin password<input type="password" autoComplete="current-password" className="block w-full rounded border p-2" value={adminPassword} onChange={ev=>setAdminPassword(ev.target.value)}/></label><button type="button" className={button} disabled={busy||!adminPassword} onClick={()=>void revealProfile()}>Verify &amp; Reveal</button><button type="button" className={button} onClick={clearRevealed}>Cancel</button></section>}
-    <p className="pg-muted">Master OFF before changing credentials. Only authorized, re-authenticated admins can reveal saved values.</p>
+    <p className="pg-muted">Saving changed credentials or endpoint may pause checkout automatically; pending payments and token limits remain protected. No automatic re-enable. Only re-authenticated admins can reveal saved values.</p>
    </section>
    <div className="pg-right grid gap-3 content-start">
     <section className="pg-panel rounded border p-4 space-y-2">
      <h2 className="font-semibold">Payment Enabling/Disabling Status</h2>
-     {editingMode==="live"&&<label className="block text-sm">Production settlement account<select className="block w-full rounded border p-2" value={liveMerchant} onChange={e=>setLiveMerchant(e.target.value)}><option value="">Select verified merchant account</option>{cfg.liveMerchants.map(m=><option key={m.id} value={m.id}>{m.account_name} · {m.status}</option>)}</select>{!cfg.liveMerchants.length&&<p className="pg-muted">No valid Production merchant settlement account yet. Create a branch merchant draft with matching credentials and validity dates; global credentials and connection may be managed separately.</p>}{liveMerchant&&cfg.liveMerchants.some(m=>String(m.id)===liveMerchant&&m.status==="draft")&&<button type="button" className={button} disabled={busy} onClick={()=>void call("verify-live-merchant",{merchantAccountId:Number(liveMerchant)})}>Verify settlement account</button>}</label>}
-     <fieldset className="pg-radio flex flex-wrap gap-2"><legend>Master switch</legend><label><input type="radio" checked={editingMode===cfg.environment?enabled:desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন");return;}if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:true});return;}if(sandbox)void call("settings",{enabled:true});else if(!liveMerchant){setError("Select a verified Production settlement account");return;}else if(!cfg.liveUat){setError("Configure restricted Production UAT access first.");return;}else if(window.confirm("Enable verified production payments for the approved UAT invoices only?"))void call("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:Number(liveMerchant)});}}/>Payment Enabled</label><label><input type="radio" checked={editingMode===cfg.environment?!enabled:!desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:false});return;}void call("settings",{enabled:false});}}/>Payment Disabled</label></fieldset>
+     {editingMode==="live"&&<div className="space-y-2"><label className="block text-sm">Production settlement account<select className="block w-full rounded border p-2" value={liveMerchant} onChange={e=>setLiveMerchant(e.target.value)}><option value="">Select saved merchant account</option>{profiles.live.configured&&<option value="global">Global / All Branches · encrypted credentials profile</option>}{cfg.liveMerchants.map(m=><option key={m.id} value={m.id}>{m.account_name} · {m.branch_name??("Branch "+m.branch_id)} · {m.status}</option>)}</select></label>{liveMerchant==="global"&&<p className="pg-muted">Global profile is saved configuration. Actual settlement requires an individually verified branch merchant.</p>}{chosenMerchant&&chosenMerchant.provider==="BKASH_TOKENIZED_CHECKOUT"&&chosenMerchant.status==="draft"&&<button type="button" className={button} disabled={busy} onClick={()=>void call("verify-live-merchant",{merchantAccountId:chosenMerchant.id})}>Verify settlement account</button>}</div>
+     <fieldset className="pg-radio flex flex-wrap gap-2"><legend>Master switch</legend><label><input type="radio" checked={editingMode===cfg.environment?enabled:desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(!profiles[editingMode].configured){setError("আগে Credentials দিন");return;}if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:true});return;}if(sandbox)void call("settings",{enabled:true});else if(!chosenMerchant||chosenMerchant.provider!=="BKASH_TOKENIZED_CHECKOUT"){setError("Select a branch V2 merchant for actual settlement; global configuration remains selectable.");return;}else if(!cfg.liveUat){setError("Configure restricted Production UAT access first.");return;}else if(window.confirm("Enable verified production payments for the approved UAT invoices only?"))void call("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:chosenMerchant.id});}}/>Payment Enabled</label><label><input type="radio" checked={editingMode===cfg.environment?!enabled:!desiredEnabled} disabled={busy||!cfg.migrated} onChange={()=>{if(editingMode!==cfg.environment){void call("profile-preference",{environment:editingMode,desiredEnabled:false});return;}void call("settings",{enabled:false});}}/>Payment Disabled</label></fieldset>
      <p>Actual gateway: {enabled?"Enabled":"Disabled"} ({cfg.environment}). {editingMode!==cfg.environment?"The requested profile preference is saved; payment remains subject to provider verification.":""}</p><p>Master OFF stops new checkout and ERP Sandbox settlement. Previously authorized Live transactions may still be verified.</p><p>Pending payments must be resolved before switching environments; the new mode starts OFF.</p>
     </section>
     {editingMode==="live"&&<section className="pg-panel rounded border p-4 space-y-2" aria-label="Restricted Production UAT">
@@ -222,7 +227,7 @@ export default function BkashV2Settings(){
      <button type="button" className={button} disabled={busy} onClick={()=>{setUatPassword("");setUatConfirmed(false);void call("uat-control",{enabled:false});}}>Revoke UAT access</button></div>
      <p className="pg-muted">Master OFF is required to approve access. Revoking only blocks new checkout; already authorized orders continue to reconcile. This does not enable the gateway or send a payment.</p>
     </section>}
-    <section className="pg-panel rounded border p-4 space-y-2"><h2 className="font-semibold">Activation and Expiry Date</h2><p>Global V2 credentials are not branch merchant accounts. Validity dates apply to branch-scoped merchant drafts only.</p><a className="pg-sv-link underline" href="/payments?provider=bkash">Manage branch merchant validity</a></section>
+    <section className="pg-panel rounded border p-4 space-y-2"><h2 className="font-semibold">Activation and Expiry Date</h2><div className="grid grid-cols-2 gap-2"><label className="block text-sm">Activation date (UTC)<input type="date" className="block w-full rounded border p-2" value={activationDate} onChange={ev=>setActivationDate(ev.target.value)}/></label><label className="block text-sm">Expiry date (exclusive UTC)<input type="date" className="block w-full rounded border p-2" value={expiryDate} onChange={ev=>setExpiryDate(ev.target.value)}/></label></div><button type="button" className={button} disabled={busy} onClick={()=>void call(editingMode==="live"&&chosenMerchant?"merchant-validity":"profile-validity",{environment:editingMode,merchantAccountId:chosenMerchant?.id,activationDate,expiryDate})}>Save validity dates</button><p className="pg-muted">{editingMode==="live"&&chosenMerchant?"Changes validity only, not verification or payment activation.":"Global profile dates are configuration metadata; individual branch merchant validity remains required for settlement."}</p><a className="pg-sv-link underline" href="/payments?provider=bkash">Manage branch merchant validity</a></section>
    </div>
   </div>
   {sandbox&&cfg.erpTestAllowed&&<section className="rounded border p-4 space-y-3">

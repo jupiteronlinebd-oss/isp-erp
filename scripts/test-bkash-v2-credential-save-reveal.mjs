@@ -92,6 +92,36 @@ assert.equal(db.prepare("SELECT count(*) n FROM bkash_v2_mode_control").get().n,
 assert.equal((await api("mode",{environment:"live"})).data.enabled,false);
 assert.equal((await api("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:1})).status,403);
 assert.equal((await api("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:2})).data.enabled,true);assert.equal(calls,1);
+
+const unchanged=await api("profile-save",{environment:"live",...values,formPause:true});assert.equal(unchanged.status,200);assert.equal(unchanged.data.paused,false);
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+assert.equal((await api("profile-save",{environment:"live",...values,password:"",formPause:true})).status,400);
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+db.exec("INSERT INTO bkash_v2_transactions(merchant_invoice_number,tenant_id,environment,sandbox_invoice,payer_reference,amount_minor,callback_key,status,created_at_ms,updated_at_ms) VALUES('PENDING-FIXTURE','fixture','sandbox','DEMO-PENDING','fixture',100,'fixture-pending-key','initiated',0,0)");
+const blocked=await api("profile-save",{environment:"live",...values,password:"changed-fixture",formPause:true});assert.equal(blocked.status,409);assert.equal(blocked.data.error,"PENDING_PAYMENT_CREDENTIAL_CHANGE_BLOCKED");
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+assert.equal((await api("production-endpoint",{baseUrl:"https://other.pay.bka.sh/v2/",formPause:true})).status,409);
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+db.exec("DELETE FROM bkash_v2_transactions WHERE merchant_invoice_number='PENDING-FIXTURE'");
+assert.equal((await api("production-endpoint",{baseUrl:"https://other.pay.bka.sh/v2/",formPause:true})).data.error,"PROVIDER_TOKEN_RATE_WINDOW_ACTIVE");
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+const dateBody={environment:"live",activationDate:"2024-01-01",expiryDate:"2099-01-01"};
+assert.equal((await api("profile-validity",dateBody)).status,200);
+assert.equal((await api("profile-validity",{...dateBody,expiryDate:"2023-01-01"})).status,400);
+db.exec("ALTER TABLE erp_audit_logs ADD COLUMN before_json TEXT; CREATE TABLE payment_gateway_extended_scopes(merchant_account_id INTEGER,tenant_id TEXT); CREATE TABLE payment_checkout_attempts(merchant_account_id INTEGER,status TEXT)");
+assert.equal((await api("merchant-validity",{merchantAccountId:1,...dateBody})).status,200);
+assert.equal(db.prepare("SELECT status FROM payment_merchant_accounts WHERE id=1").get().status,"draft");
+assert.equal((await api("merchant-validity",{merchantAccountId:2,...dateBody})).status,200);
+assert.equal(db.prepare("SELECT status FROM payment_merchant_accounts WHERE id=2").get().status,"verified");
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,1);
+db.exec("INSERT INTO payment_gateway_extended_scopes VALUES(2,'other-tenant')");
+assert.equal((await api("merchant-validity",{merchantAccountId:2,...dateBody})).status,409);
+db.exec("DELETE FROM payment_gateway_extended_scopes; INSERT INTO payment_checkout_attempts VALUES(2,'pending')");
+assert.equal((await api("merchant-validity",{merchantAccountId:2,...dateBody})).status,409);
+db.exec("DELETE FROM payment_checkout_attempts");
+assert.equal(calls,1);
+console.log("PASS form saves preserve active mode on unchanged/invalid/pending/rate-window requests, global and draft/verified branch validity editing, cross-tenant and pending merchant denial; no provider calls.");
+
 assert.equal((await api("production-endpoint",{baseUrl:"https://other.pay.bka.sh/v2/"})).status,409);
 assert.equal((await api("settings",{enabled:false})).data.enabled,false);
 assert.equal((await api("production-endpoint",{baseUrl:"https://other.pay.bka.sh/v2/"})).status,409); // don't reset token-rate window
@@ -100,9 +130,20 @@ console.log("PASS owner-selected Live mode, matching encrypted merchant verifica
 
 // Same-scope credential edits invalidate the cached token but preserve budget.
 const budget=db.prepare("SELECT call_newer_ms,call_older_ms FROM bkash_v2_token").get();
-assert.equal((await api("profile-save",{environment:"live",...values,password:"changed-fixture-password"})).status,200);
+assert.equal((await api("mode",{environment:"live"})).data.enabled,false);
+assert.equal((await api("settings",{enabled:true,confirmation:"APPROVE V2 LIVE",merchantAccountId:2})).data.enabled,true);
+assert.equal((await api("profile-save",{environment:"live",...values,password:"changed-fixture-password"})).status,409,"legacy explicit backend OFF gate preserved");
+const changed=await api("profile-save",{environment:"live",...values,password:"changed-fixture-password",formPause:true});
+assert.equal(changed.status,200,JSON.stringify(changed.data));assert.equal(changed.data.paused,true);
+assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,0);
 assert.equal(db.prepare("SELECT expires_at_ms FROM bkash_v2_token").get().expires_at_ms,0);
 assert.deepEqual(db.prepare("SELECT call_newer_ms,call_older_ms FROM bkash_v2_token").get(),budget);
 assert.notEqual((await v2ConnectionObservations(e,"fixture")).live?.status,"connected");
 assert.equal(calls,1);
 console.log("PASS changed credentials invalidate cache and connection status without resetting the rate budget.");
+
+assert.equal((await api("profile-validity",{environment:"live",activationDate:"2024-02-30",expiryDate:"2099-01-01"})).status,400);
+db.exec("UPDATE bkash_v2_token SET call_newer_ms=0,lease_until_ms=0; UPDATE bkash_v2_mode_control SET enabled=1 WHERE tenant_id='fixture'");
+const endpoint=await api("production-endpoint",{baseUrl:"https://other.pay.bka.sh/v2/",formPause:true});
+assert.equal(endpoint.status,200,JSON.stringify(endpoint.data));assert.equal(endpoint.data.paused,true);assert.equal(db.prepare("SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id='fixture'").get().enabled,0);assert.equal(calls,1);
+console.log("PASS direct one-click credential and endpoint edits automatically pause only after safety checks; no manual toggle or automatic re-enable.");

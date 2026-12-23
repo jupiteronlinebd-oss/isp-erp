@@ -1,7 +1,9 @@
+import {parseValidity} from "./payment-validity.ts";
+import {updateMerchantValidity,type ValidityMerchant} from "./payment-merchant-validity.server.ts";
 import {authorizeLiveUat,liveUatReservation,liveUatKey,prepareLiveUat} from "./bkash-v2-live-uat.server.ts";
 import {suiteChannelAllowed} from "./payments-suite-policy.server";
 import {controlTest,testInvoices,requireTest,TEST_SOURCE,type TestEnv} from "./bkash-v2-erp-test-policy.server";
-import {activeMode,profileEnv,saveCredentials,readCredentials,setMode,configuredProfiles,saveV2Preference,pendingOrders,liveEndpoint,saveLiveEndpoint,type VaultEnv} from "./bkash-v2-vault.server";
+import {activeMode,profileEnv,saveCredentials,saveCredentialsFromForm,saveV2Validity,readCredentials,setMode,configuredProfiles,saveV2Preference,pendingOrders,liveEndpoint,saveLiveEndpoint,type VaultEnv} from "./bkash-v2-vault.server";
 import {stageScope,STAGE_TENANT,type Stage,type StageEnv} from "./bkash-v2-stage-policy.server";
 import {getStaffSession,isSameOrigin} from "./auth.server";
 import {getClientSession} from "./client-auth.server";
@@ -377,8 +379,8 @@ export async function handleBkashV2Request(e:V2Env,r:Request){
    const policy=await readPaymentPolicy(base);if(!permitsGateway(policy,V2_PROVIDER)||b.environment==="live"&&!permitsFeature(policy,"live_mode"))throw new V2Error("PAYMENT_POLICY_DENIED",403);
    const control=await one<{enabled:number}>(base,"SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id=?",t);
    const old=await setting(base,t,mode);
-   if((control?.enabled??old?.enabled??0)===1)throw new V2Error("TURN_MASTER_OFF_BEFORE_CREDENTIAL_CHANGE",409);
-   try{return json(await saveCredentials(base,t,b.environment,b,s.staffId));}
+   if((control?.enabled??old?.enabled??0)===1&&b.formPause!==true)throw new V2Error("TURN_MASTER_OFF_BEFORE_CREDENTIAL_CHANGE",409);
+   try{return json(b.formPause===true?await saveCredentialsFromForm(base,t,b.environment,b,s.staffId):await saveCredentials(base,t,b.environment,b,s.staffId));}
    catch(x){
     const code=x instanceof V2Error?x.code:"CREDENTIAL_VAULT_SAVE_FAILED";
     await run(base,"INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'payments.bkash_v2.credentials_save_failed','payments','bkash_v2_profile',?,?)",s.staffId,t+":"+b.environment,JSON.stringify({code})).catch(()=>{});
@@ -420,9 +422,22 @@ export async function handleBkashV2Request(e:V2Env,r:Request){
    const policy=await readPaymentPolicy(base);if(!permitsGateway(policy,V2_PROVIDER)||b.environment==="live"&&!permitsFeature(policy,"live_mode"))throw new V2Error("PAYMENT_POLICY_DENIED",403);
    return json(await setMode(base,t,b.environment));
   }
+  if(op==="merchant-validity"){
+   const policy=await readPaymentPolicy(base),id=positive(b.merchantAccountId),validity=parseValidity(b.activationDate,b.expiryDate);
+   if(!validity)throw new V2Error("INVALID_MERCHANT_VALIDITY_DATES",400);
+   const row=await one<ValidityMerchant>(base,"SELECT id,provider,environment,branch_id,pop_id,status,activation_at_ms,expiry_at_ms FROM payment_merchant_accounts WHERE id=? AND environment='live' AND provider IN('BKASH_TOKENIZED_CHECKOUT','bkash')",id);
+   if(!row||!permitsGateway(policy,row.provider)||!permitsFeature(policy,"configure_credentials")||!permitsFeature(policy,"live_mode"))throw new V2Error("PAYMENT_POLICY_DENIED",403);
+   if(!await updateMerchantValidity(base.DB,t,row,validity,s.staffId))throw new V2Error("MERCHANT_VALIDITY_CHANGE_BLOCKED_OR_CHANGED",409);
+   return json({success:true,...validity});
+  }
+  if(op==="profile-validity"){
+   const policy=await readPaymentPolicy(base);
+   if((b.environment!=="sandbox"&&b.environment!=="live")||!permitsGateway(policy,V2_PROVIDER)||!permitsFeature(policy,"configure_credentials")||b.environment==="live"&&!permitsFeature(policy,"live_mode"))throw new V2Error("PAYMENT_POLICY_DENIED",403);
+   return json(await saveV2Validity(base,t,b.environment,b.activationDate,b.expiryDate,s.staffId));
+  }
   if(op==="production-endpoint"){
    const policy=await readPaymentPolicy(base);if(!permitsGateway(policy,V2_PROVIDER)||!permitsFeature(policy,"live_mode")||!permitsFeature(policy,"configure_credentials"))throw new V2Error("PAYMENT_POLICY_DENIED",403);
-   return json(await saveLiveEndpoint(base,t,b.baseUrl,s.staffId));
+   return json(await saveLiveEndpoint(base,t,b.baseUrl,s.staffId,b.formPause===true));
   }
   if(op==="connection"){
    const target=b.environment==="sandbox"||b.environment==="live"?b.environment:mode;
