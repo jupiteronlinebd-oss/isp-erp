@@ -135,8 +135,15 @@ const providers=/href="\/modules\/sms"/;
 const adopted=standalone(owner);
 assert.match(adopted,providers);
 assert.match(adopted,/প্রতিষ্ঠানের মেসেজ/);
-assert.match(adopted,/আদায় নিয়ন্ত্রণ/);
-assert.match(adopted,/href="\/payments"/);
+// The standalone sidebar keeps the authorized gateway under Billing & Payment
+// Settings; the legacy Payments label/link remains in the catalog/workspace
+// above, not as a duplicate navigation item.
+function assertGatewayOnly(html) {
+  assert.doesNotMatch(html,/আদায় নিয়ন্ত্রণ|href="\/payments"/);
+  assert.equal((html.match(/href="\/payments\?tab=gateways"/g) ?? []).length,1,"Exactly one authorized Payment Gateways link");
+  assert.match(html,/data-sidebar-section="billing"[\s\S]*?data-menu-key="section\.billing\.settings"[\s\S]*?href="\/payments\?tab=gateways"/);
+}
+assertGatewayOnly(adopted);
 assert.equal(adopted.match(/href="\/modules\/sms"/g).length,1);
 assert.doesNotMatch(ownerOverview,providers);
 assert.doesNotMatch(page("/settings/master",{shell:owner}),providers);
@@ -153,6 +160,7 @@ assert.doesNotMatch(standalone(restricted),providers);
 const hidden={...owner,hiddenMenuPaths:["/modules/sms","/modules/settings","/settings/payments"]};
 assert.doesNotMatch(general(hidden),/href="\/(?:modules\/(?:sms|settings)|settings\/payments)/);
 assert.doesNotMatch(standalone(hidden),/href="\/(?:modules\/sms|payments)/);
+assert.doesNotMatch(standalone({...owner,hiddenMenuPaths:["/payments"]}),/href="\/payments(?:\?|")/);
 assert.doesNotMatch(general({...owner,studioTools:[]}),providers);
 assert.match(standalone({...owner,studioTools:undefined}),providers);
 const grouped=page("/settings/master",{shell:{...owner,groupedSidebar:true}});
@@ -170,7 +178,7 @@ const tenantHome=page("/settings/master",{shell:tenant});
 assert.doesNotMatch(tenantHome,/settings\/customizer\?tab=menu/);
 assert.doesNotMatch(tenantHome,/Open Mobile App|Download Android APK|Mobile app settings/);
 assert.doesNotMatch(tenantHome,/href="\/(?:settings\/)?payments/);
-assert.match(standalone(tenant),/href="\/payments"/);
+assertGatewayOnly(standalone(tenant));
 assert.match(page("/settings/payments/bkash-paybill-v14",{shell:tenant}),/data-native-page="true"/);
 assert.match(tenantHome,/settings\/nocode-studio\?tab=text/);
 assert.match(tenantHome,/settings\/nocode-studio\?tab=theme/);
