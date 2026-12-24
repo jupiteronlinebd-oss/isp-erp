@@ -5086,6 +5086,7 @@ export const bn = {
   "{count} client status updates were applied and audited.": "{count} জন গ্রাহকের status পরিবর্তন ও audit করা হয়েছে।",
   "Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.": "নির্বাচিত {count} জন গ্রাহকের বরাদ্দ করা MikroTik router থেকে PPPoE status পড়া ও sync করবেন? Router configuration পরিবর্তন হবে না।",
   "MikroTik status sync failed": "MikroTik status sync ব্যর্থ হয়েছে",
+  "MikroTik status sync failed. Refresh the list before retrying.": "MikroTik স্ট্যাটাস সিঙ্ক ব্যর্থ হয়েছে। আবার চেষ্টা করার আগে তালিকা রিফ্রেশ করুন।",
   "client status(es) synced": "জন গ্রাহকের status sync হয়েছে",
   "👥 Customers": "👥 গ্রাহক",
   "Customer Management System": "গ্রাহক ব্যবস্থাপনা",

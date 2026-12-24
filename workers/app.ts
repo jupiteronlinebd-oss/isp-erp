@@ -1224,16 +1224,29 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
    for(const client of clients)updates.push({id:client.id,routerId,username:client.username,observation:observed(client.username)});
   }catch(error){errors.push({router:routerName,error:"No enabled API route returned an authorized current PPPoE observation."});}
  }));
- const statements=updates.map(row=>saveApiSessionObservation(env.DB,tenant,row.routerId,row.id,row.username,row.observation));
+ // Status sync records belong to the existing per-customer audit ledger,
+ // not the legacy bulk-edit table whose CHECK admits only four edit actions.
+ // Pair each observed state write with its audit in the same D1 transaction.
+ // A stale/changed mapping writes neither the observation nor its audit.
  const written:typeof updates=[];
- for(let i=0;i<statements.length;i+=100){
-  const results=await env.DB.batch(statements.slice(i,i+100));
-  results.forEach((result,index)=>{if(result.meta.changes)written.push(updates[i+index]);});
+ try{
+  for(let i=0;i<updates.length;i+=50){
+   const batch=updates.slice(i,i+50);
+   const statements=batch.flatMap(row=>[
+    saveApiSessionObservation(env.DB,tenant,row.routerId,row.id,row.username,row.observation),
+    env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,actor_staff_id,action,changes_json) SELECT ?,?,'mikrotik-status-sync',? WHERE changes()=1")
+      .bind(row.id,session.staffId,JSON.stringify({router_id:row.routerId,connection_status:{to:row.observation.online?"online":"offline"},observed_at:row.observation.observedAt,source:"mikrotik-api",billing_changed:false}))
+   ]);
+   const results=await env.DB.batch(statements);
+   batch.forEach((row,index)=>{if(results[index*2].meta.changes)written.push(row);});
+  }
+ }catch{
+  // A failed batch is rolled back; earlier successful batches remain audited.
+  const online=written.filter(row=>row.observation.online).length;
+  console.error("mikrotik_selected_sync_storage_error",{committed:written.length});
+  return Response.json({success:false,error:"MikroTik status sync failed. Refresh the list before retrying.",synced:written.length,online,offline:written.length-online,unmapped},{status:503,headers:{"Cache-Control":"no-store"}});
  }
  const online=written.filter(row=>row.observation.online).length,offline=written.length-online;
- const syncedIds=written.map(row=>row.id);
- const summary="MikroTik PPPoE status sync: "+written.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
- await env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),written.length).run();
  if(!written.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
  return Response.json({success:true,message:written.length+" client status(es) synced from live MikroTik PPP sessions.",synced:written.length,online,offline,unmapped,failed_routers:errors.length,errors},{headers:{"Cache-Control":"no-store"}});
 }
@@ -2000,7 +2013,17 @@ export default {
       return securityHeaders(await handleRouterSnmpInstallSettings(request,env,staffSession,Number(routerSnmpInstallPath[1])));
     }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
-    if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
+    if (path === "/api/mikrotik/sync-selected-clients") {
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      try{return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}
+      catch(error){
+        if(error instanceof Response)throw error;
+        // Keep the response JSON even for an unexpected Worker/backend failure.
+        console.error("mikrotik_selected_sync_failed");
+        return securityHeaders(Response.json({success:false,error:"MikroTik status sync failed. Refresh the list before retrying."},{status:503,headers:{"Cache-Control":"no-store"}}));
+      }
+    }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     const recordPath=/^\/api\/mikrotik\/routers\/([1-9]\d*)(\/installer)?$/.exec(path);
     if(recordPath||(path==="/api/mikrotik/routers"&&request.method==="POST"&&request.headers.get("Content-Type")?.toLowerCase().includes("application/json"))){

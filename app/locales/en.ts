@@ -3269,6 +3269,7 @@ export const en = {
   "review.customer.list.068": "Customer status update failed",
   "review.customer.list.069": "Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.",
   "review.customer.list.070": "MikroTik status sync failed",
+  "MikroTik status sync failed. Refresh the list before retrying.": "MikroTik status sync failed. Refresh the list before retrying.",
   "review.customer.list.071": "{channel} request failed",
   "review.customer.list.072": "MikroTik Profile",
   "review.customer.list.073": "Device MAC / Serial",

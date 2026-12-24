@@ -258,6 +258,32 @@ async function checkPendingEntries(browser,origin){
       page.once('dialog',d=>d.dismiss());
       await sync.click();
       assert.deepEqual(await requests(),[],label+' cancellation does not sync');
+      if(name==='customers'){
+        // Exercise the actual React button with both HTML gateway errors and
+        // malformed JSON, rather than the usual successful mock response.
+        await page.evaluate(()=>{
+          const original=window.fetch;
+          window.fetch=async(url,options)=>{
+            if(String(url)==='/api/mikrotik/sync-selected-clients'&&window.__syncErrorBody){
+              const type=window.__syncErrorBody;window.__syncErrorBody=null;
+              return new Response(type==='html'?'<!DOCTYPE html><html>Fixture gateway error</html>':'{invalid', {status:503,headers:{'Content-Type':type==='html'?'text/html':'application/json'}});
+            }
+            return original(url,options);
+          };
+        });
+        for(const type of ['html','json']){
+          await page.evaluate(type=>window.__syncErrorBody=type,type);
+          const alerts=[],respond=d=>{if(d.type()==='alert')alerts.push(d.message());return d.accept();};
+          page.on('dialog',respond);
+          await sync.click();
+          await page.waitForFunction(()=>!document.querySelector('[data-selected-sync][aria-busy=true]'));
+          page.off('dialog',respond);
+          assert.equal(alerts.length,1,label+' displays one handled API failure');
+          assert.match(alerts[0],language==='bn'?/আবার চেষ্টা করার আগে তালিকা রিফ্রেশ করুন/:/Refresh the list before retrying/);
+          assert.doesNotMatch(alerts[0],/Unexpected token|DOCTYPE|Fixture gateway/);
+          assert.deepEqual(await requests(),[],label+' no automatic retry after an uncertain failure');
+        }
+      }
       const accept=d=>d.accept();
       page.on('dialog',accept);
       await sync.click();
@@ -2230,6 +2256,15 @@ async function providerCollectionOnly(staffOnly=false){
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 }
 async function run(){
+  if(process.argv.includes('--selected-sync-only')){
+    await buildPreview(output);
+    const {server,origin}=await serve();
+    let browser;
+    try{
+      browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
+      return await checkPendingEntries(browser,origin);
+    }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
+  }
   if(process.argv.includes('--provider-collection-only'))return providerCollectionOnly();
   if(process.argv.includes('--collection-staff-only'))return providerCollectionOnly(true);
   reportBrowserCheck('started','connection-status');
