@@ -14,6 +14,7 @@ import { Link, useLoaderData, useNavigation, useRevalidator, useSearchParams } f
 import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import {installationTenant} from "../lib/installation-identity.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { getLatestNidBackDocument } from "../lib/customer-documents.server";
 import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
@@ -177,7 +178,14 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? AND (? IS NULL OR date(a.created_at)>=?) AND (? IS NULL OR date(a.created_at)<=?) ORDER BY a.created_at DESC,a.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  canViewInvoices?safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? AND (? IS NULL OR date(n.created_at)>=?) AND (? IS NULL OR date(n.created_at)<=?) ORDER BY n.created_at DESC,n.id DESC LIMIT 500").bind(id,from,from,to,to).all()):Promise.resolve([]),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
- safeRows("deviceHistory",db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all())
+ safeRows("deviceHistory",(async()=>{
+  // Optional history is scoped to the authenticated installation and the
+  // customer already authorized above. Missing history is not invented.
+  const tenant=await installationTenant(env as AuthEnv);
+  const exists=await db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_connected_device_history' AND type='table'").first();
+  if(!exists)return {results:[]};
+  return db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.source,h.created_at FROM customer_connected_device_history h JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=h.tenant_id WHERE h.tenant_id=? AND h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(tenant,id).all();
+ })())
  ]);
  // Current ledger totals also refresh when an issued bill is edited in another tab.
  // A missing or restricted ledger is unknown, never a fabricated zero balance.

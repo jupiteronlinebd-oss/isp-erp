@@ -16,14 +16,16 @@ RELIABILITY="2026-12-22-worker-reliability.sql"
 SMS_LOGS="2026-12-22-sms-logs.sql"
 SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
 FORENSIC="2026-12-24-portable-forensic-jobs.sql"
+DEVICE_HISTORY="2026-12-25-customer-connected-device-history.sql"
 LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
          "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
-         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC)
+         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC, DEVICE_HISTORY)
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
+    DEVICE_HISTORY:"51aba0b9bbb328678cc542cf4a2d913e552c4243fb12b221e36b2f0ae1e80584",
     FORENSIC:"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     SMS_COMPAT:"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     SMS_LOGS:"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
@@ -95,6 +97,15 @@ def check_prerequisites(cx,file):
         primary=[column[1] for column in columns if column[5]]
         if not kind or kind[0]!="table" or not set(required)<=present or primary!=["id"]:
             raise ValueError("Missing or incompatible migration prerequisite: "+table)
+    if file==DEVICE_HISTORY:
+        # Existing installation identity is mandatory; never synthesize a tenant.
+        for table,pk in (("customers","id"),("reseller_wallet_installation","singleton")):
+            kind=cx.execute("SELECT type FROM sqlite_schema WHERE name=?",(table,)).fetchone()
+            columns=cx.execute("PRAGMA table_info("+table+")").fetchall()
+            if not kind or kind[0]!="table" or [c[1] for c in columns if c[5]]!=[pk]:
+                raise ValueError("Missing or incompatible migration prerequisite: "+table)
+        if not cx.execute("SELECT 1 FROM pragma_table_info('reseller_wallet_installation') WHERE name='tenant_id' AND \"notnull\"=1").fetchone():
+            raise ValueError("Missing installation tenant authority")
     if file=="2026-12-02-collector-automation.sql" and not cx.execute(
         "SELECT 1 FROM sqlite_schema WHERE name='nms_collector_host_open_alert' COLLATE NOCASE").fetchone():
         # Match SQLite UNIQUE's null semantics. Never delete or merge prior
