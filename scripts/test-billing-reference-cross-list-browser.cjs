@@ -18,7 +18,7 @@ async function checkOperationalBillingColumns(browser,origin){
    localStorage.setItem("jupiter-list-columns:v4:billing:11",JSON.stringify(["c7","c11"]));
    const owner=encodeURIComponent("fixture:admin");
    const key="jupiter.staff-grid.v2."+location.host+"."+owner+".shared";
-   if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({order,widths:{"ledger-name":150},hidden:[]}));
+   if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({order,widths:{"ledger-name":150,"ledger-received":78},hidden:[]}));
    if(!localStorage.getItem("jupiter-list-columns:v5:"+owner))
      localStorage.setItem("jupiter-list-columns:v5:"+owner,JSON.stringify(["address"]));
   },order);
@@ -53,13 +53,14 @@ async function checkOperationalBillingColumns(browser,origin){
     return {
      tracks:getComputedStyle(head).gridTemplateColumns.split(" ").length,keys,
      slots:headers.map(h=>Number(h.style.getPropertyValue("--staff-slot"))),
-     width:Math.round(bounds(headers.find(h=>h.dataset.ledgerKey==="name")).width),rowCount:rows.length,issues
+     width:Math.round(bounds(headers.find(h=>h.dataset.ledgerKey==="name")).width),receivedWidth:Math.round(bounds(headers.find(h=>h.dataset.ledgerKey==="received")).width),rowCount:rows.length,issues
     };
    });
    assert.deepEqual(geometry.keys,order.filter(key=>key!==omitted),stage+" exact visible order, including five columns after Action");
    assert.deepEqual(geometry.slots,geometry.keys.map((_,i)=>i+1),stage+" no gaps or overlaps");
    assert.equal(geometry.tracks,geometry.keys.length,stage+" one grid track per visible header");
    assert.equal(geometry.width,150,stage+" saved width");
+   assert.ok(geometry.receivedWidth>=96,stage+" repair legacy narrow Received width without changing other saved widths");
    assert.equal(geometry.rowCount,8,stage+" mixed billing records");
    assert.deepEqual(geometry.issues,[],stage+" every cell has the same left and right edges as its header");
   };
