@@ -674,7 +674,7 @@ async function checkSavedCollection(page,name,label){
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
-// The shipped light theme uses navy navigation and a separate desktop search bar.
+// The default light header shares its gradient across viewport sizes.
 async function expectedDefaultPalette(page,theme){
  return page.evaluate(theme=>{
   const probe=document.createElement("span");probe.hidden=true;document.body.append(probe);
@@ -693,20 +693,15 @@ async function expectedDefaultPalette(page,theme){
 async function assertMatchingHeader(page,palette,expected){
   const sidebar=await page.locator('.j-sidebar').evaluate(el=>{
     const style=getComputedStyle(el);
-    return {color:style.backgroundColor,image:style.backgroundImage};
+    const pinned=matchMedia('(min-width:1101px) and (min-device-width:761px)').matches&&el.closest('.j-shell').dataset.navPlacement!=='topbar';
+    return {color:style.backgroundColor,image:style.backgroundImage,pinned};
   });
   assert.equal(sidebar.color,expected,'Sidebar uses the selected theme shade');
-  assert.equal(sidebar.image,'none','Sidebar has no gradient overlay');
   const branded=expected==='rgb(13, 29, 67)';
-  const mobile=branded&&page.viewportSize().width<=850;
-  const lightHeader=await page.evaluate(()=>{
-    const probe=document.createElement('i');document.body.append(probe);
-    probe.style.backgroundColor='color-mix(in srgb,#0088cc 5%,#fff)';
-    const color=getComputedStyle(probe).backgroundColor;probe.remove();return color;
-  });
-  assert.equal(palette.header,branded&&!mobile?lightHeader:expected,'Responsive header surface');
-  if(mobile)assert.match(palette.headerImage,/^linear-gradient\(110deg, .+rgb\(122, 35, 130\)\)$/);
-  else assert.equal(palette.headerImage,'none','Desktop, dark and published fills remain solid');
+  assert.equal(sidebar.image,branded&&sidebar.pinned?palette.headerImage:'none','Only the default desktop sidebar shares the header banner');
+  assert.equal(palette.header,expected,'Header fallback matches the navigation color');
+  if(branded)assert.match(palette.headerImage,/^linear-gradient\(110deg, .+rgb\(122, 35, 130\)\)$/);
+  else assert.equal(palette.headerImage,'none','Dark and published fills remain solid');
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}

@@ -1103,28 +1103,20 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    box-shadow:inset 3px 0 color-mix(in srgb,var(--color-primary) 48%,white)!important;
    border-radius:9px;
  }
- .j-shell[data-reference-chrome] > .j-main > .j-topbar {
+ /* The default staff header uses the same banner at every viewport width. */
+ .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-main > .j-topbar {
    --jos-chrome-ink:var(--color-text-main);
    --jos-chrome-surface:var(--bg-surface);
    --jos-chrome-line:var(--surface-border);
- }
-}
-@media screen and (max-width:850px) {
- .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-main > .j-topbar {
    --staff-rail-ink:#fff;
    --mobile-header-ink:#fff;
    --staff-rail-color:var(--staff-navy);
    background:var(--staff-navy) var(--staff-banner)!important;
-   border-bottom:0!important;
  }
  .j-shell[data-reference-chrome][data-theme] > .j-main > .j-topbar > .j-menu-toggle {
    color:#fff!important;
    background:transparent!important;
    border-color:transparent!important;
- }
- .j-shell[data-reference-chrome] .j-topbar[data-dashboard="true"]>.j-header-shortcuts {
-   --staff-rail-color:var(--bg-surface);
-   --staff-rail-ink:var(--color-text-main);
  }
  .j-shell[data-reference-chrome][data-theme] .j-topbar[data-dashboard="false"] .j-header-shortcuts > a {
    background:#10233f47!important;border-color:#ffffff4d;
@@ -1132,6 +1124,25 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-shell[data-reference-chrome][data-theme] .j-topbar[data-dashboard="false"] .j-header-shortcuts > a:hover {
    background:#10233f99!important;
  }
+}
+@media screen and (min-width:1101px) and (min-device-width:761px) {
+ /* Paint a single banner behind the pinned logo, scrolling menu and footer. */
+ .j-shell.appearance-shell[data-reference-chrome][data-theme]:not([data-nav-placement="topbar"]) > .j-sidebar {
+   background-image:var(--staff-banner)!important;
+ }
+ .j-shell.appearance-shell[data-reference-chrome][data-theme]:not([data-nav-placement="topbar"]) > .j-sidebar > :is(.j-brand,.j-nav,.j-mobile-logout,.j-side-foot) {
+   background:transparent!important;
+ }
+}
+@media screen and (max-width:960px) {
+ /* Dashboard shortcuts move below the banner, onto their own light surface. */
+ .j-shell[data-reference-chrome] .j-topbar[data-dashboard="true"]>.j-header-shortcuts {
+   --staff-rail-color:var(--bg-surface);
+   --staff-rail-ink:var(--color-text-main);
+ }
+}
+@media screen and (max-width:850px) {
+ .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-main > .j-topbar {border-bottom:0!important}
  .j-shell[data-reference-chrome][data-theme] > .j-staff-dock {
    --staff-rail-color:var(--bg-surface);
    --staff-rail-ink:var(--staff-navy);

@@ -10,17 +10,14 @@ async function expectedChrome(page,theme,primary="#0088CC") {
   const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
   const surface=theme==="dark"?"#17243A":"#FFFFFF",rail=`color-mix(in srgb,${primary} 5%,${surface})`;
   const expected={rail:normalize(rail),active:normalize(`color-mix(in srgb,${primary} 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
-  const mobile=theme==="light"&&innerWidth<=850;
-  const header=mobile?normalize("#0d1d43"):expected.rail;
-  const headerInk=mobile?normalize("#fff"):expected.ink;
-  const image=mobile?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
+  const image=theme==="light"?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
   probe.style.backgroundImage=image;
   const headerImage=getComputedStyle(probe).backgroundImage;
   if(theme==="light"){
    expected.rail=normalize("#0d1d43");expected.ink=normalize("#fff");
    expected.active=normalize("color-mix(in srgb,"+primary+" 83%,#10233f)");
   }
-  probe.remove();return {...expected,header,headerInk,headerImage};
+  probe.remove();return {...expected,header:expected.rail,headerInk:expected.ink,headerImage};
  },{theme,primary});
 }
 async function checkShellShade(page,theme,label,primary="#0088CC"){
@@ -28,16 +25,20 @@ async function checkShellShade(page,theme,label,primary="#0088CC"){
  const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
   const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
   if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
-  return {theme:shell.dataset.theme,colors:parts.map(selector=>{
+  const pinned=matchMedia("(min-width:1101px) and (min-device-width:761px)").matches&&shell.dataset.navPlacement!=="topbar";
+  return {theme:shell.dataset.theme,pinned,colors:parts.map(selector=>{
    const style=getComputedStyle(shell.querySelector(selector));
    return {selector,color:style.backgroundColor,image:style.backgroundImage,ink:style.color};
   })};
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
+ const bannerRail=theme==="light"&&surfaces.pinned;
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
   const isHeader=selector.endsWith(".j-topbar");
-  assert.equal(image,isHeader?headerImage:"none",label+" "+selector+" background");
-  assert.equal(color,isHeader?header:expected,label+" "+selector+" surface");
+  const isRail=selector.endsWith(".j-sidebar");
+  const transparent=bannerRail&&!isHeader&&!isRail;
+  assert.equal(image,isHeader||(bannerRail&&isRail)?headerImage:"none",label+" "+selector+" background");
+  assert.equal(color,transparent?"rgba(0, 0, 0, 0)":isHeader?header:expected,label+" "+selector+" surface");
   assert.equal(actualInk,isHeader?headerInk:ink,label+" "+selector+" ink");
  }
 }

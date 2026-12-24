@@ -128,10 +128,9 @@ async function run(){
           return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
         });
         if(theme==="light")assert.equal(surface.side,"rgb(13, 29, 67)");
-        if(theme==="light"&&width<=850)assert.match(surface.image,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
+        if(theme==="light")assert.match(surface.image,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
         else assert.equal(surface.image,"none");
-        if(theme==="light"&&width>850)assert.notEqual(surface.color,surface.side);
-        else assert.equal(surface.color,surface.side);
+        assert.equal(surface.color,surface.side);
         assert.equal(await page.locator('[data-dash-card="pending-clients"]').count(),1);
         assert.equal(await card.locator("a[data-status=pending]").getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
         assert.equal(await card.locator(count).textContent(),lang==="bn"?"৪":"4");
@@ -328,11 +327,15 @@ async function run(){
       await load(360,"billing&theme=light");
       const monitoring=page.locator('.j-staff-dock a[href="/network/online-clients"]');
       assert.ok(await monitoring.isVisible());
-      for(const width of [850,851]){
+      const banner=()=>page.locator(".j-topbar").evaluate(el=>getComputedStyle(el).backgroundImage);
+      const phoneBanner=await banner();
+      assert.match(phoneBanner,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
+      for(const width of [850,851,960,961,1100,1101,1440]){
         await page.setViewportSize({width,height:820});
         assert.equal(await monitoring.isVisible(),width<=850);
-        const style=await page.locator(".j-topbar").evaluate(el=>getComputedStyle(el).backgroundImage);
-        assert.equal(style.startsWith("linear-gradient"),width<=850);
+        assert.equal(await banner(),phoneBanner,"Same header gradient at "+width+"px");
+        const sidebar=await page.locator("#staff-sidebar").evaluate(el=>getComputedStyle(el).backgroundImage);
+        assert.equal(sidebar,width>1100?phoneBanner:"none","Desktop sidebar matches phone header at "+width+"px");
       }
     });
     await check("Advance within monthly collections",async()=>{
