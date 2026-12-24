@@ -281,7 +281,7 @@ test('automatic build checks pins and preserves the existing prebuild chain', ()
 });
 
 const oracleBuildSelector = "runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]";
-const approvedQAPoolSelector = "runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '[\"self-hosted\",\"Linux\",\"erp-qa\"]' || '[\"self-hosted\",\"Linux\",\"ARM64\",\"oracle-dnsb-log\"]') }}";
+const approvedQAPoolSelector = "runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '[\"self-hosted\",\"Linux\",\"erp-qa\",\"qa-heavy-slot\"]' || '[\"self-hosted\",\"Linux\",\"ARM64\",\"oracle-dnsb-log\"]') }}";
 
 test('both build jobs run a blocking fixture step after npm ci and before build', () => {
   for (const file of ['validate.yml', 'fast-erp-checks.yml']) {
@@ -331,7 +331,7 @@ test('QA pool is opt-in and confined to five QA / PR build jobs plus manual smok
       }
       if (!line.includes('erp-qa') && !line.includes('ERP_QA_POOL_ENABLED')) continue;
       if (file === 'qa-runner-pool-smoke.yml' && job === 'synthetic') {
-        assert.equal(line.trim(), 'runs-on: [self-hosted, Linux, erp-qa]');
+        assert.equal(line.trim(), 'runs-on: [self-hosted, Linux, erp-qa, qa-heavy-slot]');
         smokeCount++;
         continue;
       }
@@ -342,7 +342,7 @@ test('QA pool is opt-in and confined to five QA / PR build jobs plus manual smok
   assert.deepEqual(actual.sort(), expected.sort());
   assert.equal(smokeCount, 1);
   const smoke = fs.readFileSync('.github/workflows/qa-runner-pool-smoke.yml', 'utf8');
-  assert.ok(smoke.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'VERIFY-QA-POOL'"));
+  assert.ok(smoke.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'VERIFY-QA-POOL' && vars.ERP_QA_POOL_ENABLED != 'true'"));
   assert.ok(smoke.includes('permissions: {}'));
   assert.ok(!smoke.includes('actions/checkout') && !smoke.includes('secrets.'));
   assert.ok(smoke.includes('max-parallel: 2') && smoke.includes("server.bind(('127.0.0.1', 0))"));
@@ -365,6 +365,7 @@ test('CI root installs preserve the lockfile; only isolated Playwright may use n
     '.github/workflows/fast-erp-checks.yml',
     '.github/workflows/preflight-check.yml',
     '.github/workflows/github-ubuntu-deploy.yml',
+    '.github/workflows/deploy.yml',
     'scripts/cloudflare-workers-build.sh',
   ]) {
     const src = fs.readFileSync(file, 'utf8');

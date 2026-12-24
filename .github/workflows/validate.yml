@@ -20,7 +20,7 @@ jobs:
   build:
     # Do not execute fork PR code on a persistent self-hosted machine.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '["self-hosted","Linux","erp-qa"]' || '["self-hosted","Linux","ARM64","oracle-dnsb-log"]') }}
+    runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '["self-hosted","Linux","erp-qa","qa-heavy-slot"]' || '["self-hosted","Linux","ARM64","oracle-dnsb-log"]') }}
     defaults:
       run:
         shell: bash

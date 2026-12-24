@@ -1,3 +1,4 @@
+import {parseValidity,dateValue,emptyValidity,type PaymentValidity} from "./payment-validity.ts";
 import {all,one,run,clock,digest,validCachedV2TokenInfo,V2Error,type Mode,type V2Env} from "./bkash-v2-token.server";
 export type VaultEnv=V2Env & {BKASH_V2_CREDENTIAL_VAULT_KEY?:string;BKASH_V2_SANDBOX_BASE_URL?:string;BKASH_V2_SANDBOX_API_HOST?:string;BKASH_V2_SANDBOX_CHECKOUT_HOSTS?:string;BKASH_V2_LIVE_BASE_URL?:string;BKASH_V2_LIVE_API_HOST?:string;BKASH_V2_LIVE_CHECKOUT_HOSTS?:string;BKASH_V2_LIVE_AUTH_STYLE?:string;BKASH_V2_LIVE_QUERY_PATH?:string;BKASH_V2_STAGE_ONLY?:string};
 type Credentials={username:string;password:string;appKey:string;appSecret:string};
@@ -33,18 +34,64 @@ export async function liveEndpoint(e:VaultEnv,t:string){
  const same=e.BKASH_V2_ENVIRONMENT==="live",baseUrl=(same?e.BKASH_V2_BASE_URL:e.BKASH_V2_LIVE_BASE_URL)??defaultLiveBase;
  return {baseUrl,apiHost:(same?e.BKASH_V2_API_HOST:e.BKASH_V2_LIVE_API_HOST)??new URL(baseUrl).hostname,checkoutHosts:(same?e.BKASH_V2_CHECKOUT_HOSTS:e.BKASH_V2_LIVE_CHECKOUT_HOSTS)??"*.bka.sh,*.bkash.com",authStyle:(same?e.BKASH_V2_AUTH_STYLE:e.BKASH_V2_LIVE_AUTH_STYLE)??"bearer"};
 }
-export async function saveLiveEndpoint(e:VaultEnv,t:string,value:unknown,staffId:number){
+// Explicit form saves may pause the current gateway themselves rather than
+// requiring the operator to toggle the Master switch separately. Use the same
+// OFF mode-control write, never automatically re-enable, and do not pause if
+// an unresolved order/refund or an active provider-token lease already exists.
+async function pauseForConfigForm(e:VaultEnv,t:string){
+ const m=await activeMode(e,t);
+ const control=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id=?",t);
+ const settings=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_settings WHERE tenant_id=? AND environment=?",t,m);
+ if((control?.enabled??settings?.enabled??0)!==1)return false;
+ const r=await run(e,"INSERT INTO bkash_v2_mode_control(tenant_id,environment,enabled,updated_at_ms) SELECT ?,?,0,? WHERE NOT EXISTS(SELECT 1 FROM bkash_v2_transactions WHERE tenant_id=? AND status IN('creating','create_unknown','initiated','executing','query_pending','cancel_review','mismatch','verified')) AND NOT EXISTS(SELECT 1 FROM bkash_v2_refunds r JOIN bkash_v2_transactions p ON p.merchant_invoice_number=r.merchant_invoice_number WHERE p.tenant_id=? AND r.status IN('sending','unknown')) AND NOT EXISTS(SELECT 1 FROM bkash_v2_token WHERE lease_until_ms>?) ON CONFLICT(tenant_id) DO UPDATE SET enabled=0,updated_at_ms=excluded.updated_at_ms WHERE bkash_v2_mode_control.environment=excluded.environment",t,m,clock(),t,t,clock());
+ if(r.meta.changes!==1)throw new V2Error("PENDING_PAYMENT_OR_TOKEN_CHANGE_BLOCKED",409);
+ return true;
+}
+export async function saveCredentialsFromForm(e:VaultEnv,t:string,m:Mode,input:Record<string,unknown>,staffId:number){
+ if(e.BKASH_V2_STAGE_ONLY==="true"&&m!=="sandbox")throw new V2Error("PREVIEW_LIVE_LOCKED",403);
+ if(await pendingOrders(e,t))throw new V2Error("PENDING_PAYMENT_CREDENTIAL_CHANGE_BLOCKED",409);
+ for(const k of ["username","password","appKey","appSecret"] as const){const v=input[k];if(typeof v!=="string"||!v.trim()||v.length>1024)throw new V2Error("ALL_CREDENTIAL_FIELDS_REQUIRED");}
+ await key(e);
+ const previous=await readCredentials(e,t,m);
+ if(previous&&Object.keys(previous).every(k=>previous[k as keyof Credentials]===input[k]))return {configured:true,unchanged:true,paused:false};
+ if(await one(e,"SELECT 1 FROM bkash_v2_token WHERE lease_until_ms>? LIMIT 1",clock()))throw new V2Error("TOKEN_CALL_IN_PROGRESS",409);
+ const paused=await pauseForConfigForm(e,t);
+ // Existing vault writer still enforces pending-order, lease and readback
+ // checks. If it fails after pausing, leave OFF and report the failure.
+ const mode=await activeMode(e,t),master=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id=?",t);
+ const current=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_settings WHERE tenant_id=? AND environment=?",t,mode);
+ if((master?.enabled??current?.enabled??0)===1)throw new V2Error("TURN_MASTER_OFF_BEFORE_CREDENTIAL_CHANGE",409);
+ return {...await saveCredentials(e,t,m,input,staffId),paused};
+}
+const validityKey=(t:string,m:Mode)=>"payments:bkash-v2:profile-validity:"+t+":"+m;
+export async function readV2Validity(e:VaultEnv,t:string,m:Mode):Promise<PaymentValidity>{
+ const saved=await one<{value:string}>(e,"SELECT value FROM settings WHERE key=?",validityKey(t,m));
+ if(!saved)return emptyValidity;
+ try{const x=JSON.parse(saved.value) as PaymentValidity;return parseValidity(dateValue(x.activationAtMs),dateValue(x.expiryAtMs))??emptyValidity;}catch{return emptyValidity;}
+}
+export async function saveV2Validity(e:VaultEnv,t:string,m:Mode,activation:unknown,expiry:unknown,staffId:number){
+ if(e.BKASH_V2_STAGE_ONLY==="true"&&m==="live")throw new V2Error("PREVIEW_LIVE_LOCKED",403);
+ const value=parseValidity(activation,expiry);if(!value)throw new V2Error("INVALID_MERCHANT_VALIDITY_DATES",400);
+ // Global dates are planning metadata only; branch merchant verification and
+ // window checks remain the authoritative settlement gate.
+ await e.DB.batch([e.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(validityKey(t,m),JSON.stringify(value)),e.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'payments.bkash_v2.profile_validity_saved','payments','bkash_v2_profile',?,?)").bind(staffId,t+":"+m,JSON.stringify(value))]);
+ return value;
+}
+export async function saveLiveEndpoint(e:VaultEnv,t:string,value:unknown,staffId:number,formPause=false){
  if(e.BKASH_V2_STAGE_ONLY==="true")throw new V2Error("PREVIEW_SANDBOX_ONLY",403);
  const baseUrl=validateLiveEndpoint(value),old=await liveEndpoint(e,t);
  if(baseUrl===old.baseUrl)return {baseUrl,unchanged:true};
  const control=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id=?",t);
  const oldSetting=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_settings WHERE tenant_id=? AND environment='live'",t);
- if((control?.enabled??oldSetting?.enabled??0)===1||await pendingOrders(e,t))throw new V2Error("TURN_MASTER_OFF_AND_RESOLVE_PENDING_PAYMENTS",409);
+ if(await pendingOrders(e,t)||!formPause&&(control?.enabled??oldSetting?.enabled??0)===1)throw new V2Error("TURN_MASTER_OFF_AND_RESOLVE_PENDING_PAYMENTS",409);
  const previous=await readCredentials(e,t,"live")??(e.BKASH_V2_ENVIRONMENT==="live"&&e.BKASH_V2_USERNAME&&e.BKASH_V2_APP_KEY?{username:e.BKASH_V2_USERNAME,appKey:e.BKASH_V2_APP_KEY}:null);
  if(previous){const scope=await digest(JSON.stringify(["live",new URL(old.baseUrl).href.replace(/\/$/,"").replace(/\/v2$/,"/v2/tokenized-checkout"),previous.username,previous.appKey]));const recent=await one(e,"SELECT 1 FROM bkash_v2_token WHERE scope=? AND (lease_until_ms>? OR call_newer_ms>?)",scope,clock(),clock()-3600000);if(recent)throw new V2Error("PROVIDER_TOKEN_RATE_WINDOW_ACTIVE",409);}
+ const paused=formPause?await pauseForConfigForm(e,t):false;
+ const again=await one<{enabled:number}>(e,"SELECT enabled FROM bkash_v2_mode_control WHERE tenant_id=?",t);
+ if(again?.enabled===1||await pendingOrders(e,t))throw new V2Error("TURN_MASTER_OFF_AND_RESOLVE_PENDING_PAYMENTS",409);
  await e.DB.batch([e.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(liveEndpointKey(t),baseUrl),e.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'payments.bkash_v2.endpoint_saved','payments','bkash_v2_profile',?,?)").bind(staffId,t+":live",JSON.stringify({baseUrl}))]);
  if((await liveEndpoint(e,t)).baseUrl!==baseUrl)throw new V2Error("PRODUCTION_ENDPOINT_SAVE_UNCONFIRMED",503);
- return {baseUrl,unchanged:false};
+ return {baseUrl,unchanged:false,paused};
 }
 export async function saveCredentials(e:VaultEnv,t:string,m:Mode,input:Record<string,unknown>,staffId?:number){
  if(e.BKASH_V2_STAGE_ONLY==="true"&&m!=="sandbox")throw new V2Error("PREVIEW_LIVE_LOCKED",403);

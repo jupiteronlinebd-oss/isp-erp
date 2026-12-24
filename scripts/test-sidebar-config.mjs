@@ -21,11 +21,12 @@ const groups=groupSidebar(workspace.sidebar,workspace.sections,destinations)
 assert.deepEqual(groups.map(g=>g.en),["Overview","Client & POP","Billing & Accounts","Network & NOC","Communication & HR","System & Master Control"])
 function keys(nodes){return nodes.flatMap(n=>!n.visible?[]:[...(n.routeKey?[n.key+"="+n.routeKey]:[]),...keys(n.children)])}
 const inputKeys=keys([...workspace.sidebar,...workspace.sections]).sort()
-assert.deepEqual(keys(groups.flatMap(g=>g.items)).sort(),inputKeys)
+assert.deepEqual(keys(groups.flatMap(g=>g.items)).sort(),inputKeys.filter(k=>!k.endsWith("=payments")))
 assert.equal(JSON.stringify(initial),snapshot)
+ assert.ok(inputKeys.some(k=>k.endsWith("=payments")),"authorization catalog entry preserved")
 const find=(items,key)=>items.find(n=>n.routeKey===key)||items.flatMap(n=>n.children).length&&find(items.flatMap(n=>n.children),key)
 for(const [route,section] of [["dashboard","overview"],["branches","clients"],["settings-list-layout-clients","clients"],
- ["payments","billing"],["settings-invoice-brand","billing"],["settings-network-connectors","network"],
+ ["settings-invoice-brand","billing"],["settings-network-connectors","network"],
  ["modules-mikrotik","network"],["modules-sms","communication"],["settings-attendance-shifts","communication"],
  ["settings-customizer","system"],["staff-permissions","system"],["settings-software-subscription","system"]])
  assert.ok(find(groups.find(g=>g.id===section).items,route),route)
@@ -65,6 +66,9 @@ for(const lang of ["en","bn"]){
  assert.doesNotMatch(pendingOffHtml,/href="\/customers\/inactive-pending(?:\?[^"]*)?"/)
  assert.ok(pendingOffHtml.includes('href="/customers"'))
  assert.ok(hrefs.includes("/payments?tab=gateways"))
+ assert.ok(!hrefs.includes("/payments"),"redundant Payments link removed")
+ const billing=html.slice(html.indexOf('data-sidebar-section="billing"'),html.indexOf('data-sidebar-section="network"'))
+ assert.ok(billing.indexOf("section.billing.settings")>=0 && billing.indexOf("/payments?tab=gateways")>billing.indexOf("section.billing.settings"),"Gateway remains under Billing & Payment Settings")
  assert.ok(hrefs.includes("/modules/sms#master-sms"))
  assert.ok(hrefs.includes("/#overview-heading"))
  assert.ok(hrefs.includes("/settings/software-subscription#license-manager"))
@@ -77,7 +81,7 @@ for(const lang of ["en","bn"]){
  assert.doesNotMatch(restricted,/module-health|#license-manager|#overview-heading|href="\/modules\/sms|href="\/payments|settings\/customizer|staff-permissions/)
  assert.equal(render([],lang,true),"")
 }
-console.log("PASS six groups, BN/EN, "+inputKeys.length+" original key/route pairs, contextual workspaces, ancestor OFF and restricted controls")
+console.log("PASS six groups, BN/EN, "+inputKeys.length+" original key/route pairs (Payments omitted only from staff display), contextual workspaces, ancestor OFF and restricted controls")
 
 for(const [role,assigned,title] of [["super_admin",[],"Admin Dashboard"],["staff",["HR Manager"],"HRM Dashboard"],["technician",[],"Technician Dashboard"],["staff",["Billing Staff"],"Billing Dashboard"],["staff",["Support"],"Support Dashboard"],["manager",["POP Manager"],"POP Dashboard"],["staff",["Billing","Support"],"Staff Dashboard"]]){
  assert.equal(dashboardRoleTitle(role,assigned,"en"),title)
