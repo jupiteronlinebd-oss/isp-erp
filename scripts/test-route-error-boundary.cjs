@@ -298,14 +298,31 @@ for(const [permissions,hidden,expected] of [
   assert.equal((sidebar.match(/href="\/network\/online-clients"/g)||[]).length,Number(expected));
 }
 shellNavigation.navGroups=[];
-shellPath='/network/collector/ubuntu';
-for(const [role,allowed] of [['super_admin',true],['admin',false]]){
-  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};
-  const html=renderShell();
-  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut");
-  assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,0);
-  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,0,"Engine links are rendered only in the permission-filtered Settings menu");
-  assert.doesNotMatch(html,/<summary data-menu-key="collector">/);
+// Ubuntu is allowed as a contextual Mobile navigation tab only while the
+// approved Collector workspace is active. It must not become a duplicate
+// global standalone shortcut or appear for a hidden/unauthorized route.
+for(const [role,allowed,hidden,expected] of [
+  ['super_admin',true,false,true],
+  ['super_admin',true,true,false],
+  ['super_admin',false,false,false],
+  ['admin',false,false,false],
+  ['admin',true,false,false],
+]){
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed,
+    hiddenMenuPaths:hidden?['/network/collector/ubuntu']:[]};
+  for(const pathname of ['/network/collector/ubuntu','/billing/list']){
+    shellPath=pathname;
+    const html=renderShell();
+    const dock=html.match(/<nav class="jbd-bottom-nav j-staff-dock"[^>]*>[\s\S]*?<\/nav>/)?.[0];
+    assert.ok(dock,'Mobile navigation remains present for signed-in staff');
+    const count=(dock.match(/href="\/network\/collector\/ubuntu"/g)||[]).length;
+    assert.equal(count,Number(expected&&pathname==='/network/collector/ubuntu'),'Exactly one contextual Ubuntu tab only for an authorized visible Collector workspace');
+    if(count)assert.match(dock,/<small>Ubuntu<\/small>/);
+    assert.equal((html.replace(dock,'').match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut outside contextual dock");
+    assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,0);
+    assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,0,"Engine links are rendered only in the permission-filtered Settings menu");
+    assert.doesNotMatch(html,/<summary data-menu-key="collector">/);
+  }
 }
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');
