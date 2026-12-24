@@ -560,7 +560,8 @@ export default function App() {
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
-  const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
+  const shippedTheme = ui && defaultUi().theme;
+  const shippedPreset = selectedPreset && shippedTheme?.presets.find(preset=>preset.key===selectedPreset.key);
   const usesDefaultPalette = !ui || Boolean(selectedPreset && shippedPreset &&
     Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase()));
   const hasReferencePalette=hasDirectorySearch&&usesDefaultPalette;
@@ -646,11 +647,15 @@ export default function App() {
   const networkIndex = mobileItems.findIndex(item=>item.path==="/network");
   if(dockTool)mobileItems.splice(networkIndex<0?mobileItems.length:networkIndex,0,dockTool);
   const studio = (appliedAppearance ?? appearance)?.studio;
+  const typography = ui?.theme.typography;
+  const usesDefaultType = (!typography || (typography.fontFamily===shippedTheme?.typography.fontFamily &&
+    typography.body.weight===shippedTheme?.typography.body.weight && typography.table.weight===shippedTheme?.typography.table.weight)) &&
+    (!studio || (studio.fontStyle===DEFAULT_APPEARANCE_CONFIG.fontStyle && studio.fontWeight===DEFAULT_APPEARANCE_CONFIG.fontWeight));
   const referenceChrome = usesDefaultPalette && !studioStyle && erpTheme==="light" &&
     (!studio || (studio.primary.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.primary &&
       studio.accent.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.accent));
   return (
-    <UnifiedAppShell data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-staff-typography={usesDefaultType?"default":undefined} data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       <style>{`.studio-native-nav{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.75rem;margin-block-end:.75rem;border:1px solid var(--surface-border);border-radius:var(--radius-card);background:var(--bg-surface);color:var(--color-text-main)}
       .studio-native-nav nav{display:flex;flex-wrap:wrap;gap:.65rem}.studio-native-nav label,.studio-native-nav select{min-width:0;max-width:100%}
       .studio-native-nav label{display:grid;gap:.25rem}.studio-native-nav a{color:inherit}
@@ -803,7 +808,18 @@ export default function App() {
               <path d={sidebarOpen?"M5 5l14 14M19 5 5 19":"M3 5h18M3 12h18M3 19h18"}/>
             </svg>
           </button>
-          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{t("Billing")}</b><small className="ref-bill-platform">{brand?.companyName||"JupiterBD ERP"}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
+          {sessionRole&&<span className="ref-mobile-title">
+            {location.pathname==="/billing/list"?<>
+              <b>{t("Billing")}</b><small className="ref-bill-platform">{brand?.companyName||"JupiterBD ERP"}</small>
+            </>:location.pathname.startsWith("/configuration")?<>
+              <span className="ref-config-long">{t("Configuration")}</span>
+              <span className="ref-config-short" title={t("Configuration")}>{uiLanguage==="bn"?"কনফিগ":"Config"}</span>
+            </>:t(location.pathname==="/"?"Dashboard":
+              location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":
+              location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":
+              location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":
+              brand?.companyName||"JupiterBD ERP")}
+          </span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
           {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
@@ -823,6 +839,7 @@ export default function App() {
             {!centralized&&(location.pathname !== "/" || !(appliedAppearance ?? appearance)?.studio?.button_placements_json.pin_dashboard_top_bar) && (
               <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
             )}
+            {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
             }}>
@@ -831,8 +848,6 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
-            {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
-
             <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
             </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu

@@ -8,7 +8,7 @@ const operationalColumns=page==='billing'&&search.get('scenario')==='operational
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='billing'?'billing':'clients']?.[videoScenario?'video':search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
-try{localStorage.setItem('jupiter-dashboard-theme',mode);if(!persistLanguage){localStorage.setItem('jupiter-ui-language',language);document.cookie=`jupiter-language=${language}; Path=/`;}}catch{}
+try{if(search.get('persistTheme')!=='1')localStorage.setItem('jupiter-dashboard-theme',mode);if(!persistLanguage){localStorage.setItem('jupiter-ui-language',language);document.cookie=`jupiter-language=${language}; Path=/`;}}catch{}
 const configType=search.get('category')==='package'?'package':'billing-status';
 const routePath=page==='master'?'/settings/master':page==='network'?'/network/devices':page==='collector'?'/network/collector/ubuntu':page==='configuration'?'/configuration/'+configType:page==='vpn'?'/network/vpn-nodes':page==='analyzer'||page==='dashboard'?'/':page==='router-settings'?'/modules/mikrotik':page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='left'?'/customers/left':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
 const DataContext=React.createContext(null),OutletContext=React.createContext(null);
@@ -96,6 +96,7 @@ const publishedMenuScenario=search.get('menu')==='published';
 if(search.has('published')||savedState||publishedMenuScenario){
  const catalog=__r('app/lib/ui-catalog.ts'),config=catalog.defaultUi();
  if(publishedMenuScenario)config.navigation.items=catalog.defaultMenu();
+ if(search.get('published')==='type')Object.assign(config.theme.typography,{fontFamily:'serif',body:{size:15,weight:600}});
  if(search.get('published')==='custom'){
   const palette=config.theme.presets.find(preset=>preset.key===config.theme.activePreset)[mode];
   Object.assign(palette,{primary:'#276749',header:'#284239',background:'#edf5ef',sidebar:'#e2eee5',sidebarText:'#163925'});

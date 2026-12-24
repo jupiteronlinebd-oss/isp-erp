@@ -88,8 +88,23 @@ async function run(){
       await check("dashboard "+[width,theme,lang].join(" "),async()=>{
         await load(width,"dashboard&pending_case=full&theme="+theme+"&language="+lang);
         await bar.locator("[data-header-shortcut=routers]").waitFor();
-        const heading=page.locator(".central-overview .jbd-panel-head:has(#overview-heading)");
-        assert.equal((await heading.innerText()).trim(),lang==="bn"?"অ্যানালাইজার":"Analyzer");
+        const heading=page.locator(".jbd-compact-title h1");
+        assert.equal(await heading.innerText(),lang==="bn"?"অ্যাডমিন ড্যাশবোর্ড":"Admin Dashboard");
+        assert.equal(await heading.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+        assert.equal(await page.locator(".central-overview#overview-heading[aria-label]").count(),1);
+        assert.equal(await page.locator(".central-overview > .jbd-panel-head").count(),0);
+        assert.doesNotMatch(await page.locator(".jbd-dashboard").innerText(),/analy[sz]er|অ্যানালাইজার/i);
+        assert.ok(await page.locator(".j-content").evaluate(el=>{
+          const style=getComputedStyle(el);
+          return parseFloat(style.paddingLeft)<=(innerWidth<=850?8:12)&&
+            style.paddingLeft===style.paddingRight&&Number(style.fontWeight)>=500;
+        }));
+        const font=lang==="bn"?"Noto Sans Bengali":"Roboto";
+        assert.ok(await heading.evaluate(async(el,font)=>{
+          await document.fonts.ready;
+          return getComputedStyle(el).fontFamily.includes(font)&&
+            [...document.fonts].some(face=>face.family.includes(font)&&face.status==="loaded");
+        },font),font+" is available in the dashboard");
         if(width<=850)assert.ok(await page.locator(".j-staff-dock small").evaluateAll(labels=>
           labels.length>0&&labels.every(el=>el.scrollWidth<=el.clientWidth+1)),"Dashboard navigation labels fit");
         assert.deepEqual(await readActions(),shortcuts);
@@ -135,11 +150,49 @@ async function run(){
         }
       });
     }
+    await check("direct light and dark switch, persistence and language controls",async()=>{
+      await load(390,"dashboard&theme=light");
+      const toggle=page.locator(".j-topbar .j-top-actions > .erp-theme-tools button");
+      assert.equal(await page.locator(".j-topbar .erp-theme-tools button").count(),1);
+      assert.equal(await toggle.getAttribute("aria-label"),"Switch to Dark mode");
+      await toggle.tap();
+      await page.locator('.j-shell[data-theme="dark"] .jbd-dashboard[data-theme="dark"]').waitFor();
+      assert.equal(await page.evaluate(()=>localStorage.getItem("jupiter-dashboard-theme")),"dark");
+      await load(320,"customers&persistTheme=1&language=bn");
+      await page.reload();
+      await page.locator('.j-shell[data-theme="dark"]').waitFor();
+      assert.equal(await toggle.getAttribute("aria-label"),"নরমাল মোড চালু করুন");
+      await toggle.tap();
+      await page.locator('.j-shell[data-theme="light"]').waitFor();
+      assert.equal(await toggle.getAttribute("aria-label"),"ডার্ক মোড চালু করুন");
+      await page.locator(".j-preferences-trigger").tap();
+      await page.locator(".j-preferences-panel .j-language-tabs").waitFor();
+      await page.locator(".j-preferences-heading button").tap();
+      await fits();
+    });
+    await check("published typography overrides staff defaults",async()=>{
+      await load(390,"dashboard&published=type");
+      assert.equal(await page.locator(".j-shell[data-staff-typography]").count(),0);
+      assert.equal(await page.locator(".j-shell").evaluate(el=>getComputedStyle(el).fontFamily.split(",")[0]),"serif");
+    });
+    await check("compact Billing Dashboard title on mobile and desktop",async()=>{
+      await load(390,"dashboard&dashboard_role=billing");
+      const title=page.locator(".jbd-compact-title h1");
+      assert.equal(await title.innerText(),"Billing Dashboard");
+      for(const width of [390,1440]){
+        await page.setViewportSize({width,height:820});
+        assert.equal(await title.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+      }
+    });
     for(const view of ["customers","billing","monitoring"])for(const theme of ["light","dark"]){
       await check(view+" menus "+theme,async()=>{
         await load(360,view+"&theme="+theme);
         const top=page.locator(".j-topbar");
         assert.ok((await top.boundingBox()).height<=56);
+        assert.ok(await top.locator(".erp-theme-tools button").evaluate(el=>{
+          const box=el.getBoundingClientRect();
+          return box.width>=32&&box.height>=36&&el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+        }),"Theme toggle is visible and reachable");
         if(theme==="light")assert.equal(await top.locator(".j-menu-toggle").evaluate(e=>getComputedStyle(e).color),await top.evaluate(e=>getComputedStyle(e).color));
         if(view==="monitoring"){
           const actions=page.locator(".ocm-heading .billing-reference-actions");
@@ -194,6 +247,17 @@ async function run(){
           assert.equal(await dock.getByRole("link",{name,exact:true}).innerText(),text);
         }
         assert.ok(await dock.locator("small").evaluateAll(labels=>labels.every(el=>el.scrollWidth<=el.clientWidth+1)));
+      }
+    });
+    await check("narrow dark header labels and compact account",async()=>{
+      for(const view of ["customers","configuration","router-settings"]){
+        await load(320,view+"&theme=dark");
+        const title=page.locator(".j-topbar .ref-mobile-title");
+        await page.locator('.j-shell[data-theme="dark"]').waitFor();
+        assert.ok(await title.evaluate(el=>el.scrollWidth<=el.clientWidth+1),view+" full mobile title fits");
+        await page.locator(".j-topbar .j-account-button").tap();
+        await page.locator(".j-topbar .j-account-menu[open]").waitFor();
+        await page.keyboard.press("Escape");
       }
     });
     await check("mobile device categories",async()=>{

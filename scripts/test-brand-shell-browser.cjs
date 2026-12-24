@@ -349,7 +349,20 @@ async function checkLedgerSources(page,table,start,expected,view){
     assert.equal(await dot.getAttribute("data-presence"),expected,view+" refreshed "+status+" "+age);assert.equal(await sync.locator("svg").evaluate(s=>getComputedStyle(s).animationName),"none");
    }assert.equal(page.url(),url);assert.equal(await page.evaluate(()=>window.__samePortraitDocument),1);
    await page.evaluate(()=>document.fonts.ready);
-   const textStyle=await table.evaluate(el=>{const st=q=>getComputedStyle(el.querySelector(q));return {head:parseFloat(st("th[data-ledger-key=name]").fontSize),first:parseFloat(st("tbody tr:first-child td[data-ledger-key=name]").fontSize),body:parseFloat(st("tbody tr:nth-child(2) td[data-ledger-key=name]").fontSize),weight:Number(st("td[data-ledger-key=name] .ledger-name-text").fontWeight),bn:document.fonts.check('700 14px "Hind Siliguri"',"বাংলা"),loaded:[...document.fonts].some(f=>f.family.includes("Hind Siliguri")&&f.status==="loaded")}});assert.ok(textStyle.head>textStyle.first&&textStyle.first>textStyle.body&&textStyle.weight>=700&&textStyle.bn&&textStyle.loaded,view+JSON.stringify(textStyle));
+   const textStyle=await table.evaluate(async el=>{
+    const st=q=>getComputedStyle(el.querySelector(q)),name=st("td[data-ledger-key=name] .ledger-name-text");
+    // Check the default English/Bangla stack on the actual table. Exercise the
+    // optional Studio font separately, even when the sample names are Latin.
+    const fonts=await Promise.all([["Roboto","Clients"],["Noto Sans Bengali","বাংলা"],["Hind Siliguri","বাংলা"]].map(async([family,sample])=>{
+     const style='700 14px "' +family+ '"';
+     const faces=await document.fonts.load(style,sample);
+     return faces.some(f=>f.status==="loaded"&&f.family.includes(family))&&document.fonts.check(style,sample);
+    }));
+    return {head:parseFloat(st("th[data-ledger-key=name]").fontSize),first:parseFloat(st("tbody tr:first-child td[data-ledger-key=name]").fontSize),
+     body:parseFloat(st("tbody tr:nth-child(2) td[data-ledger-key=name]").fontSize),weight:Number(name.fontWeight),family:name.fontFamily,fonts};
+   });
+   assert.ok(textStyle.head>textStyle.first&&textStyle.first>textStyle.body&&textStyle.weight>=700&&
+    /Roboto.*Noto Sans Bengali/.test(textStyle.family)&&textStyle.fonts.every(Boolean),view+JSON.stringify(textStyle));
    const payment=table.locator("tr[data-ref-expanded=false] .billing-status-button.unpaid:enabled").first();await payment.waitFor();
    for(const state of ["rest","hover","focus"]){if(state==="hover")await payment.hover();if(state==="focus")await payment.focus();const face=payment.locator(".staff-ledger-pay-label");assert.equal(await face.innerText(),"Pay Now");const g=await payment.evaluate(el=>{const b=el.getBoundingClientRect(),c=el.closest("td").getBoundingClientRect(),v=el.querySelector(".staff-ledger-pay-label").getBoundingClientRect();return {fit:b.x>=c.x-1&&b.right<=c.right+1&&v.x>=b.x&&v.right<=b.right+1,center:Math.abs(v.x+v.width/2-b.x-b.width/2),height:b.height}});assert.ok(g.fit&&g.center<2&&g.height>=23,view+" Pay Now fits the cell at "+state+JSON.stringify(g));}
    const menu=tools.locator(".staff-col-settings>summary"),choice=tools.locator("[data-col-choice=ledger-name]");
