@@ -81,6 +81,8 @@ jobs:
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
+      - name: Verify mobile header, shortcuts and pending client card
+        run: node scripts/test-mobile-header.cjs
       - name: Verify role-scoped Master settings and tenant license controls
         run: |
           node scripts/test-master-settings-groups-browser.cjs
