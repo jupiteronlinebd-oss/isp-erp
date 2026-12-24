@@ -38,6 +38,8 @@ const smsFixture = Object.freeze({
 });
 // These root fixtures cover installations before the Studio migration.
 const studioImports = {
+  // These fixtures render without a RouterProvider. The loading lifecycle has its own route tests.
+  './components/GlobalLoadingProvider': { GlobalLoadingProvider: ({children})=>children, GlobalRouteSkeleton: ()=>null },
   './lib/ui-fields.server': require('../app/lib/ui-fields.server.ts'),
   './services/zeroCodeEngine.server': new Proxy({}, { get: () => unexpected }),
   './components/StudioTable': { StudioGridContext: React.createContext(null) },

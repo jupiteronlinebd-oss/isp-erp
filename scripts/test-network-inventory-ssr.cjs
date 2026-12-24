@@ -354,6 +354,8 @@ function installerLifecycleFixture(file,exportName,initialProps,options={}) {
     require(specifier){
       if(specifier==='react')return react;
       if(specifier==='react/jsx-runtime')return require(specifier);
+      // This hook simulator runs outside React's context dispatcher.
+      if(specifier==='./GlobalLoadingProvider')return {useBeginUiAction:()=>()=>()=>{}};
       if(specifier==='../components/StudioWorkspace')return {useLocalSettingsControls:()=>false};
       if(specifier==='react-router'&&file==='app/routes/network-devices.tsx')return {useRevalidator:()=>({state:'idle',revalidate:async()=>{}})};
       if(specifier==='../lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value})};

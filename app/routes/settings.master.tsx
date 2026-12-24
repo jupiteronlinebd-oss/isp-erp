@@ -13,7 +13,9 @@ import { useEffect, useState } from "react";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData, useLocation, useNavigate } from "react-router";
+import { useLoaderData, useLocation, useNavigate, useNavigation } from "react-router";
+import { LoadingSubmitButton, useSubmissionGuard } from "../components/LoadingSubmitButton";
+import { matchesSubmission } from "../lib/ui-loading";
 import { MasterPanelLink as Link, settingsPath, useMasterDirectory, useSettingsMenu, useIspRolesLabel } from "../components/SettingsWorkspaceNav";
 
 export async function action({context,request}:ActionFunctionArgs){
@@ -78,12 +80,13 @@ function LoginLocationSetting({required}:{required:boolean}){
   const {language}=useUiLanguage();
   const bn=language==="bn";
   const fetcher=useFetcher<{saved:boolean;required?:boolean;status?:number}>();
+  const guardSubmit=useSubmissionGuard();
   const [enabled,setEnabled]=useState(required);
   useEffect(()=>setEnabled(required),[required]);
   const busy=fetcher.state!=="idle",changed=enabled!==required;
   const label=bn?"লগইনের জন্য লোকেশন বাধ্যতামূলক":"Require location at login";
   const result=fetcher.data;
-  return <fetcher.Form className="login-location-setting" data-section-key="login-location" method="post" id="login-location">
+  return <fetcher.Form className="login-location-setting" data-section-key="login-location" method="post" id="login-location" onSubmit={event=>guardSubmit(event,busy)}>
     <input type="hidden" name="intent" value="login-location"/>
     <input type="hidden" name="expected" value={required?"on":"off"}/>
     <input type="hidden" name="mode" value={enabled?"on":"off"}/>
@@ -96,7 +99,7 @@ function LoginLocationSetting({required}:{required:boolean}){
     <div className="login-location-actions">
       <button type="button" role="switch" aria-checked={enabled} aria-label={label} aria-describedby="login-location-help"
         disabled={busy} onClick={()=>setEnabled(v=>!v)}>{enabled?"ON":"OFF"}</button>
-      <button type="submit" disabled={busy||!changed}>{busy?(bn?"সেভ হচ্ছে…":"Saving…"):(bn?"সেভ করুন":"Save")}</button>
+      <LoadingSubmitButton type="submit" pending={busy} disabled={!changed}>{bn?"সেভ করুন":"Save"}</LoadingSubmitButton>
     </div>
     {!busy&&result?.saved===false?<p role="alert">{result.status===409
       ?(bn?"সেটিং বদলেছে। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।":"Settings changed. Reload the page and try again.")
@@ -110,6 +113,9 @@ export default function MasterSettings(){
   const rolesLabel = useIspRolesLabel();
   const {t,language} = useUiLanguage(),bn=language==="bn";
   const {pathname,hash}=useLocation(),navigate=useNavigate();
+  const navigation=useNavigation(),guardSubmit=useSubmissionGuard();
+  const exportPending=matchesSubmission(navigation,pathname,["intent","export-policy"]);
+  const enterprisePending=(feature:string)=>matchesSubmission(navigation,pathname,["feature",feature]);
   const master=pathname.replace(/\/$/,"")==="/settings/master";
   useEffect(()=>{
     // Keep previously shared bookmarks on the same login setting after the split.
@@ -138,13 +144,13 @@ export default function MasterSettings(){
     {master&&<div className="master-settings-controls">
     {data.showInventorySetup&&<Link to="/settings/enterprise-control" className="master-settings-card" data-menu-key="enterprise-control">{t("Enterprise Control & Setup")}</Link>}
     {typeof data.loginLocationRequired==="boolean"&&<LoginLocationSetting required={data.loginLocationRequired}/>}
-    {data.exportSettings&&<details id="report-export-controls"><summary>Report export controls</summary><Form method="post"><input type="hidden" name="intent" value="export-policy"/>
+    {data.exportSettings&&<details id="report-export-controls"><summary>Report export controls</summary><Form method="post" onSubmit={event=>guardSubmit(event,exportPending)}><input type="hidden" name="intent" value="export-policy"/>
     <label>Mass export lock <select name="mode" defaultValue={data.exportSettings.locked?"on":"off"}><option value="off">OFF</option><option value="on">ON</option></select></label>
-    <p>When enabled, staff need the bulk export permission for report and finance journal CSV downloads.</p><button>Save</button></Form>
+    <p>When enabled, staff need the bulk export permission for report and finance journal CSV downloads.</p><LoadingSubmitButton pending={exportPending}>Save</LoadingSubmitButton></Form>
     {data.exportAlerts.length>0&&<ul aria-label="Owner alerts">{data.exportAlerts.map((r,i)=><li key={i}>{r.created_at} · Blocked export by staff {r.actor_staff_id}</li>)}</ul>}</details>}
     {data.enterprise.length>0&&<details><summary>Enterprise features / এন্টারপ্রাইজ ফিচার</summary>
-      {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post"><input type="hidden" name="feature" value={f.id}/>
-       <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <button>Save</button></Form>)}</details>}
+      {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post" onSubmit={event=>guardSubmit(event,enterprisePending(f.id))}><input type="hidden" name="feature" value={f.id}/>
+       <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <LoadingSubmitButton pending={enterprisePending(f.id)}>Save</LoadingSubmitButton></Form>)}</details>}
     </div>}
     {!index&&<div className="master-settings-shortcuts">
     {data.canManageLists && showShortcut("/settings/list-layout/clients") && <Link to="/settings/list-layout/clients" data-menu-key={token("/settings/list-layout/clients")?.key}>{t("Client List Settings")}</Link>}
