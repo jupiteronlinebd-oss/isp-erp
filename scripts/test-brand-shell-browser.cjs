@@ -11,13 +11,13 @@ async function expectedChrome(page,theme,primary="#0088CC") {
   const surface=theme==="dark"?"#17243A":"#FFFFFF",rail=`color-mix(in srgb,${primary} 5%,${surface})`;
   const expected={rail:normalize(rail),active:normalize(`color-mix(in srgb,${primary} 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
   const mobile=theme==="light"&&innerWidth<=850;
-  const header=mobile?normalize("#13294b"):expected.rail;
+  const header=mobile?normalize("#0d1d43"):expected.rail;
   const headerInk=mobile?normalize("#fff"):expected.ink;
   const image=mobile?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
   probe.style.backgroundImage=image;
   const headerImage=getComputedStyle(probe).backgroundImage;
   if(theme==="light"){
-   expected.rail=normalize("#13294b");expected.ink=normalize("#fff");
+   expected.rail=normalize("#0d1d43");expected.ink=normalize("#fff");
    expected.active=normalize("color-mix(in srgb,"+primary+" 83%,#10233f)");
   }
   probe.remove();return {...expected,header,headerInk,headerImage};
@@ -35,9 +35,8 @@ async function checkShellShade(page,theme,label,primary="#0088CC"){
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
-  const isHeader=selector.endsWith(".j-topbar"),isLogo=theme==="light"&&selector.endsWith(".j-brand");
-  if(isLogo)assert.match(image,/^linear-gradient\(165deg, rgb\(16, 35, 63\), /);
-  else assert.equal(image,isHeader?headerImage:"none",label+" "+selector+" background");
+  const isHeader=selector.endsWith(".j-topbar");
+  assert.equal(image,isHeader?headerImage:"none",label+" "+selector+" background");
   assert.equal(color,isHeader?header:expected,label+" "+selector+" surface");
   assert.equal(actualInk,isHeader?headerInk:ink,label+" "+selector+" ink");
  }
@@ -201,19 +200,23 @@ async function checkLedgerSources(page,table,start,expected,view){
     const metrics=await topbar.evaluate(async bar=>{
      await document.fonts.ready;
      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-     const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect();
+     const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect(),strip=nav.getBoundingClientRect();
+     const separate=innerWidth<=960;
+     const aligned=separate
+       ? Math.abs(strip.top-rect.bottom)<=2 && strip.bottom<=document.querySelector(".j-content").getBoundingClientRect().top+1
+       : strip.top>=rect.top-1 && strip.bottom<=rect.bottom+1;
      const links=Array.from(nav.children,a=>a.getBoundingClientRect());
      const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
      const more=document.querySelector(".j-staff-dock button svg");
-     return {fits:document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
-       links.every((box,i)=>box.width>0&&box.height>0&&box.top>=rect.top-1&&box.bottom<=rect.bottom+1&&(!i||box.left>=links[i-1].right-1)),
+     return {fits:aligned&&rect.height===(innerWidth<=600?54:62)&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+       links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),
        ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".ref-mobile-title")).color,
        search:getComputedStyle(search,"::after").backgroundColor,dots:getComputedStyle(more).fill};
     });
     assert.ok(metrics.fits,[width,theme,language,"dashboard actions fit in one header row"].join(" "));
     if(width<=412&&theme==="light"){
      const {ink}=await expectedChrome(page,theme);
-     assert.equal(metrics.dots,"rgb(19, 41, 75)","Navy More icon on white");
+     assert.equal(metrics.dots,"rgb(13, 29, 67)","Navy More icon on white");
      for(const key of ["ink","menu","title","search"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
     }
    }

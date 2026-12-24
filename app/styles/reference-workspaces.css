@@ -140,7 +140,7 @@
 
 .ref-mobile-filter,.ref-mobile-card-toggle,.ref-mobile-pay-actions{display:none!important}
 @media screen and (max-width:600px){
- .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {display:grid!important;grid-template-rows:40px!important;grid-template-columns:34px minmax(49px,1fr) 30px auto!important;gap:4px!important;align-items:center!important;align-content:center!important;min-height:49px!important;height:49px!important;padding:4px 7px!important;overflow:visible}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar {display:grid!important;grid-template-rows:40px!important;grid-template-columns:34px minmax(49px,1fr) 30px auto!important;gap:4px!important;align-items:center!important;align-content:center!important;padding-block:4px!important;overflow:visible}
  .j-shell[data-jupiter-brand] .j-main>.j-topbar :is(.j-menu-toggle,.ref-mobile-title,.j-top-search-wrap,.j-top-actions){grid-row:1!important;width:auto!important;min-width:0!important;margin:0!important}
  .j-shell[data-jupiter-brand] .j-main>.j-topbar .j-menu-toggle{grid-column:1!important;border:0!important;background:transparent!important;color:var(--mobile-header-ink,white)!important;padding:0;font-size:24px}
  .j-shell[data-jupiter-brand] .j-main>.j-topbar .ref-mobile-title{grid-column:2!important}
@@ -465,7 +465,7 @@
 /* Keep the sidebar and its divider together while the staff workspace scrolls.
    The sidebar retains its own rail width, collapsed state and Appearance colors. */
 @media screen and (min-width:1101px) and (min-device-width:761px){
- .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:color-mix(in srgb,var(--staff-divider) 92%,white);--staff-desktop-head-height:62px;--staff-page-inset:clamp(10px,1vw,16px)}
+ .j-shell[data-jupiter-brand]{--staff-divider:var(--staff-rail-color);--staff-divider-line:var(--surface-border)}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar{
   position:sticky!important;inset-block-start:0;align-self:flex-start;flex-shrink:0;
   height:100vh;height:100dvh;max-height:100dvh;min-height:0!important;margin:0;
@@ -474,13 +474,11 @@
  }
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main{margin-inline:0;min-width:0}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-main>.j-content{padding-inline:var(--staff-page-inset)!important;padding-block:var(--staff-page-inset)!important;box-sizing:border-box}
- .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-main>.j-topbar{position:sticky;inset-block-start:0;padding-inline:var(--staff-page-inset)!important;border-block-end:1px solid var(--staff-divider-line)!important;box-sizing:border-box;box-shadow:none!important}
+
  /* Both desktop header boxes end on the same pixel, including their one-pixel rule. */
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>:is(.j-sidebar,.j-main)>:is(.j-brand,.j-topbar){
-   box-sizing:border-box!important;height:var(--staff-desktop-head-height)!important;min-height:var(--staff-desktop-head-height)!important;max-height:var(--staff-desktop-head-height)!important;
    border-block-end:1px solid var(--staff-divider-line)!important
  }
- .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-sidebar>.j-brand{flex:0 0 var(--staff-desktop-head-height)!important;padding-block:6px!important}
  .j-shell.appearance-shell[data-jupiter-brand]:not([data-nav-placement="topbar"])>.j-sidebar :is(nav,[class*="sidebar-nav"],[class*="sidebar-menu"]){scrollbar-color:color-mix(in srgb,var(--staff-divider) 68%,white) var(--staff-divider);scrollbar-width:thin}
 }
 
@@ -903,11 +901,25 @@
    Keep toolbar hit areas, the dock's safe area and saved grid widths intact. */
 @media screen {
  .j-shell.appearance-shell[data-jupiter-brand] {
+   --staff-header-height:62px;
    --staff-page-inset:clamp(8px,.75vw,12px);
    --staff-gap:8px;
  }
  .j-shell.appearance-shell[data-jupiter-brand]>.j-main>.j-content {
    padding:var(--staff-page-inset)!important;
+ }
+ /* A single row size for the logo and the search/account controls on every route. */
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-main>.j-topbar,
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-sidebar>.j-brand {
+   box-sizing:border-box;
+   height:var(--staff-header-height)!important;
+   min-height:var(--staff-header-height)!important;
+   max-height:var(--staff-header-height)!important;
+   padding-inline:var(--staff-page-inset)!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-sidebar>.j-brand {
+   flex:0 0 var(--staff-header-height)!important;
+   padding-block:5px!important;
  }
  .j-shell[data-jupiter-brand] .j-content .jbd-dashboard.jbd-overview {
    padding:0 0 var(--staff-gap)!important;
@@ -972,4 +984,12 @@
    display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;
    gap:2px 10px;padding-block:4px;overflow-wrap:anywhere;
  }
+}
+
+@media screen and (max-width:600px) {
+ .j-shell.appearance-shell[data-jupiter-brand] {--staff-header-height:54px}
+}
+@media screen and (max-width:375px) {
+ /* Give the title room without shrinking the menu or account buttons. */
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-main>.j-topbar {column-gap:3px!important}
 }

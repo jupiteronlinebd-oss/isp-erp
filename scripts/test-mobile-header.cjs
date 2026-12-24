@@ -114,7 +114,9 @@ async function run(){
         assert.equal(await bar.locator('[data-header-shortcut="support"] b').innerText(),"3");
         assert.equal(await page.locator('.j-header-shortcuts').count(),1);
         assert.ok(await bar.evaluate(nav=>{
-          const rect=nav.parentElement.getBoundingClientRect();
+          const header=nav.parentElement.getBoundingClientRect(),rect=nav.getBoundingClientRect();
+          if(rect.left<header.left-1||rect.right>header.right+1)return false;
+          if(innerWidth<=960 ? Math.abs(rect.top-header.bottom)>2 : rect.top<header.top-1||rect.bottom>header.bottom+1)return false;
           return [...nav.children].every(a=>{
             const b=a.getBoundingClientRect();
             return b.width>0&&b.height>=30&&b.left>=rect.left-1&&b.right<=rect.right+1&&b.top>=rect.top-1&&b.bottom<=rect.bottom+1&&
@@ -125,7 +127,7 @@ async function run(){
           const css=getComputedStyle(el);
           return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
         });
-        if(theme==="light")assert.equal(surface.side,"rgb(19, 41, 75)");
+        if(theme==="light")assert.equal(surface.side,"rgb(13, 29, 67)");
         if(theme==="light"&&width<=850)assert.match(surface.image,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
         else assert.equal(surface.image,"none");
         if(theme==="light"&&width>850)assert.notEqual(surface.color,surface.side);
@@ -147,6 +149,42 @@ async function run(){
           await monitoring.waitFor();
           await page.keyboard.press("Escape");
           await page.locator("#staff-sidebar.j-sidebar-open").waitFor({state:"detached"});
+        }
+      });
+    }
+    for(const theme of ["light","dark"]){
+      await check("fixed header, sidebar and page gutters "+theme,async()=>{
+        for(const view of ["customers","dashboard","billing","monitoring"]){
+          await load(390,view+"&theme="+theme);
+          if(view==="dashboard")await bar.locator("[data-header-shortcut=routers]").waitFor();
+          for(const width of [390,1024,1440]){
+            await page.setViewportSize({width,height:400});
+            const metrics=await page.locator(".j-topbar").evaluate(async header=>{
+              const settle=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+              const logo=document.querySelector("#staff-sidebar>.j-brand"),content=document.querySelector(".j-content");
+              function measure(){
+                const box=header.getBoundingClientRect(),brand=logo.getBoundingClientRect();
+                const button=header.querySelector(".j-top-actions > .erp-theme-tools button");
+                const b=button.getBoundingClientRect(),css=getComputedStyle(header);
+                return {
+                  y:box.y,height:box.height,
+                  reachable:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+                  aligned:css.paddingLeft===getComputedStyle(content).paddingLeft &&
+                    css.paddingRight===getComputedStyle(content).paddingRight &&
+                    (!brand.width || (brand.top===box.top && brand.bottom===box.bottom &&
+                      Math.abs(brand.right-box.left)<=1 && getComputedStyle(logo).paddingLeft===css.paddingLeft))
+                };
+              }
+              scrollTo(0,0);await settle();
+              const before=measure();
+              scrollTo(0,240);await settle();
+              return {before,after:measure(),scrolled:scrollY};
+            });
+            const label=[theme,view,width,JSON.stringify(metrics)].join(" ");
+            assert.ok(metrics.scrolled>0,label);
+            assert.deepEqual(metrics.before,{y:0,height:width<=600?54:62,reachable:true,aligned:true},label);
+            assert.deepEqual(metrics.after,metrics.before,label);
+          }
         }
       });
     }

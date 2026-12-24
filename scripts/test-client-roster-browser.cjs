@@ -682,7 +682,7 @@ async function expectedDefaultPalette(page,theme){
   const rail=`color-mix(in srgb,#0088CC 5%,${theme==="dark"?"#17243A":"#FFFFFF"})`;
   const result={rail:normalize(rail),active:normalize(`color-mix(in srgb,#0088CC 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
   if(theme==="light"){
-    result.rail=normalize("#13294b");
+    result.rail=normalize("#0d1d43");
     result.active=normalize("color-mix(in srgb,#0088cc 83%,#10233f)");
     result.ink=normalize("#fff");
   }
@@ -697,7 +697,7 @@ async function assertMatchingHeader(page,palette,expected){
   });
   assert.equal(sidebar.color,expected,'Sidebar uses the selected theme shade');
   assert.equal(sidebar.image,'none','Sidebar has no gradient overlay');
-  const branded=expected==='rgb(19, 41, 75)';
+  const branded=expected==='rgb(13, 29, 67)';
   const mobile=branded&&page.viewportSize().width<=850;
   const lightHeader=await page.evaluate(()=>{
     const probe=document.createElement('i');document.body.append(probe);

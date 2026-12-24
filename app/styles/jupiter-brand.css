@@ -846,8 +846,8 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 /* The responsive drawer and its backdrop must form one ordered layer even
    when a phone reports a desktop-sized CSS viewport. */
 @media screen and (max-width:1100px), screen and (max-device-width:760px){
- /* Clip the closed drawer without creating a scroll container above the sticky dashboard header. */
- .j-shell[data-jupiter-brand]:has(>.j-main>.j-topbar[data-dashboard="true"]){overflow-x:clip}
+ /* Clip the closed drawer without trapping the sticky header in a scrolling ancestor. */
+ .j-shell[data-jupiter-brand]{overflow-x:clip}
  .j-shell.appearance-shell[data-jupiter-brand]>.j-sidebar-backdrop{position:fixed!important;inset:0!important;z-index:1400!important}
  /* A closed drawer must not paint independently visible descendants during
     its exit transition. The closed backdrop must not cover or intercept the page. */
@@ -860,7 +860,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 /* Compact touch drawer: use the existing theme tokens, route tree and active
    state. The logo and logout stay outside the independently scrolling list. */
 @media screen and (max-width:850px){
- .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open>.j-brand{height:54px!important;min-height:54px!important;flex:0 0 54px!important;padding:5px 10px!important;gap:8px!important;overflow:hidden}
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open>.j-brand{gap:8px!important;overflow:hidden}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open .j-brand-mark{width:36px!important;height:36px!important;flex:0 0 36px!important}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open .j-brand-name{font-size:15px!important;line-height:1.25!important;overflow-wrap:normal}
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar.j-sidebar-open>.j-nav{height:auto!important;min-height:0!important;max-height:none!important;flex:1 1 0!important;padding:5px 8px 10px!important;overscroll-behavior-y:contain}
@@ -1029,11 +1029,15 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-header-shortcuts>a:not([data-header-shortcut="routers"])>span {text-wrap:balance}
 }
 @media screen and (max-width:960px){
- .j-shell.appearance-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar[data-dashboard="true"]:has(>.j-header-shortcuts) {
-   height:auto!important;flex-wrap:wrap;grid-template-rows:40px auto!important;row-gap:3px!important;padding-block:5px!important;
+ /* Reserve a separate strip below the pinned row only when allowed shortcuts exist. */
+ .j-shell[data-jupiter-brand] .j-topbar[data-dashboard="true"]:has(>.j-header-shortcuts) {
+   --staff-shortcut-height:52px;
+   margin-block-end:var(--staff-shortcut-height);
  }
  .j-shell[data-jupiter-brand] .j-topbar[data-dashboard="true"]>.j-header-shortcuts {
-   grid-row:2;grid-column:1/-1;order:10;flex:1 0 100%;gap:4px;padding:2px 0;
+   position:absolute;inset-inline:0;inset-block-start:100%;
+   height:var(--staff-shortcut-height);padding:4px var(--staff-page-inset);gap:4px;
+   background:var(--staff-rail-color);
  }
  .j-shell[data-jupiter-brand][data-theme] .j-topbar[data-dashboard="true"] .j-header-shortcuts>a {
    flex:1 0 60px;min-height:44px;padding:3px;gap:2px;font-size:clamp(11px,3vw,13px);
@@ -1078,9 +1082,13 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 /* Staff default only. A tenant palette, Studio publication and dark mode retain their own surfaces. */
 @media screen {
  .j-shell[data-reference-chrome] {
-   --staff-navy:#13294b;
+   --staff-navy:var(--jos-ref-navy);
    --staff-action:color-mix(in srgb,var(--color-primary) 83%,#10233f);
    --staff-banner:linear-gradient(110deg,var(--staff-action),var(--color-accent));
+ }
+ /* Keep the built-in SVG's wireless mark centered as the logo square changes size. */
+ .j-shell[data-jupiter-brand] > .j-sidebar .j-brand-mark .j-brand-logo:not([src^="/ui-assets/"]) {
+   width:250%!important;height:191.4%!important;left:-97%!important;top:1%!important;
  }
  .j-shell[data-reference-chrome] > .j-sidebar {
    --staff-rail-color:var(--staff-navy);
@@ -1088,9 +1096,6 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    --staff-divider:var(--staff-navy);
    --jos-nav-text:#fff;
    --jos-sidebar-logout:var(--staff-navy);
- }
- .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-sidebar > .j-brand {
-   background:var(--staff-navy) linear-gradient(165deg,#10233f,var(--staff-action))!important;
  }
  .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-sidebar .j-nav :is(a.active,a[aria-current="page"]) {
    background:var(--staff-action)!important;
@@ -1117,10 +1122,14 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
    background:transparent!important;
    border-color:transparent!important;
  }
- .j-shell[data-reference-chrome][data-theme] .j-topbar .j-header-shortcuts > a {
+ .j-shell[data-reference-chrome] .j-topbar[data-dashboard="true"]>.j-header-shortcuts {
+   --staff-rail-color:var(--bg-surface);
+   --staff-rail-ink:var(--color-text-main);
+ }
+ .j-shell[data-reference-chrome][data-theme] .j-topbar[data-dashboard="false"] .j-header-shortcuts > a {
    background:#10233f47!important;border-color:#ffffff4d;
  }
- .j-shell[data-reference-chrome][data-theme] .j-topbar .j-header-shortcuts > a:hover {
+ .j-shell[data-reference-chrome][data-theme] .j-topbar[data-dashboard="false"] .j-header-shortcuts > a:hover {
    background:#10233f99!important;
  }
  .j-shell[data-reference-chrome][data-theme] > .j-staff-dock {
