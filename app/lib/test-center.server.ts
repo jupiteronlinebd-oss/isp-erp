@@ -20,6 +20,10 @@ function label(v:unknown){
     fail("Use a short title without credentials, identifiers or personal data.");
   return s;
 }
+export async function showCenterLink(env:AuthEnv,request:Request){
+  const actor=await getStaffSession(env,request);
+  return !!actor&&await tenantSettingsAdmin(env,actor);
+}
 export async function centerAccess(env:AuthEnv,request:Request){
   const staff=await getStaffSession(env,request);
   if(!staff)fail("Staff login required",401);
@@ -246,7 +250,9 @@ export async function changeCenter(env:AuthEnv,request:Request):Promise<Reply>{
     if(!rows.length||rows.length!==ids.size)fail("History changed. Refresh and select again.",409);
     const custom=uuid.test(target.id);
     const name=custom?"Custom checklist":target.name;
+    const count=(result:string)=>rows.filter(e=>e.outcome===result).length;
     const report=["ERP | UAT report",name+" · "+(target.gateway?mode.toUpperCase():"ERP"),
+      ["PASS","FAIL","HOLD","INFO"].map(k=>k+" "+count(k)).join("   /   "),
       "Prepared "+new Date().toISOString(),"Selected observations only. No release or settlement authorization.",
       "Manual = operator observation. INFO = limited evidence. HOLD = review required.","",
       ...rows.map(e=>{

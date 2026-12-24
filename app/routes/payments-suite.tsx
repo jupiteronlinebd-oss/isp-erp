@@ -2,8 +2,7 @@ import {Link,data,useLoaderData,type LoaderFunctionArgs,type ActionFunctionArgs,
 import {loader as gatewayLoader,action as gatewayAction,PaymentGatewaysWorkspace} from "./settings-payments";
 import {suiteDashboard,mutateSuite,jsonHeaders} from "../lib/payments-suite-control.server";
 import {useSettingsMenu} from "../components/SettingsWorkspaceNav";
-import {tenantSettingsAdmin} from "../lib/master-settings-access.server";
-import {getStaffSession,isSameOrigin} from "../lib/auth.server";
+import {isSameOrigin} from "../lib/auth.server";
 import type {SuiteEnv} from "../lib/payments-suite-policy.server";
 import type {SuiteSnapshot} from "../components/PaymentsSuitePanels";
 
@@ -22,9 +21,8 @@ export async function loader(args:LoaderFunctionArgs){
  if(!original.ok||!gateway.success)return data({...gateway,suite:null},{status:original.status,headers:jsonHeaders});
  let suite:SuiteSnapshot|null=null;
  try{suite=await suiteDashboard(args.context.cloudflare.env as SuiteEnv,args.request);}catch{/* fail closed for optional modules */}
- const env=args.context.cloudflare.env;
- const actor=gateway.canManageMfs?await getStaffSession(env,args.request).catch(()=>null):null;
- const testCenter=!!actor&&await tenantSettingsAdmin(env,actor).catch(()=>false);
+ const testCenter=!!gateway.canManageMfs&&await import("../lib/test-center.server")
+   .then(m=>m.showCenterLink(args.context.cloudflare.env,args.request)).catch(()=>false);
  return data({...gateway,suite,testCenter},{headers:jsonHeaders});
 }
 export async function action(args:ActionFunctionArgs){
