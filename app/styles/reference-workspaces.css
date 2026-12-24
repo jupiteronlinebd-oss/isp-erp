@@ -723,6 +723,19 @@
  }
 }
 
+/* Budget 1,188px for the default desktop ledger plus the frame. Leave
+   personalized tracks, the mini rail and the tablet drawer alone. */
+@media screen and (min-width:1101px) and (max-width:1509px) {
+ .j-shell.appearance-shell[data-reference-chrome]:not([data-nav-placement="topbar"]):not([data-nav-mode="mini"]) > .j-sidebar {
+   width:clamp(200px,100vw - 1240px,240px);
+ }
+ .j-shell.appearance-shell[data-reference-chrome][data-theme] > .j-sidebar .j-brand .j-brand-mark {
+   width:36px!important;height:36px!important;flex-basis:36px!important;
+ }
+ .j-shell.appearance-shell[data-reference-chrome]:has([data-staff-list-root]) {--staff-page-inset:8px}
+ .j-shell.appearance-shell[data-reference-chrome] .j-content [data-staff-list-root] {padding-inline:6px!important}
+}
+
 /* Preserve the billing period and all four amounts at phone widths. */
 .central-overview .ref-bills dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,5em),1fr));row-gap:8px}
 .central-overview .ref-bills :is(dt,dd) {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -734,6 +747,36 @@
 }
 .j-shell .collector-workspace .ref-collector-tabs {flex-wrap:nowrap;gap:4px}
 .j-shell .collector-workspace .ref-collector-tabs a {display:grid;align-items:center;min-height:40px;white-space:nowrap}
+
+/* Give category filters their own row when a settings panel shares the page. */
+.j-shell .pg-page .pg-toolbar {flex-wrap:wrap}
+.j-shell .pg-page .pg-toolbar :is(.pg-pills,.pg-filters,.pg-toolbar-actions) {flex-wrap:wrap;max-width:100%}
+.j-shell .pg-page .pg-toolbar .pg-pills {flex:1 1 auto}
+@media screen and (min-width:1024px) {
+ .j-shell .pg-page .pg-toolbar {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px}
+ .j-shell .pg-page .pg-toolbar-actions {grid-area:1/2}
+ .j-shell .pg-page .pg-filters {grid-area:2/1}
+ .j-shell .pg-page .pg-toolbar .pg-pills {grid-area:2/2;justify-content:flex-end}
+}
+@media screen and (max-width:850px) {
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="monitoring"] [data-staff-head] .billing-reference-actions {
+   flex-wrap:wrap!important;justify-content:flex-start;row-gap:6px!important;
+ }
+ .j-shell[data-jupiter-brand] .mk-workspace .mk-w-toolbar {flex-wrap:wrap}
+ .j-shell[data-jupiter-brand] .mk-workspace .mk-w-toolbar h2 {flex:1 0 100%;min-width:0;overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand] .mk-workspace .mk-w-toolbar > button {
+   flex:1 1 auto;white-space:normal;min-height:40px;font-size:12px;padding-inline:7px;
+ }
+ .j-shell[data-jupiter-brand] .mk-workspace .mk-w-wide-workspace > aside nav {
+   display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - 5px)/2);width:100%;scroll-snap-type:x proximity;
+ }
+ .j-shell[data-jupiter-brand] .mk-workspace .mk-w-wide-workspace > aside nav button {
+   white-space:normal;min-height:40px;overflow-wrap:anywhere;scroll-snap-align:start;
+ }
+}
+
+/* Gateway-only access also needs readable provider status lines. */
+.j-shell .pg-page .pg-detail .pg-panel.pg-sv-stack {display:grid;gap:8px;min-width:0}
 
 /* Size the gateway cards against the space beside the existing settings panel. */
 @media screen and (min-width:1024px) {
@@ -812,10 +855,26 @@
  .j-shell[data-reference-chrome] .central-overview .ref-bills :is(dt,dd) {font-size:12px}
  .j-shell[data-reference-chrome] .central-overview .ref-bills dl {grid-template-columns:repeat(4,minmax(0,1fr))}
  .j-shell[data-reference-chrome] .central-overview .ref-bills dl div:not(:last-child) {border-inline-end:1px solid var(--ref-line)}
- .j-shell[data-reference-chrome] .mk-workspace .mk-w-category-tabs {
+ .j-shell[data-reference-chrome] [data-erp-style="network.all-devices"] .mk-w-head > div {
+   display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,124px),1fr));gap:5px;
+ }
+ .j-shell[data-reference-chrome] [data-erp-style="network.all-devices"] .mk-w-head button {
+   min-height:40px;font-size:12px;white-space:normal;
+ }
+ .j-shell[data-reference-chrome] .mk-workspace nav.mk-w-category-tabs {
+   display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,94px),1fr));gap:4px;
+ }
+ .j-shell[data-reference-chrome] .mk-workspace nav.mk-w-category-tabs > button {
+   flex-direction:column-reverse;justify-content:center;min-height:54px;gap:4px;
+   white-space:normal;font-size:12px;padding:5px;border-radius:8px;background:var(--bg-app);
+ }
+ .j-shell[data-reference-chrome] .mk-workspace nav.mk-w-category-tabs > button[aria-current=page] {
+   background:var(--staff-banner);color:white;
+ }
+ .j-shell[data-reference-chrome] .mk-workspace div.mk-w-category-tabs {
    display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:end;
  }
- .j-shell[data-reference-chrome] .mk-workspace .mk-w-category-tabs > button {grid-column:1/-1;justify-content:center}
+ .j-shell[data-reference-chrome] .mk-workspace div.mk-w-category-tabs > button {grid-column:1/-1;justify-content:center}
  .j-shell[data-reference-chrome] .mk-workspace .mk-w-category-tabs > label {
    display:grid;grid-template-columns:minmax(0,1fr);margin:0;gap:3px;width:100%;font-size:12px;
  }
@@ -823,4 +882,19 @@
  .j-shell[data-reference-chrome] .ref-network-kpis .ref-metric {display:flex;flex-direction:column;align-items:center;gap:3px;text-align:center}
  .j-shell[data-reference-chrome] .ref-network-kpis .ref-metric small {font-size:11px}
  .j-shell[data-reference-chrome] .ref-network-kpis .ref-metric strong {font-size:17px}
+}
+@media screen and (max-width:375px) {
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] [data-staff-head] .billing-reference-actions :is(button,summary,a) {
+   padding-inline:3px!important;
+ }
+}
+@media screen and (max-width:355px) {
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content [data-staff-list-root="clients"] [data-staff-head] .billing-reference-actions {
+   flex-wrap:wrap!important;justify-content:flex-start;
+ }
+ /* Share the right column with the expiry date on narrow phones. */
+ .j-shell.appearance-shell[data-jupiter-brand] .j-content .customers-page #customer-list-table > tbody > tr[data-client-id][data-ref-expanded=false]:has(>[data-roster-order=default]):has(.roster-details-item[aria-expanded=false]) {
+   grid-template-columns:98px minmax(0,1fr) 38px!important;
+   grid-template-areas:"photo id more" "photo pkg pkg" "ctrl date date" "ctrl status status"!important;
+ }
 }

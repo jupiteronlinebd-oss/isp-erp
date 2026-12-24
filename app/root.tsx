@@ -24,6 +24,7 @@ import {published,sidebarPublication,staffProjection} from "./lib/ui-settings.se
 import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity,defaultUi,defaultMenu,destinations,iconText,label} from "./lib/ui-catalog";
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
+import {referencePaths} from "./components/ReferenceDesign";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {canVisitClientMonitoring,clientMonitoringLink,inactivePendingClientsLink,clientLifecycleLinks,clientLifecycleStatus,dashboardRoleTitle,navGroups,type NavItem,type DashboardHeaderReceipt} from "./lib/ui-navigation";
@@ -683,7 +684,7 @@ export default function App() {
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.to === "/modules/settings" && workspace.master
                         ? <PublishedMenu key={item.to} items={[workspace.master]} lang={uiLanguage} activeRouteKey={masterActive?"settings-master":undefined}/> : item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
                     {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage") || sessionPermissions.includes("btrc.traffic_graph.view")) && (
@@ -714,7 +715,7 @@ export default function App() {
                         ? location.pathname === item.to || item.children.some(child => location.pathname === child.to || child.children?.some(nested => location.pathname === nested.to)) || location.pathname.startsWith("/settings/") || location.pathname.startsWith("/configuration/")
                         : item.to==="/support"?location.pathname.startsWith("/support"):undefined}
                 >
-                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     {item.label==="Clients"&&<>
                       {item.children.filter(child=>["/customers/requests","/customers/new"].includes(child.to)&&menuVisible(child.to)&&
@@ -775,11 +776,11 @@ export default function App() {
               ) : (
                 item.to === "/" ? (
                 <a key={item.to} href="/" className={location.pathname === "/" ? "active" : ""} aria-current={location.pathname === "/" ? "page" : undefined}>
-                  <span className="j-nav-icon" aria-hidden="true">{item.icon}</span><span className="j-dashboard-nav-label">{dashboardTitle}</span>
+                  <StaffMenuIcon path={item.to} fallback={item.icon}/><span className="j-dashboard-nav-label">{dashboardTitle}</span>
                 </a>
               ) : (
                 <NavLink key={item.to} to={item.to} end={item.to==="/payments"&&["/payments/bkash-v2","/payments/bkash-paybill-v14"].includes(location.pathname.replace(/\/$/,""))?false:item.end}>
-                  <span className="j-nav-icon">{item.icon}</span>{t(item.label)}
+                  <StaffMenuIcon path={item.to} fallback={item.icon}/>{t(item.label)}
                 </NavLink>
               )
               ))}
@@ -855,11 +856,15 @@ export default function App() {
       {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" data-network={networkWorkspaceActive&&location.pathname!==clientMonitoringLink.to||undefined} aria-label={t("Mobile navigation")}>
        {mobileItems.map(({path,name,icon})=>{
          const token=menuToken(path);
+         const dockLabel=path===dockTool?.path?name:token?.[uiLanguage]??t(name);
+         const compactLabel=uiLanguage==="en" && dockLabel===name
+           ? (name==="Dashboard"?"Home":name==="Monitoring"?"Monitor":undefined)
+           : undefined;
          const exact=path==="/" || (path==="/network" && (!!dockTool || /^\/network\/online-clients(?:\/|$)/.test(location.pathname)));
-         return <NavLink key={path} to={path} end={exact} data-menu-key={token?.key??(path===dockTool?.path?toolMenu?.key:undefined)}
+         return <NavLink key={path} to={path} end={exact} aria-label={compactLabel?dockLabel:undefined} data-menu-key={token?.key??(path===dockTool?.path?toolMenu?.key:undefined)}
            data-erp-style={"mobile.nav."+(path.slice(1).replace(/\//g,".")||"dashboard")} title={token?.[uiLanguage]??t(name)}>
            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg>
-           <small>{path===dockTool?.path?name:token?.[uiLanguage]??t(name)}</small>
+           <small>{compactLabel?<><span className="dock-label-full">{dockLabel}</span><span className="dock-label-compact">{compactLabel}</span></>:dockLabel}</small>
          </NavLink>;
        })}
        <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")} aria-controls="staff-sidebar" aria-expanded={drawerOpen}>
@@ -896,6 +901,27 @@ const dockIconPaths:Record<string,string>={
  "⌁":"M2 12h5l3-8 4 16 3-8h5",
  "◇":"M9 2h6v5H9zM3 17h6v5H3zM15 17h6v5h-6zM12 7v5M6 17v-5h12v5"
 };
+// The legacy menu has no icon picker. Keep published, user-selected icons intact.
+const sidebarIconPaths:Record<string,string>={
+ "/":dockIconPaths["⌂"],
+ "/customers":referencePaths.clients,
+ "/billing/list":referencePaths.invoice,
+ "/network":referencePaths.network,
+ "/modules/hr-payroll":"M3 6h18v15H3zM9 6V3h6v3M3 11l9 2 9-2M12 12v3",
+ "/branches":"M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 1 1 14 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+ "/support":"M3 14v-3a9 9 0 0 1 18 0v5a5 5 0 0 1-5 5h-4M3 12h4v6H5a2 2 0 0 1-2-2zM21 12h-4v6h3",
+ "/modules/bandwidth-buy":"M3 18a10 10 0 1 1 18 0H3Zm9-4 5-6M6 12h1m5-6v1",
+ "/modules/inventory":referencePaths.stack,
+ "/modules/accounting":"M5 2h14v20H5zM8 5h8v4H8zM9 13h.1m3 0h.1m3 0h.1M9 17h.1m3 0h.1m3 0h.1",
+ "/modules/reports":referencePaths.revenue,
+ "/modules/settings":"M4 6h5m4 0h7M4 12h10m4 0h2M4 18h3m4 0h9M9 4h4v4H9zM14 10h4v4h-4zM7 16h4v4H7z"
+};
+function StaffMenuIcon({path,fallback}:{path:string;fallback?:string}){
+ const d=sidebarIconPaths[path];
+ return <span className="j-nav-icon" aria-hidden="true">{d
+   ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d}/></svg>
+   : fallback}</span>;
+}
 export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;

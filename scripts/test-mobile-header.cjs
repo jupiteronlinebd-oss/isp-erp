@@ -137,6 +137,11 @@ async function run(){
         const top=page.locator(".j-topbar");
         assert.ok((await top.boundingBox()).height<=56);
         if(theme==="light")assert.equal(await top.locator(".j-menu-toggle").evaluate(e=>getComputedStyle(e).color),await top.evaluate(e=>getComputedStyle(e).color));
+        if(view==="monitoring"){
+          const actions=page.locator(".ocm-heading .billing-reference-actions");
+          assert.ok(await actions.evaluate(box=>box.scrollWidth<=box.clientWidth+1 &&
+            [...box.children].every(el=>el.getBoundingClientRect().left>=-1 && el.getBoundingClientRect().right<=innerWidth+1)));
+        }
         for(const parent of [".roster-page-more",".list-row-actions"]){
           const menu=page.locator(parent).first(),trigger=menu.locator(":scope>summary");
           await trigger.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
@@ -157,6 +162,14 @@ async function run(){
           assert.equal(await dock.locator("a[aria-current=page]").count(),1);
           assert.equal(await target.getAttribute("aria-current"),"page");
           assert.equal(await target.innerText(),label);
+          if(view==="router-settings"){
+            assert.ok(await page.locator(".mk-w-toolbar").first().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+            for(const group of ["Support & Ticketing","Bandwidth Management"]){
+              const icon=page.locator('#staff-sidebar summary[data-menu-key="'+group+'"] .j-nav-icon');
+              assert.equal(await icon.locator("svg path").count(),1);
+              assert.equal(await icon.textContent(),"");
+            }
+          }
           assert.ok(await dock.evaluate(nav=>[...nav.children].every(el=>{
             const b=el.getBoundingClientRect();return b.width>=44&&b.height>=44&&b.left>=0&&b.right<=innerWidth+1;
           })));
@@ -169,6 +182,42 @@ async function run(){
         }
       });
     }
+    await check("compact phone labels and accessible names",async()=>{
+      for(const view of ["network","router-settings"]){
+        await load(320,view+"&theme=light");
+        const dock=page.locator(".j-staff-dock");
+        for(const [name,text] of [["Dashboard","Home"],["Monitoring","Monitor"]]){
+          assert.equal(await dock.getByRole("link",{name,exact:true}).innerText(),text);
+        }
+        assert.ok(await dock.locator("small").evaluateAll(labels=>labels.every(el=>el.scrollWidth<=el.clientWidth+1)));
+      }
+    });
+    await check("mobile device categories",async()=>{
+      for(const width of [320,390]){
+        await load(width,"network&theme=light");
+        const categories=page.locator('[data-menu-key="network.device-categories"]');
+        await categories.waitFor();
+        assert.ok(await categories.evaluate(nav=>nav.scrollWidth<=nav.clientWidth+1));
+        assert.equal(await categories.locator("button[aria-current=page]").count(),1);
+        const next=categories.locator("button").nth(1);
+        await next.tap();
+        assert.equal(await next.getAttribute("aria-current"),"page");
+        await fits();
+      }
+    });
+    await check("desktop actions fit without lateral scroll",async()=>{
+      for(const view of ["customers","billing","monitoring"]){
+        await load(1440,view+"&theme=light");
+        const table=page.locator("table[data-personal-grid=true]");
+        await table.waitFor();
+        assert.ok(await table.evaluate(t=>{
+          const wrap=t.closest(".client-roster-wrap");
+          const action=t.querySelector('th[data-staff-col="actions"]');
+          return action && wrap && action.getBoundingClientRect().right<=wrap.getBoundingClientRect().right+1
+            && wrap.scrollWidth<=wrap.clientWidth+1;
+        }),view+" actions fit the default ledger");
+      }
+    });
     await check("Billing monitoring link and mobile breakpoint",async()=>{
       await load(360,"billing&theme=light");
       const monitoring=page.locator('.j-staff-dock a[href="/network/online-clients"]');
