@@ -35,6 +35,7 @@ export default [
   route("billing/daily-operations", "routes/billing-daily-operations.tsx"),
   route("settings/nocode-studio","routes/settings.nocode-studio.tsx"),
   route("settings", "routes/settings.master.tsx"),
+  route("settings/test-center", "routes/settings.test-center.tsx"),
   route("settings/master", "routes/settings.master.tsx", {id:"settings-master"}),
   route("settings/automatic-activity", "routes/automatic-activity.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
@@ -321,5 +322,3 @@ export default [
   route("api/zones", "routes/api.zones.tsx"),
   route("*", "routes/$.tsx"),
 ] satisfies RouteConfig;
-
-

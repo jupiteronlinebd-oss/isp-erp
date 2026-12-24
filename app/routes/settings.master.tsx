@@ -54,6 +54,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const [exportSettings,locationRequired]=head?await Promise.all([exportPolicy(env),loginLocationRequired(env)]):[null,null];
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
   return {
+    testCenter:platform||await tenantSettingsAdmin(env,session),
     canManageLicenses:showLicenses,showInventorySetup,loginLocationRequired:locationRequired,exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
     enterprise:head?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked&&(platform||f.enabled)):[],
     canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
@@ -135,6 +136,7 @@ export default function MasterSettings(){
       {!directory&&typeof data.loginLocationRequired==="boolean"&&menuVisible("/settings/master")&&<Link to="/settings/master" aria-current={master?"page":undefined}>{bn?"মাস্টার সেটিংস":"Master Settings"}</Link>}
       {data.canManageLicenses&&menuVisible("/settings/software-subscription")&&<Link to="/settings/software-subscription#license-manager">{bn?"লাইসেন্স ম্যানেজার":"License Manager"}</Link>}
     </nav>}
+    {data.testCenter&&menuVisible("/settings/test-center")&&<Link to="/settings/test-center" className="master-settings-card" data-menu-key="erp-test-center">{bn?"টেস্ট ও UAT রিপোর্ট":"Tests & UAT reports"}</Link>}
     {master&&<div className="master-settings-controls">
     {data.showInventorySetup&&<Link to="/settings/enterprise-control" className="master-settings-card" data-menu-key="enterprise-control">{t("Enterprise Control & Setup")}</Link>}
     {typeof data.loginLocationRequired==="boolean"&&<LoginLocationSetting required={data.loginLocationRequired}/>}

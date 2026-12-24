@@ -1,7 +1,9 @@
-import {data,useLoaderData,type LoaderFunctionArgs,type ActionFunctionArgs,type ShouldRevalidateFunction} from "react-router";
+import {Link,data,useLoaderData,type LoaderFunctionArgs,type ActionFunctionArgs,type ShouldRevalidateFunction} from "react-router";
 import {loader as gatewayLoader,action as gatewayAction,PaymentGatewaysWorkspace} from "./settings-payments";
 import {suiteDashboard,mutateSuite,jsonHeaders} from "../lib/payments-suite-control.server";
-import {isSameOrigin} from "../lib/auth.server";
+import {useSettingsMenu} from "../components/SettingsWorkspaceNav";
+import {tenantSettingsAdmin} from "../lib/master-settings-access.server";
+import {getStaffSession,isSameOrigin} from "../lib/auth.server";
 import type {SuiteEnv} from "../lib/payments-suite-policy.server";
 import type {SuiteSnapshot} from "../components/PaymentsSuitePanels";
 
@@ -16,11 +18,14 @@ export const shouldRevalidate:ShouldRevalidateFunction=({currentUrl,nextUrl,form
 };
 export async function loader(args:LoaderFunctionArgs){
  const original=await gatewayLoader(args);
- const gateway=await original.json() as {success:boolean};
+ const gateway=await original.json() as {success:boolean;canManageMfs?:boolean};
  if(!original.ok||!gateway.success)return data({...gateway,suite:null},{status:original.status,headers:jsonHeaders});
  let suite:SuiteSnapshot|null=null;
  try{suite=await suiteDashboard(args.context.cloudflare.env as SuiteEnv,args.request);}catch{/* fail closed for optional modules */}
- return data({...gateway,suite},{headers:jsonHeaders});
+ const env=args.context.cloudflare.env;
+ const actor=gateway.canManageMfs?await getStaffSession(env,args.request).catch(()=>null):null;
+ const testCenter=!!actor&&await tenantSettingsAdmin(env,actor).catch(()=>false);
+ return data({...gateway,suite,testCenter},{headers:jsonHeaders});
 }
 export async function action(args:ActionFunctionArgs){
  const {context,request}=args;
@@ -36,6 +41,11 @@ export async function action(args:ActionFunctionArgs){
  catch(err){if(err instanceof Response)return data({ok:false,note:await err.text(),install:undefined},{status:err.status,headers:jsonHeaders});return data({ok:false,note:"Payment configuration unavailable",install:undefined},{status:503,headers:jsonHeaders});}
 }
 export default function PaymentsSuite(){
- const {suite}=useLoaderData<typeof loader>();
- return <PaymentGatewaysWorkspace suite={suite}/>;
+ const info=useLoaderData<typeof loader>();
+ const menu=useSettingsMenu();
+ return <>
+  {"testCenter" in info&&info.testCenter&&menu.visible("/settings/test-center")&&
+   <nav className="settings-workspace-tabs"><Link data-menu-key="payments-test-center" to="/settings/test-center?group=payments">Tests &amp; UAT reports · টেস্ট রিপোর্ট</Link></nav>}
+  <PaymentGatewaysWorkspace suite={info.suite}/>
+ </>;
 }
