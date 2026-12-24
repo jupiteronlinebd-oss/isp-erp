@@ -476,6 +476,37 @@ assert.equal(response.status,503);
 assert.equal(response.headers.get("Set-Cookie"),null);
 console.log("PASS canonical unified staff login requires enrolled factor, accepts one recovery code once and denies missing configuration");
 
+// Diagnostic UX must distinguish only a verified-password factor failure.
+// Existing account/role-neutral failures, throttles and session fencing remain.
+env.STAFF_WEBAUTHN_ORIGIN="https://erp.example.invalid";
+const factorFailure={success:false,code:"MFA_VERIFICATION_FAILED",error:"Passkey or recovery code verification failed. Use your registered passkey or an unused recovery code."};
+const invalidFactor={method:"recovery",code:"f0".repeat(16)};
+for(const [identifier,extra,expected] of [
+  ["admin",{mfa:invalidFactor},factorFailure],
+  ["admin",{mfa:{method:"passkey",challenge:"invalid",assertion:{}}},factorFailure],
+  ["admin",{mfa:{method:"recovery",code:fixtureCode}},factorFailure],
+  ["admin",{password:"wrong",mfa:invalidFactor,code:"MFA_VERIFICATION_FAILED"},genericFailure],
+  ["unknown",{mfa:invalidFactor,code:"MFA_VERIFICATION_FAILED"},genericFailure],
+  ["collision",{mfa:invalidFactor},genericFailure],
+  ["locked",{mfa:invalidFactor},genericFailure],
+]){
+  for(const endpoint of ["/api/mobile/unified-login","/api/portal/login"]){
+    sqlite.exec("DELETE FROM staff_auth_login_limits");
+    reset();
+    const result=await invoke(makeRequest(input(identifier,extra),{},"https://erp.example.invalid"+endpoint));
+    assert.equal(result.status,401,identifier+" "+endpoint);
+    assert.deepEqual(await result.json(),expected);
+    assert.equal(result.headers.get("Set-Cookie"),null);
+    assert.equal(result.headers.get("Cache-Control"),"no-store");
+    assert.equal(auditRows().length,1);
+    assert.equal(auditRows()[0].event_type,"login_failed");
+  }
+}
+sqlite.exec("DELETE FROM staff_auth_login_limits");
+delete env.STAFF_WEBAUTHN_ORIGIN;
+console.log("PASS verified-password factor diagnostics in web and mobile, neutral credential failures, audit and no session cookie");
+
+
 env.CACHE=legacyCache;
 delete env.STAFF_SESSION_D1_MODE;
 delete env.PAYMENT_POLICY_MODE;
