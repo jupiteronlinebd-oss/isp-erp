@@ -67,6 +67,9 @@ function fixtureRouteData(data,query){
 
 const routeLocation={pathname:routePath,search:operationalColumns?location.search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
 const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2,pendingShortcutAllowed:true,pendingClientCount:4},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin',staffId:1,hardware:['mikrotik.view']};
+if(page==="collector")rootData.collectorOperator=search.get("dock")!=="denied";
+if(search.get("dock")==="hidden")rootData.hiddenMenuPaths=[routePath];
+if(search.get("dock")==="denied")Object.assign(rootData,{sessionRole:"staff",sessionPermissions:["dashboard.view","network.view"],hardware:[]});
 if(search.get('header_shortcuts')==='off')rootData.hiddenMenuPaths=['/customers/inactive-pending','/support','/network/online-clients'];
 if(search.get('header_shortcuts')==='unknown')rootData.stats.pendingClientCount=null;
 if(search.get('header_shortcuts')==='zero')rootData.stats.pendingClientCount=0;
@@ -84,6 +87,7 @@ if(page==='master'){
  const masterAccess=search.get('master-access');
  Object.assign(rootData,{
   platformOwner:masterAccess==='platform-owner',
+  paymentTabs:{payments:search.get('gateways')!=='denied'},
   delegatedStudio:false,
   tenantStudioTools:masterAccess==='tenant-admin',
  });
@@ -259,7 +263,9 @@ window.fetch=async(url,options={})=>{
   return Response.json({success:true,routers:fresh?[{is_active:1,last_seen_at:now}]:[],trafficSamples,pingSamples:[]});
  }
  if(page==="dashboard"&&method==="GET"&&u.pathname.includes("overview"))return Response.json(analyzerPreview);
- if(page==='collector'&&method==='GET'){return Response.json(u.pathname.includes("evidence")?{profiles:[]}:{nodes:collectorPreview,devices:[],actions:[],pops:[],vaultDownloads:false,scope:{selected:"all",options:[],multiTenant:false},health:{enrollment_required:false,enrolled:3,online:2}})}
+ if(page==='collector'&&method==='GET'){return Response.json(u.pathname.includes("evidence")?{profiles:search.get("view")==="sync"?[
+  {kind:"router",id:1,name:"Fixture A",last_ingest_at:null},{kind:"router",id:2,name:"Fixture B",last_ingest_at:"2026-01-01T00:00:00Z"}
+ ]:[]}:{nodes:collectorPreview,devices:[],actions:[],pops:[],vaultDownloads:false,scope:{selected:"all",options:[],multiTenant:false},health:{enrollment_required:false,enrolled:3,online:2}})}
  if(page==='network'&&method==='GET')return Response.json({success:true,routers:[],data:[]});
  if(page==='router-settings'){
   if(method!=='GET')return Response.json({success:false,error:'Preview only: writes and live probes disabled.'},{status:403});
@@ -528,7 +534,7 @@ if(billing.canFilterConnection)for(const state of ['online','offline'])billing.p
 const demoLabels=['Active','Inactive','Pending','Left','Free','Personal'];
 const configPreview={type:configType,category:{title:configType==='package'?'Package':'Billing Status'},items:(configType==='package'?['Home 20 Mbps','Fiber 50 Mbps','Business 100 Mbps']:demoLabels).map((name,i)=>({id:i+1,operational_id:i+1,name,status:'active',code:name.toLowerCase(),description:configType==='package'?'Monthly fibre service':[['সক্রিয়','Active account'],['নিষ্ক্রিয়','Inactive account'],['অপেক্ষমাণ','Awaiting activation'],['চলে গেছেন','Left service'],['বিনামূল্যে','Complimentary service'],['ব্যক্তিগত','Personal account']][i].join(' · '),price:[500,850,1400][i]||0,speed_mbps:[20,50,100][i]||0,bandwidth_allocation_mb:[20,50,100][i]||0,vat_percent:5,vas_services:[],display_on_profile:1})),parents:[],routers:[],profiles:[],clientTypes:[],vasServices:[],administration:null,packagePolicy:null,extensionSections:[],extensionValues:{}};
 const demoHealth={online:3,offline:1,stale:0,unknown:0};
-const analyzerPreview={asOf:Date.now(),customers:{total:6,active:5,expired:1},billingStatuses:demoLabels.map((label,i)=>({label,value:label.toLowerCase(),count:i===0?4:i===2?2:0})),cash:{today:500,month:2900},debt:{amount:1000},routers:demoHealth,collector:demoHealth,tunnels:demoHealth,olt:demoHealth,spikes:{total:0},paybill:{stamp:null},monthly:{stamp:null},preflight:{stamp:null},canOpenCollector:true};
+const analyzerPreview={asOf:Date.now(),customers:{total:6,active:5,expired:1},billingStatuses:demoLabels.map((label,i)=>({label,value:label.toLowerCase(),count:i===0?4:i===2?2:0})),cash:{today:500,month:2900,advance:250},debt:{amount:1000},routers:demoHealth,collector:demoHealth,tunnels:demoHealth,olt:demoHealth,spikes:{total:0},paybill:{stamp:null},monthly:{stamp:null},preflight:{stamp:null},canOpenCollector:true};
 const dashboardPreview={centralOverview:analyzerPreview,staffId:1,staffDisplayName:"Operator",dashboardRole:"super_admin",cardPermissions:["*"],canPunchAttendance:false,optical:{},popExpenses:[],readPopExpenses:false,recentCollections:[],expiringClients:1,sharedLayout:null,todayCollection:{total:500,cash:500,digital:0,other:0},billingHistory:[{month:new Date().toISOString().slice(0,7),billed:3900,collected:2900,due:1000}],zoneSummary:[],stats:{customers:6,activeCustomers:5},tickets:[],unpaid:[],unpaidClientCount:1,monthly:[],monthlyAvailable:true,finance:{collected:2900,due:1000,billed:3900},billingCounts:{billingClients:6,paidClients:4,partialClients:1,unpaidClients:1},statuses:[],statusesAvailable:true,presence:{total:6,available:true,online:4,offline:2,unknown:0},network:{onlineRouters:2},operations:[]};
 if(page==='dashboard'&&search.get('header_shortcuts')==='saved')dashboardPreview.sharedLayout={order:[],extras:[],revision:'',topMenu:['tickets','onlineClients','receive']};
 if(page==='dashboard'&&search.has('pending_case')){

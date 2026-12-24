@@ -46,7 +46,19 @@ export function CentralOverview({initial,bn,presence,traffic,billed}:{initial:Ov
   <div className="jbd-panel-head"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><div><small>{t("Central overview","কেন্দ্রীয় সারাংশ")}</small><h2 id="overview-heading">{t("Central ERP Analyzer","সেন্ট্রাল ইআরপি অ্যানালাইজার")}</h2></div></div>
   <small>{t("Updated","সর্বশেষ হালনাগাদ")} {clock(data.asOf)} · {t("Dhaka time","ঢাকা সময়")}</small>
   {data.customers!==undefined&&<div className="ref-client-grid"><MetricTile icon="clients" tone="primary" label={t("Total Clients","মোট গ্রাহক")} value={n(data.customers?.total)}/><MetricTile icon="online" tone="accent" label={t("Active accounts","সক্রিয় অ্যাকাউন্ট")} value={n(data.customers?.active)}/>{presence&&<><MetricTile icon="online" tone="green" label={t("Online","অনলাইন")} value={presence.available?n(presence.online):"—"}/><MetricTile icon="offline" tone="red" label={t("Offline","অফলাইন")} value={presence.available?n(presence.offline):"—"}/></>}</div>}
-  {(data.cash!==undefined||data.debt!==undefined||billed!==undefined)&&<section className="ref-bills"><h3><ReferenceIcon name="stack"/>{t("Billing Summary","বিলিং সারাংশ")}</h3><dl>{([[t("Billed","বিল"),billed],[t("Collected","আদায়"),data.cash===undefined?undefined:data.cash?.month??null],[t("Due","বকেয়া"),data.debt===undefined?undefined:data.debt?.amount??null]] as const).filter(([,v])=>v!==undefined).map(([label,v])=><div key={label}><dt>{label}</dt><dd>{money(v)}</dd></div>)}</dl></section>}
+  {(data.cash!==undefined||data.debt!==undefined||billed!==undefined)&&<section className="ref-bills">
+   <h3><ReferenceIcon name="stack"/>{t("Billing Summary","বিলিং সারাংশ")}</h3>
+   <dl>{([
+    ["billed",t("Billed","বিল"),billed],
+    ["collected",t("Collected","আদায়"),data.cash===undefined?undefined:data.cash?.month??null],
+    ["due",t("Due","বকেয়া"),data.debt===undefined?undefined:data.debt?.amount??null],
+    ["advance",t("Advance","অগ্রিম"),data.cash===undefined?undefined:data.cash?.advance??null]
+   ] as const).filter(([, ,value])=>value!==undefined).map(([key,label,value])=>
+     <div key={key} data-erp-style={"dashboard."+key}
+       title={key==="advance"?t("Advance included in this month’s collections","এ মাসের আদায়ের অন্তর্ভুক্ত অগ্রিম"):undefined}>
+      <dt>{label}</dt><dd>{money(value)}</dd>
+     </div>)}</dl>
+  </section>}
 
   <div className="overview-groups">{data.cash!==undefined&&<section className="ref-revenue"><h3><ReferenceIcon name="revenue"/>{t("Revenue this month","চলতি মাসের আয়")}</h3><strong>{money(data.cash?.month)}</strong></section>}
    {hasAlerts&&<div aria-live="polite"><h3>{t("Actionable alerts","করণীয় সতর্কতা")}</h3>{alerts.length?<ul>{alerts.map(([s,to])=><li key={s}>{to?<Link to={to}>{s}</Link>:s}</li>)}</ul>:<p>{t("No alerts reported by the available sources.","যে উৎসগুলোর তথ্য পাওয়া গেছে, সেগুলোতে সতর্কতা নেই।")}</p>}{unavailable&&<small>{t("Some alert sources are unavailable.","কিছু সতর্কতার তথ্য পাওয়া যায়নি।")}</small>}{sources.some(([,v])=>v!==undefined)&&<details className="ref-alert-period"><summary>{t("Alert period","সতর্কতার সময়")}</summary><small>{t("Job and payment alerts cover recorded failures in the past 24 hours.","বিলিং কাজ ও পেমেন্টের সতর্কতায় গত ২৪ ঘণ্টার রেকর্ড করা ব্যর্থতা দেখায়।")}</small></details>}</div>}

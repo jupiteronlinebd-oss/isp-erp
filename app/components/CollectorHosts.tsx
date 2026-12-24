@@ -33,6 +33,7 @@ type Evidence={profiles:CollectorProfile[];master_enabled?:boolean};
 const endpoint="/api/collector/hosts";
 const sections=[
   ["matrix","ISP Polling Matrix","Polling settings and accepted data"],
+  ["sync","Sync Logs","Latest accepted sample per device in the selected scope"],
   ["nodes","Collector Nodes & Failover","Host health, services and node preferences"],
   ["onboarding","Client ISP Onboarding","Enrollment and installation guides"],
   ["backups","Auto-Backup & Restore","Verified backups and recovery tools"],
@@ -53,7 +54,12 @@ function CollectorHeartbeatCard({host}:{host:Host}){
  useEffect(()=>{if(!host.online||!stamp||typeof cpu!=="number"||!Number.isFinite(cpu)||cpu<0||cpu>100)return;
   setSamples(old=>old.some(p=>p.at===stamp)?old:[...old,{at:stamp,v:cpu}].sort((a,b)=>a.at.localeCompare(b.at)).slice(-16));
  },[cpu,stamp,host.online]);
- return <div className="cw-host-readings">{([["CPU",cpu],["RAM",ram]] as const).map(([label,v])=><span key={label}>{t(label)} <b>{typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=100?v+"%":"—"}</b></span>)}
+ return <div className="cw-host-readings">{([["CPU",cpu],["RAM",ram]] as const).map(([label,v])=>{
+  const valid=typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=100;
+  return <span key={label}>{t(label)} <b>{valid?v+"%":"—"}</b>
+   {valid&&<progress aria-label={t(label)} max={100} value={v}/>}
+  </span>;
+ })}
  {host.online&&samples.length>=2&&<svg viewBox="0 0 70 20" width="70" height="20" role="img" aria-label={t("CPU history")}><polyline points={samples.map((v,i)=>(1+i*68/(samples.length-1))+","+(19-v.v*.18)).join(" ")} fill="none" stroke="currentColor" strokeWidth="2"/></svg>}</div>;
 }
 function parsed<T>(value:string|null|undefined,fallback:T):T{try{return value?JSON.parse(value) as T:fallback}catch{return fallback}}
@@ -101,7 +107,7 @@ export async function confirmCollectorAction(action:{op:string;node:string;targe
 }
 type Props={setup?:ReactNode;backups?:ReactNode;backupUnavailable?:string;contextualLinks?:{ip:boolean;upstream:boolean};hiddenMenuPaths?:string[];deviceControls?:ReactNode;inspector?:ReactNode;canViewCatalog?:boolean;error?:string};
 export default function CollectorHosts({setup,backups,backupUnavailable,contextualLinks,hiddenMenuPaths=[],deviceControls,inspector,canViewCatalog=false,error}:Props){
-  const {t}=useUiLanguage(),[search,setSearch]=useSearchParams();
+  const {t,language}=useUiLanguage(),[search,setSearch]=useSearchParams();
   const view=collectorView(search),scopeQuery=search.get("isp")??"all",suffix="?isp="+encodeURIComponent(scopeQuery);
   const board=usePolling<Board>(endpoint+suffix),profiles=usePolling<Evidence>("/api/collector/evidence"+suffix);
   const [node,setNode]=useState(""),[op,setOp]=useState(""),[target,setTarget]=useState("");
@@ -194,6 +200,8 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
     <label className="cw-field">{t("Target")}<select required value={target} onChange={e=>setTarget(e.target.value)}><option value="">{t("Select target")}</option>{targets(op).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
     <button className="cw-primary" disabled={busy||!viewOperations.some(a=>a===op)||!validAction(op,target)}>{t("Verify passkey and run")}</button>
   </form>:selected&&!selected.online?<p className="cw-note">{t("This host has no current heartbeat. Remote controls become available when it reconnects.")}</p>:null;
+  const syncTab=language==="bn"?"সিঙ্ক লগ":t("Sync Logs");
+  const syncHint=language==="bn"?"নির্বাচিত পরিসরে প্রতিটি ডিভাইসের সর্বশেষ গৃহীত নমুনা":t("Latest accepted sample per device in the selected scope");
   const actions=(board.data?.actions??[]).filter(a=>!node||a.node_id===node);
   return <main className="collector-workspace" data-section-key="ubuntu-collector">
     <header className="cw-header"><div><p className="cw-eyebrow">{t("Network settings")}</p><h1>{t("Collector Management")}</h1><p>{t("Polling, host management, backups and collection evidence in one workspace.")}</p></div>
@@ -202,7 +210,11 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
         <button type="button" className="cw-primary" data-menu-key="collector-refresh" onClick={()=>{board.refresh();profiles.refresh()}}>{t("Refresh status")}</button></div>
     </header>
     {scope&&!scope.multiTenant&&<p className="cw-scope" data-section-key="collector-scope-note">{t("Showing the authorized ISP in this installation.")} <strong>{scope.options.find(option=>option.id===scope.selected)?.label??scope.selected}</strong></p>}
-    {view==="matrix"&&<><nav className="ref-collector-tabs" aria-label={t("Collector management")}><Link aria-current="page" to={href("matrix")}>{t("Collectors")}</Link><Link to={href("inspector")}>{t("Devices")}</Link><Link to={href("alerts")}>{t("Alerts")}</Link><Link to={href("nodes")}>{t("Settings")}</Link></nav><div className="ref-network-kpis" data-section-key="collector-summary"><MetricTile icon="server" label={t("Total collectors")} value={board.data?.nodes.length??"—"}/><MetricTile icon="online" tone="green" label={t("Online")} value={board.data?.nodes.filter(n=>n.enabled&&n.online).length??"—"}/><MetricTile icon="offline" tone="red" label={t("Offline")} value={board.data?.nodes.filter(n=>n.enabled&&n.last_seen_at&&!n.online).length??"—"}/><MetricTile icon="network" tone="purple" label={t("Devices")} value={board.data?.devices.length??"—"}/></div></>}
+    <nav className="ref-collector-tabs" aria-label={t("Collector management")}>
+      {([["matrix",t("Collectors")],["inspector",t("Devices")],["sync",syncTab],["nodes",t("Settings")]] as const).map(([key,label])=>
+        <Link key={key} data-menu-key={"collector-view-"+key} aria-current={view===key?"page":undefined} to={href(key)}>{label}</Link>)}
+    </nav>
+    {view==="matrix"&&<><div className="ref-network-kpis" data-section-key="collector-summary"><MetricTile icon="server" label={t("Total collectors")} value={board.data?.nodes.length??"—"}/><MetricTile icon="online" tone="green" label={t("Online")} value={board.data?.nodes.filter(n=>n.enabled&&n.online).length??"—"}/><MetricTile icon="offline" tone="red" label={t("Offline")} value={board.data?.nodes.filter(n=>n.enabled&&n.last_seen_at&&!n.online).length??"—"}/><MetricTile icon="network" tone="purple" label={t("Devices")} value={board.data?.devices.length??"—"}/></div></>}
     <details className="ref-collector-evidence" open={view!=="matrix"||undefined}><summary>{t("Polling summary")}</summary>
     <div className="cw-stats" data-section-key="collector-polling-summary">
       {[
@@ -215,12 +227,22 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
     </details>
     {view==="matrix"&&!!board.data?.nodes.length&&<section className="ref-collector-inventory" aria-label={t("Collectors")}>{board.data.nodes.map(n=><article className="ref-collector-card" key={n.id}><header><span className="ref-device-symbol"><ReferenceIcon name="server"/></span><div><h3>{n.name}</h3><small>{n.id===control?.primary_node_id?t("Primary"):n.id===control?.backup_node_id?t("Backup"):t("Collector")}</small></div><span className="cw-pill" data-state={!n.enabled?"paused":n.online?"online":"pending"}>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</span></header><CollectorHeartbeatCard key={scopeQuery+"/"+n.id} host={n}/><p>{t("Last heartbeat")} · <time>{stamp(n.last_seen_at)}</time></p><footer className="ref-compact-actions"><button type="button" onClick={()=>board.refresh()}>{t("Refresh")}</button><Link to={href("nodes")} onClick={()=>{setNode(n.id);setOp("");setTarget("")}}>{t("Details")}</Link></footer></article>)}</section>}
     <div className="cw-layout"><aside className="cw-rail" data-section-key="collector-navigation"><nav aria-label={t("Collector workspace")}>
-      {sections.map(([key,label])=><Link key={key} to={href(key)} data-menu-key={"collector-view-"+key} aria-current={view===key?"page":undefined}><span className="cw-nav-mark" aria-hidden="true">{key==="matrix"?"▦":key==="nodes"?"◉":key==="onboarding"?"＋":key==="backups"?"↺":key==="alerts"?"◇":key==="retention"?"◷":"⌕"}</span>{t(label)}</Link>)}
+      {sections.map(([key,label])=><Link key={key} to={href(key)} data-menu-key={"collector-view-"+key} aria-current={view===key?"page":undefined}><span className="cw-nav-mark" aria-hidden="true">{key==="matrix"?"▦":key==="nodes"?"◉":key==="onboarding"?"＋":key==="backups"?"↺":key==="alerts"?"◇":key==="sync"?"↻":key==="retention"?"◷":"⌕"}</span>{key==="sync"?syncTab:t(label)}</Link>)}
     </nav>{canViewCatalog&&<Link className="cw-catalog" to="/network/collector" data-menu-key="collector-vendor-profiles">{t("Vendor MIB & device profiles")} <span aria-hidden="true">↗</span></Link>}</aside>
-    <div className="cw-main"><header className="cw-section-title"><h2>{t(sections.find(s=>s[0]===view)![1])}</h2><p>{t(sections.find(s=>s[0]===view)![2])}</p></header>
+    <div className="cw-main"><header className="cw-section-title"><h2>{view==="sync"?syncTab:t(sections.find(s=>s[0]===view)![1])}</h2><p>{view==="sync"?syncHint:t(sections.find(s=>s[0]===view)![2])}</p></header>
       {(error||board.error||profiles.error)&&<div className="cw-notice cw-error" role="alert">{t(error||board.error||profiles.error)}</div>}
       {message&&<p className="cw-notice" role="status">{t(message)}</p>}
       {!board.data&&!board.error&&<p className="cw-note" role="status">{t("Loading collector status…")}</p>}
+      {view==="sync"&&<section className="cw-panel" data-section-key="collector-sync-log">
+        {!profiles.data ? !profiles.error&&<p role="status">{t("Loading collector status…")}</p>
+          : !rows.length ? <p>{t("No accepted sample")}</p>
+          : <div className="cw-table-scroll"><table>
+            <thead><tr><th>{t("Device / profile")}</th><th>{t("Last accepted ingest")}</th></tr></thead>
+            <tbody>{[...rows].sort((a,b)=>(b.last_ingest_at??"").localeCompare(a.last_ingest_at??"")).map(p=>
+              <tr key={p.identity_key||p.kind+":"+p.id}><td>{p.name}</td>
+                <td>{p.last_ingest_at?<time dateTime={p.last_ingest_at}>{stamp(p.last_ingest_at)}</time>:t("No accepted sample")}</td></tr>)}</tbody>
+          </table></div>}
+      </section>}
       {view==="matrix"&&<>
         <CollectorTelemetry />
         {contextualLinks?.ip&&!hiddenMenuPaths.includes("/network/ip-management")&&<div className="cw-actions"><Link to="/network/ip-management" data-menu-key="collector-ip-management">{t("IP management")}</Link></div>}

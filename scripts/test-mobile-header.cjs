@@ -62,7 +62,7 @@ async function run(){
   let browser;
   try{
     await buildPreview(dir,{brandPages:true});
-    browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.BROWSER_BIN||undefined});
+    browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||process.env.BROWSER_BIN||undefined});
     console.log("Chromium",browser.version());
     const page=await browser.newPage({isMobile:true,hasTouch:true,deviceScaleFactor:2,serviceWorkers:"block"});
     const errors=[];
@@ -102,8 +102,15 @@ async function run(){
               a.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
           });
         }),"All header actions are reachable");
-        assert.equal(await page.locator(".j-topbar").evaluate(el=>getComputedStyle(el).backgroundColor),
-          await page.locator("#staff-sidebar").evaluate(el=>getComputedStyle(el).backgroundColor));
+        const surface=await page.locator(".j-topbar").evaluate(el=>{
+          const css=getComputedStyle(el);
+          return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
+        });
+        if(theme==="light")assert.equal(surface.side,"rgb(19, 41, 75)");
+        if(theme==="light"&&width<=850)assert.match(surface.image,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
+        else assert.equal(surface.image,"none");
+        if(theme==="light"&&width>850)assert.notEqual(surface.color,surface.side);
+        else assert.equal(surface.color,surface.side);
         assert.equal(await page.locator('[data-dash-card="pending-clients"]').count(),1);
         assert.equal(await card.locator("a[data-status=pending]").getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
         assert.equal(await card.locator(count).textContent(),lang==="bn"?"৪":"4");
@@ -142,6 +149,55 @@ async function run(){
         await fits();
       });
     }
+    for(const [view,href,label] of [["router-settings","/modules/mikrotik","MikroTik"],["collector","/network/collector/ubuntu","Ubuntu"],["vpn","/network/vpn-nodes","VPN"]]){
+      await check(view+" selected tab and staff visibility",async()=>{
+        const dock=page.locator(".j-staff-dock"),target=dock.locator('a[href="'+href+'"]');
+        for(const mode of ["light","dark"]){
+          await load(390,view+"&theme="+mode);
+          assert.equal(await dock.locator("a[aria-current=page]").count(),1);
+          assert.equal(await target.getAttribute("aria-current"),"page");
+          assert.equal(await target.innerText(),label);
+          assert.ok(await dock.evaluate(nav=>[...nav.children].every(el=>{
+            const b=el.getBoundingClientRect();return b.width>=44&&b.height>=44&&b.left>=0&&b.right<=innerWidth+1;
+          })));
+          if(mode==="light")assert.match(await target.evaluate(el=>getComputedStyle(el).backgroundImage),/^linear-gradient/);
+          await fits();
+        }
+        for(const mask of ["hidden","denied"]){
+          await load(390,view+"&theme=light&dock="+mask);
+          assert.equal(await target.count(),0,"Hidden tools leave no shortcut");
+        }
+      });
+    }
+    await check("Billing monitoring link and mobile breakpoint",async()=>{
+      await load(360,"billing&theme=light");
+      const monitoring=page.locator('.j-staff-dock a[href="/network/online-clients"]');
+      assert.ok(await monitoring.isVisible());
+      for(const width of [850,851]){
+        await page.setViewportSize({width,height:820});
+        assert.equal(await monitoring.isVisible(),width<=850);
+        const style=await page.locator(".j-topbar").evaluate(el=>getComputedStyle(el).backgroundImage);
+        assert.equal(style.startsWith("linear-gradient"),width<=850);
+      }
+    });
+    await check("Advance within monthly collections",async()=>{
+      await load(390,"dashboard&theme=light");
+      const bills=page.locator(".central-overview .ref-bills");
+      assert.equal(await bills.locator("dt").count(),4);
+      assert.equal(await bills.locator('[data-erp-style="dashboard.advance"] dd').textContent(),"৳ 250");
+      assert.equal(await bills.locator("dd").nth(1).textContent(),"৳ 2,900");
+    });
+    await check("Scoped collector receipts",async()=>{
+      await load(390,"collector&theme=light&view=sync&isp=all");
+      const sync=page.locator('.ref-collector-tabs [aria-current="page"]');
+      assert.equal(await sync.textContent(),"Sync Logs");
+      assert.equal(new URL(await sync.getAttribute("href"),origin).searchParams.get("isp"),"all");
+      const rows=page.locator('[data-section-key="collector-sync-log"] tbody tr');
+      await rows.first().waitFor();
+      assert.deepEqual(await rows.locator("td:first-child").allTextContents(),["Fixture B","Fixture A"]);
+      assert.equal(await rows.locator("time").count(),1);
+      assert.equal(await page.locator('a[data-menu-key="collector-view-alerts"]').count(),1);
+    });
     await check("saved order excludes monitoring",async()=>{
       await load(360,"dashboard&theme=light&header_shortcuts=saved");
       await bar.locator("[data-header-shortcut=receive]").waitFor();
@@ -178,7 +234,8 @@ async function run(){
     if(minimum.length)console.log("Lowest measured dot contrast",Math.min(...minimum).toFixed(2));
     assert.deepEqual(errors,[]);
     console.log(passed+" passed, "+failures.length+" failed");
-    if(failures.length)process.exitCode=1;
+    assert.deepEqual(failures,[],"All mobile header checks must pass");
   }finally{await browser?.close();fs.rmSync(dir,{recursive:true,force:true});}
 }
-run().catch(e=>{console.error(e);process.exitCode=1});
+module.exports=run;
+if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1});

@@ -35,7 +35,8 @@ export async function readCentralOverview(env:PaymentPolicyEnv,actor:StaffSessio
  const [customers,cash,debt,routerRows,olt,collector,spikes]=await Promise.all([
   perm("customers.view")?read<{total:number;active:number;expired:number}>(`SELECT count(*) total,count(CASE WHEN lower(trim(status))='active' THEN 1 END) active,
    count(CASE WHEN lower(trim(status))='expired' OR date(expire_date)<date('now','+6 hours') THEN 1 END) expired FROM customers WHERE archived_at IS NULL`):undefined,
-  perm("billing.view")?read<{today:number;month:number}>(`SELECT coalesce(sum(CASE WHEN date(payment_date,'+6 hours')=date('now','+6 hours') THEN amount+coalesce(advance_amount,0) END),0) today,coalesce(sum(amount+coalesce(advance_amount,0)),0) month
+  perm("billing.view")?read<{today:number;month:number;advance:number}>(`SELECT coalesce(sum(CASE WHEN date(payment_date,'+6 hours')=date('now','+6 hours') THEN amount+coalesce(advance_amount,0) END),0) today,coalesce(sum(amount+coalesce(advance_amount,0)),0) month,
+   coalesce(sum(p.advance_amount),0) advance
    FROM payments p WHERE lower(p.payment_status)='completed' AND NOT ${sandboxPaymentSql("p")} AND datetime(p.payment_date)>=datetime('now','+6 hours','start of month','-6 hours') AND datetime(p.payment_date)<=datetime('now')`):undefined,
   perm("billing.view")?read<{amount:number}>(`SELECT coalesce(sum(${invoiceReportingDueSql("i")}),0) amount FROM invoices i JOIN customers c ON c.id=i.customer_id
    WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND lower(i.status) IN ('paid','unpaid','partial','overdue')`):undefined,

@@ -10,11 +10,21 @@ async function expectedChrome(page,theme,primary="#0088CC") {
   const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
   const surface=theme==="dark"?"#17243A":"#FFFFFF",rail=`color-mix(in srgb,${primary} 5%,${surface})`;
   const expected={rail:normalize(rail),active:normalize(`color-mix(in srgb,${primary} 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
-  probe.remove();return expected;
+  const mobile=theme==="light"&&innerWidth<=850;
+  const header=mobile?normalize("#13294b"):expected.rail;
+  const headerInk=mobile?normalize("#fff"):expected.ink;
+  const image=mobile?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
+  probe.style.backgroundImage=image;
+  const headerImage=getComputedStyle(probe).backgroundImage;
+  if(theme==="light"){
+   expected.rail=normalize("#13294b");expected.ink=normalize("#fff");
+   expected.active=normalize("color-mix(in srgb,"+primary+" 83%,#10233f)");
+  }
+  probe.remove();return {...expected,header,headerInk,headerImage};
  },{theme,primary});
 }
 async function checkShellShade(page,theme,label,primary="#0088CC"){
- const {rail:expected,ink}=await expectedChrome(page,theme,primary);
+ const {rail:expected,ink,header,headerInk,headerImage}=await expectedChrome(page,theme,primary);
  const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
   const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
   if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
@@ -25,9 +35,11 @@ async function checkShellShade(page,theme,label,primary="#0088CC"){
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
-  assert.equal(image,"none",label+" "+selector+" has a solid background");
-  assert.equal(color,expected,label+" "+selector+" matches the sidebar shade exactly");
-  assert.equal(actualInk,ink,label+" "+selector+" matches the approved rail ink");
+  const isHeader=selector.endsWith(".j-topbar"),isLogo=theme==="light"&&selector.endsWith(".j-brand");
+  if(isLogo)assert.match(image,/^linear-gradient\(165deg, rgb\(16, 35, 63\), /);
+  else assert.equal(image,isHeader?headerImage:"none",label+" "+selector+" background");
+  assert.equal(color,isHeader?header:expected,label+" "+selector+" surface");
+  assert.equal(actualInk,isHeader?headerInk:ink,label+" "+selector+" ink");
  }
 }
 
@@ -201,7 +213,8 @@ async function checkLedgerSources(page,table,start,expected,view){
     assert.ok(metrics.fits,[width,theme,language,"dashboard actions fit in one header row"].join(" "));
     if(width<=412&&theme==="light"){
      const {ink}=await expectedChrome(page,theme);
-     for(const key of ["ink","menu","title","search","dots"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
+     assert.equal(metrics.dots,"rgb(19, 41, 75)","Navy More icon on white");
+     for(const key of ["ink","menu","title","search"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
     }
    }
   }
@@ -243,11 +256,13 @@ async function checkLedgerSources(page,table,start,expected,view){
    await directory.locator('a[href="/settings/nocode-studio"]').waitFor();
    assert.equal(await page.locator('.j-sidebar a[href="/settings/master"]').count(),1);
    assert.equal(await page.locator('.j-sidebar a[href="/settings/payments"]').count(),0);
-   const checkStandalonePayments=async()=>{
-    assert.equal(await page.locator('.j-sidebar a[href="/payments"]').count(),1);
+   // The grouped sidebar offers the authorized gateway route under Billing settings.
+   const checkPayments=async(allowed=true)=>{
+    assert.equal(await page.locator('.j-sidebar a[href="/payments?tab=gateways"]').count(),allowed?1:0);
+    assert.equal(await page.locator('.j-sidebar a[href="/payments"]').count(),0);
     assert.equal(await directory.locator('a[href="/payments"],a[href^="/settings/payments"]').count(),0);
    };
-   await checkStandalonePayments();
+   await checkPayments();
    const fits=await directory.evaluate(menu=>document.documentElement.scrollWidth<=innerWidth+1 &&
      [...menu.querySelectorAll("a")].every(a=>a.getBoundingClientRect().right<=innerWidth+1));
    assert.ok(fits,"Master directory fits the staff viewport at "+width);
@@ -270,16 +285,19 @@ async function checkLedgerSources(page,table,start,expected,view){
    // neither is a substitute for verified platform ownership.
    await page.goto(masterUrl+"&master-access=tenant-admin");
    await directory.locator('a[href="/settings/billing-grace"]').waitFor();
-   await checkStandalonePayments();
+   await checkPayments();
    await directory.locator('a[href="/settings/nocode-studio?tab=theme"]').waitFor();
    await directory.locator('a[href="/settings/nocode-studio?tab=text"]').waitFor();
    assert.equal(await directory.locator('a[href="/settings/nocode-studio"],a[href="/settings/nocode-studio?tab=menu"],a[href="/settings/software-subscription"]').count(),0);
+   await page.goto(masterUrl+"&master-access=tenant-admin&gateways=denied");
+   await directory.locator('a[href="/settings/billing-grace"]').waitFor();
+   await checkPayments(false);
   }
   console.log("PASS Master Settings Brand Shell: verified platform owner sees No-Code Studio, tenant Super Admin sees only scoped Theme and UI dictionary.");
   await page.goto(origin+"/?page=configuration&category=package&menu=published");
   const packagePanel=page.locator('[data-master-section="/configuration/package"]');
   await packagePanel.locator("table tbody tr").first().waitFor();
-  const sidebarToggle=page.locator('[aria-controls="staff-sidebar"]');
+  const sidebarToggle=page.locator('.j-topbar .j-menu-toggle[aria-controls="staff-sidebar"]');
   if(await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
   const selectedMaster=page.locator('.j-sidebar a[aria-current="page"][href="/settings/master"]');
   await selectedMaster.scrollIntoViewIfNeeded();
@@ -644,4 +662,4 @@ async function checkLedgerSources(page,table,start,expected,view){
   }
   console.log("PASS actual staff shell on Clients, Billing, Billing Status, Edit Package, Analyzer, VPN, Network, MikroTik and Collectors at 360 and 1440 px, navigation, gradient, tenant color tokens and page width.");
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}
-})().catch(e=>{console.error(e);process.exitCode=1});
+})().then(()=>require("./test-mobile-header.cjs")()).catch(e=>{console.error(e);process.exitCode=1});

@@ -27,7 +27,7 @@ import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} f
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {canVisitClientMonitoring,clientMonitoringLink,inactivePendingClientsLink,clientLifecycleLinks,clientLifecycleStatus,dashboardRoleTitle,navGroups,type NavItem,type DashboardHeaderReceipt} from "./lib/ui-navigation";
-import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
+import { NetworkManagementNav, NetworkWorkspaceNav, networkMenuForStaff, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
@@ -631,8 +631,25 @@ export default function App() {
     "--erp-primary":s.primary,"--erp-secondary":s.secondary,
     
   }:undefined;
+  // Select a contextual tab only from the staff member's existing projected menu.
+  const currentTool = networkDockTools.find(({path})=>location.pathname===path || location.pathname.startsWith(path+"/"));
+  // In the legacy catalog Collector lives under Settings, not the Network group.
+  const legacyCollector = currentTool?.path==="/network/collector/ubuntu" && sessionRole==="super_admin";
+  const toolMenu = currentTool && sessionRole && hardwareVisible(currentTool.path)
+    ? menuNodes(publishedMenu ?? (legacyCollector ? defaultMenu() : networkMenuForStaff({allowed:hardwareVisible,role:sessionRole,permissions:sessionPermissions})))
+        .find(n=>n.visible && n.routeKey && destinations[n.routeKey]?.path===currentTool.path)
+    : undefined;
+  const dockTool = toolMenu && currentTool;
+  const mobileItems:DockItem[] = staffDock.filter(({path,permission})=>hardwareVisible(path) &&
+    (sessionPermissions.includes("*") || sessionPermissions.includes(permission)));
+  const networkIndex = mobileItems.findIndex(item=>item.path==="/network");
+  if(dockTool)mobileItems.splice(networkIndex<0?mobileItems.length:networkIndex,0,dockTool);
+  const studio = (appliedAppearance ?? appearance)?.studio;
+  const referenceChrome = usesDefaultPalette && !studioStyle && erpTheme==="light" &&
+    (!studio || (studio.primary.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.primary &&
+      studio.accent.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.accent));
   return (
-    <UnifiedAppShell data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       <style>{`.studio-native-nav{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.75rem;margin-block-end:.75rem;border:1px solid var(--surface-border);border-radius:var(--radius-card);background:var(--bg-surface);color:var(--color-text-main)}
       .studio-native-nav nav{display:flex;flex-wrap:wrap;gap:.65rem}.studio-native-nav label,.studio-native-nav select{min-width:0;max-width:100%}
       .studio-native-nav label{display:grid;gap:.25rem}.studio-native-nav a{color:inherit}
@@ -785,7 +802,7 @@ export default function App() {
               <path d={sidebarOpen?"M5 5l14 14M19 5 5 19":"M3 5h18M3 12h18M3 19h18"}/>
             </svg>
           </button>
-          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{brand?.companyName||"JupiterBD ERP"}</b><small className="ref-bill-platform">{t("ISP Management Platform")}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
+          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{t("Billing")}</b><small className="ref-bill-platform">{brand?.companyName||"JupiterBD ERP"}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
           {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
@@ -835,8 +852,16 @@ export default function App() {
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       {!centralized&&<AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>}
-      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
-       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"||(path==="/network"&&/^\/network\/online-clients(?:\/|$)/.test(location.pathname))} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{menuToken(path)?.[uiLanguage]??t(name)}</small></NavLink>)}
+      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" data-network={networkWorkspaceActive&&location.pathname!==clientMonitoringLink.to||undefined} aria-label={t("Mobile navigation")}>
+       {mobileItems.map(({path,name,icon})=>{
+         const token=menuToken(path);
+         const exact=path==="/" || (path==="/network" && (!!dockTool || /^\/network\/online-clients(?:\/|$)/.test(location.pathname)));
+         return <NavLink key={path} to={path} end={exact} data-menu-key={token?.key??(path===dockTool?.path?toolMenu?.key:undefined)}
+           data-erp-style={"mobile.nav."+(path.slice(1).replace(/\//g,".")||"dashboard")} title={token?.[uiLanguage]??t(name)}>
+           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg>
+           <small>{path===dockTool?.path?name:token?.[uiLanguage]??t(name)}</small>
+         </NavLink>;
+       })}
        <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")} aria-controls="staff-sidebar" aria-expanded={drawerOpen}>
          <svg width="22" height="20" viewBox="0 0 24 20" fill="currentColor" aria-hidden="true">
           <circle cx="4" cy="10" r="2.5"/><circle cx="12" cy="10" r="2.5"/><circle cx="20" cy="10" r="2.5"/>
@@ -848,7 +873,23 @@ export default function App() {
 }
 
 
+type DockItem = {path:string;name:string;icon:string};
+const staffDock:(DockItem & {permission:string})[]=[
+ {path:"/",name:"Dashboard",icon:"⌂",permission:"dashboard.view"},
+ {path:"/customers",name:"Clients",icon:"♙",permission:"customers.view"},
+ {path:"/billing/list",name:"Billing",icon:"▤",permission:"billing.view"},
+ {path:"/network/online-clients",name:"Monitoring",icon:"⌁",permission:"network.view"},
+ {path:"/network",name:"Network",icon:"◇",permission:"network.view"}
+];
+const networkDockTools:DockItem[]=[
+ {path:"/modules/mikrotik",name:"MikroTik",icon:"router"},
+ {path:"/network/collector/ubuntu",name:"Ubuntu",icon:"host"},
+ {path:"/network/vpn-nodes",name:"VPN",icon:"shield"}
+];
 const dockIconPaths:Record<string,string>={
+ "router":"M3 14h18v7H3zM6 17.5h1m3 0h1M5 6a10 10 0 0 1 14 0M8 9a6 6 0 0 1 8 0M12 11h.01",
+ "host":"M3 3h18v7H3zM3 14h18v7H3zM7 6.5h1m-1 11h1M15 6.5h2m-2 11h2",
+ "shield":"M12 2 3 6v6c0 5 5 9 9 10 4-1 9-5 9-10V6zM8 11l3 3 5-5",
  "⌂":"M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9",
  "♙":"M17 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 6a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2",
  "▤":"M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm4 5h6m-6 4h6",
