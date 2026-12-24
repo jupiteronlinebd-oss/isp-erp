@@ -7,7 +7,7 @@ for(const [p,g] of [
  ["src/modules/MikroTik_API/sample.ts","MikroTik_API"],["app/routes/network-olt-dashboard.tsx","OLT_SNMP"],
  ["src/modules/Attendance/entry.ts","Attendance"],["app/lib/auth.server.ts","Auth"]
 ])assert.deepEqual(select([p]),{heavy:false,groups:[g]},p)
-for(const p of ["package.json","package-lock.json","src/core/eventBus.ts","migrations/001.sql","db/migrations/up.ts","app/routes.ts"])
+for(const p of ["package.json","package-lock.json","src/core/eventBus.ts","migrations/001.sql","db/migrations/up.ts","app/routes.ts","scripts/test-ipam-router-map.cjs"])
   assert.equal(select([p]).heavy,true,p)
 assert.equal(plan({},"push","refs/heads/main",()=>assert.fail()).heavy,true)
 assert.throws(()=>plan({before:"--help"},"push","refs/heads/new",()=>assert.fail()),/Missing trusted base/)
