@@ -855,6 +855,7 @@ async function verifyClientFormParity(browser) {
   const importedStyles=new Map();
   const router={
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
+    useLocation:()=>({pathname:'/customers/new',search:'',hash:'',key:'client-form-parity'}),
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
     useNavigation:()=>({state:'idle',formData:undefined,location:undefined}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
