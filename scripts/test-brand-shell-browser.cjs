@@ -10,24 +10,36 @@ async function expectedChrome(page,theme,primary="#0088CC") {
   const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
   const surface=theme==="dark"?"#17243A":"#FFFFFF",rail=`color-mix(in srgb,${primary} 5%,${surface})`;
   const expected={rail:normalize(rail),active:normalize(`color-mix(in srgb,${primary} 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
-  probe.remove();return expected;
+  const image=theme==="light"?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
+  probe.style.backgroundImage=image;
+  const headerImage=getComputedStyle(probe).backgroundImage;
+  if(theme==="light"){
+   expected.rail=normalize("#0d1d43");expected.ink=normalize("#fff");
+   expected.active=normalize("color-mix(in srgb,"+primary+" 83%,#10233f)");
+  }
+  probe.remove();return {...expected,header:expected.rail,headerInk:expected.ink,headerImage};
  },{theme,primary});
 }
 async function checkShellShade(page,theme,label,primary="#0088CC"){
- const {rail:expected,ink}=await expectedChrome(page,theme,primary);
+ const {rail:expected,ink,header,headerInk,headerImage}=await expectedChrome(page,theme,primary);
  const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
   const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
   if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
-  return {theme:shell.dataset.theme,colors:parts.map(selector=>{
+  const pinned=matchMedia("(min-width:1101px) and (min-device-width:761px)").matches&&shell.dataset.navPlacement!=="topbar";
+  return {theme:shell.dataset.theme,pinned,colors:parts.map(selector=>{
    const style=getComputedStyle(shell.querySelector(selector));
    return {selector,color:style.backgroundColor,image:style.backgroundImage,ink:style.color};
   })};
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
+ const bannerRail=theme==="light"&&surfaces.pinned;
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
-  assert.equal(image,"none",label+" "+selector+" has a solid background");
-  assert.equal(color,expected,label+" "+selector+" matches the sidebar shade exactly");
-  assert.equal(actualInk,ink,label+" "+selector+" matches the approved rail ink");
+  const isHeader=selector.endsWith(".j-topbar");
+  const isRail=selector.endsWith(".j-sidebar");
+  const transparent=bannerRail&&!isHeader&&!isRail;
+  assert.equal(image,isHeader||(bannerRail&&isRail)?headerImage:"none",label+" "+selector+" background");
+  assert.equal(color,transparent?"rgba(0, 0, 0, 0)":isHeader?header:expected,label+" "+selector+" surface");
+  assert.equal(actualInk,isHeader?headerInk:ink,label+" "+selector+" ink");
  }
 }
 
@@ -143,34 +155,107 @@ async function checkLedgerSources(page,table,start,expected,view){
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||process.env.BROWSER_BIN||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const page=await browser.newPage();page.on("pageerror",err=>console.error("Preview error",page.url(),err.message));await page.route("**/*",req=>new URL(req.request().url()).origin===origin?req.continue():req.abort());
+  const topbar=page.locator(".j-main>.j-topbar");
+  const shortcuts=topbar.locator(".j-header-shortcuts a");
+  const pending=page.locator('.jbd-client-status[data-dash-card="status"] a[data-status="pending"]');
+  const shortcutKeys=()=>shortcuts.evaluateAll(links=>links.map(a=>a.dataset.headerShortcut));
   for(const width of [360,1440]){
    await page.setViewportSize({width,height:860});
    await page.goto(origin+"/?page=customers&theme=light");
-   const pills=page.locator(".j-header-shortcuts");
-   await pills.waitFor();
-   const topbar=page.locator(".j-main>.j-topbar");
-   assert.equal(await topbar.locator(".j-header-shortcuts").count(),0,"Quick actions cannot enlarge the locked header");
-   assert.equal(await page.locator(".j-main>.j-topbar+.j-header-shortcuts").count(),1,"One reachable quick-action toolbar follows the header");
+   await shortcuts.first().waitFor();
+   assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0,"No detached toolbar below the header");
    if(width===360)assert.ok(await topbar.evaluate(el=>el.getBoundingClientRect().height)<=56,"Phone client header remains a single 56px row");
-   assert.deepEqual(await pills.locator("a").evaluateAll(links=>links.map(a=>[a.dataset.headerShortcut,a.getAttribute("href"),a.querySelector("b")?.textContent??null])),[["pending","/customers/inactive-pending?billing_status=pending","4"],["support","/support","3"],["monitoring","/network/online-clients",null]]);
-   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Header pills fit "+width);
-   await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=unknown");
-   await page.locator('[data-header-shortcut="pending"] b').waitFor();
-   assert.equal(await page.locator('[data-header-shortcut="pending"] b').innerText(),"—","Unavailable count is not fabricated zero");
+   assert.deepEqual(await shortcutKeys(),["support"]);
+   assert.equal(await shortcuts.getAttribute("href"),"/support");
+   assert.equal(await shortcuts.locator("b").innerText(),"3");
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Header fits "+width);
    await page.goto(origin+"/?page=customers&theme=light&header_shortcuts=off");
    await page.locator(".j-shell[data-jupiter-brand]").waitFor();
    assert.equal(await page.locator(".j-header-shortcuts").count(),0,"OFF routes have no header pills in DOM");
-   await page.goto(origin+"/?page=dashboard&theme=light");
-   await page.locator('[data-header-shortcut="routers"]').waitFor();
-   assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
-   assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
-   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["pending","routers","newClient","receive","support","monitoring"]);
-   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=1,"Dashboard pills fit "+width);
+   for(const [scenario,count] of [["unknown","—"],["zero","0"],["off",null],["denied",null],["saved","4"]]){
+    await page.goto(origin+"/?page=dashboard&theme=light&header_shortcuts="+scenario);
+    await shortcuts.first().waitFor();
+    assert.equal(await pending.count(),count===null?0:1,scenario+" pending visibility");
+    if(count!==null)assert.equal(await pending.locator("b").innerText(),count,scenario+" pending total");
+    if(scenario==="saved")assert.deepEqual(await shortcutKeys(),["support","receive"],"Keep saved order and exclude monitoring");
+   }
    await page.goto(origin+"/?page=dashboard&theme=light&dashboard_role=billing");
-   await page.locator('[data-header-shortcut="receive"]').waitFor();
+   await topbar.locator('[data-header-shortcut="receive"]').waitFor();
    assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Billing Dashboard");
-   assert.deepEqual(await page.locator(".j-header-shortcuts a").evaluateAll(links=>links.map(a=>a.dataset.headerShortcut)),["receive"],"Role-denied pills are absent");
+   assert.deepEqual(await shortcutKeys(),["receive"],"Role-denied pills are absent");
+   assert.equal(await pending.count(),0);
   }
+  for(const [theme,language] of [["light","en"],["light","bn"],["dark","en"],["dark","bn"]]){
+   await page.goto(origin+"/?page=dashboard&theme="+theme+"&language="+language+"&header_shortcuts=fresh");
+   await topbar.locator('[data-header-shortcut="routers"] small').filter({hasText:"Gbps"}).waitFor();
+   await page.locator('.j-shell[data-theme="'+theme+'"]').waitFor();
+   if(language==="en")assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
+   assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
+   assert.deepEqual(await shortcutKeys(),["routers","newClient","receive","support"]);
+   assert.deepEqual(await shortcuts.evaluateAll(links=>links.map(a=>a.getAttribute("href"))),["/modules/mikrotik","/customers/new","/billing/collections","/support"]);
+   assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0);
+   assert.equal(await pending.getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
+   assert.equal(await pending.locator("b").innerText(),language==="bn"?"৪":"4");
+   for(const width of [360,390,412,768,980,1101,1280,1440,1536]){
+    await page.setViewportSize({width,height:860});
+    const metrics=await topbar.evaluate(async bar=>{
+     await document.fonts.ready;
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect(),strip=nav.getBoundingClientRect();
+     const separate=innerWidth<=960;
+     const aligned=separate
+       ? Math.abs(strip.top-rect.bottom)<=2 && strip.bottom<=document.querySelector(".j-content").getBoundingClientRect().top+1
+       : strip.top>=rect.top-1 && strip.bottom<=rect.bottom+1;
+     const links=Array.from(nav.children,a=>a.getBoundingClientRect());
+     const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
+     const gapBefore=links[0].left-search.getBoundingClientRect().right;
+     const gapAfter=bar.querySelector(".erp-theme-tools button").getBoundingClientRect().left-links.at(-1).right;
+     const compact=separate||[gapBefore,gapAfter].every(gap=>gap>=0&&gap<=8);
+     const more=document.querySelector(".j-staff-dock button svg");
+     return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===48&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+       links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),
+       ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".ref-mobile-title")).color,
+       search:getComputedStyle(search,"::after").backgroundColor,dots:getComputedStyle(more).fill};
+    });
+    assert.ok(metrics.fits,[width,theme,language,"dashboard actions fit in one header row"].join(" "));
+    assert.ok(metrics.compact,[width,theme,language,"shortcut gaps",metrics.gapBefore,metrics.gapAfter].join(" "));
+    if(width<=412&&theme==="light"){
+     const {ink}=await expectedChrome(page,theme);
+     assert.equal(metrics.dots,"rgb(13, 29, 67)","Navy More icon on white");
+     for(const key of ["ink","menu","title","search"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
+    }
+   }
+  }
+  await page.setViewportSize({width:360,height:860});
+  await page.goto(origin+"/?page=dashboard&theme=light");
+  await topbar.locator('[data-header-shortcut="routers"]').waitFor();
+  assert.equal(await page.locator('.j-staff-dock a[href="/network/online-clients"]').count(),1,"Monitoring remains available from mobile navigation");
+  for(const trigger of [topbar.locator(".j-menu-toggle"),page.locator(".j-staff-dock button")]){
+   await trigger.click();
+   await page.locator(".j-sidebar.j-sidebar-open").waitFor();
+   await page.keyboard.press("Escape");
+   await page.locator(".j-sidebar.j-sidebar-open").waitFor({state:"detached"});
+  }
+  await pending.evaluate(link=>link.scrollIntoView({block:"center",behavior:"instant"}));
+  assert.ok(await topbar.evaluate(bar=>{
+   const actions=bar.querySelectorAll("[data-header-shortcut]");
+   return scrollY>0&&Math.abs(bar.getBoundingClientRect().top)<1&&actions.length===4&&[...actions].every(a=>{
+    const box=a.getBoundingClientRect();
+    return a.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
+   });
+  }),"Phone header actions remain tappable when scrolled to Client status");
+  await page.goto(origin+"/?page=dashboard&theme=light&published=custom");
+  await shortcuts.first().waitFor();
+  const customInk=await topbar.evaluate(bar=>{
+   const dock=document.querySelector(".j-staff-dock");
+   return [getComputedStyle(bar).backgroundColor,getComputedStyle(dock).backgroundColor,
+    getComputedStyle(bar.querySelector(".j-menu-toggle svg")).stroke,getComputedStyle(dock.querySelector("button svg")).fill];
+  });
+  assert.deepEqual(customInk,["rgb(226, 238, 229)","rgb(226, 238, 229)","rgb(22, 57, 37)","rgb(22, 57, 37)"],"Use the published light navigation palette on both menu controls");
+  await page.setViewportSize({width:412,height:860});
+  await page.goto(origin+"/?page=billing&theme=light&published=custom");
+  assert.ok(await topbar.locator(".ref-mobile-title").evaluate(title=>title.scrollWidth<=title.clientWidth+1),"Company name fits next to the ticket shortcut");
+  console.log("PASS dashboard header, mobile controls, scoped Pending Clients and saved menu across themes and languages");
   for (const [width, mode, language] of [[360,"dark","bn"],[1440,"light","en"]]) {
    await page.setViewportSize({width,height:width===360?800:900});
    const masterUrl=origin+"/?page=master&menu=published&theme="+mode+"&language="+language;
@@ -179,11 +264,13 @@ async function checkLedgerSources(page,table,start,expected,view){
    await directory.locator('a[href="/settings/nocode-studio"]').waitFor();
    assert.equal(await page.locator('.j-sidebar a[href="/settings/master"]').count(),1);
    assert.equal(await page.locator('.j-sidebar a[href="/settings/payments"]').count(),0);
-   const checkStandalonePayments=async()=>{
-    assert.equal(await page.locator('.j-sidebar a[href="/payments"]').count(),1);
+   // The grouped sidebar offers the authorized gateway route under Billing settings.
+   const checkPayments=async(allowed=true)=>{
+    assert.equal(await page.locator('.j-sidebar a[href="/payments?tab=gateways"]').count(),allowed?1:0);
+    assert.equal(await page.locator('.j-sidebar a[href="/payments"]').count(),0);
     assert.equal(await directory.locator('a[href="/payments"],a[href^="/settings/payments"]').count(),0);
    };
-   await checkStandalonePayments();
+   await checkPayments();
    const fits=await directory.evaluate(menu=>document.documentElement.scrollWidth<=innerWidth+1 &&
      [...menu.querySelectorAll("a")].every(a=>a.getBoundingClientRect().right<=innerWidth+1));
    assert.ok(fits,"Master directory fits the staff viewport at "+width);
@@ -206,16 +293,19 @@ async function checkLedgerSources(page,table,start,expected,view){
    // neither is a substitute for verified platform ownership.
    await page.goto(masterUrl+"&master-access=tenant-admin");
    await directory.locator('a[href="/settings/billing-grace"]').waitFor();
-   await checkStandalonePayments();
+   await checkPayments();
    await directory.locator('a[href="/settings/nocode-studio?tab=theme"]').waitFor();
    await directory.locator('a[href="/settings/nocode-studio?tab=text"]').waitFor();
    assert.equal(await directory.locator('a[href="/settings/nocode-studio"],a[href="/settings/nocode-studio?tab=menu"],a[href="/settings/software-subscription"]').count(),0);
+   await page.goto(masterUrl+"&master-access=tenant-admin&gateways=denied");
+   await directory.locator('a[href="/settings/billing-grace"]').waitFor();
+   await checkPayments(false);
   }
   console.log("PASS Master Settings Brand Shell: verified platform owner sees No-Code Studio, tenant Super Admin sees only scoped Theme and UI dictionary.");
   await page.goto(origin+"/?page=configuration&category=package&menu=published");
   const packagePanel=page.locator('[data-master-section="/configuration/package"]');
   await packagePanel.locator("table tbody tr").first().waitFor();
-  const sidebarToggle=page.locator('[aria-controls="staff-sidebar"]');
+  const sidebarToggle=page.locator('.j-topbar .j-menu-toggle[aria-controls="staff-sidebar"]');
   if(await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
   const selectedMaster=page.locator('.j-sidebar a[aria-current="page"][href="/settings/master"]');
   await selectedMaster.scrollIntoViewIfNeeded();
@@ -267,7 +357,20 @@ async function checkLedgerSources(page,table,start,expected,view){
     assert.equal(await dot.getAttribute("data-presence"),expected,view+" refreshed "+status+" "+age);assert.equal(await sync.locator("svg").evaluate(s=>getComputedStyle(s).animationName),"none");
    }assert.equal(page.url(),url);assert.equal(await page.evaluate(()=>window.__samePortraitDocument),1);
    await page.evaluate(()=>document.fonts.ready);
-   const textStyle=await table.evaluate(el=>{const st=q=>getComputedStyle(el.querySelector(q));return {head:parseFloat(st("th[data-ledger-key=name]").fontSize),first:parseFloat(st("tbody tr:first-child td[data-ledger-key=name]").fontSize),body:parseFloat(st("tbody tr:nth-child(2) td[data-ledger-key=name]").fontSize),weight:Number(st("td[data-ledger-key=name] .ledger-name-text").fontWeight),bn:document.fonts.check('700 14px "Hind Siliguri"',"বাংলা"),loaded:[...document.fonts].some(f=>f.family.includes("Hind Siliguri")&&f.status==="loaded")}});assert.ok(textStyle.head>textStyle.first&&textStyle.first>textStyle.body&&textStyle.weight>=700&&textStyle.bn&&textStyle.loaded,view+JSON.stringify(textStyle));
+   const textStyle=await table.evaluate(async el=>{
+    const st=q=>getComputedStyle(el.querySelector(q)),name=st("td[data-ledger-key=name] .ledger-name-text");
+    // Check the default English/Bangla stack on the actual table. Exercise the
+    // optional Studio font separately, even when the sample names are Latin.
+    const fonts=await Promise.all([["Roboto","Clients"],["Noto Sans Bengali","বাংলা"],["Hind Siliguri","বাংলা"]].map(async([family,sample])=>{
+     const style='700 14px "' +family+ '"';
+     const faces=await document.fonts.load(style,sample);
+     return faces.some(f=>f.status==="loaded"&&f.family.includes(family))&&document.fonts.check(style,sample);
+    }));
+    return {head:parseFloat(st("th[data-ledger-key=name]").fontSize),first:parseFloat(st("tbody tr:first-child td[data-ledger-key=name]").fontSize),
+     body:parseFloat(st("tbody tr:nth-child(2) td[data-ledger-key=name]").fontSize),weight:Number(name.fontWeight),family:name.fontFamily,fonts};
+   });
+   assert.ok(textStyle.head>textStyle.first&&textStyle.first>textStyle.body&&textStyle.weight>=700&&
+    /Roboto.*Noto Sans Bengali/.test(textStyle.family)&&textStyle.fonts.every(Boolean),view+JSON.stringify(textStyle));
    const payment=table.locator("tr[data-ref-expanded=false] .billing-status-button.unpaid:enabled").first();await payment.waitFor();
    for(const state of ["rest","hover","focus"]){if(state==="hover")await payment.hover();if(state==="focus")await payment.focus();const face=payment.locator(".staff-ledger-pay-label");assert.equal(await face.innerText(),"Pay Now");const g=await payment.evaluate(el=>{const b=el.getBoundingClientRect(),c=el.closest("td").getBoundingClientRect(),v=el.querySelector(".staff-ledger-pay-label").getBoundingClientRect();return {fit:b.x>=c.x-1&&b.right<=c.right+1&&v.x>=b.x&&v.right<=b.right+1,center:Math.abs(v.x+v.width/2-b.x-b.width/2),height:b.height}});assert.ok(g.fit&&g.center<2&&g.height>=23,view+" Pay Now fits the cell at "+state+JSON.stringify(g));}
    const menu=tools.locator(".staff-col-settings>summary"),choice=tools.locator("[data-col-choice=ledger-name]");
@@ -580,4 +683,4 @@ async function checkLedgerSources(page,table,start,expected,view){
   }
   console.log("PASS actual staff shell on Clients, Billing, Billing Status, Edit Package, Analyzer, VPN, Network, MikroTik and Collectors at 360 and 1440 px, navigation, gradient, tenant color tokens and page width.");
  }finally{await browser?.close();if(server.listening)await new Promise(ok=>server.close(ok));fs.rmSync(dir,{recursive:true,force:true})}
-})().catch(e=>{console.error(e);process.exitCode=1});
+})().then(()=>require("./test-mobile-header.cjs")()).catch(e=>{console.error(e);process.exitCode=1});

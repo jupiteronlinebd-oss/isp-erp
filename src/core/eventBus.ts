@@ -12,6 +12,10 @@ export function report(entry: Failure) {
 }
 
 export type Events<Optics = unknown, Metrics = unknown> = {
+  // Browser-only lifecycle events: the UI uses its own Symbol-scoped bus.
+  // Never publish form data, identities, URLs or provider responses here.
+  "loading:start": {operation: symbol, source: "navigation" | "submission" | "action"}
+  "loading:end": {operation: symbol}
   BILLING_PAYMENT_SUCCESS: {paymentId: number, customerId: number, invoiceId: number}
   CLIENT_CONNECTED: {customerId: number}
   BILLING_DUE: {customerId: number, invoiceId: number}

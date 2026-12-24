@@ -186,7 +186,10 @@ const masterSettingsAccess=load("app/lib/master-settings-access.server.ts",{
  "./enterprise-controls.server":{centralControls:async()=>{throw Error("Restricted staff must not load the registry")}},
  "./master-settings-groups":load("app/lib/master-settings-groups.ts"),
 });
+const unexpectedSettingsUi=()=>{throw Error("The restricted loader must not invoke settings form controls")};
 const masterSettings=load("app/routes/settings.master.tsx",{
+ "../components/LoadingSubmitButton":{LoadingSubmitButton:unexpectedSettingsUi,useSubmissionGuard:unexpectedSettingsUi},
+ "../lib/ui-loading":{matchesSubmission:unexpectedSettingsUi},
  "../lib/master-settings-access.server":masterSettingsAccess,
  "../lib/commercial-license-registry.server":{canManageLicenses:async()=>{throw Error("Restricted staff must not load the registry")}},
  "../lib/login-location.server":{loginLocationRequired:async()=>{throw Error("Do not read global settings for restricted staff")}},

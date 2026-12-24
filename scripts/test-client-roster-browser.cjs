@@ -674,26 +674,34 @@ async function checkSavedCollection(page,name,label){
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
-// Resolve independently specified #1069 palette colours using Chromium CSS serialization.
+// The default light header shares its gradient across viewport sizes.
 async function expectedDefaultPalette(page,theme){
  return page.evaluate(theme=>{
   const probe=document.createElement("span");probe.hidden=true;document.body.append(probe);
   const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
   const rail=`color-mix(in srgb,#0088CC 5%,${theme==="dark"?"#17243A":"#FFFFFF"})`;
   const result={rail:normalize(rail),active:normalize(`color-mix(in srgb,#0088CC 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
+  if(theme==="light"){
+    result.rail=normalize("#0d1d43");
+    result.active=normalize("color-mix(in srgb,#0088cc 83%,#10233f)");
+    result.ink=normalize("#fff");
+  }
   probe.remove();return result;
  },theme);
 }
-// Check actual solid surfaces for both themes, including a published tenant sidebar.
+// Compare rendered surfaces against the approved layout, including a published tenant sidebar.
 async function assertMatchingHeader(page,palette,expected){
   const sidebar=await page.locator('.j-sidebar').evaluate(el=>{
     const style=getComputedStyle(el);
-    return {color:style.backgroundColor,image:style.backgroundImage};
+    const pinned=matchMedia('(min-width:1101px) and (min-device-width:761px)').matches&&el.closest('.j-shell').dataset.navPlacement!=='topbar';
+    return {color:style.backgroundColor,image:style.backgroundImage,pinned};
   });
   assert.equal(sidebar.color,expected,'Sidebar uses the selected theme shade');
-  assert.equal(sidebar.image,'none','Sidebar has no gradient overlay');
-  assert.equal(palette.headerImage,'none','Header has no gradient overlay');
-  assert.equal(palette.header,sidebar.color,'Header matches sidebar exactly');
+  const branded=expected==='rgb(13, 29, 67)';
+  assert.equal(sidebar.image,branded&&sidebar.pinned?palette.headerImage:'none','Only the default desktop sidebar shares the header banner');
+  assert.equal(palette.header,expected,'Header fallback matches the navigation color');
+  if(branded)assert.match(palette.headerImage,/^linear-gradient\(110deg, .+rgb\(122, 35, 130\)\)$/);
+  else assert.equal(palette.headerImage,'none','Dark and published fills remain solid');
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
@@ -855,7 +863,9 @@ async function verifyClientFormParity(browser) {
   const importedStyles=new Map();
   const router={
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
+    useLocation:()=>({pathname:'/customers/new',search:'',hash:'',key:'client-form-parity'}),
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
+    useNavigation:()=>({state:'idle',formData:undefined,location:undefined}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
     Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
     Form:({children,...props})=>React.createElement('form',props,children),
@@ -901,7 +911,7 @@ async function verifyClientFormParity(browser) {
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
   const editHtml=renderToStaticMarkup(React.createElement(edit));
   const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
-  for(const width of [1440,390,360])for(const theme of ['light','dark']){
+  for(const width of [1440,412,390,360])for(const theme of ['light','dark']){
     const snapshots={};
     for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
       const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1});
@@ -916,7 +926,13 @@ async function verifyClientFormParity(browser) {
             const element=form.querySelector('[name="'+name+'"]'),style=getComputedStyle(element);
             return {name,border:style.borderRadius,font:style.fontSize,background:style.backgroundColor,height:style.minHeight};
           });
-          return {sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,columns:getComputedStyle(card.querySelector('.registration-grid')).gridTemplateColumns.split(' ').length})),
+          const selectMetrics=[...form.querySelectorAll('.registration-grid select:not([multiple])')].filter(el=>el.getBoundingClientRect().height>0).map(el=>{
+            const style=getComputedStyle(el),px=key=>parseFloat(style[key])||0;
+            const content=el.getBoundingClientRect().height-px('paddingTop')-px('paddingBottom')-px('borderTopWidth')-px('borderBottomWidth');
+            const line=px('lineHeight')||px('fontSize')*1.2;
+            return {name:el.name,content,line};
+          });
+          return {selectMetrics,sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,columns:getComputedStyle(card.querySelector('.registration-grid')).gridTemplateColumns.split(' ').length})),
             controls,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,
             save:form.querySelector('button[type="submit"]').textContent.trim(),forms:document.querySelectorAll('main.new-customer-page form').length,
             name:form.querySelector('[name="name"]').value,packageId:form.querySelector('[name="package_id"]').value,
@@ -938,6 +954,14 @@ async function verifyClientFormParity(browser) {
         assert.equal(metric.hiddenNote,false,'Both forms honor hidden fields');
         assert.equal(metric.secret,'','Existing secret must never be prefilled in plaintext');
         assert.equal(metric.save,'Save & Exit');
+        if(width<=412){
+          for(const field of ['zone','sub_zone','box_id','package_id','billing_status']){
+            const dropdown=metric.selectMetrics.find(item=>item.name===field);
+            assert.ok(dropdown,mode+' mobile fixture includes '+field);
+          }
+          for(const dropdown of metric.selectMetrics)assert.ok(dropdown.content>=dropdown.line+2,
+            mode+' mobile native select needs room for descenders at '+width+' '+theme+': '+JSON.stringify(dropdown));
+        }
         assert.ok(metric.documentWidth<=width+1&&metric.bodyWidth<=width+1,mode+' form must fit viewport at '+width+' '+theme);
       }finally{await page.close();}
     }
@@ -1523,7 +1547,7 @@ async function main() {
           assert.ok(height<=56,"Phone reference header fits one row");
           assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=6,"Account and menu controls align");
           assert.ok(search.top<action.bottom&&search.bottom>action.top&&search.height>=28,"Header search stays reachable in the same row");
-          assert.ok(measured.mobileHeader.brandVisible&&(name==="billing"?/JupiterBD|ISP Management Platform/i.test(measured.mobileHeader.brand):measured.mobileHeader.brand===(name==="customers"?"Clients":"Network")),"Show the current page in the header");
+          assert.ok(measured.mobileHeader.brandVisible&&(name==="billing"?/^Billing/.test(measured.mobileHeader.brand):measured.mobileHeader.brand===(name==="customers"?"Clients":"Network")),"Show the current page in the header");
           assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,"Visible section name fits");
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');

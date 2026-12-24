@@ -1,3 +1,4 @@
+import {smsProjectionTable} from "../lib/sms-log.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -39,10 +40,11 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   // Prefer normalized metadata for rows that still have an authoritative
   // original audit row. One indexed composite key prevents duplication; the
   // authoritative status, DLR, counting and retry identity remain unchanged.
+  const projectionTable=await smsProjectionTable(env.DB);
   const normalized=(legacy:string)=>`SELECT l.source,l.id,l.status,l.created_at,
     coalesce(n.provider,l.provider) AS provider,coalesce(n.recipient,l.recipient) AS recipient,
     l.counted,l.delivery_status,l.can_refresh,coalesce(n.provider_http_status,l.provider_http_status) AS provider_http_status,
-    coalesce(n.response_shape,l.response_shape) AS response_shape FROM (${legacy}) l LEFT JOIN sms_logs n
+    coalesce(n.response_shape,l.response_shape) AS response_shape FROM (${legacy}) l LEFT JOIN ${projectionTable} n
       ON n.tenant_id='owner_standalone' AND n.source=l.source AND n.source_system_log_id=l.id`;
   const readReport=async(queryUnion:string)=>{
   const {results}=await env.DB.prepare(`SELECT source,id,status,created_at,provider,recipient,delivery_status,can_refresh,provider_http_status,response_shape FROM (${queryUnion})
@@ -68,7 +70,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       try{await env.DB.prepare(`SELECT id FROM (${parts[i]}) LIMIT 0`).all();available.push("SELECT * FROM (WITH sms_source(source,id,status,created_at,provider,recipient,counted,delivery_status,can_refresh,provider_http_status,response_shape) AS ("+parts[i]+") SELECT * FROM sms_source)");}
       catch{gaps.push(names[i]);}
     }
-    const projection="SELECT source,source_system_log_id AS id,status,created_at,provider,recipient,counted,NULL AS delivery_status,0 AS can_refresh,provider_http_status,response_shape FROM sms_logs WHERE tenant_id='owner_standalone'";
+    const projection="SELECT source,source_system_log_id AS id,status,created_at,provider,recipient,counted,NULL AS delivery_status,0 AS can_refresh,provider_http_status,response_shape FROM "+projectionTable+" WHERE tenant_id='owner_standalone'";
     let projected=false;
     try{await env.DB.prepare(`SELECT id FROM (${projection}) LIMIT 0`).all();projected=true;}
     catch{gaps.push("sms_logs");}

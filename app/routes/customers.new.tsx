@@ -16,7 +16,9 @@ import { customerConnectors, customerPackages } from "../lib/customer-onboarding
 import { CustomerFieldError } from "../lib/customer-field-error";
 import { CustomerFieldIssues, CustomerFieldMessage } from "../components/CustomerFieldIssues";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
+import { Form, Link, redirect, useLoaderData, useActionData, useFetcher, useNavigation, useLocation } from "react-router";
+import { LoadingSubmitButton, useSubmissionGuard } from "../components/LoadingSubmitButton";
+import { matchesSubmission } from "../lib/ui-loading";
 import React, { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerAgeField from "../components/CustomerAgeField";
@@ -580,6 +582,8 @@ function CustomerMapPicker({label}:{label:string}) {
 
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
+  const navigation=useNavigation(), location=useLocation(), guardSubmit=useSubmissionGuard();
+  const submitting=matchesSubmission(navigation,location.pathname);
   const { studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string)=>configurationChoices(configOptions||[],category);
   const result = useActionData<typeof action>();
@@ -725,7 +729,7 @@ export default function NewCustomerPage() {
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
       if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
-    }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    }} onSubmit={e=>{if(kycBusy)e.preventDefault();else guardSubmit(e,submitting);}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}
@@ -736,7 +740,7 @@ export default function NewCustomerPage() {
       <PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+        <LoadingSubmitButton type="submit" pending={submitting} disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</LoadingSubmitButton>
       </div></div>
     </Form>
     </CustomerFieldIssues>

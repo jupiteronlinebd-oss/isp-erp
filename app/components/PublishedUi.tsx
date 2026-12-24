@@ -1,3 +1,4 @@
+import {InventoryMenuIcon} from "./InventoryMenuIcon";
 import {groupSidebar} from "../../src/config/sidebarMenuConfig";
 import {ModuleHealth} from "./ModuleHealth";
 import {Link,NavLink, useLocation} from "react-router";
@@ -81,7 +82,8 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
  const name=n.label[lang]||n.label.en;
  const active=n.routeKey===current;
  const linkProps={className:active?"active":undefined,"aria-current":active?"page" as const:undefined};
- const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
+ const inventoryRoot=!n.routeKey&&n.children.some(child=>child.key==="inventory.stock-serials"||child.routeKey==="modules-inventory");
+ const text=<><span className="j-nav-icon" aria-hidden="true">{inventory||inventoryRoot?<InventoryMenuIcon panel={inventory?.id??"root"}/>:iconText[n.icon]||"◦"}</span>{name}</>;
  if(!children.length&&!clientChildren?.size)return route?[<Link key={n.key} {...linkProps} data-menu-key={n.key} to={route}>{text}</Link>]:[];
  const overview=path==="/customers"?label("Client List")[lang]
    :path==="/billing/list"?label("Billing List")[lang]
@@ -120,7 +122,7 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
        <Link to="/settings/software-subscription#license-manager">{bn?"লাইসেন্স ও মেয়াদ":"License & Expiry Manager"}</Link>}
      {group.id==="system"&&directory.health&&includes(group.items,"settings-master")&&<ModuleHealth bn={bn}/>}
      {group.id==="system"&&directory.analyzer&&includes(visible,"dashboard")&&
-       <Link to="/#overview-heading">{bn?"ইআরপি অ্যানালাইজার":"ERP Analyzer"}</Link>}
+       <Link to="/#overview-heading">{bn?"ড্যাশবোর্ডের সারাংশ":"Dashboard overview"}</Link>}
    </section>;
  })}</>;
 }

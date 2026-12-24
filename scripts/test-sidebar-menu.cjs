@@ -85,6 +85,14 @@ const visibleInventory=renderToStaticMarkup(React.createElement(MemoryRouter,{in
 assert.match(visibleInventory,/aria-current="page"[^>]* href="\/modules\/inventory\?tab=vendors"/);
 assert.doesNotMatch(visibleInventory,/tab=pos|tab=catalog|Customers &amp; Campaigns/);
 assert.ok(isRetiredInventoryRoute('modules-purchase'));
+const flatInventory=inventorySuiteMenu([item('legacy-single-inventory','modules-inventory')],defaultMenu());
+assert.equal(flatInventory[0].key,'legacy-single-inventory');
+assert.equal(flatInventory[0].routeKey,null);
+assert.deepEqual(flatInventory[0].children.map(n=>n.routeKey),suite.children.map(n=>n.routeKey));
+assert.equal(menuNodes(flatInventory).filter(n=>n.routeKey==='modules-inventory').length,1);
+const flatInventoryOff=inventorySuiteMenu([item('legacy-single-inventory','modules-inventory',[],false)],defaultMenu());
+assert.equal(flatInventoryOff[0].children.some(n=>n.visible),false);
+
 const one = item("one", route),
   two = item("two", route);
 const duplicates = [

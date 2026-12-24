@@ -75,7 +75,13 @@ const topLayout=readFileSync("app/lib/dashboard-layout.ts","utf8");
 for (const [,target] of topLayout.matchAll(/to:"([^"]+)"/g)) assert.ok(matchesRegisteredRoute(target),target+" is registered");
 assert.match(topLayout,/id:"billingList",label:"Billing List",to:"\/billing\/list"/);
 assert.match(topLayout,/defaultTopMenu:TopMenuId\[\] = \["routers","newClient","receive","tickets"\]/);
-assert.ok(dashboard.includes("filter(id=>menuAccess[id])"),"Filter configured shortcuts by the user's permissions");
+// The four owner-approved header shortcuts must still pass the permission
+// filter before their presentation receipt reaches the root layout.
+assert.match(dashboard,/const visibleMenu=\(sharedLayout\.topMenu \?\? defaultTopMenu\)\.filter\(id=>defaultTopMenu\.includes\(id\)&&menuAccess\[id\]\);/,"Filter configured shortcuts by approved IDs AND user permissions");
+assert.match(dashboard,/const headerPills=visibleMenu\.map\(id=>\{/,"Only permission-filtered menu entries reach the header receipt");
+const staffRoot=readFileSync("app/root.tsx","utf8");
+assert.match(staffRoot,/dashboardHeaderReceipt\.staffId===currentStaffId&&\s*dashboardHeaderReceipt\.permissions===JSON\.stringify\(\[\.\.\.sessionPermissions\]\.sort\(\)\)/,"A dashboard receipt is valid only for the same staff member and current permissions");
+assert.match(staffRoot,/headerShortcuts=dashboardHeaderReceipt\.pills\.filter\(item=>\s*item\.to!==clientMonitoringLink\.to&&hardwareVisible\(item\.to\)&&\s*\(item\.id!=="tickets"\|\|showSupportShortcut\)&&\s*\(item\.id!=="newClient"\|\|sessionPermissions\.some\(p=>p==="\*"\|\|p==="customers\.create"\)\)\);/,"Root must retain the current menu, ticket, and client-create permission checks");
 assert.match(dashboard, /const activeSupportTickets = \(tickets as any\[\]\)\.filter\(\(ticket:any\)=>\["open","pending","in_progress"\]\.includes\(String\(ticket\.status\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)/, "Active Support Tickets excludes resolved and closed tickets");
 // The heading can be renamed in Studio. Check the actual rows rendered by the support table.
 const supportRowSources = [];

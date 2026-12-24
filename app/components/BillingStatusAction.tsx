@@ -8,6 +8,8 @@ import { InvoiceMonthTags } from "./InvoiceMonthTags";
 import { ReferencedMonthsField } from "./ReferencedMonthsField";
 import "../styles/billing-status-action.css";
 import { publishCustomerUpdate } from "../lib/customer-updates";
+import { useBeginUiAction } from "./GlobalLoadingProvider";
+import { LoadingSubmitButton } from "./LoadingSubmitButton";
 
 export type BillingStatusActionProps = {
   customerId: number;
@@ -140,6 +142,7 @@ type Submission = { receipt_ids?:string[]; receipt_id: string | number; applied?
 
 /** Reuses the existing scoped collection loader and audited manual-payment endpoint. */
 export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: () => void; onSubmitted: () => void }) {
+  const beginLoading=useBeginUiAction();
   const { t, language } = useUiLanguage();
   const bn = language === "bn";
   const appearance=useBillReceiveAppearance();
@@ -264,6 +267,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
       return;
     }
     posting.current = true;
+    const endLoading=beginLoading();
     setSaving(true); setError("");
     try {
       const body = JSON.stringify({ ...(multi?{intent:"collect_months",invoice_allocations:multiInvoices.map(i=>({invoice_id:Number(i.id),expected_remaining_paisa:Math.round(invoiceBalance(i)*100)}))}:{}), ...(referencedMonths.length?{referenced_months:referencedMonths}:{}), linked_customer_id: props.customerId, invoice_id: Number(selected.id),
@@ -289,6 +293,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
       setUncertain(true);
       setError(bn ? "আদায় নিশ্চিত করা যায়নি। আবার জমা দেওয়ার আগে আদায়ের ইতিহাস দেখুন।" : "Could not confirm the payment. Check payment history before submitting again.");
     } finally {
+      endLoading();
       posting.current = false;
       if (mounted.current) setSaving(false);
     }
@@ -426,7 +431,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
             <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় অনুমোদনের জন্য জমা হবে।" : "Collections and advances will be pending until approved."}</p>
           </fieldset>
           <footer className="quick-collect-footer quick-collect-sticky"><button type="button" className="quick-collect-secondary" disabled={saving} onClick={props.onClose}>{copy("cancel",t("Cancel"))}</button>
-            <button type="submit" disabled={!selected || !amount || saving || uncertain || referencedMonthsUnavailable}>{saving ? t("Saving…") : copy("submit",bn?"আদায় জমা দিন":"Submit")}</button></footer>
+            <LoadingSubmitButton type="submit" pending={saving} disabled={!selected || !amount || uncertain || referencedMonthsUnavailable}>{copy("submit",bn?"আদায় জমা দিন":"Submit")}</LoadingSubmitButton></footer>
         </form>}
         {error && <p className="quick-collect-error" role="alert">{error}</p>}
         {uncertain && <a href={collectionUrl(props.customerId)}>{bn ? "সম্পূর্ণ আদায় পেজ খুলুন" : "Open full collection page"}</a>}

@@ -18,16 +18,18 @@ import {canonicalRoute,menuNodes} from "./lib/sidebar-menu";
 import type {UiNavItem} from "./lib/ui-types";
 import { isSmsModuleEnabled } from "./lib/sms";
 import {FeatureFlagProvider} from "./components/FeatureFlagProvider";
+import {GlobalLoadingProvider, GlobalRouteSkeleton} from "./components/GlobalLoadingProvider";
 import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,sidebarPublication,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity,defaultUi,defaultMenu,destinations,iconText,label} from "./lib/ui-catalog";
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
+import {referencePaths} from "./components/ReferenceDesign";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {canVisitClientMonitoring,clientMonitoringLink,inactivePendingClientsLink,clientLifecycleLinks,clientLifecycleStatus,dashboardRoleTitle,navGroups,type NavItem,type DashboardHeaderReceipt} from "./lib/ui-navigation";
-import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
+import { NetworkManagementNav, NetworkWorkspaceNav, networkMenuForStaff, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
@@ -249,6 +251,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 export function Layout({ children }: { children: React.ReactNode }) {
   const rootData=useRouteLoaderData<typeof loader>("root");
   const language=rootData?.language||"bn";
+  const loadingScope=JSON.stringify([rootData?.sessionRole??null,rootData&&"staffId" in rootData?rootData.staffId:null,rootData?.sessionPermissions??[]]);
   return (
     <html lang={language} translate="no">
       <head>
@@ -331,7 +334,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           @media(width < 1101px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:1101px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(width < 1101px){.j-menu-toggle{display:inline-flex!important}.j-sidebar:not(.j-sidebar-open){visibility:hidden;pointer-events:none}.j-sidebar.j-sidebar-open{visibility:visible;pointer-events:auto}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
         .j-language-tabs{display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #d6dded;border-radius:999px;overflow:hidden;background:#fff;margin-left:4px}.j-language-tabs button{border:0;background:transparent;color:#475569;padding:8px 10px;min-height:34px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.j-language-tabs button.active{background:#6536bd;color:#fff}.j-language-tabs button:focus-visible{outline:2px solid #21b6e8;outline-offset:-2px}@media(max-width:620px){.j-language-tabs button{padding:7px 8px;font-size:10px}}`}</style>
       </head>
-      <body><StudioGridContext.Provider value={rootData&&"grid" in rootData?rootData.grid??null:null}><StudioDictionaryContext.Provider value={rootData&&"studioWords" in rootData?rootData.studioWords:undefined}><UiLanguageContext.Provider value={language}><FeatureFlagProvider ui={rootData?.ui}>{children}</FeatureFlagProvider></UiLanguageContext.Provider></StudioDictionaryContext.Provider></StudioGridContext.Provider><ScrollRestoration /><Scripts /></body>
+      <body><StudioGridContext.Provider value={rootData&&"grid" in rootData?rootData.grid??null:null}><StudioDictionaryContext.Provider value={rootData&&"studioWords" in rootData?rootData.studioWords:undefined}><UiLanguageContext.Provider value={language}><FeatureFlagProvider ui={rootData?.ui}><GlobalLoadingProvider scope={loadingScope}>{children}</GlobalLoadingProvider></FeatureFlagProvider></UiLanguageContext.Provider></StudioDictionaryContext.Provider></StudioGridContext.Provider><ScrollRestoration /><Scripts /></body>
     </html>
   );
 }
@@ -360,7 +363,8 @@ export default function App() {
   });
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
-  const pendingRouteVisible=Boolean(sessionRole&&!monitoring&&menuVisible(inactivePendingClientsLink.to));
+  const location = useLocation();
+  const pendingRouteVisible=Boolean(location.pathname==="/"&&sessionRole&&!monitoring&&menuVisible(inactivePendingClientsLink.to));
   const initialPendingAllowed=stats?.pendingShortcutAllowed===true;
   const initialPendingCount=stats?.pendingClientCount??null;
   const [pendingBadge,setPendingBadge]=useState({allowed:initialPendingAllowed,count:initialPendingCount});
@@ -390,9 +394,9 @@ export default function App() {
     document.addEventListener("visibilitychange",refresh);
     return ()=>{disposed=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);active?.abort();};
   },[initialPendingAllowed,initialPendingCount,pendingRouteVisible,sessionPermissions]);
-  const showPendingShortcut=pendingRouteVisible&&initialPendingAllowed&&pendingBadge.allowed;
+  const pendingStatus=pendingRouteVisible&&initialPendingAllowed&&pendingBadge.allowed
+    ? {count:pendingBadge.count,menuKey:menuToken(inactivePendingClientsLink.to)?.key??inactivePendingClientsLink.key} : null;
   const showSupportShortcut=Boolean(sessionRole&&menuVisible("/support")&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.some(p=>["*","support.view","tickets.view"].includes(p))));
-  const showMonitoringShortcut=Boolean(sessionRole&&hardwareVisible(clientMonitoringLink.to));
   const headerBadgeText=(count:number|null|undefined)=>typeof count==="number"&&Number.isSafeInteger(count)&&count>=0?String(count):"—";
   useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
   const watchLicense=rootData?.watchLicense===true;
@@ -417,13 +421,8 @@ export default function App() {
     document.addEventListener("visibilitychange",check);
     return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",check);pending?.abort();};
   },[watchLicense]);
-  const location = useLocation();
   const [dashboardHeaderReceipt,setDashboardHeaderPills]=useState<DashboardHeaderReceipt|null>(null);
   const currentStaffId=rootData&&"staffId" in rootData?rootData.staffId:null;
-  const headerDashboardPills=location.pathname==="/"&&dashboardHeaderReceipt&&dashboardHeaderReceipt.staffId===currentStaffId&&
-    dashboardHeaderReceipt.permissions===JSON.stringify([...sessionPermissions].sort())?
-    dashboardHeaderReceipt.pills.filter(item=>item.id!=="tickets"&&item.to!==clientMonitoringLink.to&&hardwareVisible(item.to)&&sessionRole&&
-      (item.id!=="newClient"||sessionPermissions.some(p=>p==="*"||p==="customers.create"))):[];
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
   const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
@@ -482,6 +481,18 @@ export default function App() {
 
   const {language:uiLanguage,t,select:setUiLanguage}=useUiLanguage();
   const centralized=Boolean(rootData&&"studioTools" in rootData&&rootData.studioTools?.length);
+  // Dashboard actions come from the saved, permission-filtered dashboard menu.
+  // Other staff pages keep the existing ticket shortcut without dashboard telemetry.
+  let headerShortcuts:DashboardHeaderReceipt["pills"]=[];
+  if(location.pathname!=="/"){
+    if(showSupportShortcut)headerShortcuts=[{id:"tickets",to:"/support",label:t("Open Ticket")}];
+  }else if(sessionRole&&dashboardHeaderReceipt&&dashboardHeaderReceipt.staffId===currentStaffId&&
+      dashboardHeaderReceipt.permissions===JSON.stringify([...sessionPermissions].sort())){
+    headerShortcuts=dashboardHeaderReceipt.pills.filter(item=>
+      item.to!==clientMonitoringLink.to&&hardwareVisible(item.to)&&
+      (item.id!=="tickets"||showSupportShortcut)&&
+      (item.id!=="newClient"||sessionPermissions.some(p=>p==="*"||p==="customers.create")));
+  }
   const appearanceLabel = uiLanguage === "bn" ? "অ্যাপের চেহারা ও ডিসপ্লে" : "Appearance & Display";
   const appearanceHint = uiLanguage === "bn" ? "ফন্ট, রং ও টেবিলের ঘনত্ব বদলান" : "Customize fonts, colors, and table density";
   useEffect(()=>{
@@ -551,7 +562,8 @@ export default function App() {
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
-  const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
+  const shippedTheme = ui && defaultUi().theme;
+  const shippedPreset = selectedPreset && shippedTheme?.presets.find(preset=>preset.key===selectedPreset.key);
   const usesDefaultPalette = !ui || Boolean(selectedPreset && shippedPreset &&
     Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase()));
   const hasReferencePalette=hasDirectorySearch&&usesDefaultPalette;
@@ -623,8 +635,29 @@ export default function App() {
     "--erp-primary":s.primary,"--erp-secondary":s.secondary,
     
   }:undefined;
+  // Select a contextual tab only from the staff member's existing projected menu.
+  const currentTool = networkDockTools.find(({path})=>location.pathname===path || location.pathname.startsWith(path+"/"));
+  // In the legacy catalog Collector lives under Settings, not the Network group.
+  const legacyCollector = currentTool?.path==="/network/collector/ubuntu" && sessionRole==="super_admin";
+  const toolMenu = currentTool && sessionRole && hardwareVisible(currentTool.path)
+    ? menuNodes(publishedMenu ?? (legacyCollector ? defaultMenu() : networkMenuForStaff({allowed:hardwareVisible,role:sessionRole,permissions:sessionPermissions})))
+        .find(n=>n.visible && n.routeKey && destinations[n.routeKey]?.path===currentTool.path)
+    : undefined;
+  const dockTool = toolMenu && currentTool;
+  const mobileItems:DockItem[] = staffDock.filter(({path,permission})=>hardwareVisible(path) &&
+    (sessionPermissions.includes("*") || sessionPermissions.includes(permission)));
+  const networkIndex = mobileItems.findIndex(item=>item.path==="/network");
+  if(dockTool)mobileItems.splice(networkIndex<0?mobileItems.length:networkIndex,0,dockTool);
+  const studio = (appliedAppearance ?? appearance)?.studio;
+  const typography = ui?.theme.typography;
+  const usesDefaultType = (!typography || (typography.fontFamily===shippedTheme?.typography.fontFamily &&
+    typography.body.weight===shippedTheme?.typography.body.weight && typography.table.weight===shippedTheme?.typography.table.weight)) &&
+    (!studio || (studio.fontStyle===DEFAULT_APPEARANCE_CONFIG.fontStyle && studio.fontWeight===DEFAULT_APPEARANCE_CONFIG.fontWeight));
+  const referenceChrome = usesDefaultPalette && !studioStyle && erpTheme==="light" &&
+    (!studio || (studio.primary.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.primary &&
+      studio.accent.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.accent));
   return (
-    <UnifiedAppShell data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-staff-typography={usesDefaultType?"default":undefined} data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       <style>{`.studio-native-nav{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.75rem;margin-block-end:.75rem;border:1px solid var(--surface-border);border-radius:var(--radius-card);background:var(--bg-surface);color:var(--color-text-main)}
       .studio-native-nav nav{display:flex;flex-wrap:wrap;gap:.65rem}.studio-native-nav label,.studio-native-nav select{min-width:0;max-width:100%}
       .studio-native-nav label{display:grid;gap:.25rem}.studio-native-nav a{color:inherit}
@@ -658,7 +691,7 @@ export default function App() {
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.to === "/modules/settings" && workspace.master
                         ? <PublishedMenu key={item.to} items={[workspace.master]} lang={uiLanguage} activeRouteKey={masterActive?"settings-master":undefined}/> : item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
                     {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage") || sessionPermissions.includes("btrc.traffic_graph.view")) && (
@@ -689,7 +722,7 @@ export default function App() {
                         ? location.pathname === item.to || item.children.some(child => location.pathname === child.to || child.children?.some(nested => location.pathname === nested.to)) || location.pathname.startsWith("/settings/") || location.pathname.startsWith("/configuration/")
                         : item.to==="/support"?location.pathname.startsWith("/support"):undefined}
                 >
-                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     {item.label==="Clients"&&<>
                       {item.children.filter(child=>["/customers/requests","/customers/new"].includes(child.to)&&menuVisible(child.to)&&
@@ -750,11 +783,11 @@ export default function App() {
               ) : (
                 item.to === "/" ? (
                 <a key={item.to} href="/" className={location.pathname === "/" ? "active" : ""} aria-current={location.pathname === "/" ? "page" : undefined}>
-                  <span className="j-nav-icon" aria-hidden="true">{item.icon}</span><span className="j-dashboard-nav-label">{dashboardTitle}</span>
+                  <StaffMenuIcon path={item.to} fallback={item.icon}/><span className="j-dashboard-nav-label">{dashboardTitle}</span>
                 </a>
               ) : (
                 <NavLink key={item.to} to={item.to} end={item.to==="/payments"&&["/payments/bkash-v2","/payments/bkash-paybill-v14"].includes(location.pathname.replace(/\/$/,""))?false:item.end}>
-                  <span className="j-nav-icon">{item.icon}</span>{t(item.label)}
+                  <StaffMenuIcon path={item.to} fallback={item.icon}/>{t(item.label)}
                 </NavLink>
               )
               ))}
@@ -772,14 +805,43 @@ export default function App() {
       <section className="j-main">
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
-          <button type="button" ref={sidebarTrigger} className="j-menu-toggle" aria-controls="staff-sidebar" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => drawerLayout ? setDrawerOpen(v => !v) : setDesktopSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          {sessionRole&&<span className="ref-mobile-title">{location.pathname==="/billing/list"?<><b>{brand?.companyName||"JupiterBD ERP"}</b><small className="ref-bill-platform">{t("ISP Management Platform")}</small></>:t(location.pathname==="/"?"Dashboard":location.pathname.startsWith("/configuration")?"Configuration":location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":brand?.companyName||"JupiterBD ERP")}</span>}
+          <button type="button" ref={sidebarTrigger} className="j-menu-toggle" aria-controls="staff-sidebar" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => drawerLayout ? setDrawerOpen(v => !v) : setDesktopSidebarOpen(v => !v)}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" aria-hidden="true">
+              <path d={sidebarOpen?"M5 5l14 14M19 5 5 19":"M3 5h18M3 12h18M3 19h18"}/>
+            </svg>
+          </button>
+          {sessionRole&&<span className="ref-mobile-title">
+            {location.pathname==="/billing/list"?<>
+              <b>{t("Billing")}</b><small className="ref-bill-platform">{brand?.companyName||"JupiterBD ERP"}</small>
+            </>:location.pathname.startsWith("/configuration")?<>
+              <span className="ref-config-long">{t("Configuration")}</span>
+              <span className="ref-config-short" title={t("Configuration")}>{uiLanguage==="bn"?"কনফিগ":"Config"}</span>
+            </>:t(location.pathname==="/"?"Dashboard":
+              location.pathname.startsWith("/customers")?"Clients":location.pathname.startsWith("/billing")?"Billing":
+              location.pathname.includes("vpn")?"VPN":location.pathname.includes("collector")?"Ubuntu":
+              location.pathname.includes("mikrotik")?"MikroTik":location.pathname.startsWith("/network")?"Network":
+              brand?.companyName||"JupiterBD ERP")}
+          </span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
+          {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
+            {headerShortcuts.map(item=>item.id==="tickets"?
+              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut="support"
+                aria-label={t("Open tickets")+" "+(stats?.openTickets==null?t("Unavailable"):headerBadgeText(stats.openTickets))}>
+                {location.pathname!=="/"&&<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  <path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4Z M15 6v2m0 3v2m0 3v2"/>
+                </svg>}
+                <span>{item.label}</span><b>{headerBadgeText(stats?.openTickets)}</b>
+              </NavLink>:
+              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut={item.id}>
+                <span>{item.label}</span>{item.title&&<small>{item.title}</small>}
+              </NavLink>)}
+          </nav>}
           <div className="j-top-actions">
             {!centralized&&(location.pathname !== "/" || !(appliedAppearance ?? appearance)?.studio?.button_placements_json.pin_dashboard_top_bar) && (
               <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
             )}
+            {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
             }}>
@@ -788,21 +850,12 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
-            {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
-
             <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
             </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-          {(showPendingShortcut||showSupportShortcut||showMonitoringShortcut||headerDashboardPills.length>0)&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
-            {showPendingShortcut&&<a data-menu-key={menuToken(inactivePendingClientsLink.to)?.key??inactivePendingClientsLink.key} href={clientLifecycleLinks.pending.to} data-header-shortcut="pending"
-              aria-current={clientLifecycleStatus(location.pathname,location.search)==="pending"?"page":undefined}><span>{t("Pending Clients")}</span><b aria-label={pendingBadge.count===null?t("Unavailable"):String(pendingBadge.count)}>{headerBadgeText(pendingBadge.count)}</b></a>}
-            {headerDashboardPills.map(item=><NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut={item.id} title={item.title}>{item.label}</NavLink>)}
-            {showSupportShortcut&&<NavLink data-menu-key={menuToken("/support")?.key} to="/support" data-header-shortcut="support" aria-label={t("Open tickets")}><span>{uiLanguage==="bn"?"টিকিট খুলুন":"Open Ticket"}</span><b aria-label={stats?.openTickets==null?t("Unavailable"):String(stats.openTickets)}>{headerBadgeText(stats?.openTickets)}</b></NavLink>}
-            {showMonitoringShortcut&&<NavLink data-menu-key={menuToken(clientMonitoringLink.to)?.key??clientMonitoringLink.key} to={clientMonitoringLink.to} data-header-shortcut="monitoring">{t("Online Client Monitoring")}</NavLink>}
-          </nav>}
         <main className="j-content" data-network-page={networkWorkspaceActive||undefined}><UiLanguageContext.Provider value={uiLanguage}>
           <MasterSettingsWorkspace menu={masterSections} enabled={masterActive}>
           {networkWorkspaceActive&&sessionRole&&<NetworkWorkspaceNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}
@@ -811,28 +864,81 @@ export default function App() {
             {!centralized&&<AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>}
           </section>}
           {rootData&&"studioTools" in rootData&&rootData.studioTools?.length?<StudioWorkspace tools={rootData.studioTools||[]} canAppearance={canEditAppearance}>
-            <Outlet context={{ stats, dashboardTitle, roleLabel, setDashboardHeaderPills, showMenuManager:rootData.showMenuManager }}/>
-          </StudioWorkspace>:<Outlet context={{ stats, dashboardTitle, roleLabel, setDashboardHeaderPills, showMenuManager:rootData&&"showMenuManager" in rootData&&rootData.showMenuManager }}/>}{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}
-          </MasterSettingsWorkspace></UiLanguageContext.Provider></main>
+            <Outlet context={{ stats, dashboardTitle, roleLabel, pendingStatus, setDashboardHeaderPills, showMenuManager:rootData.showMenuManager }}/>
+          </StudioWorkspace>:<Outlet context={{ stats, dashboardTitle, roleLabel, pendingStatus, setDashboardHeaderPills, showMenuManager:rootData&&"showMenuManager" in rootData&&rootData.showMenuManager }}/>}{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}
+          </MasterSettingsWorkspace><GlobalRouteSkeleton/></UiLanguageContext.Provider></main>
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
       {!centralized&&<AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>}
-      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
-       {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"||(path==="/network"&&/^\/network\/online-clients(?:\/|$)/.test(location.pathname))} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{menuToken(path)?.[uiLanguage]??t(name)}</small></NavLink>)}
-       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}><span aria-hidden="true">•••</span><small>{t("More")}</small></button>
+      {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" data-network={networkWorkspaceActive&&location.pathname!==clientMonitoringLink.to||undefined} aria-label={t("Mobile navigation")}>
+       {mobileItems.map(({path,name,icon})=>{
+         const token=menuToken(path);
+         const dockLabel=path===dockTool?.path?name:token?.[uiLanguage]??t(name);
+         const compactLabel=uiLanguage==="en" && dockLabel===name
+           ? (name==="Dashboard"?"Home":name==="Monitoring"?"Monitor":undefined)
+           : undefined;
+         const exact=path==="/" || (path==="/network" && (!!dockTool || /^\/network\/online-clients(?:\/|$)/.test(location.pathname)));
+         return <NavLink key={path} to={path} end={exact} aria-label={compactLabel?dockLabel:undefined} data-menu-key={token?.key??(path===dockTool?.path?toolMenu?.key:undefined)}
+           data-erp-style={"mobile.nav."+(path.slice(1).replace(/\//g,".")||"dashboard")} title={token?.[uiLanguage]??t(name)}>
+           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg>
+           <small>{compactLabel?<><span className="dock-label-full">{dockLabel}</span><span className="dock-label-compact">{compactLabel}</span></>:dockLabel}</small>
+         </NavLink>;
+       })}
+       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")} aria-controls="staff-sidebar" aria-expanded={drawerOpen}>
+         <svg width="22" height="20" viewBox="0 0 24 20" fill="currentColor" aria-hidden="true">
+          <circle cx="4" cy="10" r="2.5"/><circle cx="12" cy="10" r="2.5"/><circle cx="20" cy="10" r="2.5"/>
+         </svg><small>{t("More")}</small>
+       </button>
       </nav>}
     </UnifiedAppShell>
   );
 }
 
 
+type DockItem = {path:string;name:string;icon:string};
+const staffDock:(DockItem & {permission:string})[]=[
+ {path:"/",name:"Dashboard",icon:"⌂",permission:"dashboard.view"},
+ {path:"/customers",name:"Clients",icon:"♙",permission:"customers.view"},
+ {path:"/billing/list",name:"Billing",icon:"▤",permission:"billing.view"},
+ {path:"/network/online-clients",name:"Monitoring",icon:"⌁",permission:"network.view"},
+ {path:"/network",name:"Network",icon:"◇",permission:"network.view"}
+];
+const networkDockTools:DockItem[]=[
+ {path:"/modules/mikrotik",name:"MikroTik",icon:"router"},
+ {path:"/network/collector/ubuntu",name:"Ubuntu",icon:"host"},
+ {path:"/network/vpn-nodes",name:"VPN",icon:"shield"}
+];
 const dockIconPaths:Record<string,string>={
+ "router":"M3 14h18v7H3zM6 17.5h1m3 0h1M5 6a10 10 0 0 1 14 0M8 9a6 6 0 0 1 8 0M12 11h.01",
+ "host":"M3 3h18v7H3zM3 14h18v7H3zM7 6.5h1m-1 11h1M15 6.5h2m-2 11h2",
+ "shield":"M12 2 3 6v6c0 5 5 9 9 10 4-1 9-5 9-10V6zM8 11l3 3 5-5",
  "⌂":"M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9",
  "♙":"M17 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 6a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2",
  "▤":"M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm4 5h6m-6 4h6",
  "⌁":"M2 12h5l3-8 4 16 3-8h5",
  "◇":"M9 2h6v5H9zM3 17h6v5H3zM15 17h6v5h-6zM12 7v5M6 17v-5h12v5"
 };
+// The legacy menu has no icon picker. Keep published, user-selected icons intact.
+const sidebarIconPaths:Record<string,string>={
+ "/":dockIconPaths["⌂"],
+ "/customers":referencePaths.clients,
+ "/billing/list":referencePaths.invoice,
+ "/network":referencePaths.network,
+ "/modules/hr-payroll":"M3 6h18v15H3zM9 6V3h6v3M3 11l9 2 9-2M12 12v3",
+ "/branches":"M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 1 1 14 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+ "/support":"M3 14v-3a9 9 0 0 1 18 0v5a5 5 0 0 1-5 5h-4M3 12h4v6H5a2 2 0 0 1-2-2zM21 12h-4v6h3",
+ "/modules/bandwidth-buy":"M3 18a10 10 0 1 1 18 0H3Zm9-4 5-6M6 12h1m5-6v1",
+ "/modules/inventory":referencePaths.stack,
+ "/modules/accounting":"M5 2h14v20H5zM8 5h8v4H8zM9 13h.1m3 0h.1m3 0h.1M9 17h.1m3 0h.1m3 0h.1",
+ "/modules/reports":referencePaths.revenue,
+ "/modules/settings":"M4 6h5m4 0h7M4 12h10m4 0h2M4 18h3m4 0h9M9 4h4v4H9zM14 10h4v4h-4zM7 16h4v4H7z"
+};
+function StaffMenuIcon({path,fallback}:{path:string;fallback?:string}){
+ const d=sidebarIconPaths[path];
+ return <span className="j-nav-icon" aria-hidden="true">{d
+   ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d}/></svg>
+   : fallback}</span>;
+}
 export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;
