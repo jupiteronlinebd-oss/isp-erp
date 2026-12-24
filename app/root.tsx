@@ -837,7 +837,7 @@ export default function App() {
       {!centralized&&<AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>}
       {sessionRole&&<nav className="jbd-bottom-nav j-staff-dock" aria-label={t("Mobile navigation")}>
        {([["/","Dashboard","⌂","dashboard.view"],["/customers","Clients","♙","customers.view"],["/billing/list","Billing","▤","billing.view"],["/network/online-clients","Monitoring","⌁","network.view"],["/network","Network","◇","network.view"]] as const).filter(([path,,,perm])=>hardwareVisible(path)&&(sessionPermissions.includes("*")||sessionPermissions.includes(perm))).map(([path,name,icon])=><NavLink key={path} to={path} end={path==="/"||(path==="/network"&&/^\/network\/online-clients(?:\/|$)/.test(location.pathname))} data-menu-key={menuToken(path)?.key}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={dockIconPaths[icon]}/></svg><small>{menuToken(path)?.[uiLanguage]??t(name)}</small></NavLink>)}
-       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")}>
+       <button type="button" onClick={()=>setDrawerOpen(true)} aria-label={t("Open menu")} aria-controls="staff-sidebar" aria-expanded={drawerOpen}>
          <svg width="22" height="20" viewBox="0 0 24 20" fill="currentColor" aria-hidden="true">
           <circle cx="4" cy="10" r="2.5"/><circle cx="12" cy="10" r="2.5"/><circle cx="20" cy="10" r="2.5"/>
          </svg><small>{t("More")}</small>

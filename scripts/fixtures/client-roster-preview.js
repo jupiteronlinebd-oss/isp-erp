@@ -531,6 +531,19 @@ const demoHealth={online:3,offline:1,stale:0,unknown:0};
 const analyzerPreview={asOf:Date.now(),customers:{total:6,active:5,expired:1},billingStatuses:demoLabels.map((label,i)=>({label,value:label.toLowerCase(),count:i===0?4:i===2?2:0})),cash:{today:500,month:2900},debt:{amount:1000},routers:demoHealth,collector:demoHealth,tunnels:demoHealth,olt:demoHealth,spikes:{total:0},paybill:{stamp:null},monthly:{stamp:null},preflight:{stamp:null},canOpenCollector:true};
 const dashboardPreview={centralOverview:analyzerPreview,staffId:1,staffDisplayName:"Operator",dashboardRole:"super_admin",cardPermissions:["*"],canPunchAttendance:false,optical:{},popExpenses:[],readPopExpenses:false,recentCollections:[],expiringClients:1,sharedLayout:null,todayCollection:{total:500,cash:500,digital:0,other:0},billingHistory:[{month:new Date().toISOString().slice(0,7),billed:3900,collected:2900,due:1000}],zoneSummary:[],stats:{customers:6,activeCustomers:5},tickets:[],unpaid:[],unpaidClientCount:1,monthly:[],monthlyAvailable:true,finance:{collected:2900,due:1000,billed:3900},billingCounts:{billingClients:6,paidClients:4,partialClients:1,unpaidClients:1},statuses:[],statusesAvailable:true,presence:{total:6,available:true,online:4,offline:2,unknown:0},network:{onlineRouters:2},operations:[]};
 if(page==='dashboard'&&search.get('header_shortcuts')==='saved')dashboardPreview.sharedLayout={order:[],extras:[],revision:'',topMenu:['tickets','onlineClients','receive']};
+if(page==='dashboard'&&search.has('pending_case')){
+ const variant=search.get('pending_case');
+ dashboardPreview.pendingClientAccess={read:true,view:true,approve:variant!=='view'};
+ dashboardPreview.pendingClients=[{id:71,name:"Fixture Client",mobile:null,package_name:"Demo",request_date:"2026-01-01"}];
+ if(variant==='zero'){rootData.stats.pendingClientCount=0;dashboardPreview.pendingClients=[];}
+ if(variant==='unknown'){rootData.stats.pendingClientCount=null;dashboardPreview.pendingClients=null;}
+ if(variant==='disabled')rootData.studioCards=[{id:'pending-clients',enabled:false,archived:false}];
+ if(variant==='count'){
+   Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['dashboard.view','customers.view'],hardware:[]});
+   Object.assign(dashboardPreview,{dashboardRole:'staff',cardPermissions:rootData.sessionPermissions,centralOverview:null});
+ }
+ if(variant==='hidden')rootData.hiddenMenuPaths=['/modules/mikrotik','/support','/customers/new','/customers/inactive-pending'];
+}
 if(page==='dashboard'&&search.get('dashboard_role')==='billing')Object.assign(dashboardPreview,{dashboardRole:'staff',cardPermissions:rootData.sessionPermissions,centralOverview:null});
 const leftRows=[
  {history_id:8101,customer_id:911,client_code:'LEFT-HISTORY-911',username:'left-history',name:'Former Client History',phone:'01700000911',zone_name:'Sadhona',sub_zone_name:'South',box_name:'Box-04',connection_type:'PPPoE',client_type:'Regular',protocol_type:'pppoe',package_name:'20 Mbps',speed_mbps:20,monthly_bill:700,balance:150,server_name:'JOS-R5',billing_status:'Inactive',customer_status:'left',left_at:'2026-11-09T10:00:00Z',recovery_status:'nonrecovered',assigned_name:'Fixture Staff',recovered_by_name:null},

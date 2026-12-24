@@ -1072,3 +1072,14 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 @media screen and (max-width:350px){
  .j-shell[data-jupiter-brand] .j-main>.j-topbar[data-dashboard]>.ref-mobile-title {font-size:14px}
 }
+
+@media screen and (max-width:850px) {
+ /* Three measured dots remain legible even with a compact list font. */
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme="light"] :is(.list-row-actions,.roster-page-more) .j-more-dots {
+   position:relative;display:inline-block;width:18px;height:18px;font-size:0!important;line-height:0;vertical-align:middle;pointer-events:none;
+ }
+ .j-shell[data-theme="light"] .j-more-dots::before {
+   content:"";position:absolute;inset:0;margin:auto;width:4px;height:4px;border-radius:50%;background:currentColor;box-shadow:-6px 0 currentColor,6px 0 currentColor;
+ }
+ .j-shell[data-theme="light"] .j-content summary>.j-more-dots {color:var(--color-text-main)}
+}
