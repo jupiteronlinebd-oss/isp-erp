@@ -1,3 +1,14 @@
+// Use only fixed table identifiers. Never read or copy the original message history.
+export async function smsProjectionTable(db:D1Database):Promise<"sms_logs"|"sms_delivery_projection"> {
+ try {
+   const alternate=await db.prepare("SELECT 1 AS ready FROM sqlite_schema WHERE type='table' AND name='sms_delivery_projection' AND EXISTS(SELECT 1 FROM pragma_table_info('sms_logs') WHERE name='mobile')").first<{ready:number}>();
+   if(alternate?.ready===1)return "sms_delivery_projection";
+ } catch {
+   // Older installations may not expose schema metadata. Retain the original report fallback.
+ }
+ return "sms_logs";
+}
+
 /**
  * Normalize only the finalized authoritative SMS audit record. No raw message,
  * transport credential, retry envelope or unmasked recipient is copied.
@@ -7,7 +18,8 @@ export async function projectSmsLog(db:D1Database,tenant:string,id:unknown,sourc
  if(tenant!=="owner_standalone"||typeof id!=="number"||!Number.isSafeInteger(id)||id<1)return false;
  const category=source==="manual"?"sms":"sms-auto-diagnostic";
  try{
-   const result=await db.prepare(`INSERT INTO sms_logs(tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at)
+   const projection=await smsProjectionTable(db);
+   const result=await db.prepare(`INSERT INTO ${projection}(tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at)
    SELECT ?,id,?,
     CASE WHEN typeof(json_extract(doc,'$.provider'))='text' AND length(json_extract(doc,'$.provider')) BETWEEN 1 AND 64 AND json_extract(doc,'$.provider') NOT GLOB '*[^a-z0-9_-]*' THEN json_extract(doc,'$.provider') END,
     CASE WHEN length(json_extract(doc,'$.phone'))=7 AND json_extract(doc,'$.phone') GLOB '[*][*][*][0-9][0-9][0-9][0-9]' THEN json_extract(doc,'$.phone') END,
