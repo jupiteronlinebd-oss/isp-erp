@@ -5251,6 +5251,8 @@ export const en = {
   "Mark this customer recovered and return it to Active status?": "Mark this customer recovered and return it to Active status?",
   "Recovery": "Recovery",
   "Unable to sign in with these credentials. Contact support if needed.": "Unable to sign in with these credentials. Contact support if needed.",
+  "Passkey or recovery code verification failed. Use your registered passkey or an unused recovery code.": "Passkey or recovery code verification failed. Use your registered passkey or an unused recovery code.",
+  "Passkey verification cancelled or unavailable. You can enter a single-use recovery code below.": "Passkey verification cancelled or unavailable. You can enter a single-use recovery code below.",
   "Please try signing in again.": "Please try signing in again.",
   "Too many login attempts. Try again in 15 minutes.": "Too many login attempts. Try again in 15 minutes.",
   "Login ID and password are required": "Login ID and password are required",

@@ -905,7 +905,12 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!shell.includes('mikrotik-workspace-tabs'));
   assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Network destinations live in the vertical sidebar');
   assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
-  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label={t("Open tickets")}')&&shell.includes('aria-label={t("Unpaid invoices")}'));
+  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"'));
+  // The compact header keeps both links, adding the ticket count (or its
+  // localized unavailable state) to the accessible name of the support pill.
+  assert.match(shell,/data-header-shortcut="support"\s+aria-label=\{t\("Open tickets"\)\+" "\+\(stats\?\.openTickets==null\?t\("Unavailable"\):headerBadgeText\(stats.openTickets\)\)\}/);
+  assert.match(shell,/if\(showSupportShortcut\)headerShortcuts=\[\{id:"tickets",to:"\/support",label:t\("Open Ticket"\)\}\]/);
+  assert.match(shell,/menuVisible\("\/billing\/list"\) && <NavLink[^\n]*to="\/billing\/list\?payment_status=due" aria-label=\{t\("Unpaid invoices"\)\}/);
   const labelsEn=loadLocalTypescript("app/locales/en.ts").en;
   const labelsBn=loadLocalTypescript("app/locales/bn.ts").bn;
   for(const [key,text] of [["Open tickets","খোলা সাপোর্ট টিকিট"],["Unpaid invoices","অপরিশোধিত ইনভয়েস"]]){

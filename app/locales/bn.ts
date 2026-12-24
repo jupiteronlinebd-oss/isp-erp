@@ -5481,6 +5481,8 @@ export const bn = {
   "Mark this customer recovered and return it to Active status?": "এই গ্রাহকের সংযোগ পুনরুদ্ধার করে আবার সক্রিয় করবেন?",
   "Recovery": "পুনরুদ্ধার",
   "Unable to sign in with these credentials. Contact support if needed.": "ইউজার আইডি বা পাসওয়ার্ড দিয়ে লগইন করা যায়নি। প্রয়োজনে সহায়তায় যোগাযোগ করুন।",
+  "Passkey or recovery code verification failed. Use your registered passkey or an unused recovery code.": "পাসকি বা রিকভারি কোড যাচাই ব্যর্থ হয়েছে। নিবন্ধিত পাসকি অথবা অব্যবহৃত রিকভারি কোড দিয়ে চেষ্টা করুন।",
+  "Passkey verification cancelled or unavailable. You can enter a single-use recovery code below.": "পাসকি যাচাই বাতিল হয়েছে অথবা এই ব্রাউজারে পাওয়া যাচ্ছে না। নিচে একবার ব্যবহারযোগ্য রিকভারি কোড দিতে পারেন।",
   "Please try signing in again.": "আবার লগইন করার চেষ্টা করুন।",
   "Too many login attempts. Try again in 15 minutes.": "লগইনের চেষ্টা অনেকবার হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।",
   "Login ID and password are required": "ইউজার আইডি ও পাসওয়ার্ড দিন।",

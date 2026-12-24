@@ -656,10 +656,10 @@ export default function DashboardPage() {
     olt:isSuperUser || (allowedCards.has("network.view") && allowedCards.has("network.olt.view")),
     inventory:canViewModule("inventory"),reports:isSuperUser || ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key=>allowedCards.has(key))
   };
-  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;showMenuManager?:boolean;setDashboardHeaderPills?:(receipt:DashboardHeaderReceipt|null)=>void}|null>();
+  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;pendingStatus?:{count:number|null;menuKey:string}|null;showMenuManager?:boolean;setDashboardHeaderPills?:(receipt:DashboardHeaderReceipt|null)=>void}|null>();
   const masterDashboard=["admin","super_admin"].includes(dashboardData.dashboardRole);
   const roleDashboard=shell?.dashboardTitle??dashboardRoleTitle(dashboardData.dashboardRole,[],lang);
-  const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>menuAccess[id]);
+  const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>defaultTopMenu.includes(id)&&menuAccess[id]);
   // The shell receives only the already-authorized presentation values from
   // this dashboard's existing observations, not a second API or poll.
   const observedRouters=telemetryIsAvailable&&hasTelemetryRouters?liveOnlineRouters:null;
@@ -668,7 +668,10 @@ export default function DashboardPage() {
     formatRate(Number(latestTraffic.rx_bps)+Number(latestTraffic.tx_bps)):null;
   const headerPills=visibleMenu.map(id=>{
     const item=topMenuItems.find(option=>option.id===id)!;
-    return {id,to:item.to,label:id==="routers"?(observedRouters===null?"○ —":("● "+observedRouters))+" "+tr(observedRouters===1?"Router Online":"Routers Online")+" · "+(observedTraffic??tr("Traffic unavailable")):((id==="newClient"?"＋ ":id==="receive"?"৳ ":"")+tr(item.label))};
+    if(id==="routers")return {id,to:item.to,
+      label:(observedRouters===null?"○ —":("● "+observedRouters))+" "+tr("Router Online"),
+      title:observedTraffic??tr("Traffic unavailable")};
+    return {id,to:item.to,label:(id==="newClient"?"＋ ":id==="receive"?"৳ ":"")+tr(item.label)};
   });
   const headerPillsJson=JSON.stringify({staffId:dashboardData.staffId,permissions:JSON.stringify([...cardPermissions].sort()),pills:headerPills});
   const setHeaderPills=shell?.setDashboardHeaderPills;
@@ -678,11 +681,15 @@ export default function DashboardPage() {
   const cardLayout = useDashboardCardPreferences(dashboardData.staffId,sharedLayout.extras);
   const showTopUnpaidClients=masterDashboard&&dashboardData.topUnpaidAccess?.read===true&&
     !dashboardAccess?.hiddenMenuPaths?.includes("/billing/list");
-  const showPendingClients=masterDashboard&&dashboardData.pendingClientAccess?.read===true&&
+  const pendingStatus=shell?.pendingStatus;
+  const showPendingClients=showCustomers&&!!pendingStatus&&
     !dashboardAccess?.hiddenMenuPaths?.includes("/customers/inactive-pending");
-  const pendingCardVisible=showPendingClients&&!cardLayout.cardProps("pending-clients").hidden&&
-    !dashboardAccess?.ui?.widgets?.some(widget=>widget.page==="dashboard"&&widget.renderer!=="shortcut"&&widget.key==="pending-clients"&&!widget.visible)&&
-    !studioCards.some(card=>card.id==="pending-clients"&&(!card.enabled||card.archived));
+  // Nested cards do not pass through DashboardCardRows' top-level filters.
+  const pendingVisible=showPendingClients&&["status","pending-clients"].every(id=>
+    !cardLayout.cardProps(id).hidden&&
+    !dashboardAccess?.ui?.widgets?.some(widget=>widget.page==="dashboard"&&widget.renderer!=="shortcut"&&widget.key===id&&!widget.visible)&&
+    !studioCards.some(card=>card.id===id&&(!card.enabled||card.archived)));
+  const pendingCardVisible=pendingVisible&&masterDashboard&&dashboardData.pendingClientAccess?.read===true;
   const revalidator=useRevalidator();
   useEffect(()=>{
     if(!pendingCardVisible||revalidator.state!=="idle")return;
@@ -996,7 +1003,21 @@ export default function DashboardPage() {
       .jbd-ops-item{display:flex;align-items:center;justify-content:space-between;gap:7px;padding:11px 9px;border-radius:9px;background:#eef3fb;text-decoration:none;color:#17335c;font-size:12px;line-height:1.4}.jbd-ops-item:nth-of-type(even){background:#f5eafa}.jbd-ops-item b{color:#076cc4;text-align:right;white-space:nowrap}.jbd-ops-panel small{margin-top:auto;color:#65758b;font-size:11px;line-height:1.45}
       .jbd-dashboard[data-theme="dark"] .jbd-ops-panel{background:#203550;border-color:#41648d}.jbd-dashboard[data-theme="dark"] .jbd-ops-heading{color:#f0f6ff}.jbd-dashboard[data-theme="dark"] .jbd-ops-item{background:#294566;color:#e9f4ff}.jbd-dashboard[data-theme="dark"] .jbd-ops-panel small{color:#b8cbe0}
       @media(max-width:1300px){.jbd-operations-panels{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:800px){.jbd-operations-panels{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:430px){.jbd-operations-panels{grid-template-columns:1fr}.jbd-ops-panel{gap:7px}.jbd-ops-heading{min-height:38px}}
-      .jbd-reference-tables:has([data-dash-card="pending-clients"]){grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+      .jbd-status-pending{min-width:0;max-width:100%;font-size:13px}
+      .jbd-status-pending summary{cursor:pointer;padding-block:8px;color:inherit}
+      .jbd-status-pending .jbd-reference-table-scroll{max-height:18rem;overflow:auto}
+      .jbd-status-pending table{min-width:380px}
+      .jbd-status-pending td{overflow-wrap:anywhere}
+      @container client-status (max-width:500px){
+        .jbd-status-pending summary{min-height:44px;line-height:28px}
+        .jbd-status-pending table{display:block;min-width:0}
+        .jbd-status-pending thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+        .jbd-status-pending tbody{display:grid;gap:8px}
+        .jbd-status-pending tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+        .jbd-status-pending td{white-space:normal;padding:5px;min-width:0}
+        .jbd-status-pending td::before{content:attr(data-caption);display:block;font-weight:700}
+        .jbd-status-pending td:last-child{grid-column:1/-1}
+      }
       .jbd-pending-actions{display:flex;flex-wrap:wrap;gap:5px}
       .jbd-reference-tables{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}.jbd-reference-tables .jbd-panel{min-width:0;min-height:160px}.jbd-reference-table-scroll{max-width:100%;overflow-x:auto}.jbd-reference-tables .jbd-table{min-width:360px}.jbd-ledger-link{display:inline-flex;padding:11px 15px;border-radius:10px;background:#e8f1ff;color:#075ab7;font-weight:800;text-decoration:none;font-size:13px}.jbd-dashboard[data-theme="dark"] .jbd-ledger-link{background:#294c77;color:#e6f4ff}@media(max-width:850px){.jbd-reference-tables{grid-template-columns:1fr}}
       .jbd-chart-legend{display:flex;gap:16px;color:#47749e;font-size:12px;font-weight:800;margin:8px 0}.jbd-chart-legend span:first-child{color:#247ee7}.jbd-chart-legend span:nth-child(2){color:#ef9d34}
@@ -1132,11 +1153,32 @@ export default function DashboardPage() {
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={(cardTitles.get("status")??tr("Client status"))}>
-        <h2>{(cardTitles.get("status")??tr("Client status"))}</h2>
+        <div className="jbd-client-status-heading">
+          <h2>{cardTitles.get("status")??tr("Client status")}</h2>
+          {pendingVisible&&pendingStatus&&<Link {...cardLayout.cardProps("pending-clients")} to={clientLifecycleLinks.pending.to} data-menu-key={pendingStatus.menuKey} data-status="pending">
+            {cardTitles.get("pending-clients")??tr("Pending Clients")}
+            <b aria-label={pendingStatus.count===null?tr("Unavailable"):undefined}>{pendingStatus.count===null?"—":countLabel(pendingStatus.count)}</b>
+          </Link>}
+        </div>
         <div className="jbd-client-status-grid">
           <div title={tr("Registered this month")}><span>{tr("New connection")} <small>({tr("This month")})</small></span><b>{monthlyAvailable ? countLabel(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total ?? 0) : "—"}</b></div>
           {(["active","inactive","left"] as const).map(status=><Link to={"/customers?status="+status} key={status} data-status={status}><span>{tr(status[0].toUpperCase()+status.slice(1))}</span><b>{statusesAvailable ? countLabel(customerStatusCount(status)) : "—"}</b></Link>)}
         </div>
+        {pendingCardVisible&&<details className="jbd-status-pending">
+          <summary>{tr("Details")}</summary>
+          {dashboardData.pendingClients===null?<div className="jbd-empty" role="status">{tr("Pending clients unavailable; values are not verified.")}</div>:
+            dashboardData.pendingClients.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label={tr("Pending Clients")}>
+              <thead><tr>{["Customer","Mobile Number","Package","Request date","Action"].map(label=><th key={label} scope="col">{tr(label)}</th>)}</tr></thead>
+              <tbody>{dashboardData.pendingClients.map(client=><tr key={client.id}>
+                <td data-caption={tr("Customer")}>{client.name||"—"}</td><td data-caption={tr("Mobile Number")}>{client.mobile||"—"}</td>
+                <td data-caption={tr("Package")}>{client.package_name||"—"}</td><td data-caption={tr("Request date")}>{client.request_date?.slice(0,10)||"—"}</td>
+                <td data-caption={tr("Action")}><div className="jbd-pending-actions">
+                  {dashboardData.pendingClientAccess.approve&&<Link className="jbd-pill" to={`/customers/${client.id}/edit?billing_status=active`} title={tr("Review and save the client’s status in the existing Edit form.")}>{tr("Review / Approve")}</Link>}
+                  {dashboardData.pendingClientAccess.view&&<Link className="jbd-pill" to={`/customers/${client.id}`}>{tr("View")}</Link>}
+                </div></td>
+              </tr>)}</tbody>
+            </table></div>:<div className="jbd-empty">{tr("No pending clients found.")}</div>}
+        </details>}
       </section>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card" {...cardLayout.cardProps("expiry")} style={{"--mini-accent":"#dd982c"} as React.CSSProperties}><span>◷ {(cardTitles.get("expiry")??tr("Expiring in 3 Days"))}</span><strong>{expiringClients===null?"Unavailable":expiringClients}</strong></Link>}
       {showNetwork && <Link to="/network/olt-dashboard" className="jbd-mini-card" {...cardLayout.cardProps("weak")} style={{"--mini-accent":"#e76f47"} as React.CSSProperties}><span>{(cardTitles.get("weak")??tr("Weak ONU signal"))}</span>
@@ -1198,22 +1240,6 @@ export default function DashboardPage() {
     <CardRow className="jbd-reference-tables">
       {showBilling&&<section className="jbd-panel" {...cardLayout.cardProps("collections")}><div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="coins"/></i>{(cardTitles.get("collections")??tr("Recent Bill Collections"))}</h2><Link className="jbd-pill" to="/billing/collections">{tr("View All →")}</Link></div>{recentCollections===null?<div className="jbd-empty" role="status">{tr("Recent bill collections unavailable; values are not verified.")}</div>:recentCollections.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label="Five most recent verified bill collections with payment method and collector when recorded"><thead><tr><th scope="col">{tr("Customer")}</th><th scope="col">{tr("Method")}</th><th scope="col">{tr("Collected by")}</th><th scope="col">{tr("Amount")}</th><th scope="col">{tr("Date")}</th></tr></thead><tbody>{recentCollections.map((p:any,i:number)=><tr key={p.id||i}><td data-caption={tr("Customer")}>{String(p.customer_name||"—")}</td><td data-caption={tr("Method")}><span className="jbd-record-tag" data-method={String(p.payment_method||"").toLowerCase()}>{String(p.payment_method||"—")}</span></td><td data-caption={tr("Collected by")}>{String(p.collector_name||"—")}</td><td data-caption={tr("Amount")} className="jbd-receipt-amount">{money(p.amount)}</td><td data-caption={tr("Date")}>{String(p.payment_date||"—").slice(0,16)}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">{tr("No completed collection records found.")}</div>}</section>}
       {showSupport&&<section className="jbd-panel" {...cardLayout.cardProps("support")}><div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="ticket"/></i>{(cardTitles.get("support")??tr("Active Support Tickets"))}</h2><Link className="jbd-pill" to="/support">{tr("View All →")}</Link></div>{activeSupportTickets.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label="Active support tickets with priority, zone and assigned staff"><thead><tr><th scope="col">{tr("Issue / Ticket")}</th><th scope="col">{tr("Customer")}</th><th scope="col">{tr("Zone")}</th><th scope="col">{tr("Assigned to")}</th><th scope="col">{tr("Priority")}</th><th scope="col">{tr("Status")}</th></tr></thead><tbody>{activeSupportTickets.map((ticket:any,i:number)=><tr key={ticket.id||i}><td data-caption={tr("Issue / Ticket")}>{String(ticket.subject||ticket.title||"Support ticket")}</td><td data-caption={tr("Customer")}>{String(ticket.customer_name||ticket.customerName||"—")}</td><td data-caption={tr("Zone")}>{String(ticket.zone_name||"—")}</td><td data-caption={tr("Assigned to")}>{String(ticket.assigned_name||"—")}</td><td data-caption={tr("Priority")}><span className="jbd-record-tag" data-priority={String(ticket.priority||"").toLowerCase()}>{String(ticket.priority||"—")}</span></td><td data-caption={tr("Status")}>{String(ticket.status||"—")}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">{tr("No active support ticket records available.")}</div>}</section>}
-      {showPendingClients&&<section className="jbd-panel" {...cardLayout.cardProps("pending-clients")}>
-        <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="clients"/></i>{(cardTitles.get("pending-clients")??tr("Pending Clients"))}</h2>
-          <Link className="jbd-pill" to={clientLifecycleLinks.pending.to}>{tr("View All →")}</Link></div>
-        {dashboardData.pendingClients===null?<div className="jbd-empty" role="status">{tr("Pending clients unavailable; values are not verified.")}</div>:
-          dashboardData.pendingClients.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label={tr("Pending Clients")}>
-            <thead><tr>{["Customer","Mobile Number","Package","Request date","Action"].map(label=><th key={label} scope="col">{tr(label)}</th>)}</tr></thead>
-            <tbody>{dashboardData.pendingClients.map(client=><tr key={client.id}>
-              <td data-caption={tr("Customer")}>{client.name||"—"}</td><td data-caption={tr("Mobile Number")}>{client.mobile||"—"}</td>
-              <td data-caption={tr("Package")}>{client.package_name||"—"}</td><td data-caption={tr("Request date")}>{client.request_date?.slice(0,10)||"—"}</td>
-              <td data-caption={tr("Action")}><div className="jbd-pending-actions">
-                {dashboardData.pendingClientAccess.approve&&<Link className="jbd-pill" to={`/customers/${client.id}/edit?billing_status=active`} title={tr("Review and save the client’s status in the existing Edit form.")}>{tr("Review / Approve")}</Link>}
-                {dashboardData.pendingClientAccess.view&&<Link className="jbd-pill" to={`/customers/${client.id}`}>{tr("View")}</Link>}
-              </div></td>
-            </tr>)}</tbody>
-          </table></div>:<div className="jbd-empty">{tr("No pending clients found.")}</div>}
-      </section>}
       {showTopUnpaidClients&&<section className="jbd-panel" {...cardLayout.cardProps("top-unpaid-clients")}>
         <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="coins"/></i>{(cardTitles.get("top-unpaid-clients")??tr("Top Unpaid Clients"))}</h2>
           <Link className="jbd-pill" to="/billing/list?payment_status=due">{tr("View All →")}</Link></div>

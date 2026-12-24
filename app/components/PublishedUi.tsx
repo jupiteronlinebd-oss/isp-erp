@@ -122,7 +122,7 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
        <Link to="/settings/software-subscription#license-manager">{bn?"লাইসেন্স ও মেয়াদ":"License & Expiry Manager"}</Link>}
      {group.id==="system"&&directory.health&&includes(group.items,"settings-master")&&<ModuleHealth bn={bn}/>}
      {group.id==="system"&&directory.analyzer&&includes(visible,"dashboard")&&
-       <Link to="/#overview-heading">{bn?"ইআরপি অ্যানালাইজার":"ERP Analyzer"}</Link>}
+       <Link to="/#overview-heading">{bn?"ড্যাশবোর্ডের সারাংশ":"Dashboard overview"}</Link>}
    </section>;
  })}</>;
 }

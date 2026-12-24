@@ -66,3 +66,16 @@ test("Oracle isolated matrix uses its pinned schema interpreter",()=>{
   assert.ok(gate.includes('process.env.ORACLE_SCHEMA_PYTHON||"python3"'))
   assert.ok(gate.includes('f==="test-white-label-schema.py"?schemaPython:"python3"'))
 })
+
+// Chromium lives in the separately provisioned Browser job (not the fast lock-only preflight).
+test("mobile header regression is executed in both canonical browser entrypoints",()=>{
+  const worker=readFileSync("scripts/cloudflare-workers-build.sh","utf8")
+  const qa=readFileSync(".github/workflows/fast-erp-checks.yml","utf8")
+  const brand=readFileSync("scripts/test-brand-shell-browser.cjs","utf8")
+  assert.match(worker,/^  node scripts\/test-brand-shell-browser\.cjs$/m)
+  assert.match(brand,/\.then\(\(\)=>require\("\.\/test-mobile-header\.cjs"\)\(\)\)/)
+  assert.doesNotMatch(worker,/^  node scripts\/test-mobile-header\.cjs$/m)
+  assert.match(qa,/^        run: node scripts\/test-mobile-header\.cjs\r?$/m)
+  assert.ok(qa.indexOf("playwright\" install chromium")>=0)
+  assert.ok(qa.indexOf("playwright\" install chromium")<qa.indexOf("node scripts/test-mobile-header.cjs"))
+})
