@@ -36,9 +36,31 @@ let uiData;
 const fixtureRouter={...router,useActionData:()=>undefined,useLoaderData:()=>uiData,
  useFetcher:()=>({}),Form:({children,...props})=>React.createElement('form',props,children),
  Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+const catalogView=load('app/routes/inventory-industry.tsx',{
+ 'react/jsx-runtime':jsxRuntime,'react':React,'react-router':{...fixtureRouter,useSearchParams:()=>[new URLSearchParams()]},
+ '../lib/use-ui-language':{useUiLanguage:()=>({language:'en',toggle:()=>{}})},'../lib/inventory-usage-policy.server':policyFixture,
+ '../lib/inventory-industry.server':{},'../lib/inventory-crm.server':{},'../lib/auth.server':auth,
+ '../lib/inventory-products.server':{},'../components/expired-portal.css':{}
+});
+const catalogMarkup=renderToStaticMarkup(React.createElement(catalogView.IndustryCatalogView,{
+ workspace:'/modules/inventory?tab=catalog',catalog:{selection:'ISP',options:[{code:'ISP',title:'ISP',product_count:2}],
+ preset:{title:'Networking',categories:['Router','ONU'],units:['piece'],warranties:[],products:[
+ {name:'Example router',category:'Router',key:'router-a',unit:'piece',image_path:'M4 4H50'},
+ {name:'Example access device',category:'ONU',key:'onu-a',unit:'piece'}]},products:null,branches:[],blank:false}
+}));
+assert.match(catalogMarkup,/<option>ONU<\/option>/);
+assert.match(catalogMarkup,/<option>Router<\/option>/);
+assert.match(catalogMarkup,/M4 4H50/);
+assert.match(catalogMarkup,/M12 18l24-9/);
+assert.doesNotMatch(catalogMarkup,/Enterprise Control &amp; Setup|Sync assigned industry/);
 let PurchaseView;
+const demo=load('app/components/InventorySerialDemo.tsx',{'react/jsx-runtime':jsxRuntime,'../lib/use-ui-language':{useUiLanguage:()=>({language:'bn'})}});
+const demoMarkup=renderToStaticMarkup(React.createElement(demo.InventorySerialDemo));
+assert.match(demoMarkup,/DEMO-ONU-001/);
+assert.match(demoMarkup,/ডেমো/);
+assert.doesNotMatch(demoMarkup,/<(?:form|input|button)\b/);
 const route=load('app/routes/jos-inventory.tsx',{...policyMocks,
- 'react/jsx-runtime':jsxRuntime,'react':React,'react-router':fixtureRouter,'../components/InventoryVendorsPanel':{},'../components/StudioTable':{StudioTable:({children})=>React.createElement('table',null,children)},'../components/UnifiedSearchBar':{UnifiedSearchBar:()=>null},'../lib/use-ui-language':{useUiLanguage:()=>({t:x=>x})},
+ 'react/jsx-runtime':jsxRuntime,'react':React,'react-router':fixtureRouter,'../components/InventoryVendorsPanel':{},'../components/InventorySerialDemo':demo,'../components/InventoryMenuIcon':load('app/components/InventoryMenuIcon.tsx',{'react/jsx-runtime':jsxRuntime}),'../components/StudioTable':{StudioTable:({children})=>React.createElement('table',null,children)},'../components/UnifiedSearchBar':{UnifiedSearchBar:()=>null},'../lib/use-ui-language':{useUiLanguage:()=>({t:x=>x})},
  '../lib/auth.server':auth,'../lib/inventory-workspace-scope.server':scope,
  '../lib/installation-identity.server':{installationTenant:async env=>env.tenant},
  '../lib/enterprise-inventory.server':{inventorySetupAccess:async env=>env.tenant,readInventorySetup:async()=>({})},
@@ -297,6 +319,11 @@ await assert.rejects(route.action(args('?tab=catalog',{intent:'import-products'}
 flags.industryCatalog=true;
 const readyMarkup=stockMarkup(stockWithLedger);
 assert.match(readyMarkup,/name="vendor_id"/);
+assert.match(readyMarkup,/data-inventory-demo="display-only"/);
+flags.serialTracking=false;
+assert.doesNotMatch(stockMarkup(stockWithLedger),/DEMO-ONU-001/);
+flags.serialTracking=true;
+
 assert.match(readyMarkup,/>Vendor<\/option>/);
 assert.doesNotMatch(readyMarkup,/Saved vendor linking is unavailable/);
 console.log('Stock-In workspace rendering: explicit manual fallback without schema, active selector with schema passed');

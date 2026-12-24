@@ -366,6 +366,8 @@ const Router={
  useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useOutletContext:()=>React.useContext(OutletContext),useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(useTableQuery()),setTableQuery],useNavigate:()=>navigateCollection,useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:({context})=>{const q=useTableQuery(),{revision}=useFixtureRevalidator();const data=React.useMemo(()=>fixtureRouteData(routeData,q),[q,revision]);return React.createElement(OutletContext.Provider,{value:context},React.createElement(DataContext.Provider,{value:data},React.createElement(Route)))},
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
+ // This preview has no data-router registry. Local fetchers below own their own state.
+ useFetchers:()=>[],
  useFetcher:()=>{
   const [data,setData]=React.useState(),[state,setState]=React.useState('idle');
   const load=React.useCallback(async(url)=>{

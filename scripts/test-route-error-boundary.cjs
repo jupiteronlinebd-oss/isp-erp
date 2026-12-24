@@ -38,6 +38,8 @@ const smsFixture = Object.freeze({
 });
 // These root fixtures cover installations before the Studio migration.
 const studioImports = {
+  // These fixtures render without a RouterProvider. The loading lifecycle has its own route tests.
+  './components/GlobalLoadingProvider': { GlobalLoadingProvider: ({children})=>children, GlobalRouteSkeleton: ()=>null },
   './lib/ui-fields.server': require('../app/lib/ui-fields.server.ts'),
   './services/zeroCodeEngine.server': new Proxy({}, { get: () => unexpected }),
   './components/StudioTable': { StudioGridContext: React.createContext(null) },
@@ -821,6 +823,7 @@ void (async () => {
       if(name==='../lib/master-settings-access.server')return {platformSettingsOwner:async(_env,actor)=>actor.role==='super_admin'&&!branchScoped};
       if(name==='../lib/network-config-backup.server')return {networkBackupBoard:async()=>({available:false,message:'Feature off'})};
       if(name==='../components/NetworkConfigBackups')return {default:()=>null};
+      if(name==='../components/RestoreSectionDefaults')return {RestoreSectionDefaults:unexpected};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);

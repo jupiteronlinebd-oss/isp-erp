@@ -62,7 +62,17 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
   };
   const disclosure = ({ summary, summaryProps, className, panelClassName, onToggle, children }) => ({type:"details",props:{className,
     onToggle:event=>onToggle?.(event.currentTarget.open),children:[{type:"summary",props:{...summaryProps,children:summary}},{type:"nav",props:{className:panelClassName,children}}]}});
-  const jsx = (type, props) => type === disclosure ? disclosure(props) : ({ type, props });
+  const loadingExports = {};
+  const jsx = (type, props) => type === disclosure || (type && type === loadingExports.LoadingSubmitButton)
+    ? type(props) : ({ type, props });
+  vm.runInNewContext(compileFixture("app/components/LoadingSubmitButton.tsx").outputText,{
+    exports:loadingExports,require(name){
+      if(name==="react")return react;
+      if(name==="react/jsx-runtime")return {jsx,jsxs:jsx,Fragment:Symbol("fragment")};
+      if(name==="../lib/use-ui-language")return {useUiLanguage:()=>({t:text=>text,language})};
+      throw new Error("Unexpected loading button import "+name);
+    },
+  });
   const exports = {};
   const brandExports = {};
   vm.runInNewContext(brandCompiled.outputText, {exports:brandExports,require(name){
@@ -91,6 +101,8 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       if (name === "react-dom") return { createPortal:child=>child };
       if (name === "./ListColumns") return { ListActionDisclosure: disclosure, restoreDisclosureFocus() {} };
       if (name === "../lib/customer-updates") return { publishCustomerUpdate(customerId,change) { published.push({customerId,change}); } };
+      if (name === "./GlobalLoadingProvider") return {useBeginUiAction:()=>()=>()=>{}};
+      if (name === "./LoadingSubmitButton") return loadingExports;
       if (name === "./BrandIcon") return brandExports;
       if (name === "./ReferencedMonthsField") return monthsExports;
       if (name === "./InvoiceMonthTags") return tagsExports;

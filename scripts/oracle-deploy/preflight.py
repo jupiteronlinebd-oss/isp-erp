@@ -10,6 +10,9 @@ import subprocess
 import sys
 from urllib.request import Request, urlopen
 
+SMS_LOGS="2026-12-22-sms-logs.sql"
+SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
+LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 REVIEWED = (
     "2026-11-29-staff-session-d1-authority.sql",
     "2026-11-29-staff-passkey-recovery.sql",
@@ -27,9 +30,12 @@ REVIEWED = (
     "2026-12-20-bkash-v2-credential-controls.sql",
     "2026-12-20-payment-suite.sql",
     "2026-12-22-worker-reliability.sql",
-    "2026-12-22-sms-logs.sql",
+    SMS_LOGS,
+    "2026-12-24-portable-forensic-jobs.sql",
 )
 REVIEWED_SHA256 = {
+    "2026-12-24-portable-forensic-jobs.sql": "49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
+    "2026-12-24-sms-delivery-projection.sql": "387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     "2026-12-22-sms-logs.sql": "7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
     "2026-12-22-worker-reliability.sql": "3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
     "2026-12-20-payment-suite.sql": "bb977952bbe5072c5443bd8684974baebd49cefcaca28f371cd9f780a288173e",
@@ -217,7 +223,18 @@ def main():
             raise ValueError("Recovery migration scope differs from the reviewed historical additions")
         verify_recovery_schema("/d1/database/" + db + "/query", git, new)
         print("Verified dedicated Storage Outbox migration scope; excluded only from ERP recovery ledger.", file=sys.stderr)
-    missing = required - {r["name"] for r in rows["results"]}
+    # Both source digests are pinned. Exactly one SMS layout is installed.
+    history = request("/d1/database/"+db+"/query",
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='sms_logs'")[0]["results"]
+    legacy_sms = bool(history and hashlib.sha256(" ".join(history[0]["sql"].split()).encode()).hexdigest()==LEGACY_SMS_SCHEMA)
+    selected, unused = (SMS_COMPAT, SMS_LOGS) if legacy_sms else (SMS_LOGS, SMS_COMPAT)
+    applied = {r["name"] for r in rows["results"]}
+    if unused in applied:
+        raise ValueError("SMS ledger conflicts with the installed table")
+    reviewed.add(SMS_COMPAT)
+    required.discard(unused)
+    required.add(selected)
+    missing = required - applied
     before = sys.argv[4:] == ["--before-migrations"]
     if missing - reviewed or (missing and not before):
         raise ValueError("Unapplied migrations: " + ", ".join(sorted(missing)))
@@ -242,6 +259,10 @@ def main():
         if indexes != [{"name":"bkash_v2_live_invoice_inflight"}]:
             raise ValueError("V2 live invoice in-flight index replacement not verified")
         request("/d1/database/"+db+"/query","SELECT t.scope,p.merchant_invoice_number,v.ciphertext,m.environment,c.enabled,x.client_code,o.invoice_id FROM bkash_v2_token t,bkash_v2_transactions p,bkash_v2_credential_vault v,bkash_v2_mode_control m,bkash_v2_erp_test_control c,bkash_v2_erp_test_customers x,bkash_v2_erp_test_orders o LIMIT 0")
+
+        request("/d1/database/"+db+"/query","SELECT tenant_id,id,node_id,node_token_digest,staff_id,created_ms,expires_ms,status,lease,query_envelope,result_envelope,result_digest FROM portable_forensic_jobs LIMIT 0")
+        projection="sms_delivery_projection" if legacy_sms else "sms_logs"
+        request("/d1/database/"+db+"/query","SELECT tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at FROM "+projection+" LIMIT 0")
 
 if __name__ == "__main__":
     subprocess.run(["/usr/bin/bash", "/usr/local/lib/jupiter-oracle-deploy/design-gate.sh", "publish", sys.argv[3]], check=True)

@@ -1,4 +1,5 @@
 {
+  "fixtureSql": {"scripts/fixtures/inventory/sku-allocation.sql": "dc6949fcdf9d7848b6d0cc5c1e90a8681d605fe51069da77bf3b6acb656cf53b", "scripts/fixtures/inventory/transfer-transit.sql": "63efccfcff957e0ca108f69e08a9b9d5ba99bba7b89061dafc0a480df2aac2cf"},
   "sql": [
     "348bb2a130f5428697bf5265633b500049ca5900f8533d778fa64c0e1fd94625",
     "c822355de9baff7eb0cc32c128b87d436c475a7578db32c425ea84959620b1dd",

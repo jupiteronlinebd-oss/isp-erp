@@ -38,7 +38,7 @@ export function blockedPath(file,buffer,review){
  if(/(^|\/)(?:\.ai-private|private-d1-archives|private-d1-recovery-keys|backups?|dumps?|exports?|restores?|recovery-archives)(?:\/|$)/i.test(file))return "private-path";
  if(/(^|\/)(?:\.env[^/]*|\.dev\.vars[^/]*|\.npmrc)$/i.test(file)&&file!==".env.example")return "private-environment";
  if(/\.(?:pem|key|agekey|sqlite[^/]*|db(?:[.-][^/]*)?|dump[^/]*|gcm|aesgcm|enc(?:\.[^/]*)?)$/i.test(file))return "private-file";
- if(/\.sql(?:\.[^/]*)?$/i.test(file)&&!review.sql.includes(sha(file)))return "unreviewed-sql";
+ if(/\.sql(?:\.[^/]*)?$/i.test(file)&&!review.sql.includes(sha(file))&&review.fixtureSql?.[file]!==sha(buffer))return "unreviewed-sql";
  if(/(^|\/)AI_RULES\.md$/i.test(file)&&(file!=="AI_RULES.md"||sha(buffer.toString("utf8").replaceAll("\r\n","\n"))!==knownOriginal))return "private-constitution-source";
  return null;
 }
