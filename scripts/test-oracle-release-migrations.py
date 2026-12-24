@@ -208,11 +208,11 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
         self.assertEqual(self.db.execute("SELECT count(*) FROM bkash_v2_erp_test_control").fetchone(),(0,))
         self.assertEqual(self.db.execute("SELECT count(*) FROM sqlite_schema WHERE name='bkash_v2_stage_control'").fetchone(),(0,))
-        self.assertEqual(release.planner.RELEASE[-6:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql"))
+        self.assertEqual(release.planner.RELEASE[-9:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql",*release.planner.SECURITY_MIGRATIONS))
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_reliability_upgrade_is_additive_and_keeps_receipts(self):
-        with patch.object(release.planner,"RELEASE",release.planner.RELEASE[:-1]):
+        with patch.object(release.planner,"RELEASE",release.planner.RELEASE[:release.planner.RELEASE.index(release.planner.FORENSIC)]):
             self.run_release()
         before=self.db.execute("SELECT * FROM customers").fetchall()
         self.run_release()
@@ -498,8 +498,62 @@ class MigrationTest(unittest.TestCase):
                 self.db.execute("DELETE FROM d1_migrations WHERE name=?",(filename,))
         self.assertEqual(self.db.batches,0)
 
+    def test_security_schema_only_upgrade_backup_and_replay(self):
+        before=release.planner.RELEASE[:-len(release.planner.SECURITY_MIGRATIONS)]
+        with patch.object(release.planner,"RELEASE",before):
+            self.run_release()
+        self.backup.reset_mock()
+        previous=self.db.execute("SELECT * FROM customers").fetchall()
+        plan=release.planner.plan_statements(self.db)
+        self.assertEqual(len(plan),12) # nine DDL objects and three ledger rows
+        for stmt in plan:
+            self.assertTrue(release.planner.CREATE.match(stmt) or stmt.startswith("INSERT INTO d1_migrations(name)"))
+        self.run_release()
+        self.backup.assert_called_once_with(self.db,self.state,self.state,sha,plan)
+        tables=("ai_constitution_revisions","platform_security_audit","platform_security_audit_webhook_receipts",
+                "system_hub_pin_credentials","system_hub_unlock_grants")
+        for table in tables:
+            self.assertEqual(self.db.execute("SELECT count(*) FROM "+table).fetchone(),(0,))
+        self.db.execute("INSERT INTO ai_constitution_revisions(tenant_id,revision,actor_staff_id,operation,source_digest,ciphertext,iv) VALUES(?,?,?,?,?,?,?)",("fixture",1,1,"import","a"*64,"synthetic-envelope","b"*24))
+        self.db.execute("INSERT INTO system_hub_pin_credentials VALUES(?,?,?,?,?,?,?)",("fixture",1,1,"c"*64,"d"*32,1,1))
+        self.db.cx.commit()
+        self.run_release()
+        self.assertEqual(self.db.batches,2)
+        self.assertEqual(self.backup.call_count,1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ai_constitution_revisions").fetchone(),(1,))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM system_hub_pin_credentials").fetchone(),(1,))
+        self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),previous)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE ai_constitution_revisions SET actor_staff_id=2")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("DELETE FROM ai_constitution_revisions")
+        self.db.cx.rollback()
+        self.db.execute("CREATE TRIGGER unexpected_security AFTER INSERT ON system_hub_pin_credentials BEGIN SELECT 1; END")
+        with self.assertRaisesRegex(ValueError,"Unexpected security schema object"):
+            self.run_release()
+        self.assertEqual(self.db.batches,2)
+
+    def test_security_untracked_nonempty_or_conflicting_ddl_stops_before_backup(self):
+        name=release.planner.SECURITY_MIGRATIONS[2]
+        self.db.cx.executescript((release.planner.MIGRATIONS/name).read_text())
+        self.db.execute("INSERT INTO system_hub_pin_credentials VALUES(?,?,?,?,?,?,?)",("fixture",1,1,"c"*64,"d"*32,1,1))
+        with self.assertRaisesRegex(ValueError,"Untracked security table is not empty"):
+            self.run_release()
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+        self.db.execute("DELETE FROM system_hub_pin_credentials")
+        self.db.execute("DROP INDEX system_hub_grant_expiry")
+        self.db.execute("CREATE INDEX system_hub_grant_expiry ON system_hub_unlock_grants(expires_at_ms)")
+        with self.assertRaisesRegex(ValueError,"Existing object differs: system_hub_grant_expiry"):
+            self.run_release()
+        self.assertEqual(self.db.batches,0)
+        self.backup.assert_not_called()
+
     def test_reviewed_hashes_and_unreviewed_filename(self):
         expected={
+            "2026-12-24-ai-constitution.sql":"d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c",
+            "2026-12-24-platform-security-audit.sql":"bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
+            "2026-12-24-system-hub-security.sql":"a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
             "2026-12-20-bkash-tokenized-v2.sql":"e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
             "2026-12-20-bkash-v2-credential-controls.sql":"4003806b7ec7336e624be3fb0c1008bd146f5152ceec6b6177ca433ab7000b29",
             "2026-12-24-portable-forensic-jobs.sql":"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",

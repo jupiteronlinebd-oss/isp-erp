@@ -16,14 +16,19 @@ RELIABILITY="2026-12-22-worker-reliability.sql"
 SMS_LOGS="2026-12-22-sms-logs.sql"
 SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
 FORENSIC="2026-12-24-portable-forensic-jobs.sql"
+SECURITY_MIGRATIONS=('2026-12-24-ai-constitution.sql', '2026-12-24-platform-security-audit.sql', '2026-12-24-system-hub-security.sql')
 LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
          "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
-         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC)
+         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC, *SECURITY_MIGRATIONS)
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
+    "2026-12-24-ai-constitution.sql":"d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c",
+    "2026-12-24-platform-security-audit.sql":"bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
+    "2026-12-24-system-hub-security.sql":"a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
+
     FORENSIC:"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     SMS_COMPAT:"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     SMS_LOGS:"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
@@ -146,6 +151,35 @@ def verify_studio_templates(cx, tracked):
                     reason="Tracked Studio migration missing template" if mismatch[2] else "Existing Studio template differs"
                     raise ValueError(f"{reason}: {name} ({mismatch[0]}, {mismatch[1]})")
 
+def verify_security_schema_adoption(cx, file, reviewed_statements, tracked):
+    # These three exact migrations may only establish empty schema. Reject
+    # implicit adoption of populated security state or unreviewed side effects.
+    objects={}
+    tables=[]
+    for stmt in reviewed_statements:
+        match=CREATE.match(stmt)
+        if not match:
+            raise ValueError("Security migration must be additive DDL: "+file)
+        kind,name=match.groups()
+        objects[name]=kind.lower()
+        if kind.lower()=="table":
+            tables.append(name)
+    if not tables:
+        raise ValueError("Security migration missing table definitions: "+file)
+    for table in tables:
+        current=cx.execute("SELECT type FROM sqlite_schema WHERE name=? COLLATE NOCASE",(table,)).fetchone()
+        if not current:
+            continue
+        if current[0]!="table":
+            raise ValueError("Existing object differs: "+table)
+        # Table identifiers are parsed only from the digest-pinned CREATE list.
+        if not tracked and cx.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone():
+            raise ValueError("Untracked security table is not empty: "+table)
+        attached=cx.execute("SELECT name,type FROM sqlite_schema WHERE tbl_name=? COLLATE NOCASE AND type IN ('index','trigger') AND sql IS NOT NULL",(table,)).fetchall()
+        if any(objects.get(name)!=kind for name,kind in attached):
+            raise ValueError("Unexpected security schema object: "+table)
+
+
 def plan_statements(cx):
     output=[]
     studio_ledger=set()
@@ -165,7 +199,10 @@ def plan_statements(cx):
         tracked=cx.execute("SELECT 1 FROM d1_migrations WHERE name=?",(file,)).fetchone()
         if tracked and file in STUDIO:
             studio_ledger.add(file)
-        for stmt in statements(file):
+        reviewed_statements=list(statements(file))
+        if file in SECURITY_MIGRATIONS:
+            verify_security_schema_adoption(cx,file,reviewed_statements,tracked)
+        for stmt in reviewed_statements:
             m=CREATE.match(stmt)
             if m:
                 kind,name=m.groups()

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read release prerequisites from the actual Worker and D1 before publishing."""
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 SMS_LOGS="2026-12-22-sms-logs.sql"
 SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
 LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
+SECURITY_MIGRATIONS = ('2026-12-24-ai-constitution.sql', '2026-12-24-platform-security-audit.sql', '2026-12-24-system-hub-security.sql')
 REVIEWED = (
     "2026-11-29-staff-session-d1-authority.sql",
     "2026-11-29-staff-passkey-recovery.sql",
@@ -32,8 +34,13 @@ REVIEWED = (
     "2026-12-22-worker-reliability.sql",
     SMS_LOGS,
     "2026-12-24-portable-forensic-jobs.sql",
+    *SECURITY_MIGRATIONS,
 )
 REVIEWED_SHA256 = {
+    "2026-12-24-ai-constitution.sql": "d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c",
+    "2026-12-24-platform-security-audit.sql": "bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
+    "2026-12-24-system-hub-security.sql": "a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
+
     "2026-12-24-portable-forensic-jobs.sql": "49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     "2026-12-24-sms-delivery-projection.sql": "387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     "2026-12-22-sms-logs.sql": "7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
@@ -125,6 +132,27 @@ def request(path, sql=None):
     if not payload.get("success"):
         raise ValueError("Cloudflare read preflight failed")
     return payload["result"]
+
+
+def verify_security_readback(path, git, new):
+    # The schema-only migrations are pinned and have no inserts. Compare exact
+    # persisted DDL against a disposable reference DB without reading any rows
+    # of the constitution, monitor or PIN/grant state from the live binding.
+    with closing(sqlite3.connect(":memory:")) as reference:
+        for name in SECURITY_MIGRATIONS:
+            source=checked_recovery_source(git,new,"migrations/"+name,REVIEWED_SHA256[name])
+            reference.executescript(source)
+        expected=reference.execute("SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL").fetchall()
+        tables=[name for name,kind,_ in expected if kind=="table"]
+    if len(tables)!=5 or not all(re.fullmatch("[a-z0-9_]+",name) for name in tables):
+        raise ValueError("Security schema reference incomplete")
+    quoted=",".join("'"+name+"'" for name in tables)
+    observed=request(path,"SELECT name,type,sql FROM sqlite_schema WHERE tbl_name IN ("+quoted+") AND sql IS NOT NULL")[0]["results"]
+    def definitions(rows):
+        return {name:(kind,sql.replace("\r\n","\n")) for name,kind,sql in rows}
+    actual=[(row["name"],row["type"],row["sql"]) for row in observed if isinstance(row.get("sql"),str)]
+    if len(actual)!=len(expected) or definitions(actual)!=definitions(expected):
+        raise ValueError("Security migration schema differs or is missing")
 
 
 def verify_studio_readback(path):
@@ -261,6 +289,7 @@ def main():
         request("/d1/database/"+db+"/query","SELECT t.scope,p.merchant_invoice_number,v.ciphertext,m.environment,c.enabled,x.client_code,o.invoice_id FROM bkash_v2_token t,bkash_v2_transactions p,bkash_v2_credential_vault v,bkash_v2_mode_control m,bkash_v2_erp_test_control c,bkash_v2_erp_test_customers x,bkash_v2_erp_test_orders o LIMIT 0")
 
         request("/d1/database/"+db+"/query","SELECT tenant_id,id,node_id,node_token_digest,staff_id,created_ms,expires_ms,status,lease,query_envelope,result_envelope,result_digest FROM portable_forensic_jobs LIMIT 0")
+        verify_security_readback("/d1/database/"+db+"/query",git,new)
         projection="sms_delivery_projection" if legacy_sms else "sms_logs"
         request("/d1/database/"+db+"/query","SELECT tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at FROM "+projection+" LIMIT 0")
 
