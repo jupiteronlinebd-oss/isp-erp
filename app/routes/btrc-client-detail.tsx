@@ -33,7 +33,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT DISTINCT c.connection_type AS name FROM customers c WHERE c.archived_at IS NULL AND c.connection_type IS NOT NULL AND c.connection_type!='' AND "+scope.sql+" ORDER BY c.connection_type").bind(...scope.values).all<any>()
  ]);
 
- return {filters:f,rows:(rows.results||[]).map((r:any)=>({...r,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],netTariff:scope.netTariff,canExport:hasPermission(session,"btrc.dis.export")};
+ return {filters:f,rows:(rows.results||[]).map((r:any)=>({id:r.id,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],netTariff:scope.netTariff,canExport:hasPermission(session,"btrc.dis.export")};
 }
 export default function BtrcDetailedClientReport(){
  const {t}=useUiLanguage();
@@ -47,7 +47,7 @@ export default function BtrcDetailedClientReport(){
  const cell:React.CSSProperties={padding:"9px 10px",borderBottom:"1px solid var(--surface-border)",fontSize:11,whiteSpace:"nowrap",color:"var(--color-text-main)"};
  const query=(page:number)=>{const p=new URLSearchParams(params);p.set("page",String(page));return "/reports/btrc-client-detail?"+p.toString();};
  return <main style={{display:"grid",gap:14,color:"var(--color-text-main)"}}>
-  <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"5px 0",fontSize:24}}>{t("BTRC Detailed Client Report")}</h1><small>{t("Filterable subscriber register · server-side pagination")}</small></div>{d.canExport?<div style={{display:"flex",gap:12}}><a href={csv}>{t("Download CSV")}</a><a href={pdf}>{t("Download PDF")}</a></div>:null}</header>
+  <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><div><small>{t("BTRC Report")}</small><h1 style={{margin:"5px 0",fontSize:24}}>{t("BTRC Detailed Client Report")}</h1><small>{t("Filterable subscriber register · server-side pagination")}</small></div>{d.canExport?<div style={{display:"flex",gap:12}}><a href={csv}>{t("Download CSV")}</a><a href={pdf}>{t("Download PDF")}</a></div>:null}</header>
   <section style={{background:"var(--bg-surface)",border:"1px solid var(--surface-border)",borderRadius:12,padding:14}}>
    <form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
     <label style={label}>{t("Search")}<UnifiedSearchBar name="q" defaultValue={f.q} placeholder={t("Code, PPPoE, name, mobile…")} /></label>

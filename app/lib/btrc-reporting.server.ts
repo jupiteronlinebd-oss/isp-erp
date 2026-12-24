@@ -87,14 +87,14 @@ export async function reportBrandHeader(env:PaymentPolicyEnv){
  const fallback=await env.DB.prepare("SELECT value FROM settings WHERE key='organization_name'").first<{value:string}>();
  return [brand?.companyName||fallback?.value||"",brand?.address||"",brand?.helpline||""].map(v=>v.trim()).filter(Boolean);
 }
-export async function brandedPdfReport(env:PaymentPolicyEnv,headers:readonly string[],rows:readonly unknown[][],name:string,title:string){
- return pdfReport(headers,rows,name,title,await reportBrandHeader(env));
+export async function brandedPdfReport(env:PaymentPolicyEnv,headers:readonly string[],rows:readonly unknown[][],name:string,title:string,chartLines:readonly string[]=[]){
+ return pdfReport(headers,rows,name,title,await reportBrandHeader(env),chartLines);
 }
-export function pdfReport(headers:readonly string[],rows:readonly unknown[][],name:string,title:string,brand:string[]=[]){
+export function pdfReport(headers:readonly string[],rows:readonly unknown[][],name:string,title:string,brand:string[]=[],chartLines:readonly string[]=[]){
  // Use a field/value layout rather than clipping wide tables. Code point
  // escapes preserve non-ASCII values losslessly; CSV remains UTF-8.
  if(rows.length>2000)throw denied("PDF export exceeds 2,000 records; narrow the report period or use CSV",422);
- const lines=[...brand,title,"Non-ASCII/control characters are escaped as Unicode code points. CSV is UTF-8.","Records: "+rows.length,""];
+ const lines=[...brand,title,"Non-ASCII/control characters are escaped as Unicode code points. CSV is UTF-8.","Records: "+rows.length,"",...chartLines,...(chartLines.length?["","Recorded evidence table",""]:[])];
  for(let i=0;i<rows.length;i++){
   lines.push("Record "+(i+1));
   for(let j=0;j<headers.length;j++) lines.push(headers[j]+": "+String(rows[i][j]??""));
