@@ -26,7 +26,7 @@
     ]
   },
   "sql": {
-    "migrations/2026-12-24-platform-security-audit.sql": "97ec5b6068c89be9c328100e279171c3eac7813757dd0999f8581d1bcbaf912f",
+    "migrations/2026-12-24-platform-security-audit.sql": "bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
     "schema.sql": "59ec597bcd0349a06c4a570f9c6d543b3e6a21887af1cc3da029201e622b512a",
     "apps/control-plane/schema.sql": "72ad7e72b85a26740679f908d8258001cfd65860eac25eee25c60459d86ac8dd",
     "migrations/0001_staff_auth.sql": "c0d77dfb92d5bd564676c03795e981355f3ba32a6b1fe19fdeca561a956b89ee",

@@ -1773,6 +1773,9 @@ export default {
       const {integrationPing}=await import("../app/lib/payment-integration-keys.server");
       return securityHeaders(await integrationPing(env,request));
     }
+    if(path==="/api/security-audit-monitor/github-webhook"){
+      return securityHeaders(await import("../app/lib/security-audit-monitor.server").then(m=>m.securityAuditGithubWebhook(env,request)));
+    }
     if(path==="/api/webhooks/bkash-merchant") {
       const {merchantWebhook}=await import("../app/lib/payments-suite-webhook.server");
       return securityHeaders(await merchantWebhook(env,request));
