@@ -203,11 +203,11 @@ try {
  const result=await masterSettings.loader({request,context:{cloudflare:{env:{DB:wrap(oldDb)}}}});
  // 472c31da moved the three payment destinations out of the general card list.
  const visible=result.sections.map(x=>[x.to,x.show]);
- assert.deepEqual(visible,[["/modules/settings",true],["/staff-permissions",false],["/settings/customizer",false],["/settings/invoice-brand",false],["/storage-governance",false]]);
+ assert.deepEqual(visible,[["/modules/settings",true],["/staff-permissions",false],["/settings/customizer",false],["/settings/invoice-brand",false],["/settings/ai-constitution",false],["/storage-governance",false]]);
  const payments=["/settings/payments","/settings/payments?tab=mfs","/billing/payment-settlements"];
  const groups=load("app/lib/master-settings-groups.ts").masterGroupTargets;
  assert.deepEqual(groups.billing.filter(href=>payments.includes(href)),payments);
- assert.equal(new Set([...visible.map(([href])=>href),...payments]).size,8);
+ assert.equal(new Set([...visible.map(([href])=>href),...payments]).size,9);
  const paths=readFileSync("app/routes.ts","utf8");
  for(const path of ["settings/payments","payments","billing/payment-settlements"])assert.ok(paths.includes('route("'+path+'"'));
  assert.match(readFileSync("app/routes/settings-payments.tsx","utf8"),/activeTab==="mfs"&&data\.canManageMfs/);
@@ -215,6 +215,7 @@ try {
  assert.equal(result.canPostJournal,false);
  assert.equal(result.loginLocationRequired,null);assert.equal(result.canManageLicenses,false);
  assert.equal(result.sections.find(x=>x.to==="/settings/customizer").show,false);
+ assert.equal(result.sections.find(x=>x.to==="/settings/ai-constitution").show,false);
  assert.equal(result.sections.find(x=>x.to==="/modules/settings").show,true);
 } finally {oldDb.close();}
 console.log("PASS Master Settings legacy schema and destination permissions");
