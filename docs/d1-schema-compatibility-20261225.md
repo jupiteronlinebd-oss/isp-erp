@@ -9,3 +9,5 @@ Base 5478fa32e0f2456696eea292871d5beeff909890. No production mutation or deploym
 - No PayBill or webhook route changes.
 - Full QA pending; do not merge or deploy. Existing root-owned release migration allowlist/recovery checks require review for the new history migration. Do not bypass them or run any migration without final owner approval.
 - Synthetic test: python3 scripts/test-d1-schema-compatibility.py. Test added; actual CI and exact candidate build results not yet verified.
+
+Follow-up: registered the synthetic migration regression in the canonical preflight matrix; tests also execute the production selector SQL against legacy, compatible and partial synthetic schemas. Live D1 metadata-only query confirmed the selector executes successfully and returns no compatible projection before migration. That is not a production migration or a full QA pass.
