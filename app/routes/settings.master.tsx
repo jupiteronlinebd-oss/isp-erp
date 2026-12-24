@@ -1,3 +1,4 @@
+import {moduleAccess} from "../lib/module-access.server";
 import {platformSettingsOwner,settingsAreaAccess,tenantSettingsAdmin} from "../lib/master-settings-access.server";
 import {settingsTabAccess} from "../lib/payment-settings-access.server";
 import {invoiceBrandPermission} from "../lib/invoice-presentation";
@@ -41,6 +42,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   });
   if(!session) throw new Response("Staff login required",{status:401});
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
+  const access=await moduleAccess(env);
   const tabs=await settingsTabAccess(context.cloudflare.env,session);
   const platform=await platformSettingsOwner(env,session);
   const studio=platform||await settingsAreaAccess(env,session,"ui_studio");
@@ -49,9 +51,9 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       if (/no such (table|view): (enterprise_staff_scopes|staff_direct_pop_scopes|staff_branch_scopes)/i.test(String(error))) return "unavailable";
       throw new Response("Settings temporarily unavailable",{status:503,headers:{"Retry-After":"10"}});
     });
-  const head=scope==="global" && await canManageFeatures(context.cloudflare.env,session);
+  const head=scope==="global" && await tenantSettingsAdmin(env,session) && await canManageFeatures(context.cloudflare.env,session);
   const showLicenses=head && session.role==="super_admin" && await canManageLicenses(env,request,session).catch(()=>false);
-  const showInventorySetup=head&&await tenantSettingsAdmin(env,session)&&await inventorySetupAccess(env)
+  const showInventorySetup=access.has("inventory")&&head&&await tenantSettingsAdmin(env,session)&&await inventorySetupAccess(env)
     .then(tenant=>readInventorySetup(env.DB,tenant)).then(setup=>setup!==undefined).catch(()=>false);
   const [exportSettings,locationRequired]=head?await Promise.all([exportPolicy(env),loginLocationRequired(env)]):[null,null];
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
@@ -61,22 +63,22 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     enterprise:head?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked&&(platform||f.enabled)):[],
     canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
     canUseRetention:hasPermission(session,"customers.retention.manage")&&await featureEnabled(context.cloudflare.env,"churn_optical"),
-    canPostJournal:hasPermission(session,"finance.journal.manage")&&scope==="global",
-    canSetShifts:["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&scope==="global",
-    canUseField:hasPermission(session,"field.dispatch.manage")||hasPermission(session,"field.dispatch.work"),
-    canConfigureWallets:(["admin","super_admin"].includes(session.role)&&hasPermission(session,"payments.settlement.settings"))||
-      (hasPermission(session,"payments.branch_ledger.view")&&scope==="scoped"),
+    canPostJournal:access.has("accounting")&&(hasPermission(session,"finance.journal.manage")&&scope==="global"),
+    canSetShifts:access.has("hrm")&&(["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&scope==="global"),
+    canUseField:access.has("support")&&(hasPermission(session,"field.dispatch.manage")||hasPermission(session,"field.dispatch.work")),
+    canConfigureWallets:access.pathAllowed("/finance/reseller-wallets")&&((["admin","super_admin"].includes(session.role)&&hasPermission(session,"payments.settlement.settings"))||
+      (hasPermission(session,"payments.branch_ledger.view")&&scope==="scoped")),
     canConfigureUpstream:["admin","super_admin"].includes(session.role)&&hasPermission(session,"network.nms.devices.manage")&&scope==="global",
     canConfigureConnectors:session.role==="admin"||session.role==="super_admin",
     sections:[
       {title:"General & Tenant Setup",description:"Core installation settings and ISP identity.",to:"/modules/settings",show:admin||hasPermission(session,"settings.manage")||hasPermission(session,"settings.view")},
-      {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:tabs.roles},
+      {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:tabs.roles&&head},
       {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:studio&&hasPermission(session,"ui.customize")},
       {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:hasPermission(session,invoiceBrandPermission)},
       {title:"AI & System Rules",description:"Private owner-only constitution",to:"/settings/ai-constitution",show:platform},
       {title:"Platform Security Audit Monitor",description:"Read-only GitHub and Cloudflare security metadata.",to:"/settings/security-audit-monitor",show:platform},
       {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:platform&&(tabs.roles||hasPermission(session,"backup.view"))},
-    ]
+    ].filter(item=>access.pathAllowed(item.to))
   };
 }
 function LoginLocationSetting({required}:{required:boolean}){

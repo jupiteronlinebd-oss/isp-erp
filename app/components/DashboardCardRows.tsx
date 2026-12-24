@@ -14,9 +14,10 @@ export function CardRow({className,label,children,heading}:RowProps) {
 
 // Keep matching neighbours in the same responsive grid, including after a move between sections.
 export function DashboardCardRows({children,order}:{children:ReactNode;order:string[]}) {
-  const shell=useRouteLoaderData("root") as {ui?:StaffUi|null;studioCards?:Item[]}|undefined;
+  const shell=useRouteLoaderData("root") as {hiddenWidgets?:string[];ui?:StaffUi|null;studioCards?:Item[]}|undefined;
   const widgets=shell?.ui?.widgets.filter(w=>w.page==="dashboard"&&w.renderer!=="shortcut")||[];
   const hidden=new Set(widgets.filter(w=>!w.visible).map(w=>w.key));
+  for(const id of shell?.hiddenWidgets??[])hidden.add(id);
   const configured=new Map((shell?.studioCards??[]).map(card=>[card.id,card]));
   for(const card of configured.values())if(!card.enabled||card.archived)hidden.add(card.id);
   const studioOrder=Array.from(configured.values()).some(c=>c.revision)?Array.from(configured.keys()):[];

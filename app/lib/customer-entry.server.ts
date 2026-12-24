@@ -1,3 +1,5 @@
+import {customerValues,countValues,dependencyMessage} from "./studio-dependencies.server";
+import {entryValueTable} from "./customer-entry-storage";
 import {
   initialFields,
   initialSections,
@@ -41,26 +43,36 @@ export async function saveEntryLayout(db: D1Database, raw: string) {
       error:
         "Check field rules and dependencies. A visible field must have its prerequisite fields available.",
     };
+  const existing=await readEntryLayout(db);
+  const nextIds=new Set(change.fields.map((f:{id:string})=>f.id));
+  const removed=existing.fields.filter(f=>f.kind!=="standard"&&!nextIds.has(f.id)).map(f=>f.id);
+  const q=removed.length?customerValues(await entryValueTable(db),removed):null;
+  const blocked=async()=>{
+    const n=q?await countValues(db,q):0;
+    return n?{error:dependencyMessage(n),status:409,count:n}:null;
+  };
+  const dependency=await blocked();
+  if(dependency)return dependency;
   try {
     const result = await db
       .prepare(
-        "UPDATE customer_entry_layout SET fields=?,sections=?,revision=revision+1 WHERE id=1 AND revision=?",
+        "UPDATE customer_entry_layout SET fields=?,sections=?,revision=revision+1 WHERE id=1 AND revision=?"+(q?" AND NOT EXISTS("+q.sql+")":""),
       )
       .bind(
         JSON.stringify(change.fields),
         JSON.stringify(change.sections),
-        change.revision,
+        change.revision,...(q?.args??[]),
       )
       .run();
     if (!result.meta.changes)
-      return {
+      return await blocked()??{status:409,
         error:
           "Another administrator updated the form. Reopen settings to load the latest version.",
       };
     return { saved: true, revision: change.revision + 1 };
   } catch (error) {
     if (String(error).includes("field_has_data"))
-      return {
+      return await blocked()??{status:409,
         error:
           "This field contains customer data. Clear its values on the corresponding customer profiles before removing it.",
       };

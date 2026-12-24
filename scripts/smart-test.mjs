@@ -5,12 +5,12 @@ import assert from "node:assert/strict"
 import {domain} from "./module-boundaries.mjs"
 
 export const suites={
-  ui:["test-system-hub-ui.mjs","test-sidebar-menu.cjs","test-master-settings-isolation.mjs","test-master-settings-workspace.mjs","test-sidebar-config.mjs"],
+  ui:["test-studio-shell.mjs","test-studio-dependencies.mjs","test-system-hub-ui.mjs","test-sidebar-menu.cjs","test-master-settings-isolation.mjs","test-master-settings-workspace.mjs","test-sidebar-config.mjs"],
   Billing:["test-billing-proration.mjs","test-billing-status-action.mjs","test-payment-settlement.py"],
   MikroTik_API:["test-mikrotik-api-profiles.cjs","test-mikrotik-direct-operations.cjs","test-pppoe-control-bridge.py"],
   OLT_SNMP:["test-route-error-boundary.cjs","test-olt-collector-contract.py","test-olt-onu-distance.mjs","test-olt-router-discovery.py"],
   SMS_Gateway:["test-sms-preview.mjs","test-sms-master-switch.mjs","test-sms-dispatch-policy.mjs","test-sms-events.mjs"],
-  Auth:["test-security-audit-monitor.mjs","test-ai-constitution.mjs","test-source-privacy.mjs","test-system-hub.mjs","test-session-location-guard.mjs","test-native-staff-passkey.mjs"],
+  Auth:["test-cascading-access.mjs","test-security-audit-monitor.mjs","test-ai-constitution.mjs","test-source-privacy.mjs","test-system-hub.mjs","test-session-location-guard.mjs","test-native-staff-passkey.mjs"],
   Client_POP:["test-pop-authorization.mjs","test-client-roster-ui.cjs"],
   Attendance:["test-hrm-punch-state.mjs","test-shared-browser-kiosk.mjs"],
   shared:["test-qa-fixture-preflight.mjs","test-module-events.mjs","test-smart-test.mjs","test-preflight-contracts.mjs","test-preflight-policy.mjs","test-reliability.mjs"],

@@ -103,6 +103,9 @@ node scripts/test-nms-ingest-body.mjs
 python3 scripts/test-nms-runtime-schema.py
 python3 scripts/test-mobile-unified-login.py
 node scripts/test-tenant-business-boundaries.mjs
+node scripts/test-cascading-access.mjs
+node scripts/test-studio-dependencies.mjs
+node scripts/test-studio-shell.mjs
 node scripts/test-ai-constitution.mjs
 node scripts/test-source-privacy.mjs
 node scripts/test-native-staff-passkey.mjs

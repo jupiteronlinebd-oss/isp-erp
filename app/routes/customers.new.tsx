@@ -63,7 +63,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(!isSameOrigin(request)) return {error:"Invalid request origin."};
     const actor=await getStaffSession(locationEnv as AuthEnv,request);
     if(!actor || !hasPermission(actor,"customers.create") || !(["admin","super_admin"].includes(actor.role)||hasPermission(actor,"customers.form.manage"))) return {error:"Form management permission required."};
-    return Response.json(await saveEntryLayout(locationEnv.DB,String(form.get("layout")||"")));
+    const result=await saveEntryLayout(locationEnv.DB,String(form.get("layout")||""));
+    return Response.json(result,{status:"status" in result&&result.status===409?409:200});
   }
   if (intent === "quick-add-location") {
     if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin."},{status:403});

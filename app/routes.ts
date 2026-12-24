@@ -156,6 +156,7 @@ export default [
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("modules/vas", "routes/vas.tsx"),
   route("modules/client-portal-manage", "routes/client-portal-manage.tsx"),
+  route("team-access","routes/team-access.tsx"),
   route("staff-permissions", "routes/staff-permissions.tsx"),
   route("security-activity", "routes/security-activity.tsx"),
   route("security-geofence", "routes/security-geofence.tsx"),

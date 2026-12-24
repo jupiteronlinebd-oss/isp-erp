@@ -1,3 +1,5 @@
+import {cascade} from "../lib/cascade.server";
+import {authorizedExport} from "../lib/transfer-access";
 import {SandboxCollectionHistory} from "../components/NagadSandboxRunner";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { usePreferenceMenu } from "../components/use-preference-menu";
@@ -24,6 +26,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const db=env.DB;
  const session=await getStaffSession(env,request);
  if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
+ const rights=await cascade(env,session);
+ const exportAllowed=rights.allowed.has("payments.export"),printAllowed=rights.allowed.has("payments.print");
  const canApprove=hasPermission(session,"payments.approve");
  const canCreate=hasPermission(session,"payments.create");
  const canCreateInvoice=hasPermission(session,"billing.view")&&hasPermission(session,"billing.create_invoice");
@@ -172,7 +176,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    if(url.searchParams.get("provider_export")==="csv")return new Response(providerHistoryCsv(provider.rows),{headers:{
      "Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=jupiterbd-provider-collection.csv","Cache-Control":"private, no-store"
    }});
-   return {collectionTab,provider,providerCanPrint,canReviewUnmatched,canTransferWebhook:!!webhookTenant,canAssignUnmatched:canReviewUnmatched&&hasPermission(session,"payments.unmatched.assign"),
+   return {exportAllowed,printAllowed,collectionTab,provider,providerCanPrint,canReviewUnmatched,canTransferWebhook:!!webhookTenant,canAssignUnmatched:canReviewUnmatched&&hasPermission(session,"payments.unmatched.assign"),
      filterCustomerId,month,paymentId,staff,staffId:session.staffId,payments:[],summary:null,due:null,
      from,to,period,periodValue,status,method,source,receivedBy,approvedBy,entryBy,username,q,zone,total:provider.total,page:provider.page,pages:provider.pages,limit:provider.limit};
  }
@@ -241,7 +245,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    return [...result.entries()].map(([value,total])=>({[key]:value,...total})).sort((a,b)=>b.received-a.received);
  };
  const methodTotals=grouped("method","method_received"),sourceTotals=grouped("payment_source","received");
-  return {collectionTab,canViewSandbox:adminScope&&hasPermission(session,"payment.configure")&&hasPermission(session,"payments.settlement.settings"),filterCustomerId,month,paymentId,canSelfApprove:canApprove&&adminScope,payments:payments.map(({referenced_months_json,...p}:any)=>({...p,referenced_months:readReferencedMonths(referenced_months_json)})),referencedMonthsAvailable,invoices,staff,zones,summary,methodTotals,sourceTotals,due,total,page:current,pages,limit,showAll,from,to,period,periodValue,method,source,status,receivedBy,approvedBy,entryBy,username,q,zone,canApprove,canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks,entryByName:session.name,staffId:session.staffId,initialCustomer};
+  return {exportAllowed,printAllowed,collectionTab,canViewSandbox:adminScope&&hasPermission(session,"payment.configure")&&hasPermission(session,"payments.settlement.settings"),filterCustomerId,month,paymentId,canSelfApprove:canApprove&&adminScope,payments:payments.map(({referenced_months_json,...p}:any)=>({...p,customer_phone:rights.allowed.has("clients.phone")?p.customer_phone:null,referenced_months:readReferencedMonths(referenced_months_json)})),referencedMonthsAvailable,invoices,staff,zones,summary,methodTotals,sourceTotals,due,total,page:current,pages,limit,showAll,from,to,period,periodValue,method,source,status,receivedBy,approvedBy,entryBy,username,q,zone,canApprove,canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks,entryByName:session.name,staffId:session.staffId,initialCustomer};
 }
 const SOURCE_LABELS:Record<string,string>={
  bkash_pgw:"bKash PGW (Popup)",nagad_pgw:"Nagad PGW (Checkout)",bkash_paybill:"bKash PayBill",nagad_paybill:"Nagad PayBill",merchant_webhook:"Merchant Webhook (Direct Payment)",cash_manual:"Cash / Manual",sandbox:"Sandbox Test",unknown:"Not recorded"
@@ -612,8 +616,8 @@ function CollectionView({data}:{data:any}){
   <section className="panel"><h2>{t("Collection Ledger")}</h2>
   {collectionFilters}
   <div className="actions">
-    <button className="export-action" type="button" onClick={exportCsv}>{t("Generate CSV")}</button>
-    <button className="export-action" type="button" onClick={()=>window.print()}>{t("Generate PDF")}</button>
+    {data.exportAllowed&&<button className="export-action" type="button" onClick={()=>void authorizedExport("payments.export","csv",exportCsv)}>{t("Generate CSV")}</button>}
+    {data.exportAllowed&&<button className="export-action" type="button" onClick={()=>void authorizedExport("payments.export","print/pdf",()=>window.print())}>{t("Generate PDF")}</button>}
     <button className="receive-cta" data-menu-key="daily-receive-bill" type="button" disabled={!data.canCreate} title={data.canCreate?undefined:"Payment entry permission required"} onClick={e=>{opener.current=e.currentTarget;setCustomerQuery("");setCustomerModal(true);}}>{t("＋ Receive Bill")}</button>
     {data.canApprove&&<>
       <button type="button" data-menu-key="daily-approve" data-help-with-selection="" disabled={invalidSelection||bulkBusy} onClick={()=>openReview("approve")}>✓ {t("Approve Selected Transaction")} ({selected.length})</button>
@@ -718,8 +722,8 @@ function CollectionView({data}:{data:any}){
  <div className="stat">{t("Pending review")}<strong>{money(provider.stats.attention)}</strong></div>
  </div>
  <div className="actions provider-screen-only">{provider.print?<button type="button" onClick={()=>window.print()}>{t("Print / Save PDF")}</button>:<>
- <a className="export-action" href={providerHref({provider_export:"csv"})}>{t("Export CSV")}</a>
- {data.providerCanPrint&&<a className="export-action" target="_blank" rel="noopener" href={providerHref({provider_export:"print"})}>{t("Print / PDF")}</a>}</>}</div>
+ {data.exportAllowed&&<a className="export-action" href={providerHref({provider_export:"csv"})}>{t("Export CSV")}</a>}
+ {data.printAllowed&&data.providerCanPrint&&<a className="export-action" target="_blank" rel="noopener" href={providerHref({provider_export:"print"})}>{t("Print / PDF")}</a>}</>}</div>
  <div className="tablewrap" role="region" aria-labelledby="provider-history-title" tabIndex={0}><table className="provider-history" aria-labelledby="provider-history-title"><thead><tr>
  {["Date / Time","Gateway / Source","TrxID","From Wallet","Customer Code","Customer","Amount","Payment Status","Type For","TrxStatus"].map(label=><th key={label} scope="col">{t(label)}</th>)}{!provider.print&&<th className="provider-screen-only" scope="col">{t("Action")}</th>}
  </tr></thead><tbody>
