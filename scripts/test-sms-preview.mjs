@@ -74,7 +74,7 @@ console.log("PASS: existing disabled SMS preview splits recipients, validates Ba
  const workspace={};
  const count=message=>({characterCount:message.length,encodedUnits:message.length,parts:message?1:0,encoding:"GSM-7",message});
  vm.runInNewContext(workspaceCode.outputText,{
-  exports:workspace,useUiLanguage:()=>({t:v=>v}),useRevalidator:()=>({revalidate(){}}),
+  exports:workspace,RestoreSectionDefaults:()=>{throw Error("Reset is tested separately; no reset during preview");},useUiLanguage:()=>({t:v=>v}),useRevalidator:()=>({revalidate(){}}),
   useState:initial=>{const i=hook++;if(!(i in state))state[i]=typeof initial==="function"?initial():initial;return[state[i],next=>{state[i]=typeof next==="function"?next(state[i]):next}];},
   useEffect:()=>{},useRef:()=>{const i=ref++;return refs[i]??(refs[i]={current:null});},
   require:name=>{assert.equal(name,"react/jsx-runtime");return{jsx,jsxs:jsx};},

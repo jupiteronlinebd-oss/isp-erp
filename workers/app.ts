@@ -1612,6 +1612,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/mikrotik/agent/admin") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/sync-selected-clients") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles") return "network.mikrotik.view";
+  if ((path === "/modules/mikrotik/telemetry/setup" || path === "/modules/mikrotik/telemetry/live") && (method === "GET" || method === "HEAD")) return "network.mikrotik.view";
   if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/modules/olts") return "network.devices.view";
   if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
@@ -1758,22 +1759,23 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    let paymentAuthorizationAudit:((staffId:number)=>Promise<void>)|undefined;
     try{
     const licenseResponse=await commercialGate(env,request,ctx);
     if(licenseResponse)return securityHeaders(licenseResponse);
     const gate=await installationGate(env,url.origin);
     if(gate)return securityHeaders(gate);
-    const moduleResponse=await moduleGate(env,path);
-    if(moduleResponse)return securityHeaders(moduleResponse);
     const page = documentPath(path);
-    const transfer=await import("../app/lib/transfer-access.server").then(m=>m.transferRequest(env,request));
-    if(transfer)return securityHeaders(transfer);
-    const inventoryVerification=(page.startsWith("/verify/") || page.startsWith("/inventory/verify/"));
-    if(inventoryVerification&&request.method!=="GET"&&request.method!=="HEAD")return securityHeaders(new Response(null,{status:405,headers:{Allow:"GET, HEAD","Referrer-Policy":"no-referrer"}}));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       const productResponse=await monitoringGate(env as MonitoringEnvironment,request,page);
       if(productResponse)return securityHeaders(productResponse);
     }
+    const moduleResponse=await moduleGate(env,path);
+    if(moduleResponse)return securityHeaders(moduleResponse);
+    const transfer=await import("../app/lib/transfer-access.server").then(m=>m.transferRequest(env,request));
+    if(transfer)return securityHeaders(transfer);
+    const inventoryVerification=(page.startsWith("/verify/") || page.startsWith("/inventory/verify/"));
+    if(inventoryVerification&&request.method!=="GET"&&request.method!=="HEAD")return securityHeaders(new Response(null,{status:405,headers:{Allow:"GET, HEAD","Referrer-Policy":"no-referrer"}}));
     if(path==="/bkash-v2-checkout"&&["GET","HEAD"].includes(request.method))return securityHeaders(Response.redirect(new URL("/client/pay/bkash-v2",url.origin),302));
     if(path==="/api/payments/integration/ping") {
       const {integrationPing}=await import("../app/lib/payment-integration-keys.server");
@@ -1952,10 +1954,10 @@ export default {
       const rights=await import("../app/lib/cascade.server").then(m=>m.cascade(env as AuthEnv,session));
       const level=rights.pathLevel(page);
       const mutation=!["GET","HEAD"].includes(request.method);
-      if(!checkAction(level,request.method,permission))return securityHeaders(forbidden(denial[level]));
+      if(!checkAction(level,request.method,permission))return securityHeaders(forbidden(denial[level],permission??undefined));
       if (permission && (!rights.permission(permission)||!hasPermission(session, permission))) {
-        if(permission==="payments.create"||permission.includes("credit"))return securityHeaders(forbidden("Bill Receive / Credit Permission Required · বিল গ্রহণ বা ক্রেডিটের অনুমতি প্রয়োজন।"));
-        return securityHeaders(forbidden());
+        if(permission==="payments.create"||permission.includes("credit"))return securityHeaders(forbidden("Bill Receive / Credit Permission Required · বিল গ্রহণ বা ক্রেডিটের অনুমতি প্রয়োজন।",permission));
+        return securityHeaders(forbidden(undefined,permission));
       }
       const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
       if (page === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
@@ -1973,7 +1975,13 @@ export default {
       if(mutation){
         const action=page==="/api/payments"?"payments.create":page==="/finance/reseller-wallets"?"reseller.credit":
           page==="/api/customers/bulk"?"customers.bulk":page==="/api/customers"?"customers.change":/^\/customers\/[^/]+\/edit$/.test(page)?"customers.update":null;
-        if(action)await rights.auditAction(action);
+        if(page==="/api/payments"&&action){
+          const auditedActor=session.staffId;
+          paymentAuthorizationAudit=async(staffId)=>{
+            if(staffId!==auditedActor)throw forbidden();
+            try{await rights.auditAction(action);}catch{throw new Response("Audit unavailable",{status:503});}
+          };
+        }else if(action)await rights.auditAction(action);
       }
 
       // Identity and location endpoints must work before business modules are provisioned.
@@ -2033,7 +2041,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || (path === "/api/network/devices" && !workspaceDeviceRequest)) { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly}));
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly,paymentAuthorizationAudit}));
     const secured=securityHeaders(response);
     if(inventoryVerification){secured.headers.set("Referrer-Policy","no-referrer");secured.headers.set("X-Robots-Tag","noindex, nofollow, noarchive");}
     if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&!request.headers.has("Authorization")&&request.method==="POST"){

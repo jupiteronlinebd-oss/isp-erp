@@ -154,6 +154,7 @@ vm.runInNewContext(output, {
     };
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
     if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
+    if (specifier === '../components/RestoreSectionDefaults') return loadLocalTypescript('app/components/RestoreSectionDefaults.tsx');
     if (specifier === '../components/StudioWorkspace') return loadLocalTypescript('app/components/StudioWorkspace.tsx');
     if (specifier === '../components/DeviceForm') return loadLocalTypescript('app/components/DeviceForm.tsx');
     if (specifier === '../components/MikrotikOneLineInstaller') return loadLocalTypescript('app/components/MikrotikOneLineInstaller.tsx');
@@ -1032,6 +1033,8 @@ async function verifyGlobalNetworkNavigation() {
   }).outputText,{
     exports:settings,
     require(specifier){
+      if(specifier==='./studio-dependencies.server')return loadLocalTypescript('app/lib/studio-dependencies.server.ts');
+      if(specifier==='./customer-entry-storage')return loadLocalTypescript('app/lib/customer-entry-storage.ts');
       if(specifier==='./sidebar-menu')return loadLocalTypescript('app/lib/sidebar-menu.ts');
       if(specifier==='./sidebar-store.server')return new Proxy({},{get:()=>unexpected});
       if(specifier==='./ui-catalog')return catalog;

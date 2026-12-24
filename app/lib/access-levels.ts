@@ -1,4 +1,4 @@
-import index from "../config/access-resources.json" with {type:"json"};
+import index from "../config/access-resources.json";
 export const resources:Record<string,{label:string;parent:string;path:string}>=index;
 export const presets=["None (Hide)","Read","Write","Full Access"];
 export const denial=[
@@ -6,8 +6,8 @@ export const denial=[
  "Read-Only Access: আপনার শুধুমাত্র তথ্য দেখার (Read) অনুমতি আছে। পরিবর্তন বা এক্সপোর্ট করার অনুমতি নেই।",
  "Write Permission Limited: আপনি তথ্য যোগ বা এডিট করতে পারবেন, কিন্তু ডিলিট, এক্সপোর্ট বা সেটিংস পরিবর্তনের অনুমতি নেই।"
 ];
-export function forbidden(message=denial[0]){
- return Response.json({success:false,error:message,message},{status:403,headers:{"Cache-Control":"private, no-store"}});
+export function forbidden(message=denial[0],requiredPermission?:string){
+ return Response.json({success:false,error:message,message,...(requiredPermission?{required_permission:requiredPermission}:{})},{status:403,headers:{"Cache-Control":"private, no-store"}});
 }
 const byPath=new Map(Object.entries(resources).filter(([,r])=>r.path).map(([k,v])=>[v.path.toLowerCase(),k]));
 const aliases:Record<string,string>={

@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 const ts = createRequire(import.meta.url)('typescript');
+const {moduleAccess,transferAccess,accessLevels,cascade}=createRequire(import.meta.url)("./fixtures/cascade-route-fixture.cjs");
 const context = vm.createContext({ Response, Request, Headers, URL, Date, crypto, TextEncoder, TextDecoder, Uint8Array, console, setTimeout, atob, btoa });
 const modules = new Map();
 function sourceModule(file) {
@@ -21,7 +22,13 @@ function sourceModule(file) {
     reportDiagnostics: true,
   });
   assert.equal(source.diagnostics?.length || 0, 0, 'TypeScript syntax in ' + absolute);
-  const module = new vm.SourceTextModule(source.outputText, { context, identifier: absolute });
+  const module = new vm.SourceTextModule(source.outputText, { context, identifier: absolute,
+    async importModuleDynamically(specifier){
+      if(specifier!=='./cascade.server')throw Error('Unexpected dynamic login dependency: '+specifier);
+      const imported=new vm.SyntheticModule(['cascade'],function(){this.setExport('cascade',cascade);},{context});
+      await imported.link(()=>{});await imported.evaluate();return imported;
+    }
+  });
   modules.set(absolute, module);
   return module;
 }
@@ -60,6 +67,10 @@ const workerExports = {};
 vm.runInNewContext(workerCode, {
   exports: workerExports,
   require(id) {
+    if(id==='../app/lib/module-access.server')return moduleAccess;
+    if(id==='../app/lib/transfer-access.server')return transferAccess;
+    if(id==='../app/lib/access-levels')return accessLevels;
+    if(id==='../app/lib/cascade.server')return {cascade};
     if (id === '../app/lib/auth.server') return auth;
     if (id === '../app/lib/client-auth.server') return clientAuth;
     if (id === '../app/lib/master-settings-groups') return masterSettingsGroups.namespace;
@@ -100,7 +111,7 @@ sqlite.exec(`
   CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE staff_direct_pop_scopes(staff_id INTEGER,pop_id INTEGER);
-  CREATE VIEW enterprise_staff_scopes AS SELECT staff_id FROM staff_branch_scopes UNION ALL SELECT staff_id FROM staff_direct_pop_scopes;
+  CREATE VIEW enterprise_staff_scopes AS SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes UNION ALL SELECT staff_id,NULL AS branch_id,pop_id FROM staff_direct_pop_scopes;
   CREATE TABLE roles(id INTEGER);
   CREATE TABLE permissions(id INTEGER,permission_key TEXT);
   CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
@@ -126,7 +137,7 @@ for (const [id, login, role, active, enabled] of staffFixtures) {
   sqlite.prepare('INSERT INTO staff_auth VALUES(?,?,?,?)').run(id, hash.passwordHash, hash.passwordSalt, hash.iterations);
   sqlite.prepare('INSERT INTO hrm_staff_account_controls VALUES(?,?,?,0)').run(id, login, enabled);
   sqlite.prepare('INSERT INTO staff_geo_login_policies VALUES(?,?)').run(id, id === 9 || id === 10 ? 'block' : id === 11 ? 'alert' : 'disabled');
-  sqlite.prepare('INSERT INTO staff_branch_scopes VALUES(?,1,100)').run(id);
+  if(role!=='admin'&&role!=='super_admin')sqlite.prepare('INSERT INTO staff_branch_scopes VALUES(?,1,100)').run(id);
   sqlite.prepare('INSERT INTO staff_role_assignments VALUES(?,1)').run(id);
 }
 sqlite.exec('INSERT INTO hrm_staff_permission_overrides VALUES(3,1,0),(3,3,1)');
@@ -147,7 +158,7 @@ function statement(sql, args = []) {
     async run() { sqlCalls.push({ sql, args }); if (failSql && sql.includes(failSql)) throw Error('Fixture audit unavailable'); const result = sqlite.prepare(sql).run(...args); return { success: true, meta: { changes: Number(result.changes) } }; },
   };
 }
-const env = { DB: { prepare: statement }, CACHE: {
+const env = { PAYMENT_POLICY_MODE:'owner_standalone', DB: { prepare: statement }, CACHE: {
   async get(key) { return cache.get(key) ?? null; },
   async put(key, value, options) { cache.set(key, value); cacheWrites.push({ key, value, options }); },
   async delete(key) { cache.delete(key); },
@@ -230,6 +241,21 @@ for (const [id, identifier, role] of staffFixtures.slice(0, 5)) {
   await auth.destroyStaffSession(env, bearer);
   assert.equal(await auth.getStaffSession(env, bearer), null, 'Revoked session cannot restore');
 }
+// A branch assignment overrides the legacy administrator wildcard even for a
+// newly authenticated session. The normal server session, not caller input,
+// is the authorization identity used by subsequent API requests.
+sqlite.exec('INSERT INTO staff_branch_scopes VALUES(2,1,100)');
+try{
+ reset(); response=await signIn('admin');
+ assert.equal(response.status,200);
+ const scopedBody=await response.json();
+ const scopedBearer=new Request('https://erp.example.invalid/api/mobile/session',{headers:{Authorization:'Bearer '+scopedBody.mobileToken}});
+ const scoped=await auth.getStaffSession(env,scopedBearer);
+ assert.equal(scoped.role,'scoped_admin');
+ assert.ok(!scoped.permissions.includes('*'));
+ assert.deepEqual([...scoped.permissions].sort(),['billing.view','customers.view']);
+ assert.equal((await (await sessionRoute.namespace.loader({request:scopedBearer,context:{cloudflare:{env}},params:{}})).json()).user.role,'scoped_admin');
+}finally{sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id=2');}
 reset(); response = await signIn(' c100 ', { kind: 'staff', role: 'admin' });
 let body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, 'client'); assert.equal(body.user, undefined);
 const clientBearer = new Request('https://erp.example.invalid/api/client/me', { headers: { Authorization: `Bearer ${body.mobileToken}` } });
@@ -356,6 +382,7 @@ for(const identifier of ['admin','C100']){
   }
 }
 const save=(actor,mode,expected)=>policy.saveLoginLocation(env,actor,mode,expected);
+sqlite.exec('INSERT INTO staff_branch_scopes VALUES(2,1,100)');
 await assert.rejects(save(admin,'off','on'),e=>e.status===403);
 sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id IN (1,2,3); INSERT INTO staff_direct_pop_scopes VALUES(2,22)');
 await assert.rejects(save(admin,'off','on'),e=>e.status===403);

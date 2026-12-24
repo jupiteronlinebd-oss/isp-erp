@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {registerHooks} from "node:module";
+import {createRequire} from "node:module";
 import {DatabaseSync} from "node:sqlite";
 import worker from "../apps/control-plane/worker.mjs";
 globalThis.fetch=()=>{throw Error("External requests prohibited")};
-registerHooks({resolve(spec,ctx,next){
- if(spec.startsWith(".")&&(spec.endsWith(".server")||spec.endsWith("access-levels")))spec+=".ts";
- return next(spec,ctx);
-}});
-const {moduleGate}=await import("../app/lib/module-access.server.ts");
-const {cascade,containsScope}=await import("../app/lib/cascade.server.ts");
-const {checkAction,denial,forbidden:response}=await import("../app/lib/access-levels.ts");
+// Bundle the actual application modules using the same JSON module import
+// semantics as the build; Node-only native import attributes are not needed.
+const {moduleAccess,accessLevels,cascade,containsScope}=createRequire(import.meta.url)("./fixtures/cascade-route-fixture.cjs");
+const {moduleGate}=moduleAccess;
+const {checkAction,denial,forbidden:response}=accessLevels;
 for (const [level,method,permission,ok] of [
  [0,"GET","customers.view",false],[1,"GET","customers.view",true],[1,"POST","customers.create",false],
  [2,"POST","customers.create",true],[2,"PUT","customers.update",true],[2,"POST","settings.update",false],

@@ -457,10 +457,20 @@ assert.equal(sqlite.prepare('SELECT status FROM tickets WHERE id=1').get().statu
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='support.ticket.update'").get().n,1);
 // A cashier with create/view rights cannot edit an existing payment reference.
 principal=actor(100,'manager',['payments.view','payments.create']);
+let authorizedAudits=0;
 const referenceChange={intent:'update',payment_id:1,reference:'DEMO-REVIEW'};
-assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,403);
+const auditedReferenceArgs=()=>{const requestArgs=args('/api/payments','POST',referenceChange),before=writes;
+ Object.assign(requestArgs.context,{verificationRequest:requestArgs.request,paymentAuthorizationAudit:async staffId=>{
+   assert.equal(staffId,100);assert.equal(writes,before,'Audit must precede the business mutation');authorizedAudits++;
+ }});return requestArgs;};
+assert.equal((await paymentApi.action(auditedReferenceArgs())).status,403);
+assert.equal(authorizedAudits,0,'Denied payment edit must not record authorization');
 principal=actor(100,'manager',['payments.view','payments.entry.edit']);
-assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,200);
+const noAudit=auditedReferenceArgs();delete noAudit.context.paymentAuthorizationAudit;
+await assert.rejects(paymentApi.action(noAudit),error=>error.status===503);
+assert.equal(authorizedAudits,0,'Missing Worker audit callback fails closed');
+assert.equal((await paymentApi.action(auditedReferenceArgs())).status,200);
+assert.equal(authorizedAudits,1,'Allowed edit requires exactly one authorization audit');
 assert.equal(sqlite.prepare("SELECT reference FROM payments WHERE id=1").get().reference,'DEMO-REVIEW');
 assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM payment_change_history WHERE payment_id=1 AND field_name='reference'").get().n,1);
 principal=actor();sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id=100');

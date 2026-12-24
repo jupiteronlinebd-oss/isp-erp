@@ -1,6 +1,6 @@
 import {resources,allowedLevel,resourceOf,forbidden,actionLevel} from "./access-levels";
-import actions from "../config/access-actions.json" with {type:"json"};
-import catalog from "../config/access-capabilities.json" with {type:"json"};
+import actions from "../config/access-actions.json";
+import catalog from "../config/access-capabilities.json";
 import type {AuthEnv,StaffSession} from "./auth.server";
 import {installationTenant} from "./installation-identity.server";
 import {moduleAccess} from "./module-access.server";
@@ -33,9 +33,10 @@ async function subject(db:D1Database,id:number):Promise<Subject|null>{
 }
 export async function cascade(env:AuthEnv,actor:StaffSession){
  const db=env.DB,tenant=await installationTenant(env),store="access.cascade.v1."+tenant;
- const [me,access,record]=await Promise.all([subject(db,actor.staffId),moduleAccess(env),
+ const [candidate,access,record]=await Promise.all([subject(db,actor.staffId),moduleAccess(env),
    db.prepare("SELECT value FROM settings WHERE key=?").bind(store).first<{value:string}>()]);
- if(!me)return denied();
+ if(!candidate)return denied();
+ const me:Subject=candidate;
  const raw=record?.value??null;
  const policy:Policy=JSON.parse(raw??"{}");
  const owner=admin(me)&&!me.scopes.length&&actor.role===me.role;

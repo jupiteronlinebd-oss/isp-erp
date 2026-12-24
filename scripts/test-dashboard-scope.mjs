@@ -10,7 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildSync } from 'esbuild';
 
 let principal=null;
+const {fixtureCascade,accessLevels,moduleAccess}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
+context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId));
+Object.assign(context,accessLevels,moduleAccess);
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
 context.published=async()=>({revision:0,config:{navigation:{items:[]}}});
@@ -85,7 +88,7 @@ Object.assign(context,settingsModule.exports);
 const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context,{
   async importModuleDynamically(specifier){
-    const stubs=specifier==="./lib/enterprise-controls.server"?{featureEnabled:async()=>false}:
+    const stubs=specifier==="./lib/cascade.server"?{cascade:context.cascade}:specifier==="./lib/enterprise-controls.server"?{featureEnabled:async()=>false}:
       specifier==="./lib/collector-profiles.server"?{canManageCollector:async()=>false,canOperateCollector:async()=>false}:null;
     if(!stubs)throw Error("Optional dashboard dependency unavailable: "+specifier);
     const mod=new vm.SyntheticModule(Object.keys(stubs),function(){for(const [name,value] of Object.entries(stubs))this.setExport(name,value);},{context});

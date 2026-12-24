@@ -187,6 +187,7 @@ const masterSettingsAccess=load("app/lib/master-settings-access.server.ts",{
  "./master-settings-groups":load("app/lib/master-settings-groups.ts"),
 });
 const masterSettings=load("app/routes/settings.master.tsx",{
+ "../lib/module-access.server":(await import("./fixtures/cascade-route-fixture.cjs")).default.moduleAccess,
  "../lib/master-settings-access.server":masterSettingsAccess,
  "../lib/commercial-license-registry.server":{canManageLicenses:async()=>{throw Error("Restricted staff must not load the registry")}},
  "../lib/login-location.server":{loginLocationRequired:async()=>{throw Error("Do not read global settings for restricted staff")}},
