@@ -806,6 +806,16 @@
         }
       ],
       "acceptance_evidence": "Exact source 877a60675db1422922c424c4295d373211541850: Validate ERP Build run 51344908027 passed; push ERP Preflight 51344895790 passed. PR isolated check 51344907686 rejected the previous owner-locked hash. Revised exact PR and Main checks, safe production release and post-live verification still required."
+    },
+    {
+      "owner_approval": "2026-12-24 owner approved exact frozen reference relocation and private constitution staging, with no production deploy or history rewrite.",
+      "reason": "Move two byte-identical executable reference fences to a neutral data asset; retain the original policy-region verification until encrypted baseline import is verified.",
+      "previous_baseline": "b6b0dd4aa92cf10c032400c6c14c5d67eda13e70",
+      "affected_boundaries": [
+        "legacy-owner-reference",
+        "freeze-guard"
+      ],
+      "acceptance_evidence": "Local exact fence hash and full protected-boundary verification; private source cutover requires separate verified import receipt."
     }
   ],
   "protected": [
@@ -826,9 +836,9 @@
     {"id":"legacy-command-contract","path":"app/lib/customer-connection.server.ts","kind":"typescript-declarations","names":["DesiredConnection","validPositive","validState","pullConnectionCommands","acknowledgeConnectionCommand"],"sha256":"47d29a5e1d1591cd6e991eba150f4598ba8ed43a9c11a2d4dc73098ece3fc5d7"},
     {"id":"worker-route-identifiers","path":"workers/app.ts","kind":"typescript-declarations","names":["publicPppoeAgent","publicMikrotikInstaller"],"sha256":"d7056a45689c886f2cc8fa3173261e366237001708b2b271e66f08c4d0c6e8cb"},
     {"id":"worker-agent-routes","path":"workers/app.ts","kind":"typescript-if","conditions":["publicMikrotikInstaller","path===\"/api/mikrotik/tasks/poll\"||path===\"/api/mikrotik/tasks/ack\"","path === \"/api/mikrotik/agent/poll\"","path === \"/api/mikrotik/agent/ack\"","publicPppoeAgent"],"sha256":"bb591991247ee319a34b7e709c77de2de823139350da0e2a4cda38eb5918b755"},
-    {"id":"legacy-owner-reference","path":"AI_RULES.md","kind":"markdown-fences","language":"routeros","count":2,"sha256":"d7b8a560a2df530ddc34372a43bee13df8b29a1fa82b5d5b216e27aecd46d27c"},
+    {"id":"legacy-owner-reference","path":"app/lib/mikrotik-v7-frozen-reference.txt","kind":"markdown-fences","language":"routeros","count":2,"sha256":"d7b8a560a2df530ddc34372a43bee13df8b29a1fa82b5d5b216e27aecd46d27c"},
     {"id":"owner-freeze-policy","path":"AI_RULES.md","kind":"text-region","start":"<!-- BEGIN owner-approved PPPoE installer lifetime freeze -->","end":"<!-- END owner-approved PPPoE installer lifetime freeze -->","sha256":"3b2d37e88953eda36e48aa9755805006f3fb2cd298a499b2e7ce4d488d0a279b"},
-    {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"d83a7ae152e3bd1816acc062c4e299103b668caec8fcf06cd96d745c12bcfa6b"},
+    {"id":"freeze-guard","path":"scripts/test-mikrotik-pppoe-freeze.mjs","kind":"file","sha256":"dc5ff694f7759f80056f067713edf35caf6fa9fe4d33bb4c4ad664238a4b256c"},
     {"id":"shared-connection-control","path":"app/components/customer-connection-control.tsx","kind":"typescript-declarations","names":["State","Control","AgentStatus","Read","connectionStatusBadge","CustomerConnectionControl"],"sha256":"e1df9c915daee243d3df5b19af61b84c9a27ba109d436e3208204d5e7eecee15"},
     {"id":"shared-connection-control-style","path":"app/components/customer-connection-control.css","kind":"file","sha256":"ec02b31dd0d49884ec6869a097219b725fb7c6651d70867f1ff9c1fa6a81cb89"},
     {"id":"customer-zone-selection","path":"app/routes/customers.$customerId.edit.tsx","kind":"typescript-declarations","names":["CustomerLocationSelection","locationOptionId","readCustomerLocation"],"sha256":"cf76963c534be7ce0979c66483ca9420c49ebf119687f6b5f2f396c8a98b009c"},

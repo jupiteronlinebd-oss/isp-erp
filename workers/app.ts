@@ -1773,6 +1773,9 @@ export default {
       const {integrationPing}=await import("../app/lib/payment-integration-keys.server");
       return securityHeaders(await integrationPing(env,request));
     }
+    if(path==="/api/security-audit-monitor/github-webhook"){
+      return securityHeaders(await import("../app/lib/security-audit-monitor.server").then(m=>m.securityAuditGithubWebhook(env,request)));
+    }
     if(path==="/api/webhooks/bkash-merchant") {
       const {merchantWebhook}=await import("../app/lib/payments-suite-webhook.server");
       return securityHeaders(await merchantWebhook(env,request));
@@ -1814,7 +1817,7 @@ export default {
     }
     // Both heartbeat actions authenticate and renew only the caller’s own session.
     // Only the exact POST evidence resource route has independent device authentication.
-    const publicPaths = new Set([...(path==="/api/recovery-agent"&&request.method==="POST"?[path]:[]),...(path==="/api/upstream-agent"&&["GET","POST"].includes(request.method)?[path]:[]),...(path==="/api/mobile/presentation"&&request.method==="GET"?[path]:[]),...(page==="/billing/lookup"&&["GET","HEAD","POST"].includes(request.method)?[page]:[]),...(path==="/api/support/consent-diagnostics"&&request.method==="GET"&&(env as Env & {ERP_SUPPORT_MODE?:string}).ERP_SUPPORT_MODE==="consent-diagnostics-v1"?[path]:[]),...(page==="/install"&&["GET","HEAD"].includes(request.method)&&(env as Env & {ERP_INSTALL_MODE?:string}).ERP_INSTALL_MODE==="isolated-d1-v1"?["/install"]:[]),...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
+    const publicPaths = new Set([...(path==="/api/ai-constitution"&&request.method==="GET"?[path]:[]),...(path==="/api/recovery-agent"&&request.method==="POST"?[path]:[]),...(path==="/api/upstream-agent"&&["GET","POST"].includes(request.method)?[path]:[]),...(path==="/api/mobile/presentation"&&request.method==="GET"?[path]:[]),...(page==="/billing/lookup"&&["GET","HEAD","POST"].includes(request.method)?[page]:[]),...(path==="/api/support/consent-diagnostics"&&request.method==="GET"&&(env as Env & {ERP_SUPPORT_MODE?:string}).ERP_SUPPORT_MODE==="consent-diagnostics-v1"?[path]:[]),...(page==="/install"&&["GET","HEAD"].includes(request.method)&&(env as Env & {ERP_INSTALL_MODE?:string}).ERP_INSTALL_MODE==="isolated-d1-v1"?["/install"]:[]),...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
     if(page==="/pay/expired"&&["GET","HEAD"].includes(request.method)) publicPaths.add(page);
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
     if(path==="/api/collector/node" && request.method==="POST") publicPaths.add(path); // Enrolled node or single-use POP enrollment credential.
@@ -2050,6 +2053,9 @@ export default {
     }
     if(event.cron==="*/5 * * * *"&&(env as {BKASH_V2_ENABLED?:string}).BKASH_V2_ENABLED==="true"&&(env as MonitoringEnvironment).ISP_PRODUCT_MODE!=="monitoring"){
       ctx.waitUntil(import("../app/lib/bkash-v2.server").then(m=>m.recoverBkashV2(env)).catch(()=>console.warn("bKash V2 reconciliation unavailable")));
+    }
+    if(event.cron==="*/5 * * * *" && (env as {SECURITY_AUDIT_ROOT_KEY?:string}).SECURITY_AUDIT_ROOT_KEY){
+      ctx.waitUntil(import("../app/lib/security-audit-monitor.server").then(m=>m.runSecurityAudit(env)).catch(()=>console.warn("Security audit monitor unavailable")));
     }
     const collectorAutomation=()=>import("../app/lib/collector-automation.server")
       .then(({runCollectorAutomations})=>runCollectorAutomations(env,event.scheduledTime))

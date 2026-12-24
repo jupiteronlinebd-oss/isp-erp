@@ -69,12 +69,24 @@ const fakeDb={prepare(sql){
   throw Error("Unexpected fixture query "+sql);
  }};
 }};
+let nativeOwner=true;
 const {hubProjection,hubAuditReview}=load("app/lib/system-hub-projections.server.ts",{
  "./auth.server":{hasPermission:()=>true},
+ "./master-settings-access.server":{platformSettingsOwner:async()=>nativeOwner},
  "./storage-governance.server":{readStorageGovernance:async()=>({d1_bytes:11,d1_usage_percent:25})},
  "./storage-routing-draft.server":{readStorageRoutingDraft:async()=>({draft:{profiles:[]}})}
 });
 const c={env:{DB:fakeDb},tenant:"fixture-tenant",actor:{staffId:7,role:"super_admin"}};
+for(const [section,to,label] of [["constitution","/settings/ai-constitution","Open native AI & System Rules"],["security-monitor","/settings/security-audit-monitor","Open native Platform Security Audit Monitor"]]){
+ const start=queries.length; const p=await hubProjection(c,section); assert.equal(queries.length,start);
+ assert.equal(p.links?.length,1);assert.equal(p.links?.[0]?.to,to);assert.equal(p.links?.[0]?.label,label);
+ language="en";assert.ok(render(unlocked,section,p).includes('href="'+to+'"'));assert.ok(!render(locked,section,p).includes(to));
+ root={platformOwner:false,hiddenMenuPaths:[]};assert.ok(!render(unlocked,section,p).includes('href="'+to+'"'));
+ root={platformOwner:true,hiddenMenuPaths:[to]};assert.ok(!render(unlocked,section,p).includes('href="'+to+'"'));
+ root={platformOwner:true,hiddenMenuPaths:["/storage-governance"]};language="bn";
+ assert.ok(render(unlocked,section,p).includes(section==="constitution"?"এআই ও সিস্টেম নিয়ম":"প্ল্যাটফর্ম নিরাপত্তা অডিট"));
+ nativeOwner=false;assert.equal((await hubProjection(c,section)).links?.length??0,0);nativeOwner=true;
+}
 const sessions=await hubProjection(c,"sessions"),json=JSON.stringify(sessions);
 assert.match(json,/198\.51\.100\.\*/);
 assert.match(json,/"browser":"Chrome"/);

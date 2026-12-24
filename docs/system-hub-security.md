@@ -53,3 +53,6 @@ require same origin; private no-store responses; no external calls.
 Tests use isolated SQLite with synthetic owner/passkey credentials and
 actual Web Crypto ECDSA verification; no live accounts, security PIN
 provisioning, data migration, production access or provider writes.
+
+## Native constitution and audit monitor composition
+The existing private constitution and platform security audit monitor are now registered as actual Hub sections. Their links are produced by a server-side owner-verification projection after PIN unlock, and respect native sidebar visibility. The existing independent routes continue to enforce their own owner authorization, approval and credential controls; the machine bearer API and signed inbound webhook retain their separate authentication. No native operation is proxied through a generic Hub action API. The original constitution remains tracked pending independent encrypted baseline import and readback verification; this branch does not provision or activate production services.

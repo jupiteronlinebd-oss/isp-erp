@@ -1,9 +1,10 @@
 import type {HubContext} from "./system-hub-access.server";
 import {hasPermission} from "./auth.server";
+import {platformSettingsOwner} from "./master-settings-access.server";
 import {readStorageGovernance} from "./storage-governance.server";
 import {readStorageRoutingDraft} from "./storage-routing-draft.server";
 
-export const hubSections=["overview","vault","sessions","audit","backup","storage","collector"] as const;
+export const hubSections=["overview","vault","sessions","audit","backup","storage","collector","constitution","security-monitor"] as const;
 export type HubSection=typeof hubSections[number];
 export const hubSection=(v:string|null):HubSection=>hubSections.includes(v as HubSection)?v as HubSection:"overview";
 type Metric={label:string;value:number|string|null};
@@ -67,6 +68,11 @@ export async function hubProjection(c:HubContext,section:HubSection):Promise<Hub
    metrics.push({label:"Enabled enrolled collectors",value:await count(c,"SELECT count(*) n FROM collector_hosts WHERE tenant_id=? AND enabled=1 AND token_hash IS NOT NULL",c.tenant)});
    links.push({to:"/network/collector/ubuntu",label:"Open native Collector & Nodes"});
   }
+  return {section,metrics,links};
+ }
+ if(section==="constitution"||section==="security-monitor"){
+  if(!await platformSettingsOwner(c.env,c.actor))return {section,metrics};
+  links.push(section==="constitution"?{to:"/settings/ai-constitution",label:"Open native AI & System Rules"}:{to:"/settings/security-audit-monitor",label:"Open native Platform Security Audit Monitor"});
   return {section,metrics,links};
  }
  return {section,metrics};

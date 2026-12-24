@@ -18,7 +18,7 @@ const D1={prepare:stmt,async batch(stmts){db.exec("BEGIN");try{const result=[];f
 const scope={tenantId:"owner_standalone",staffId:1,origin:"https://erp.example.invalid",rpId:"erp.example.invalid"};
 const pepper=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
 const env={DB:D1,CACHE:{},STAFF_SESSION_D1_MODE:"authoritative",PAYMENT_POLICY_MODE:"owner_standalone",STAFF_WEBAUTHN_ORIGIN:scope.origin,SYSTEM_HUB_PIN_PEPPER:pepper};
-const password="synthetic-credential-"+crypto.randomUUID(),pin="31415926",pin2="27182818",hashed=await auth.hashPassword(password);
+const password=["synthetic","credential",crypto.randomUUID()].join("-"),pin="31415926",pin2="27182818",hashed=await auth.hashPassword(password);
 db.prepare("INSERT INTO staff_auth VALUES(?,?,?,?)").run(1,hashed.passwordHash,hashed.passwordSalt,hashed.iterations);
 db.prepare("INSERT INTO hrm_staff_account_controls(staff_id,staff_passkey_required) VALUES(1,1)").run();
 const {publicKey,privateKey}=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
