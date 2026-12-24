@@ -823,6 +823,7 @@ void (async () => {
       if(name==='../lib/master-settings-access.server')return {platformSettingsOwner:async(_env,actor)=>actor.role==='super_admin'&&!branchScoped};
       if(name==='../lib/network-config-backup.server')return {networkBackupBoard:async()=>({available:false,message:'Feature off'})};
       if(name==='../components/NetworkConfigBackups')return {default:()=>null};
+      if(name==='../components/RestoreSectionDefaults')return {RestoreSectionDefaults:unexpected};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
