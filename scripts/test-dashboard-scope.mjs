@@ -10,9 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildSync } from 'esbuild';
 
 let principal=null;
+let cardLevels={};
 const {fixtureCascade,accessLevels,moduleAccess}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
-context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId));
+context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId),[],cardLevels);
 Object.assign(context,accessLevels,moduleAccess);
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
@@ -236,6 +237,37 @@ const apiReadStart=queries;const limitedApi=await apiCall();
 assert.equal(limitedApi.status,200);assert.equal(limitedApi.headers.get('Cache-Control'),'no-store');
 assert.ok(Object.values((await limitedApi.json()).data).every(value=>value===0));
 assert.equal(queries,apiReadStart,'Dashboard-only API must not read module totals');
+// These are real persisted-level decisions in the isolated cascade store,
+// not a mocked `cards()` return. Both card ceilings and module read permission
+// must independently redact the actual route's JSON. A scoped grant still
+// returns exactly the assigned POP's two customer counts.
+principal=actor(100,['dashboard.view','customers.view']);
+try {
+  for (const [levels,total,active] of [
+    [{},2,2],
+    [{'card.total_client':0},0,2],
+    [{'card.running_clients':0},2,0],
+    [{'widget.clients':0},2,0],
+    [{'card.total_client':0,'card.running_clients':0},0,0],
+  ]) {
+    cardLevels=levels;
+    const response=await apiCall();
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    const {data}=await response.json();
+    assert.equal(data.customers,total,JSON.stringify(levels));
+    assert.equal(data.activeCustomers,active,JSON.stringify(levels));
+  }
+  cardLevels={'action.customers.view':0};
+  const before=queries;
+  const response=await apiCall();
+  assert.equal(response.status,200);
+  const {data}=await response.json();
+  assert.equal(data.customers,0);
+  assert.equal(data.activeCustomers,0);
+  assert.equal(queries,before,'A revoked customer read must not query customer totals');
+} finally {cardLevels={};}
+
 const domainTables={
   billing:/\b(?:FROM|JOIN) (?:invoices|payments)\b/i,
   support:/\b(?:FROM|JOIN) tickets\b/i,

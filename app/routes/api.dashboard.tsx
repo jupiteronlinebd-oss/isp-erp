@@ -47,8 +47,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // The Worker checks dashboard.view, but that does not grant permission to
     // read every module's aggregates. Keep the API aligned with dashboard cards.
     const scoped = {
-      customers: rights.cards("card.total_client")&&canRead("customers.view") ? stats.customers : 0,
-      activeCustomers: rights.cards("card.running_clients")&&rights.cards("widget.clients")&&canRead("customers.view") ? stats.activeCustomers : 0,
+      customers: canRead("customers.view")&&rights.cards("card.total_client") ? stats.customers : 0,
+      activeCustomers: canRead("customers.view")&&rights.cards("card.running_clients")&&rights.cards("widget.clients") ? stats.activeCustomers : 0,
       invoices: canRead("billing.view") ? stats.invoices : 0,
       unpaidInvoices: canRead("billing.view") ? stats.unpaidInvoices : 0,
       payments: canRead("payments.view", "billing.view") ? stats.payments : 0,

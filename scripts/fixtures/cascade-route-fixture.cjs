@@ -18,11 +18,12 @@ const result = {exports:{}};
 new Function("module","exports","require",compiled)(result,result.exports,require);
 const real = result.exports;
 
-async function fixtureCascade(_env, actor, scopes = [], capabilities = []) {
+async function fixtureCascade(_env, actor, scopes = [], capabilities = [], levels = {}) {
   assert.ok(actor && Number.isSafeInteger(actor.staffId) && actor.staffId > 0);
   const choice={on:true,by:1,at:"2026-01-01T00:00:00Z",delegated:false,assignment:JSON.stringify(scopes)};
   const entries=Object.fromEntries(capabilities.map(k=>[k,choice]));
-  const policy={["staff:"+actor.staffId]:entries};
+  const staffLevels=Object.fromEntries(Object.entries(levels).map(([k,level])=>[k,{...choice,on:level>0,level}]));
+  const policy={["staff:"+actor.staffId]:{...entries,...staffLevels}};
   for(const scope of scopes){
     if(scope.branch_id!==null)policy["branch:"+scope.branch_id]=entries;
     if(scope.pop_id!==null)policy["pop:"+scope.pop_id]=entries;
