@@ -7,13 +7,15 @@ export const masterGroups = [
  {id:"staff",en:"Staff, Security & UI Studio",bn:"স্টাফ, নিরাপত্তা ও ডিজাইন"},
 ] as const;
 export type MasterGroupId=(typeof masterGroups)[number]["id"];
-export type PlatformSettingsArea="subscription"|"collector"|"storage"|"recovery"|"ui_studio";
+export type PlatformSettingsArea="subscription"|"collector"|"storage"|"recovery"|"ui_studio"|"system_hub";
 export const mobileSettingsPaths=["/mobile-app","/downloads/android","/settings/mobile-presentation"] as const;
 export function isMobileSettingsLink(to:string){
  const path=to.split(/[?#]/,1)[0].replace(/\/$/,"");
  return mobileSettingsPaths.some(x=>path===x||path.startsWith(x+"/"))||/\/[^/]+\.apk$/i.test(path);
 }
 export const platformSettingsRoutes:Readonly<Record<string,PlatformSettingsArea>>={
+ "/system-hub":"system_hub",
+ "/api/system-hub":"system_hub",
  "/settings/software-subscription":"subscription",
  "/network/collector/ubuntu":"collector",
  "/storage-governance":"storage",

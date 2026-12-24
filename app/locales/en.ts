@@ -1,4 +1,5 @@
 export const en = {
+  "System Hub": "System Hub",
   // Built-in network labels, phase 2. Earlier entries keep precedence in reverse lookups.
   "% loss": "% loss",
   "(unavailable)": "(unavailable)",

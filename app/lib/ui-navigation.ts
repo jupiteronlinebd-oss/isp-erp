@@ -12,6 +12,7 @@ export const mikrotikDestinations = [
 export const mikrotikMenuItems=mikrotikDestinations.filter(link=>"catalogIndex" in link);
 
 type NetworkLink = {key:string;to:string;label:string;bn:string};
+export const systemHubLink:NetworkLink={key:"system.hub",to:"/system-hub",label:"System Hub",bn:"সিস্টেম হাব"};
 export const inactivePendingClientsLink:NetworkLink={key:"nav0.1.inactive-pending",to:"/customers/inactive-pending",label:"Pending & Inactive List",bn:"অপেক্ষমাণ ও নিষ্ক্রিয় গ্রাহক তালিকা"};
 export const clientLifecycleLinks = {
   pending:{to:inactivePendingClientsLink.to+"?billing_status=pending",label:"Pending Client",bn:"অপেক্ষমাণ গ্রাহক"},

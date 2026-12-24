@@ -1,4 +1,5 @@
 export const bn = {
+  "System Hub": "সিস্টেম হাব",
   // Built-in network labels, phase 2. Earlier entries keep precedence in reverse lookups.
   "% loss": "% লস",
   "(unavailable)": "(পাওয়া যাচ্ছে না)",
