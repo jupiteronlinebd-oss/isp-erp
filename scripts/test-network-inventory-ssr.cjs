@@ -917,7 +917,18 @@ async function verifyNetworkInventoryLoaderFailures() {
     assert.equal(labelsEn[key],key);
     assert.equal(labelsBn[key],text);
   }
-  assert.ok(shell.includes('["/network","Network"') && shell.includes('hardwareVisible(path)') && shell.includes('to={path}'),'The existing dashboard shortcut remains Network');
+  // The owner moved dashboard actions into a four-action receipt. Keep the
+  // Network destination in the permission-filtered mobile dock, and ensure
+  // Router Online uses its existing MikroTik route rather than a duplicate
+  // customer-monitoring shortcut. The real browser suite checks visibility,
+  // action order and targets across permissions, themes and screen widths.
+  const {defaultTopMenu,topMenuItems}=loadLocalTypescript('app/lib/dashboard-layout.ts');
+  assert.deepEqual(Array.from(defaultTopMenu),['routers','newClient','receive','tickets']);
+  assert.equal(topMenuItems.find(item=>item.id==='routers').to,'/modules/mikrotik');
+  assert.match(shell,/\{path:"\/network",name:"Network",icon:[^,]+,permission:"network\.view"\}/,'Network remains a mobile destination');
+  assert.match(shell,/staffDock\.filter\(\(\{path,permission\}\)=>hardwareVisible\(path\)/,'Network uses the projected hardware permissions');
+  assert.match(shell,/item\.to!==clientMonitoringLink\.to&&hardwareVisible\(item\.to\)/,'Dashboard quick actions exclude the monitoring shortcut and retain route permissions');
+  assert.match(shell,/data-header-shortcut=\{item\.id\}/);
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});

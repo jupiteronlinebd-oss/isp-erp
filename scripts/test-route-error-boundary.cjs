@@ -60,6 +60,18 @@ const appearanceLibrary = {}, appearanceShell = {};
 const transpileFixture = file => ts.transpileModule(fs.readFileSync(file,'utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText;
+// Use the genuine static icon paths for the new sidebar component, while
+// retaining strict dependency and API-call guards in all three root contexts.
+const referenceDesign = {};
+vm.runInNewContext(transpileFixture('app/components/ReferenceDesign.tsx'), {
+  exports:referenceDesign,
+  require(name) {
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    throw Error('Unexpected reference design dependency: '+name);
+  },
+});
+assert.equal(typeof referenceDesign.referencePaths.network,'string');
+studioImports['./components/ReferenceDesign']=referenceDesign;
 vm.runInNewContext(transpileFixture('app/lib/erp-appearance.ts'), {exports:appearanceLibrary});
 vm.runInNewContext(transpileFixture('app/components/ThemeAppearanceProvider.tsx'), {
   exports:appearanceShell,
