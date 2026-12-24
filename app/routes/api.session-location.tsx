@@ -5,6 +5,13 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache
 const unavailable=()=>json({success:false,error:"Session location verification temporarily unavailable; retry shortly",retryable:true},503);
 async function currentGeoMode(env:AuthEnv,request:Request,session:{staffId:number;role:string}):Promise<GeoMode>{
  if(session.role==="admin"||session.role==="super_admin"||!(await isStaffGeoEnforced(env,request)))return"disabled";
+ // The scoped administrator projection narrows RBAC, not the underlying
+ // administrator's established GPS policy. Confirm the authoritative role;
+ // an unrelated stored role named scoped_admin must not gain an exemption.
+ if(session.role==="scoped_admin"){
+  const staff=await env.DB.prepare("SELECT role FROM staff WHERE id=? AND is_active=1").bind(session.staffId).first<{role:string}>();
+  if(staff?.role==="admin"||staff?.role==="super_admin")return"disabled";
+ }
  return staffGeoPolicyMode(env,session.staffId);
 }
 export async function loader({request,context}:import("react-router").LoaderFunctionArgs){

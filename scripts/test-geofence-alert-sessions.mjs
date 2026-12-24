@@ -14,7 +14,8 @@ function loadTs(file,imports={},source=readFileSync(file,'utf8')){
  runInNewContext(code,{exports,require(id){assert.ok(Object.hasOwn(imports,id),'Unexpected import '+id);return imports[id]},crypto:webcrypto,TextEncoder,TextDecoder,URL,Request,Response,Headers,Date:Clock,console,setTimeout},{filename:file,timeout:5000});
  return exports;
 }
-const auth=loadTs('app/lib/auth.server.ts');
+const realAccess=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
+const auth=loadTs('app/lib/auth.server.ts',{'./cascade.server':{cascade:realAccess.cascade}});
 const continuity=loadTs('app/lib/session-continuity.server.ts');
 const geo=loadTs('app/lib/hrm-login-geofence.ts');
 const route=loadTs('app/routes/api.session-location.tsx',{'../lib/auth.server':auth,'../lib/hrm-login-geofence':geo});
@@ -37,6 +38,10 @@ workerImports['../app/lib/master-settings-groups']=loadTs('app/lib/master-settin
 workerImports['../app/lib/commercial-license.server']={commercialGate:async()=>null};
 workerImports['../app/lib/installation-guard.server']={installationGate:async()=>null};
 workerImports['../app/lib/auth.server']=auth;
+workerImports['../app/lib/access-levels']=realAccess.accessLevels;
+workerImports['../app/lib/module-access.server']=realAccess.moduleAccess;
+workerImports['../app/lib/cascade.server']={cascade:realAccess.cascade};
+workerImports['../app/lib/transfer-access.server']=realAccess.transferAccess;
 workerImports['../app/lib/session-continuity.server']=continuity;
 workerImports['react-router']={createRequestHandler:()=>async(request,context)=>{
  dispatched++;
@@ -63,6 +68,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
   CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT);
   CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
   CREATE TABLE hrm_attendance_locations(id INTEGER PRIMARY KEY,name TEXT,latitude REAL,longitude REAL,radius_m REAL,is_active INTEGER,branch_id INTEGER);
   CREATE TABLE staff_geo_session_checkpoints(id INTEGER PRIMARY KEY,staff_id INTEGER,event_type TEXT,verdict TEXT,latitude REAL,longitude REAL,accuracy_m REAL,nearest_location_id INTEGER,ip_address TEXT);
   CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
@@ -77,6 +83,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
   INSERT INTO hrm_attendance_locations VALUES(1,'Assigned office',23.71,90.41,200,1,1),(2,'Other branch',24,91,200,1,2);
  `);
  sqlite.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
+ sqlite.exec(readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8'));
  sqlite.prepare('UPDATE staff SET role=? WHERE id=11').run(role);
  if(mode!==null)sqlite.prepare('INSERT INTO staff_geo_login_policies VALUES(11,?)').run(mode);
  if(geoRow)sqlite.prepare('INSERT INTO staff_geo_active_sessions VALUES(?,11,?)').run(digest,now-age);
@@ -89,7 +96,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
   async all(){queries.push(sql);if(failures.sql?.(sql))throw Error('Fixture private DB outage');return{results:sqlite.prepare(sql).all(...args)}},
   async run(){queries.push(sql);if(failures.sql?.(sql))throw Error('Fixture private DB outage');const result=sqlite.prepare(sql).run(...args);return{success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}}}
  }}
- const env={DB:{prepare:statement},CACHE:{
+ const env={PAYMENT_POLICY_MODE:'owner_standalone',DB:{prepare:statement},CACHE:{
   async get(key){if(failures.kv)throw Error('Fixture private KV outage');if(failures.beforeGet)failures.beforeGet(key);return cache.get(key)??null},
   async put(key,value,options){puts.push({key,value,options});cache.set(key,value)},
   async delete(key){deletes.push(key);cache.delete(key)}
@@ -159,6 +166,19 @@ test('current admin promotion and disabled policy immediately stop the GPS requi
    for(const request of [{},{method:'POST',payload:{}}]){const r=await f.call(request);assert.equal(r.status,200);assert.equal(r.body.required,false);assert.equal(r.body.timeout_enforced,false)}
    assert.equal(f.verified(),now-300_000);assert.equal(f.events().length,0);f.unchangedSession();
    assert.equal(f.queries.filter(q=>q.includes('SELECT last_verified_ms')).length,0,'Exempt accounts must not depend on geo metadata');
+  }finally{f.close()}
+ }
+});
+test('scoped admin GPS exemption keeps bounded permissions and requires authoritative admin role',async()=>{
+ for(const role of ['admin','super_admin','scoped_admin']){
+  const f=await fixture({mode:'block',role,age:20_000});try{
+   const session=await auth.getStaffSession(f.env,f.request());
+   assert.equal(session?.role,'scoped_admin');
+   assert.ok(!session?.permissions.includes('*'),'Scoped roles never gain a wildcard');
+   const result=await f.call();
+   assert.equal(result.status,200);
+   assert.equal(result.body.required,role==='scoped_admin');
+   assert.equal(result.body.timeout_enforced,role==='scoped_admin');
   }finally{f.close()}
  }
 });
