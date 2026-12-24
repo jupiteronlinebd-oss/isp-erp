@@ -88,6 +88,10 @@ async function run(){
       await check("dashboard "+[width,theme,lang].join(" "),async()=>{
         await load(width,"dashboard&pending_case=full&theme="+theme+"&language="+lang);
         await bar.locator("[data-header-shortcut=routers]").waitFor();
+        const heading=page.locator(".central-overview .jbd-panel-head:has(#overview-heading)");
+        assert.equal((await heading.innerText()).trim(),lang==="bn"?"অ্যানালাইজার":"Analyzer");
+        if(width<=850)assert.ok(await page.locator(".j-staff-dock small").evaluateAll(labels=>
+          labels.length>0&&labels.every(el=>el.scrollWidth<=el.clientWidth+1)),"Dashboard navigation labels fit");
         assert.deepEqual(await readActions(),shortcuts);
         if(lang==="en")assert.deepEqual(await bar.locator("a>span").allTextContents(),
           ["○ — Router Online","＋ New Client","৳ Quick Receive","Open Ticket"]);

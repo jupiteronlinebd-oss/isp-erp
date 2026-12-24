@@ -1150,6 +1150,10 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  .j-shell[data-jupiter-brand] > .j-staff-dock small {
    max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
  }
+ /* Nested labels use the caption size, even on pages with legacy icon styles. */
+ .j-shell[data-jupiter-brand] > .j-staff-dock small > span {
+   font-size:inherit;line-height:inherit;
+ }
  .j-shell[data-jupiter-brand][data-theme] > .j-staff-dock :is(a,button) {
    grid-template-columns:minmax(0,1fr);
    padding-inline:1px;
