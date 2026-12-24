@@ -1,4 +1,6 @@
 export const bn = {
+  "Platform Security Audit Monitor": "প্ল্যাটফর্ম নিরাপত্তা অডিট",
+  "Read-only GitHub and Cloudflare security metadata.": "শুধু-পঠন GitHub ও Cloudflare নিরাপত্তা মেটাডেটা।",
   // Built-in network labels, phase 2. Earlier entries keep precedence in reverse lookups.
   "% loss": "% লস",
   "(unavailable)": "(পাওয়া যাচ্ছে না)",

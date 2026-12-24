@@ -35,6 +35,8 @@ export default [
   route("billing/daily-operations", "routes/billing-daily-operations.tsx"),
   route("settings/nocode-studio","routes/settings.nocode-studio.tsx"),
   route("settings", "routes/settings.master.tsx"),
+  route("settings/security-audit-monitor", "routes/settings.security-audit-monitor.tsx"),
+  route("api/security-audit-monitor", "routes/api.security-audit-monitor.ts"),
   route("settings/master", "routes/settings.master.tsx", {id:"settings-master"}),
   route("settings/automatic-activity", "routes/automatic-activity.tsx"),
   route("billing/list", "routes/billing-list.tsx"),

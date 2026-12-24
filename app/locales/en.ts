@@ -1,4 +1,6 @@
 export const en = {
+  "Platform Security Audit Monitor": "Platform Security Audit Monitor",
+  "Read-only GitHub and Cloudflare security metadata.": "Read-only GitHub and Cloudflare security metadata.",
   // Built-in network labels, phase 2. Earlier entries keep precedence in reverse lookups.
   "% loss": "% loss",
   "(unavailable)": "(unavailable)",
