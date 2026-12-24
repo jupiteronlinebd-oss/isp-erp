@@ -11,3 +11,5 @@ Base 5478fa32e0f2456696eea292871d5beeff909890. No production mutation or deploym
 - Synthetic test: python3 scripts/test-d1-schema-compatibility.py. Test added; actual CI and exact candidate build results not yet verified.
 
 Follow-up: registered the synthetic migration regression in the canonical preflight matrix; tests also execute the production selector SQL against legacy, compatible and partial synthetic schemas. Live D1 metadata-only query confirmed the selector executes successfully and returns no compatible projection before migration. That is not a production migration or a full QA pass.
+
+Owner-approved follow-up: 2026-12-25-customer-connected-device-history.sql registered in the explicit planner, installer and preflight digest allowlists (51aba0b9bbb328678cc542cf4a2d913e552c4243fb12b221e36b2f0ae1e80584); added prerequisite checks and adjusted canonical migration tests. Fast-track policy recorded in AI_RULES.md. The source registration is not proof of installation of the root-owned bundle or completed QA. No production writes. Local exact-candidate build and regression tests still required.

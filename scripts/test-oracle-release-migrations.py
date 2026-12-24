@@ -33,6 +33,8 @@ class Database:
         self.cx.execute("ALTER TABLE customers ADD COLUMN upazila TEXT")
         self.cx.execute("CREATE TABLE packages(id INTEGER PRIMARY KEY)")
         self.cx.execute("CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,description TEXT,status TEXT)")
+        self.cx.execute("CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tenant_id TEXT NOT NULL UNIQUE)")
+        self.cx.execute("INSERT INTO reseller_wallet_installation VALUES(1,'fixture-site')")
         self.cx.execute("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
         nms=(release.scripts.parent/"migrations/0144_nms_runtime_schema.sql").read_text()
         self.cx.executescript(nms[nms.index("CREATE TABLE IF NOT EXISTS nms_alert_rules"):nms.index("CREATE TABLE IF NOT EXISTS nms_audit_logs")])
@@ -208,7 +210,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
         self.assertEqual(self.db.execute("SELECT count(*) FROM bkash_v2_erp_test_control").fetchone(),(0,))
         self.assertEqual(self.db.execute("SELECT count(*) FROM sqlite_schema WHERE name='bkash_v2_stage_control'").fetchone(),(0,))
-        self.assertEqual(release.planner.RELEASE[-6:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql"))
+        self.assertEqual(release.planner.RELEASE[-7:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql",release.planner.DEVICE_HISTORY))
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_reliability_upgrade_is_additive_and_keeps_receipts(self):
@@ -502,6 +504,7 @@ class MigrationTest(unittest.TestCase):
         expected={
             "2026-12-20-bkash-tokenized-v2.sql":"e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
             "2026-12-20-bkash-v2-credential-controls.sql":"4003806b7ec7336e624be3fb0c1008bd146f5152ceec6b6177ca433ab7000b29",
+            "2026-12-25-customer-connected-device-history.sql":"51aba0b9bbb328678cc542cf4a2d913e552c4243fb12b221e36b2f0ae1e80584",
             "2026-12-24-portable-forensic-jobs.sql":"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
             "2026-12-24-sms-delivery-projection.sql":"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
             "2026-12-22-sms-logs.sql":"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
