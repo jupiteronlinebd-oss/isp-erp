@@ -60,6 +60,46 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
   }
   items.forEach(n=>place(n,false))
   sections.forEach(n=>place(n,true))
+  // Presentation only: collect already-visible BTRC destinations after the
+  // staff projection and settings partition. Never synthesize a missing grant.
+  const btrcOrder=[
+    ["/reports/btrc-dis","BTRC Monthly DIS Report","বিটিআরসি মাসিক ডিআইএস রিপোর্ট"],
+    ["/reports/btrc-upstream","Upstream","আপস্ট্রিম"],
+    ["/reports/btrc-client-detail","Downstream","ডাউনস্ট্রিম"],
+    ["/reports/btrc-traffic-graph","Traffic Graph","ট্রাফিক গ্রাফ"],
+    ["/reports/btrc-ip-log","IP Log","আইপি লগ"],
+    ["/btrc/settings","Settings","সেটিংস"],
+  ] as const
+  const collected=new Map<string,UiNavItem>()
+  const reportPaths=new Set<string>(btrcOrder.map(row=>row[0]))
+  function extractReports(nodes:UiNavItem[]):UiNavItem[]{
+    return nodes.flatMap(node=>{
+      if(!node.visible)return []
+      const href=link(node)
+      const children=extractReports(node.children)
+      if(href&&reportPaths.has(href)){
+        if(!collected.has(href))collected.set(href,{...node,children:[]})
+        return children
+      }
+      // Accounting and log-control are distinct working destinations, not
+      // duplicate reports. They remain accessible by their existing routes
+      // and contextual links, without a separate report sidebar entry.
+      if(href==="/network/accounting"||href==="/btrc/log-control")return children
+      return href||children.length?[{...node,children}]:[]
+    })
+  }
+  for(const bucket of buckets.values()){
+    bucket.items=extractReports(bucket.items)
+    bucket.settings=extractReports(bucket.settings)
+  }
+  const btrcChildren=btrcOrder.flatMap(([href,en,bn])=>{
+    const existing=collected.get(href)
+    return existing?[{...existing,label:{en,bn}}]:[]
+  })
+  if(btrcChildren.length)buckets.get("network")!.items.push({
+    key:"presentation.btrc-report",routeKey:null,label:{en:"BTRC Report",bn:"বিটিআরসি রিপোর্ট"},
+    icon:"chart",visible:true,children:btrcChildren
+  })
   const clientsBucket=buckets.get("clients")!
   function findClient(nodes:UiNavItem[]):UiNavItem|undefined {
     for(const n of nodes){if(link(n)==="/customers")return n;const nested=findClient(n.children);if(nested)return nested}

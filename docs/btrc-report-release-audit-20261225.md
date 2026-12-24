@@ -14,3 +14,6 @@ Lifetime bandwidth sum is a sum of saved purchase records, not concurrent capaci
 
 ## Release blockers
 Remaining: six-entry navigation, downstream 15-column CSV and valid-client filtering, verified historical downstream snapshots, all PDF downloads/branding, full period semantics on remaining reports, upstream edit/delete preserving historical audit, report defaults/settings, router inactive transitions/polling guards and full tenant/RBAC review. Existing upstream import batches and export size bounds require regression testing. No production SQL mutation, migration, device operation or deployment authorized by this draft. Full QA and exact Main build required before merge/publish. Do not merge this partial draft.
+
+## Micro-step 1
+Consolidate existing authorized BTRC report links in the staff sidebar projection and align the legacy fallback labels/order. Existing route identifiers and working accounting/log-control routes are retained; no redirect is warranted for distinct functionality. Browser regression and saved visibility/permission coverage remain pending. No production writes.

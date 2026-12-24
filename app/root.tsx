@@ -694,14 +694,22 @@ export default function App() {
                   <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
-                    {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage") || sessionPermissions.includes("btrc.traffic_graph.view")) && (
-            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-ip-log") || location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/reports/btrc-traffic-graph") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                    {( [
+                      ["/reports/btrc-dis","btrc.dis.view"],["/reports/btrc-upstream","btrc.upstream.view"],
+                      ["/reports/btrc-client-detail","btrc.dis.view"],["/reports/btrc-traffic-graph","btrc.traffic_graph.view"],
+                      ["/reports/btrc-ip-log","btrc.accounting.view"],["/btrc/settings","btrc.accounting.manage"]
+                    ].some(([path,permission])=>menuVisible(path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(permission)))) && (
+            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-") || location.pathname.startsWith("/btrc/settings")}>
+              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC Report")}</summary>
               <div className="j-subnav">
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC Monthly DIS Report")}</NavLink><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <><NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink><NavLink to="/reports/btrc-ip-log"><span className="j-nav-icon">◦</span>{t("Cloud IP Log Report")}</NavLink></>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.traffic_graph.view")) && <NavLink to="/reports/btrc-traffic-graph"><span className="j-nav-icon">◦</span>{t("BTRC Traffic Graph")}</NavLink>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
+                {[
+                  ["/reports/btrc-dis","BTRC Monthly DIS Report","btrc.dis.view"],
+                  ["/reports/btrc-upstream","Upstream","btrc.upstream.view"],
+                  ["/reports/btrc-client-detail","Downstream","btrc.dis.view"],
+                  ["/reports/btrc-traffic-graph","Traffic Graph","btrc.traffic_graph.view"],
+                  ["/reports/btrc-ip-log","IP Log","btrc.accounting.view"],
+                  ["/btrc/settings","Settings","btrc.accounting.manage"],
+                ].filter(([path,,permission])=>menuVisible(path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(permission))).map(([path,name])=><NavLink key={path} to={path}><span className="j-nav-icon">◦</span>{t(name)}</NavLink>)}
               </div>
             </details>
 
