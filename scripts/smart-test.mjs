@@ -21,7 +21,7 @@ export function select(paths,main=false){
   for(const p of paths){
     // This regression runs exclusively in the full dashboard/billing lane.
     // A fixture correction must exercise the actual test, not just shared QA.
-    if(p==="scripts/test-ipam-router-map.cjs"){heavy=true;continue}
+    if(p==="scripts/test-ipam-router-map.cjs"||p==="scripts/test-dashboard-scope.mjs"){heavy=true;continue}
     if(/^(?:src\/core\/|workers\/app\.ts$|app\/routes\.ts$|\.github\/workflows\/|scripts\/(?:preflight|qa-fixture|module-boundaries|smart-test|dead-code)|(?:.*\/)?(?:package(?:-lock)?\.json|tsconfig(?:\.[^/]+)?\.json|wrangler\.jsonc?|schema\.sql)$)|(?:^|\/)migrations?\/|\.sql$/i.test(p)){
       heavy=true
     }else if(/\.(css|scss|sass|less)$|(?:^|\/)(?:[^/]*sidebar[^/]*|PublishedUi|root|ui-catalog|ui-settings\.server|master-settings-menu)\.[tj]sx?$/i.test(p))groups.add("ui")
