@@ -28,6 +28,7 @@ import { sandboxPaymentSql, invoiceReportingDueSql } from "../lib/provider-payme
 import { listActionGranted, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
 import { readPendingClientCard } from "../lib/pending-clients.server";
+import {readHardwareHealth,readWeakOptics,healthCounts} from "../lib/olt-network-health.server";
 
 type BillingMonth = {month:string; billed:number; collected:number; due:number};
 type ZoneCollection = {id:number; name:string; billed:number; collected:number};
@@ -199,6 +200,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id
     AND (sc.pop_id IS NULL OR sc.pop_id=p.id))`;
   // Financial balances are authoritative live D1 reads; keep generation/KV caching for network aggregates only.
+  const hardware=readNetwork?await readHardwareHealth(env,session,key=>hasPermission(session,key)).catch(()=>null):null;
+  const hardwareSummary=hardware?{view:hardware.view,olt:healthCounts(hardware.devices,"olt"),switch:healthCounts(hardware.devices,"switch")}:null;
   const [billingHistory, zoneSummary, optical, popExpenses, recentCollections] = await Promise.all([
     readBilling ? db.prepare(`${invoiceBalances}
       SELECT month, SUM(amount) AS billed, SUM(collected) AS collected, SUM(due) AS due
@@ -214,13 +217,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       GROUP BY z.id,z.name HAVING SUM(i.amount)>0
       ORDER BY SUM(i.collected)*1.0/SUM(i.amount) DESC, name LIMIT 5`).bind(...billingScopeArgs)
       .all<ZoneCollection>().then((r:{results:ZoneCollection[]})=>r.results).catch(()=>null) : null,
-    readNetwork ? aggregate("optical",()=>db.prepare(`SELECT COUNT(*) AS sampled,
-      SUM(CASE WHEN o.rx_power_dbm < -27 THEN 1 ELSE 0 END) AS weak
-      FROM nms_olt_onus o JOIN network_devices d ON d.id=o.olt_device_id
-      WHERE typeof(o.rx_power_dbm) IN ('integer','real')
-        AND julianday(o.last_seen_at) BETWEEN julianday('now','-5 minutes') AND julianday('now')
-        AND ${networkScope}`).bind(...scopeArgs)
-      .first<{sampled:number;weak:number|null}>().catch(()=>null)) : null,
+    hardware?readWeakOptics(env,hardware).then(v=>v?{sampled:v.sampled,weak:v.weak,configured:v.configured}:null).catch(()=>null):null,
     readPopExpenses ? db.prepare(`SELECT COALESCE(SUM(f.amount),0) AS total
       FROM pop_funding f JOIN pops p ON p.id=f.pop_id
       WHERE f.entry_type='expense' AND substr(f.entry_date,1,7)=strftime('%Y-%m','now','+6 hours')
@@ -274,7 +271,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const pendingClients=pendingCard.rows,pendingClientAccess=pendingCard.access;
   const canPunchAttendance=scopeAdmin || hasPermission(session,"hrm.attendance.self");
   return {
-    centralOverview:scopeAdmin?await readCentralOverview(env,session).catch(()=>null):null,
+    centralOverview:scopeAdmin?await readCentralOverview(env,session,hardwareSummary?.view.olt?hardwareSummary.olt:null).catch(()=>null):null,
+    hardwareSummary,
     expiringClients,
     todayCollection,
     optical, popExpenses, readPopExpenses,
@@ -295,7 +293,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     statuses:readCustomers?(statuses??[]):[],
     statusesAvailable:readCustomers&&statuses!==null,
     presence:readCustomers?presence:{total:0,online:0,offline:0,unknown:0,available:false},
-    network:readNetwork?network||{}:{},
+    network:(readNetwork?{...(network||{}),olts:hardwareSummary?.view.olt?hardwareSummary.olt.total:null,onlineOlts:hardwareSummary?.view.olt?hardwareSummary.olt.online:null,offlineOlts:hardwareSummary?.view.olt?hardwareSummary.olt.offline:null,switches:hardwareSummary?.view.switch?hardwareSummary.switch.total:null,onlineSwitches:hardwareSummary?.view.switch?hardwareSummary.switch.online:null,offlineSwitches:hardwareSummary?.view.switch?hardwareSummary.switch.offline:null}:{}) as Record<string,number|null>,
     operations:scopedOperations,
     sharedLayout:(canPunchAttendance || scopeAdmin || readCustomers || readBilling || readNetwork || readSupport || readPopExpenses || readPayroll || readInventory || canRead("settings")) ? await readDashboardLayout(db).catch(()=>null) : defaultDashboardLayout,
     staffId:session.staffId,
@@ -395,7 +393,7 @@ const dashboardBn: Record<string,string> = {
   "Client status":"গ্রাহকের অবস্থা", "New connection":"নতুন সংযোগ", "This month":"এই মাসে",
   "Active":"সক্রিয়", "Inactive":"নিষ্ক্রিয়", "Left":"সংযোগ ছেড়েছেন", "Attendance":"হাজিরা", "Registered this month":"এই মাসে নিবন্ধিত",
   "Monthly Collected":"এ মাসের আদায়", "Monthly subscription target":"সক্রিয় গ্রাহকের মাসিক বিল", "Monthly collection target":"মাসিক আদায়ের লক্ষ্যমাত্রা",
-  "Weak ONU signal":"দুর্বল ONU সিগন্যাল", "No fresh readings":"সাম্প্রতিক রিডিং নেই", "RX below −27 dBm · last 5 minutes":"শেষ ৫ মিনিটে RX −২৭ dBm-এর নিচে",
+  "Weak ONU signal":"দুর্বল ONU সিগন্যাল", "No fresh readings":"সাম্প্রতিক রিডিং নেই",
   "Monthly POP expenses":"মাসিক POP খরচ", "POP expense register":"POP খরচের রেজিস্টার", "Provider balance unavailable":"প্রোভাইডারের ব্যালান্স পাওয়া যাচ্ছে না",
   "Bill collection vs. due":"বিল আদায় ও বকেয়া", "Billing history unavailable":"বিলের ইতিহাস পাওয়া যাচ্ছে না", "Last six billing months · completed receipts and remaining dues":"শেষ ছয় বিল মাসের আদায় ও অবশিষ্ট বকেয়া",
   "Network latency":"নেটওয়ার্ক ল্যাটেন্সি", "Zone performance & optical health":"জোনভিত্তিক আদায় ও অপটিক্যাল সিগন্যাল",
@@ -511,6 +509,9 @@ export default function DashboardPage() {
   const cardModule:Record<string,string[]>={ "Total Client":["customers"],"Running Clients":["customers"],"Online Clients":["customers"],"Offline Clients":["customers"],"Unknown / Stale Clients":["customers"],"Inactive Clients":["customers"],"Waiver Clients":["customers"],"New Client":["customers"],"Renewed Clients":["billing"],"Deactivated Clients":["customers"],"Left Clients":["customers"],"Billing Clients":["billing"],"Paid Clients":["billing"],"Partially Paid":["billing"],"Unpaid Clients":["billing"],"Online Devices":["network"],"Blocked Clients":["customers"],"Bill Date Expire":["billing"],"Unpaid Extension":["billing"],"Total POP":["pop"],"Total POP Clients":["network.olt"],"Enabled POP Clients":["pop"],"Disabled POP Clients":["pop"]};
   const visibleCards=isSuperUser?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label))&&canViewModule(...(cardModule[String(label)]||[])));
   const showNetwork=canViewModule("network");
+  const showOlt=showNetwork&&dashboardData.hardwareSummary?.view.olt===true;
+  const showSwitch=showNetwork&&dashboardData.hardwareSummary?.view.switch===true;
+  const showOptical=showNetwork&&dashboardData.hardwareSummary?.view.optical===true;
   const showSupport=canViewModule("support","tickets");
   const showCustomers=canViewModule("customers");
   const showBilling=canViewModule("billing","payments");
@@ -707,7 +708,7 @@ export default function DashboardPage() {
     {id:"due",label:"Total Outstanding Amount",allowed:showBilling},
     {id:"status",label:"Client status",allowed:showCustomers},
     {id:"expiry",label:"Expiring in 3 Days",allowed:showBilling},
-    {id:"weak",label:"Weak ONU signal",allowed:showNetwork},
+    {id:"weak",label:"Weak ONU signal",allowed:showOptical},
     {id:"tickets",label:"Open Tickets",allowed:showSupport},
     {id:"expenses",label:"Monthly Expenses",allowed:readPopExpenses || showBilling},
     {id:"sms",label:"SMS Balance",allowed:showSms&&(isSuperUser || canViewModule("settings"))},
@@ -718,7 +719,7 @@ export default function DashboardPage() {
     {id:"requests",label:"Customer Service & Change Requests",allowed:canViewModule("customers")},
     {id:"hrm",label:"HRM & Attendance",allowed:canViewModule("hrm","payroll")},
     {id:"stock",label:"Inventory & Hardware Stock",allowed:canViewModule("inventory")},
-    {id:"switches",label:"Network Switches & Packet Loss",allowed:showNetwork},
+    {id:"switches",label:"Network Switches & Packet Loss",allowed:showSwitch||showOlt},
     {id:"modules",label:"Additional Dashboard Modules",allowed:isSuperUser || canViewModule("settings")},
     {id:"collections",label:"Recent Bill Collections",allowed:showBilling},
     {id:"support",label:"Active Support Tickets",allowed:showSupport},
@@ -1181,8 +1182,8 @@ export default function DashboardPage() {
         </details>}
       </section>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card" {...cardLayout.cardProps("expiry")} style={{"--mini-accent":"#dd982c"} as React.CSSProperties}><span>◷ {(cardTitles.get("expiry")??tr("Expiring in 3 Days"))}</span><strong>{expiringClients===null?"Unavailable":expiringClients}</strong></Link>}
-      {showNetwork && <Link to="/network/olt-dashboard" className="jbd-mini-card" {...cardLayout.cardProps("weak")} style={{"--mini-accent":"#e76f47"} as React.CSSProperties}><span>{(cardTitles.get("weak")??tr("Weak ONU signal"))}</span>
-        <strong>{weakCount ?? "—"}</strong><small>{weakCount === null ? tr("No fresh readings") : "RX < −27 dBm"}</small>
+      {showOptical && <Link to="/network/olt-snmp-monitoring?filter=weak" className="jbd-mini-card" {...cardLayout.cardProps("weak")} style={{"--mini-accent":"#e76f47"} as React.CSSProperties}><span>{(cardTitles.get("weak")??tr("Weak ONU signal"))}</span>
+        <strong>{weakCount ?? "—"}</strong><small>{optical?.configured===false?tr("Configure an optical warning threshold"):weakCount === null ? tr("No fresh readings") : tr("Configured optical threshold")}</small>
       </Link>}
       {showSupport&&<Link to="/support" className="jbd-mini-card" {...cardLayout.cardProps("tickets")} style={{"--mini-accent":"#d9547c"} as React.CSSProperties}><span>🎫 {(cardTitles.get("tickets")??tr("Open Tickets"))}</span><strong>{openTicketCount}</strong></Link>}
       {readPopExpenses ? <Link to="/pop/funding" className="jbd-mini-card" {...cardLayout.cardProps("expenses")} style={{"--mini-accent":"#8d55c9"} as React.CSSProperties}>
@@ -1223,8 +1224,8 @@ export default function DashboardPage() {
               </div>;
             })}
         </>}
-        {showNetwork && <Link className="jbd-optical-link" to="/network/olt-dashboard">
-          <b>{(cardTitles.get("weak")??tr("Weak ONU signal"))} · {weakCount ?? "—"}</b><small>{weakCount === null ? tr("No fresh readings") : tr("RX below −27 dBm · last 5 minutes")}</small>
+        {showOptical && <Link className="jbd-optical-link" to="/network/olt-snmp-monitoring?filter=weak">
+          <b>{(cardTitles.get("weak")??tr("Weak ONU signal"))} · {weakCount ?? "—"}</b><small>{optical?.configured===false?tr("Configure an optical warning threshold"):weakCount === null ? tr("No fresh readings") : tr("Configured optical threshold")}</small>
           <span>{tr("OLT Dashboard →")}</span></Link>}
       </section>}
     </CardRow>
@@ -1234,7 +1235,7 @@ export default function DashboardPage() {
         {canViewModule("customers")&&<article className="jbd-ops-panel" {...cardLayout.cardProps("requests")}><div className="jbd-ops-heading"><span><DashboardIcon name="requests"/></span><strong>{(cardTitles.get("requests")??tr("Customer Service & Change Requests"))}</strong></div><Link to="/customers/requests" className="jbd-ops-item"><span>{tr("New Connection Requests")}</span><b>{tr("Open ↗")}</b></Link><Link to="/customers/change-requests" className="jbd-ops-item"><span>{tr("Package / Profile Changes")}</span><b>{tr("Manage ↗")}</b></Link></article>}
         {canViewModule("hrm","payroll")&&<article className="jbd-ops-panel" {...cardLayout.cardProps("hrm")}><div className="jbd-ops-heading"><span><DashboardIcon name="clients"/></span><strong>{(cardTitles.get("hrm")??tr("HRM & Today's Attendance"))}</strong></div><Link to="/modules/hrm-attendance-history" className="jbd-ops-item"><span>{tr("Staff Attendance")}</span><b>{tr("View report ↗")}</b></Link></article>}
         {canViewModule("inventory")&&<article className="jbd-ops-panel" {...cardLayout.cardProps("stock")}><div className="jbd-ops-heading"><span><DashboardIcon name="stock"/></span><strong>{(cardTitles.get("stock")??tr("Inventory & Hardware Stock"))}</strong></div><Link to="/modules/inventory" className="jbd-ops-item"><span>{tr("Low-stock items")}</span><b>{countLabel(operations[3]?.total)}</b></Link><small>{operations[3]===null?tr("Scoped stock summary unavailable"):tr("Verified stock alerts")}</small></article>}
-        {showNetwork&&<article className="jbd-ops-panel" {...cardLayout.cardProps("switches")}><div className="jbd-ops-heading"><span><DashboardIcon name="network"/></span><strong>{(cardTitles.get("switches")??tr("Network Switches & Packet Loss"))}</strong></div><Link to="/modules/switches" className="jbd-ops-item"><span>{tr("Switches online / total")}</span><b>{countLabel(network.onlineSwitches)} / {countLabel(network.switches)}</b></Link><Link to="/network/olt-dashboard" className="jbd-ops-item"><span>{tr("OLTs online / total")}</span><b>{countLabel(network.onlineOlts)} / {countLabel(network.olts)}</b></Link></article>}
+        {(showSwitch||showOlt)&&<article className="jbd-ops-panel" {...cardLayout.cardProps("switches")}><div className="jbd-ops-heading"><span><DashboardIcon name="network"/></span><strong>{(cardTitles.get("switches")??tr("Network Switches & Packet Loss"))}</strong></div>{showSwitch&&<Link to="/network/olt-switch?category=SWITCH" className="jbd-ops-item"><span>{tr("Switches online / total")}</span><b>{countLabel(network.onlineSwitches)} / {countLabel(network.switches)}</b><small>{tr("Unknown / stale devices")} {countLabel((dashboardData.hardwareSummary?.switch?.unknown??0)+(dashboardData.hardwareSummary?.switch?.stale??0)-(dashboardData.hardwareSummary?.switch?.inactive??0))}</small></Link>}{showOlt&&<Link to="/network/olt-dashboard" className="jbd-ops-item"><span>{tr("OLTs online / total")}</span><b>{countLabel(network.onlineOlts)} / {countLabel(network.olts)}</b><small>{tr("Unknown / stale devices")} {countLabel((dashboardData.hardwareSummary?.olt?.unknown??0)+(dashboardData.hardwareSummary?.olt?.stale??0)-(dashboardData.hardwareSummary?.olt?.inactive??0))}</small></Link>}</article>}
         {(isSuperUser||canViewModule("settings"))&&<article className="jbd-ops-panel" {...cardLayout.cardProps("modules")}><div className="jbd-ops-heading"><span><DashboardIcon name="modules"/></span><strong>{(cardTitles.get("modules")??tr("Additional Dashboard Modules"))}</strong></div><div className="jbd-ops-item"><span>{tr("Role-based Cards")}</span><b>{tr("Enabled")}</b></div><div className="jbd-ops-item"><span>{tr("Permission Scoping")}</span><b>{tr("Active")}</b></div>{configuring&&<button className="jbd-manage-cards" type="button" popoverTarget="dashboard-card-settings">{tr("Manage Cards →")}</button>}</article>}
     </CardRow>
     <CardRow className="jbd-reference-tables">

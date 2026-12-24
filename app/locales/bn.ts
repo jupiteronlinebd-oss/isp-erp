@@ -1,4 +1,9 @@
 export const bn = {
+  "Unknown / stale devices": "অজানা / পুরোনো রিডিংয়ের ডিভাইস",
+  "Configured optical threshold": "নির্ধারিত অপটিক্যাল সীমা",
+  "Configure an optical warning threshold": "অপটিক্যাল সতর্কতার সীমা নির্ধারণ করুন",
+  "Connection source": "সংযোগের উৎস",
+  "PPPoE username": "PPPoE ইউজারনেম",
   "Log & BTRC / Downloads": "লগ ও BTRC / ডাউনলোড",
   "Download Portable Log Agent": "পোর্টেবল লগ এজেন্ট ডাউনলোড",
   "Download the existing agent runner and installation files from this ERP. Pairing credentials must be provisioned securely on the target host.": "এই ERP থেকে বিদ্যমান এজেন্ট ও ইনস্টলেশন ফাইল ডাউনলোড করুন। নির্ধারিত হোস্টে পেয়ারিং তথ্য নিরাপদে সেট করুন।",

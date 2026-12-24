@@ -3,6 +3,7 @@ import {canManageFeatures,enterpriseFeatures} from "./enterprise-controls.server
 import {installationTenant} from "./installation-identity.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {routerOverview} from "./package-network.server";
+import {readHardwareHealth,healthCounts} from "./olt-network-health.server";
 import {readCollectorControl} from "./collector-policy.server";
 import {deviceOverrides} from "./device-visibility.server";
 import {failureKey,type FailureSource} from "./overview-failures.server";
@@ -17,7 +18,7 @@ function group(states:State[]):Counts{
 }
 // Customer, invoice and NMS tables belong to the isolated installation D1.
 // Shared-format tables additionally require the verified server-side tenant key.
-export async function readCentralOverview(env:PaymentPolicyEnv,actor:StaffSession){
+export async function readCentralOverview(env:PaymentPolicyEnv,actor:StaffSession,hardwareOlt?:Counts|null){
  if(!hasPermission(actor,"dashboard.view")||!["super_admin","admin"].includes(actor.role))return null;
  const tenant=await installationTenant(env);
  if(!await canManageFeatures(env,actor))return null;
@@ -41,7 +42,7 @@ export async function readCentralOverview(env:PaymentPolicyEnv,actor:StaffSessio
   perm("billing.view")?read<{amount:number}>(`SELECT coalesce(sum(${invoiceReportingDueSql("i")}),0) amount FROM invoices i JOIN customers c ON c.id=i.customer_id
    WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND lower(i.status) IN ('paid','unpaid','partial','overdue')`):undefined,
   routers?routerOverview(db,actor,tenant).catch(()=>null):undefined,
-  olts?queryHealth(`SELECT CASE WHEN last_seen IS NULL OR julianday(last_seen) IS NULL OR julianday(last_seen)>julianday('now') THEN 'unknown' WHEN julianday(last_seen)<julianday('now','-5 minutes') THEN 'stale' WHEN lower(status) IN ('online','offline') THEN lower(status) ELSE 'unknown' END state FROM network_devices WHERE device_type='olt' AND lower(coalesce(status,'')) NOT IN ('archived','disabled','retired')`):undefined,
+  olts?(hardwareOlt===undefined?readHardwareHealth(env,actor,perm).then(v=>v.view.olt?healthCounts(v.devices,"olt"):null).catch(()=>null):Promise.resolve(hardwareOlt)):undefined,
   control?.enabled&&control.valid?queryHealth(`SELECT CASE WHEN julianday(last_seen_at) IS NULL OR julianday(last_seen_at)>julianday('now') THEN 'unknown' WHEN julianday(last_seen_at)<julianday('now',?) THEN 'offline' ELSE 'online' END state FROM collector_hosts WHERE tenant_id=? AND enabled=1 AND token_hash IS NOT NULL`,"-"+control.offline_after_seconds+" seconds",tenant):undefined,
   olts&&perm("network.nms.view")?read<{total:number}>(`SELECT count(*) total FROM nms_alert_events e WHERE e.entity_kind='support_pon' AND e.resolved_at IS NULL AND EXISTS(SELECT 1 FROM support_pon_incidents s WHERE s.tenant_id=? AND s.olt_id=e.device_id AND s.pon_key=e.entity_key)`,tenant):undefined
  ]);

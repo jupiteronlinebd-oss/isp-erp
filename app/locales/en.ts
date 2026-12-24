@@ -1,4 +1,9 @@
 export const en = {
+  "Unknown / stale devices": "Unknown / stale devices",
+  "Configured optical threshold": "Configured optical threshold",
+  "Configure an optical warning threshold": "Configure an optical warning threshold",
+  "Connection source": "Connection source",
+  "PPPoE username": "PPPoE username",
   "Log & BTRC / Downloads": "Log & BTRC / Downloads",
   "Download Portable Log Agent": "Download Portable Log Agent",
   "Download the existing agent runner and installation files from this ERP. Pairing credentials must be provisioned securely on the target host.": "Download the existing agent runner and installation files from this ERP. Pairing credentials must be provisioned securely on the target host.",
