@@ -164,6 +164,11 @@ const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{con
 const permissions=['customers.view','billing.view','payments.view','billing.create_invoice','payments.create','payments.remarks.edit','customers.create'];
 const actor=(id=100,role='manager',grants=permissions)=>({staffId:id,role,name:'Fixture',email:'fixture@example.invalid',permissions:grants});
 const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db}}}});
+// Pre-link shared authority once; concurrent VM import paths otherwise
+// attempt to link the same unlinked SourceTextModule.
+await load("app/lib/installation-identity.server.ts");
+await load("src/core/cacheLayer.ts");
+await load("src/core/idempotency.ts");
 const customerApi=await route('api.customers.tsx');
 const invoiceApi=await route('api.invoices.tsx');
 const paymentApi=await route('api.payments.tsx');

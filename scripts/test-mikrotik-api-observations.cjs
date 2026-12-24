@@ -13,7 +13,8 @@ vm.runInNewContext(transpile("app/lib/mikrotik-api-observations.server.ts"),{
  exports:moduleUnderTest.exports,Date,Map,Error,Number,TextEncoder,
  require(name){
   if(name==="../../src/core/circuitBreaker"){
-    const out={};vm.runInNewContext(transpile("src/core/circuitBreaker.ts"),{exports:out,crypto,AbortController,setTimeout,clearTimeout});
+    const events={};vm.runInNewContext(transpile("src/core/eventBus.ts"),{exports:events,console});
+    const out={};vm.runInNewContext(transpile("src/core/circuitBreaker.ts"),{exports:out,crypto,AbortController,setTimeout,clearTimeout,require:n=>{assert.equal(n,"./eventBus");return events;}});
     return out;
   }
   if(name.endsWith("mikrotik-cascade.server"))return {routerTransportTenant:async(_,__,tenant)=>{assert(!tenant||tenant==="tenant-one");return "tenant-one";},routerFor:async()=>({agent_last_seen:agentSeen}),agentOnline:seen=>!!seen};

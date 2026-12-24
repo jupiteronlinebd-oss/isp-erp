@@ -20,7 +20,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { canAccessPopSection } from "../lib/pop-authorization.server.mjs";
 import { getDashboardStats, getTickets } from "../lib/db";
-import {dashboardCounters} from "../../src/core/cacheLayer";
+import {dashboardCounters,unrestrictedDashboardScope} from "../../src/core/cacheLayer";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { addUtcCalendarDays, dhakaCalendarDate } from "../lib/daily-billing-preflight";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -54,8 +54,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const readPayroll=canRead("hrm","payroll");
   // Apply authenticated Branch/POP scope before grouping, ordering or limiting.
   // A card's visibility is separate from authorization to its underlying rows.
-  const scopeAdmin=session.role==="admin"||session.role==="super_admin";
-  const aggregate=await dashboardCounters(env,scopeAdmin);
+  const scopeAdmin=await unrestrictedDashboardScope(db,session);
+  const aggregate=await dashboardCounters(env,scopeAdmin,session);
+  // Legacy aggregate helpers treat the role as unrestricted; preserve the actor's scope in all shared dashboard reads.
+  const scopedSession=scopeAdmin?session:{...session,role:"scoped"};
   const scopeArgs=scopeAdmin?[]:[session.staffId];
   const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;
   const realReceipt=`NOT ${sandboxPaymentSql("p")}`;
@@ -69,12 +71,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       UNION ALL SELECT 1 FROM staff_branch_scopes WHERE staff_id=?
       UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=?) OR ${STAFF_CUSTOMER_SCOPE_SQL})`:STAFF_CUSTOMER_SCOPE_SQL;
   const billingScopeArgs=scopeAdmin?[session.staffId,session.staffId,session.staffId,session.staffId]:[session.staffId];
-  const networkScope=scopeAdmin?"1=1":`EXISTS(SELECT 1 FROM staff_branch_scopes viewer
-    WHERE viewer.staff_id=? AND viewer.branch_id=d.branch_id
+  const networkScope=scopeAdmin?"1=1":`EXISTS(SELECT 1 FROM enterprise_staff_scopes viewer
+    WHERE viewer.staff_id=? AND viewer.branch_id IS d.branch_id
       AND (viewer.pop_id IS NULL OR viewer.pop_id=d.pop_id))`;
   const staffScope=scopeAdmin?"1=1":`s.role NOT IN ('admin','super_admin') AND EXISTS(
-    SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
-      ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+    SELECT 1 FROM enterprise_staff_scopes member JOIN enterprise_staff_scopes viewer
+      ON viewer.branch_id IS member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
     WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
   // Top Unpaid reuses the exact real-receipt-adjusted dashboard debtor list.
   // Verify the underlying customer and Billing row/column grants separately
@@ -89,8 +91,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Optional dashboard reads may be unavailable on a partially upgraded D1 schema.
   // Keep the authenticated page usable without inventing financial/customer zeros.
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
-    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}).catch(() => null),
-    readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
+    getDashboardStats(db,scopedSession,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}).catch(() => null),
+    readSupport?getTickets(db,scopedSession).catch(() => []):Promise.resolve([]),
     topUnpaidAccess.read?db.prepare(`WITH outstanding AS (
       SELECT c.id,c.name,c.phone,i.amount,${reportingDue} AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -150,7 +152,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       readSupport?db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
       readSupport?db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
     ]),
-    readCustomers?aggregate("presence",()=>getCustomerPresenceCounts(db,session)).catch(() => ({total:0,online:0,offline:0,unknown:0,available:false})):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
+    readCustomers?aggregate("presence",()=>getCustomerPresenceCounts(db,scopedSession)).catch(() => ({total:0,online:0,offline:0,unknown:0,available:false})):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
   ]);
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.
@@ -196,7 +198,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   )`;
   const readPopExpenses = canAccessPopSection(session, "funding");
   const popScope = scopeAdmin ? "1=1" : `EXISTS (
-    SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id
+    SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS p.branch_id
     AND (sc.pop_id IS NULL OR sc.pop_id=p.id))`;
   // Financial balances are authoritative live D1 reads; keep generation/KV caching for network aggregates only.
   const [billingHistory, zoneSummary, optical, popExpenses, recentCollections] = await Promise.all([

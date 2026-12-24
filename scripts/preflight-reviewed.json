@@ -307,6 +307,7 @@
     "app/lib/payments-suite-webhook.server.ts -> app/lib/auth.server.ts",
     "app/lib/pppoe-agent.server.ts -> app/lib/auth.server.ts",
     "app/lib/sms-vault.server.ts -> app/lib/payment-merchant-vault.server.ts",
+    "app/lib/sms-vault.server.ts -> src/core/circuitBreaker.ts",
     "app/lib/support-delivery.server.ts -> app/lib/sms-vault.server.ts",
     "app/root.tsx -> app/lib/sms.ts",
     "app/routes/api.billing-notifications.tsx -> app/lib/auth.server.ts",

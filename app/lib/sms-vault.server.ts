@@ -375,6 +375,9 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
   if(!/^[1-9]\d{7,14}$/.test(to)||!message.trim()||message.length>640)return {success:false,error:"Invalid SMS recipient or message"};
   try{
     if(provider==="telegram_bot"||provider==="viber")return {success:false,error:"Verified recipient mapping required"};
+    const readRevision=()=>ctx.db.prepare("SELECT value FROM settings WHERE key=?").bind(smsVaultKey(ctx,provider)).first<{value:string}>();
+    const revision=(await readRevision())?.value;
+    if(!revision)return {success:false,error:"Gateway configuration unavailable"};
     const credentials=await openSmsGatewayCredentials(ctx,provider);
     const service=sendService(provider,credentials);
     if(!await smsGatewayServiceEnabled(ctx,provider,service))return {...SMS_DISABLED_RESULT,error:"Selected gateway service is OFF"};
@@ -385,7 +388,20 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
     }
     if(!await isSmsModuleEnabled(ctx.db)||!await smsGatewayEnabled(ctx,provider)||!await smsGatewayServiceEnabled(ctx,provider,service)||!await smsVaultLiveAllowed(ctx.db,ctx.deploymentLiveSetting))return {...SMS_DISABLED_RESULT,error:"Live SMS delivery or gateway service is OFF"};
     if(credentials.transport===MAPPED_HTTP&&(!credentials.profileId||(await openSmsGatewayCredentials(ctx,provider)).profileId!==credentials.profileId))return {...SMS_DISABLED_RESULT,error:"Gateway configuration changed before submission"};
+    if((await readRevision())?.value!==revision)return {...SMS_DISABLED_RESULT,error:"Gateway configuration changed before submission"};
     const requestPreview=smsRequestPreview(request.url,request.init);
+    const {enterSmsCircuit,recordSmsCircuit,CircuitOpen}=await import("../../src/core/circuitBreaker");
+    // Ciphertext digest is a non-reversible profile revision, not a credential
+    // hash, and never leaves the private operational settings namespace.
+    const keyBytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([provider,revision])));
+    const profileRevision=Array.from(new Uint8Array(keyBytes),v=>v.toString(16).padStart(2,"0")).join("");
+    let permit;
+    try{permit=await enterSmsCircuit(ctx.db,ctx.tenantId,profileRevision)}
+    catch(error){return {success:false,error:error instanceof CircuitOpen?"[CIRCUIT_OPEN]":"Gateway circuit unavailable"}}
+    // Policy can be turned OFF while a half-open slot is being claimed. Do not
+    // send; a reserved probe expires naturally without changing delivery state.
+    if(!await isSmsModuleEnabled(ctx.db)||!await smsGatewayEnabled(ctx,provider)||!await smsGatewayServiceEnabled(ctx,provider,service)||!await smsVaultLiveAllowed(ctx.db,ctx.deploymentLiveSetting)||(await readRevision())?.value!==revision)return {...SMS_DISABLED_RESULT,error:"Gateway configuration changed before submission"};
+    const send=async():Promise<SmsResult>=>{
     let response:Response;
     try{response=await fetch(request.url.href,request.init);}catch{return {success:false,error:"Gateway request outcome unknown",requestPreview};}
     if((isCustomSmsProvider(provider)||provider==="sms_bangladesh")&&credentials.transport===MAPPED_HTTP){
@@ -416,6 +432,13 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
       return messageId?{success:true,...diagnostics,providerMessageId:messageId,providerProfileId:credentials.profileId}:{success:false,...diagnostics,definiteRejection:khudeRejected(data),error:khudeRejected(data)?"Gateway rejected message":"Gateway acceptance unconfirmed"};
     }
     return smsProviderAccepted(provider,data,credentials.transport==="official")?{success:true,...diagnostics}:{success:false,...diagnostics,definiteRejection:credentials.transport==="official"&&smsOfficialRejected(provider,data),error:credentials.transport==="official"&&smsOfficialRejected(provider,data)?"Gateway rejected message":"Gateway acceptance unconfirmed"};
+    };
+    let outcome:SmsResult;
+    try{outcome=await send()}catch{outcome={success:false,error:"Gateway acceptance unconfirmed",requestPreview}}
+    // A valid provider rejection still proves connectivity. Transport/unknown
+    // failures open the breaker but never gain automatic failover/replay safety.
+    await recordSmsCircuit(ctx.db,ctx.tenantId,permit,outcome.success||outcome.definiteRejection===true&&Number(outcome.providerHttpStatus)<500&&outcome.providerHttpStatus!==429).catch(()=>console.error("[SMS_SWITCH]"));
+    return outcome;
   }catch{return {success:false,error:"Gateway configuration or delivery unconfirmed"};}
 }
 

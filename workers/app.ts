@@ -594,6 +594,14 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
    .bind(pppoe.username).first<{total:number}>();
  if(Number(duplicate?.total)!==1)
   return response({success:false,error:"PPPoE username is not unique. Resolve the duplicate client mapping before ON/OFF."},409);
+ // All authorization, mapping, router and policy checks precede the durable
+ // operation claim. Legacy UI uses its actor/desired/version identity; an
+ // API integration may provide an explicit unique operation key.
+ const guard=async(work:()=>Promise<Response>)=>{
+   const {connectionActionReceipt}=await import("../src/core/idempotency");
+   return connectionActionReceipt(env.DB,tenant,session.staffId,customerId,input.desired_state,input.expected_version,
+     request.headers.get("Idempotency-Key"),work);
+ };
  const agentRouter=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
    .bind(mapping.router_id).first<{connection_mode:string}>();
  const configured=await modesFor(env.DB,mapping.router_id,tenant);
@@ -620,6 +628,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
      const unchanged=previous?.version===input.expected_version&&previous?.desired_state===input.desired_state&&previous?.requested_pppoe_username===pppoe.username;
      if(unchanged&&!await env.DB.prepare("SELECT 1 WHERE "+intentFence).bind(...fenceArgs).first())
        return response({success:false,error:"Client router ownership changed. Refresh before retrying."},409);
+     return guard(async()=>{
      const accepted=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version,
        unchanged?undefined:{condition:intentFence,bindings:fenceArgs,afterAccepted:()=>[]});
      if(!accepted.ok)return accepted;
@@ -694,16 +703,19 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
        return response({success:false,error:"Client connection changed during verification. Refresh its current status before retrying."},409);
      }
      return response({success:true,version:state.version,sync_state:next,error:detail});
+     });
    },leaseSeconds);
  }
  if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
   return response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
+ return guard(async()=>{
  const result=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version);
  if(result.ok && agentRouter?.connection_mode==="router_agent"){
    try{await enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId);}
    catch{return response({success:false,error:"Request saved but agent queue unavailable",sync_state:"pending"},503);}
  }
  return result;
+ });
 }
 /** The router authenticates with its existing hashed telemetry bearer credential. */
 async function handleRouterConnectionControl(request:Request,env:Env,routerId:number):Promise<Response>{
