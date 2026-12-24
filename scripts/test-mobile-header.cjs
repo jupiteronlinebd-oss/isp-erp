@@ -383,6 +383,32 @@ async function run(){
         assert.equal(await top.locator('a[href="/support"],a[href="/billing/list?payment_status=due"]').count(),0);
       });
     }
+    await check("wide header notification ticker: scoped links, motion, pause and compact layout",async()=>{
+      await load(1920,"dashboard&pending_case=full&theme=light&language=en");
+      const ticker=page.locator(".j-topbar > .j-notification-ticker");
+      await ticker.waitFor();
+      assert.equal(await ticker.locator('[data-ticker-notice="pending"]').getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
+      assert.equal(await ticker.locator('[data-ticker-notice="tickets"]').getAttribute("href"),"/support");
+      assert.equal(await ticker.locator('[data-ticker-notice="billing"]').getAttribute("href"),"/billing/list?payment_status=due");
+      assert.equal(await ticker.locator(".j-ticker-track").evaluate(el=>getComputedStyle(el).animationName),"jupiter-notification-scroll");
+      const pause=ticker.getByRole("button",{name:"Pause notifications"});
+      await pause.click();
+      assert.equal(await pause.getAttribute("aria-pressed"),"true");
+      assert.equal(await ticker.locator(".j-ticker-track").evaluate(el=>getComputedStyle(el).animationName),"none");
+      await pause.click();
+      assert.equal(await pause.getAttribute("aria-pressed"),"false");
+      await fits();
+      await page.emulateMedia({reducedMotion:"reduce"});
+      assert.equal(await ticker.locator(".j-ticker-track").evaluate(el=>getComputedStyle(el).animationName),"none");
+      await page.emulateMedia({reducedMotion:"no-preference"});
+      await load(390,"dashboard&pending_case=full&theme=dark");
+      assert.equal(await ticker.isVisible(),false);
+      await fits();
+      await load(1920,"customers&theme=light&header_badges=unknown");
+      assert.equal(await ticker.locator('[data-ticker-notice="tickets"],[data-ticker-notice="billing"]').count(),0);
+      await load(1920,"customers&theme=light&header_badges=denied");
+      assert.equal(await ticker.locator('[data-ticker-notice="tickets"],[data-ticker-notice="billing"]').count(),0);
+    });
     await check("saved order excludes monitoring",async()=>{
       await load(360,"dashboard&theme=light&header_shortcuts=saved");
       await bar.locator("[data-header-shortcut=receive]").waitFor();

@@ -1306,3 +1306,42 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
  }
  .j-shell[data-jupiter-brand][data-theme]>.j-sidebar .j-nav-label {padding:8px 8px 4px}
 }
+
+/* Notification strip occupies only spare room on wide desktop headers. Narrow
+   headers retain the existing quick actions and badges without an extra row. */
+.j-notification-ticker {display:none}
+@media screen and (min-width:1536px) {
+ .j-shell[data-jupiter-brand] .j-topbar>.j-notification-ticker {
+   display:flex;align-items:center;gap:4px;flex:1 1 12rem;min-width:0;max-width:24rem;
+   white-space:nowrap;color:inherit;overflow:hidden;
+ }
+ .j-shell[data-jupiter-brand][data-theme] .j-main>.j-topbar:has(>.j-notification-ticker)>.j-top-search-wrap {
+   flex:0 1 clamp(10rem,14vw,15rem)!important;min-width:0!important;
+ }
+ .j-notification-ticker .j-ticker-toggle {
+   flex:none;display:inline-grid;place-items:center;width:28px;height:32px;border:0;border-radius:6px;
+   padding:0;color:inherit;background:transparent;cursor:pointer;
+ }
+ .j-notification-ticker .j-ticker-toggle:is(:hover,:focus-visible) {background:color-mix(in srgb,currentColor 10%,transparent)}
+ .j-notification-ticker .j-ticker-viewport {overflow:hidden;min-width:0;flex:1}
+ .j-notification-ticker .j-ticker-track {
+   display:flex;align-items:center;gap:1rem;width:max-content;
+   animation:jupiter-notification-scroll 24s linear infinite;
+ }
+ .j-notification-ticker a {color:inherit!important;font-size:.8rem;font-weight:600;text-decoration:none;padding:5px 2px}
+ .j-notification-ticker a:is(:hover,:focus-visible) {text-decoration:underline}
+ .j-notification-ticker:hover .j-ticker-track {animation-play-state:paused}
+ .j-notification-ticker[data-paused="true"] .j-ticker-track,
+ .j-notification-ticker .j-ticker-viewport:focus-within .j-ticker-track {animation:none}
+ .j-notification-ticker[data-paused="true"] .j-ticker-viewport,
+ .j-notification-ticker .j-ticker-viewport:focus-within {overflow-x:auto;scrollbar-width:thin}
+}
+@keyframes jupiter-notification-scroll {
+ 0%,10% {transform:translateX(0)}
+ 100% {transform:translateX(-100%)}
+}
+@media (prefers-reduced-motion:reduce) {
+ .j-notification-ticker .j-ticker-toggle {display:none}
+ .j-notification-ticker .j-ticker-track {animation:none}
+ .j-notification-ticker .j-ticker-viewport {overflow-x:auto;scrollbar-width:thin}
+}

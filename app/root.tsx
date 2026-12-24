@@ -493,6 +493,19 @@ export default function App() {
       (item.id!=="tickets"||showSupportShortcut)&&
       (item.id!=="newClient"||sessionPermissions.some(p=>p==="*"||p==="customers.create")));
   }
+  // Reuse scoped loader badges; no additional polling or notification payloads.
+  const [tickerPaused,setTickerPaused]=useState(false);
+  const notificationItems:{id:string;to:string;label:string;count:number}[]=[];
+  const addNotification=(id:string,to:string,label:string,count:number|null|undefined)=>{
+    if(typeof count==="number"&&Number.isSafeInteger(count)&&count>0)notificationItems.push({id,to,label,count});
+  };
+  if(sessionRole&&!monitoring){
+    if(pendingStatus)addNotification("pending",clientLifecycleLinks.pending.to,t("Pending Client"),pendingStatus.count);
+    if(showSupportShortcut)addNotification("tickets","/support",t("Open tickets"),stats?.openTickets);
+    if(menuVisible("/billing/list"))addNotification("billing","/billing/list?payment_status=due",t("Unpaid invoices"),stats?.unpaidInvoices);
+  }
+  const tickerLabel=uiLanguage==="bn"?"নোটিফিকেশন":"Notifications";
+  const tickerPauseLabel=uiLanguage==="bn"?"নোটিফিকেশন স্ক্রল থামান":"Pause notifications";
   const appearanceLabel = uiLanguage === "bn" ? "অ্যাপের চেহারা ও ডিসপ্লে" : "Appearance & Display";
   const appearanceHint = uiLanguage === "bn" ? "ফন্ট, রং ও টেবিলের ঘনত্ব বদলান" : "Customize fonts, colors, and table density";
   useEffect(()=>{
@@ -824,6 +837,14 @@ export default function App() {
           </span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
+          {notificationItems.length>0&&<div className="j-notification-ticker" role="region" aria-label={tickerLabel} data-paused={tickerPaused}>
+            <button type="button" className="j-ticker-toggle" aria-label={tickerPauseLabel} aria-pressed={tickerPaused} onClick={()=>setTickerPaused(value=>!value)}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">{tickerPaused?<path d="M8 5v14l11-7z"/>:<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>}</svg>
+            </button>
+            <div className="j-ticker-viewport"><div className="j-ticker-track">
+              {notificationItems.map(item=><NavLink key={item.id} to={item.to} data-ticker-notice={item.id}>{item.label}: <b>{item.count}</b></NavLink>)}
+            </div></div>
+          </div>}
           {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
             {headerShortcuts.map(item=>item.id==="tickets"?
               <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut="support"
