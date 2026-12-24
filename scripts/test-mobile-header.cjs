@@ -93,6 +93,8 @@ async function run(){
           ["○ — Router Online","＋ New Client","৳ Quick Receive","Open Ticket"]);
         else assert.match(await bar.innerText(),/নতুন ক্লায়েন্ট/);
         assert.equal(await bar.locator('[data-header-shortcut="support"] b').innerText(),"3");
+        const support=bar.getByRole("link",{name:lang==="bn"?"খোলা সাপোর্ট টিকিট 3":"Open tickets 3",exact:true});
+        assert.equal(await support.getAttribute("href"),"/support");
         assert.equal(await page.locator('.j-header-shortcuts').count(),1);
         assert.ok(await bar.evaluate(nav=>{
           const rect=nav.parentElement.getBoundingClientRect();
@@ -140,6 +142,23 @@ async function run(){
           assert.equal(await menu.getAttribute("open"),null);
         }
         await fits();
+      });
+    }
+    for(const [lang,names] of [["en",["Open tickets","Unavailable","Unpaid invoices"]],["bn",["খোলা সাপোর্ট টিকিট","পাওয়া যাচ্ছে না","অপরিশোধিত ইনভয়েস"]]]){
+      await check("header badge accessible links "+lang,async()=>{
+        await load(1440,"customers&theme=light&language="+lang);
+        const top=page.locator(".j-topbar"),support=top.getByRole("link",{name:names[0]+" 3",exact:true});
+        const unpaid=top.getByRole("link",{name:names[2],exact:true});
+        assert.equal(await support.getAttribute("href"),"/support");
+        assert.equal(await unpaid.getAttribute("href"),"/billing/list?payment_status=due");
+        assert.equal(await unpaid.locator("small").innerText(),"2");
+        await load(360,"customers&theme=light&language="+lang+"&header_badges=unknown");
+        const unavailable=top.getByRole("link",{name:names[0]+" "+names[1],exact:true});
+        assert.equal(await unavailable.getAttribute("href"),"/support");
+        assert.equal(await unavailable.locator("b").innerText(),"—");
+        assert.equal(await top.locator('a[href="/billing/list?payment_status=due"]').locator("small").innerText(),"—");
+        await load(360,"customers&theme=light&language="+lang+"&header_badges=denied");
+        assert.equal(await top.locator('a[href="/support"],a[href="/billing/list?payment_status=due"]').count(),0);
       });
     }
     await check("saved order excludes monitoring",async()=>{

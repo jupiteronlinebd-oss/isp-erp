@@ -71,6 +71,10 @@ if(search.get('header_shortcuts')==='off')rootData.hiddenMenuPaths=['/customers/
 if(search.get('header_shortcuts')==='unknown')rootData.stats.pendingClientCount=null;
 if(search.get('header_shortcuts')==='zero')rootData.stats.pendingClientCount=0;
 if(search.get('header_shortcuts')==='denied')rootData.stats.pendingShortcutAllowed=false;
+// Match the real root loader's nullable badges and hidden menu paths rather
+// than granting or exposing any unauthorized counts in the shell fixture.
+if(search.get('header_badges')==='unknown')Object.assign(rootData.stats,{openTickets:null,unpaidInvoices:null});
+if(search.get('header_badges')==='denied')Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view'],hiddenMenuPaths:['/support','/billing/list'],stats:{openTickets:null,unpaidInvoices:null,pendingShortcutAllowed:true,pendingClientCount:4}});
 if(page==='dashboard'&&search.get('dashboard_role')==='billing')Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['dashboard.view','billing.view'],assignedRoleNames:['Billing Staff'],hardware:[]});
 if(operationalColumns)rootData.studioTools=[{id:'billing-columns',href:'/billing/list',en:'Billing List',bn:'বিলিং তালিকা',groups:['/billing/list'],preview:true,permission:null}];
 if(operationalColumns&&search.get('permissions')==='billing-only')Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['billing.view'],assignedRoleNames:['Staff']});
