@@ -1023,8 +1023,19 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 .j-shell[data-jupiter-brand] .jbd-compact-title>div {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;min-width:0}
 @media screen and (min-width:961px){
- .j-shell[data-jupiter-brand] .j-topbar>.j-header-shortcuts {justify-content:safe center}
  .j-shell[data-jupiter-brand] .j-main>.j-topbar[data-dashboard="true"]>.j-top-search-wrap {flex-basis:clamp(190px,19vw,300px)!important}
+ /* Share spare width between search and the visible shortcuts, keeping the
+    last action beside the theme switch even with a shorter saved menu. */
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar[data-dashboard="true"]:has(>.j-header-shortcuts) {
+   column-gap:3px;
+ }
+ .j-shell[data-jupiter-brand] .j-main>.j-topbar[data-dashboard="true"]:has(>.j-header-shortcuts)>.j-top-search-wrap {
+   flex-grow:2!important;
+ }
+ .j-shell[data-jupiter-brand] .j-topbar[data-dashboard="true"]>.j-header-shortcuts {
+   justify-content:safe flex-end;
+ }
+ .j-shell[data-jupiter-brand] .j-topbar[data-dashboard="true"]>.j-header-shortcuts>a {flex-grow:1}
  .j-header-shortcuts>[data-header-shortcut="routers"] {white-space:nowrap}
  .j-header-shortcuts>a:not([data-header-shortcut="routers"])>span {text-wrap:balance}
 }
