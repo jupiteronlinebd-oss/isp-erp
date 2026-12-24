@@ -346,6 +346,9 @@ test('QA pool is opt-in and confined to five QA / PR build jobs plus manual smok
   assert.ok(smoke.includes('permissions: {}'));
   assert.ok(!smoke.includes('actions/checkout') && !smoke.includes('secrets.'));
   assert.ok(smoke.includes('max-parallel: 2') && smoke.includes("server.bind(('127.0.0.1', 0))"));
+  assert.ok(smoke.includes('NoNewPrivs:') && smoke.includes('test -O "$RUNNER_TEMP"'));
+  assert.ok(smoke.includes('test ! -w /etc') && smoke.includes('test ! -r "$sock" && test ! -w "$sock"'));
+  assert.ok(smoke.includes('/run/docker.sock /run/podman/podman.sock') && smoke.includes('JOB_BOUNDARY_PASS'));
   for (const file of ['validate.yml', 'fast-erp-checks.yml']) {
     const yaml = fs.readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r', '');
     const targets = file === 'validate.yml' ? ['build'] : ['client-roster-browser', 'security-and-billing', 'network-and-mobile', 'dashboard-and-billing-regressions'];

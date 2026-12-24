@@ -36,6 +36,14 @@ jobs:
             exit 1
           fi
           test "${STATE_DIRECTORY:-}" != /var/lib/jupiter-oracle-qa
+          # Verify the actual Actions job boundary, not only listener registration.
+          test "$(awk '$1 == "NoNewPrivs:" {print $2}' /proc/self/status)" = 1
+          test -O "$RUNNER_TEMP" && test -w "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test ! -w /etc
+          for sock in /run/docker.sock /run/podman/podman.sock; do
+            test ! -r "$sock" && test ! -w "$sock"
+          done
+          echo "JOB_BOUNDARY_PASS"
           python3 -I - <<'PY'
           import datetime, os, pathlib, socket, tempfile, time
           def log(event):
