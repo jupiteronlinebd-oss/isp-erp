@@ -90,7 +90,15 @@ async function run(){
         await bar.locator("[data-header-shortcut=routers]").waitFor();
         const heading=page.locator(".jbd-compact-title h1");
         assert.equal(await heading.innerText(),lang==="bn"?"অ্যাডমিন ড্যাশবোর্ড":"Admin Dashboard");
-        assert.equal(await heading.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+        assert.deepEqual(await heading.evaluate(el=>{
+          const style=getComputedStyle(el);
+          return [style.fontSize,style.fontWeight];
+        }),["15px","800"]);
+        assert.ok(await page.locator(".central-overview .ref-client-grid").evaluate(grid=>{
+          const style=getComputedStyle(grid);
+          return parseFloat(style.rowGap)<=6&&parseFloat(style.columnGap)<=6&&
+            [...grid.querySelectorAll("small")].every(label=>Number(getComputedStyle(label).fontWeight)>=700);
+        }),"Compact spacing and bold client labels");
         assert.equal(await page.locator(".central-overview#overview-heading[aria-label]").count(),1);
         assert.equal(await page.locator(".central-overview > .jbd-panel-head").count(),0);
         assert.doesNotMatch(await page.locator(".jbd-dashboard").innerText(),/analy[sz]er|অ্যানালাইজার/i);
@@ -167,7 +175,7 @@ async function run(){
                 const b=button.getBoundingClientRect(),css=getComputedStyle(header);
                 return {
                   y:box.y,height:box.height,
-                  reachable:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+                  reachable:b.top>=box.top&&b.bottom<=box.bottom&&button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
                   aligned:css.paddingLeft===getComputedStyle(content).paddingLeft &&
                     css.paddingRight===getComputedStyle(content).paddingRight &&
                     (!brand.width || (brand.top===box.top && brand.bottom===box.bottom &&
@@ -181,7 +189,7 @@ async function run(){
             });
             const label=[theme,view,width,JSON.stringify(metrics)].join(" ");
             assert.ok(metrics.scrolled>0,label);
-            assert.deepEqual(metrics.before,{y:0,height:width<=600?54:62,reachable:true,aligned:true},label);
+            assert.deepEqual(metrics.before,{y:0,height:48,reachable:true,aligned:true},label);
             assert.deepEqual(metrics.after,metrics.before,label);
           }
         }
@@ -218,7 +226,7 @@ async function run(){
       assert.equal(await title.innerText(),"Billing Dashboard");
       for(const width of [390,1440]){
         await page.setViewportSize({width,height:820});
-        assert.equal(await title.evaluate(el=>getComputedStyle(el).fontSize),"13px");
+        assert.equal(await title.evaluate(el=>getComputedStyle(el).fontSize),"15px");
       }
     });
     for(const view of ["customers","billing","monitoring"])for(const theme of ["light","dark"]){

@@ -901,7 +901,7 @@
    Keep toolbar hit areas, the dock's safe area and saved grid widths intact. */
 @media screen {
  .j-shell.appearance-shell[data-jupiter-brand] {
-   --staff-header-height:62px;
+   --staff-header-height:48px;
    --staff-page-inset:clamp(8px,.75vw,12px);
    --staff-gap:8px;
  }
@@ -917,31 +917,48 @@
    max-height:var(--staff-header-height)!important;
    padding-inline:var(--staff-page-inset)!important;
  }
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-main>.j-topbar {
+   padding-block:0!important;align-content:center;
+ }
  .j-shell.appearance-shell[data-jupiter-brand][data-theme]:not([data-nav-placement="topbar"])>.j-sidebar>.j-brand {
    flex:0 0 var(--staff-header-height)!important;
-   padding-block:5px!important;
+   padding-block:3px!important;
+ }
+ .j-shell.appearance-shell[data-jupiter-brand][data-theme]>.j-sidebar>.j-brand .j-brand-identity :is(.j-brand-name,.j-brand-sub) {
+   white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis;
  }
  .j-shell[data-jupiter-brand] .j-content .jbd-dashboard.jbd-overview {
+   --staff-gap:6px;
    padding:0 0 var(--staff-gap)!important;
  }
  .j-shell[data-jupiter-brand] .j-content .jbd-dashboard>.jbd-panel.central-overview {
-   padding:10px;
+   padding:var(--staff-gap);
  }
  .j-shell[data-jupiter-brand="default"][data-theme="dark"] .central-overview .ref-tone-primary {
    background:linear-gradient(110deg,color-mix(in srgb,var(--color-primary) 65%,#10233f),color-mix(in srgb,var(--color-primary) 80%,#10233f));
  }
  .j-shell[data-jupiter-brand="default"][data-theme="dark"] .central-overview .ref-tone-primary :is(strong,small) {color:#fff!important}
- .j-shell[data-jupiter-brand] .central-overview>.ref-client-grid {
+ .j-shell[data-jupiter-brand] .j-content .central-overview>.ref-client-grid {
    gap:var(--staff-gap);margin-block:var(--staff-gap);
  }
- .j-shell[data-jupiter-brand] .j-content .central-overview :is(.overview-groups,.ref-chart) {
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview :is(.overview-groups,.ref-chart) {
    margin-top:var(--staff-gap);gap:var(--staff-gap);
  }
- .j-shell[data-jupiter-brand] .central-overview :is(.ref-metric,.ref-bills,.ref-chart,.ref-revenue,.overview-groups>div) {
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview :is(.ref-metric,.ref-bills,.ref-chart,.ref-revenue),
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview .overview-groups>div:not(.overview-business) {
    padding:var(--staff-gap);
  }
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview .overview-groups:empty {display:none}
+ .j-shell[data-jupiter-brand] .j-content .central-overview .overview-groups>div {min-width:0;overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand] .j-content .central-overview .overview-groups>div[aria-live] {line-height:1.35}
  .j-shell[data-jupiter-brand] .central-overview :is(.ref-bills,.ref-chart,.overview-groups) h3 {margin-bottom:4px}
- .j-shell[data-jupiter-brand] .central-overview .overview-groups ul {margin-block:5px;padding-inline-start:18px}
+ .j-shell[data-jupiter-brand] .central-overview .overview-groups ul {margin-block:2px;padding-inline-start:16px}
+ .j-shell[data-jupiter-brand] .central-overview .ref-bills dl {padding-top:3px}
+ .j-shell[data-jupiter-brand] .central-overview .ref-bills :is(dt,dd) {line-height:1.25;overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand] .central-overview .ref-revenue {min-height:0}
+ .j-shell[data-jupiter-brand] .central-overview .ref-revenue strong {line-height:1.2;overflow-wrap:anywhere}
+ .j-shell[data-jupiter-brand] .central-overview .ref-chart dl>div:last-child {margin-bottom:0}
+ .j-shell[data-jupiter-brand] .central-overview .ref-chart :is(header small,.ref-axis) {font-size:11px}
  .j-shell[data-jupiter-brand] .j-content :is(.nm-workspace,.mk-w-head,.cw-header,.cw-scope,.vn-summary,.vn-scope,.roster-breadcrumb,.bl-head,.bl-filter,.bl-stats) {
    margin-block-end:var(--staff-gap);
  }
@@ -977,17 +994,48 @@
  .j-shell[data-jupiter-brand] .central-overview .overview-groups.ref-secondary {display:flex;flex-wrap:wrap}
  .j-shell[data-jupiter-brand] .central-overview .ref-secondary>div {flex:1 1 300px;min-width:0}
  .j-shell[data-jupiter-brand] .central-overview .ref-secondary>.overview-business {flex:1 1 100%}
- .j-shell[data-jupiter-brand] .central-overview .ref-secondary>.overview-business dl {
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview .ref-secondary>.overview-business dl {
    grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));
  }
  .j-shell[data-jupiter-brand] .central-overview .ref-secondary>div dl>div {
    display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;
-   gap:2px 10px;padding-block:4px;overflow-wrap:anywhere;
+   gap:2px 10px;padding-block:2px;overflow-wrap:anywhere;
  }
 }
 
-@media screen and (max-width:600px) {
- .j-shell.appearance-shell[data-jupiter-brand] {--staff-header-height:54px}
+@media screen and (min-width:1200px) {
+ /* Keep the billing totals beside revenue and alerts only if both groups exist. */
+ .j-shell[data-jupiter-brand] .j-content .jbd-dashboard>.central-overview:has(>.ref-bills + .overview-groups:not(:empty)) {
+   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--staff-gap);
+ }
+ .j-shell[data-jupiter-brand] .central-overview>:is(small,.ref-client-grid,.ref-chart,.ref-secondary) {grid-column:1/-1}
+ .j-shell[data-jupiter-brand][data-theme] .j-content .central-overview>.ref-bills + .overview-groups:not(:empty) {
+   margin-top:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));
+ }
+ .j-shell[data-jupiter-brand] .central-overview :is(.ref-revenue,.ref-bills) {
+   display:flex;flex-direction:column;justify-content:center;
+ }
+ .j-shell[data-jupiter-brand] .central-overview .ref-bills dd {font-size:clamp(18px,1.45vw,22px)}
+ /* Let the visible indicators fill the row without overriding saved column widths. */
+ .j-shell[data-jupiter-brand] .j-content .jbd-dashboard .jbd-command-mini:has(>.jbd-client-status):not(:has(>[data-studio-width])) {
+   grid-template-columns:minmax(270px,1.65fr) repeat(auto-fit,minmax(145px,1fr));
+   gap:var(--staff-gap);
+ }
+}
+@media screen and (min-width:360px) {
+ .j-shell[data-jupiter-brand] .central-overview .ref-secondary [data-erp-style="item:overview-billing-status"] dl {
+   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(12px,2vw,20px);
+ }
+}
+@media screen and (max-width:850px) {
+ .j-shell[data-jupiter-brand] .j-content .jbd-dashboard.jbd-overview {--staff-gap:5px}
+ .j-shell[data-staff-typography="default"] .j-content .central-overview h3 {font-size:14px}
+ .j-shell[data-staff-typography="default"] .j-content .central-overview .overview-groups ul {font-size:12px}
+ .j-shell[data-jupiter-brand] .j-content .central-overview .overview-groups>div[aria-live] ul {padding-inline-start:13px}
+ .j-shell[data-jupiter-brand] .central-overview .overview-groups:not(.ref-secondary):has(>.ref-revenue + div) {
+   grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+ }
+ .j-shell[data-jupiter-brand] .central-overview .ref-secondary>div dl>div {padding-block:4px}
 }
 @media screen and (max-width:375px) {
  /* Give the title room without shrinking the menu or account buttons. */

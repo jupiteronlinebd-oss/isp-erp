@@ -209,7 +209,7 @@ async function checkLedgerSources(page,table,start,expected,view){
      const links=Array.from(nav.children,a=>a.getBoundingClientRect());
      const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
      const more=document.querySelector(".j-staff-dock button svg");
-     return {fits:aligned&&rect.height===(innerWidth<=600?54:62)&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+     return {fits:aligned&&rect.height===48&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
        links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),
        ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".ref-mobile-title")).color,
        search:getComputedStyle(search,"::after").backgroundColor,dots:getComputedStyle(more).fill};
