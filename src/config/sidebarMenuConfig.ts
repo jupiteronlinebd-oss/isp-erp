@@ -12,6 +12,14 @@ export const sidebarMenuConfig = [
 type Group = typeof sidebarMenuConfig[number]["id"]
 type Catalog = Readonly<Record<string,{path:string}>>
 type Bucket = {items:UiNavItem[],settings:UiNavItem[]}
+export const btrcReportItems=[
+  {path:"/reports/btrc-dis",en:"BTRC Monthly DIS Report",bn:"বিটিআরসি মাসিক ডিআইএস রিপোর্ট",permission:"btrc.dis.view"},
+  {path:"/reports/btrc-upstream",en:"Upstream",bn:"আপস্ট্রিম",permission:"btrc.upstream.view"},
+  {path:"/reports/btrc-client-detail",en:"Downstream",bn:"ডাউনস্ট্রিম",permission:"btrc.dis.view"},
+  {path:"/reports/btrc-traffic-graph",en:"Traffic Graph",bn:"ট্রাফিক গ্রাফ",permission:"btrc.traffic_graph.view"},
+  {path:"/reports/btrc-ip-log",en:"IP Log",bn:"আইপি লগ",permission:"btrc.accounting.view"},
+  {path:"/btrc/settings",en:"Settings",bn:"সেটিংস",permission:"btrc.accounting.manage"}
+] as const;
 
 export function moduleFor(href:string):Group {
   const path=href.split(/[?#]/,1)[0]
@@ -62,16 +70,8 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
   sections.forEach(n=>place(n,true))
   // Presentation only: collect already-visible BTRC destinations after the
   // staff projection and settings partition. Never synthesize a missing grant.
-  const btrcOrder=[
-    ["/reports/btrc-dis","BTRC Monthly DIS Report","বিটিআরসি মাসিক ডিআইএস রিপোর্ট"],
-    ["/reports/btrc-upstream","Upstream","আপস্ট্রিম"],
-    ["/reports/btrc-client-detail","Downstream","ডাউনস্ট্রিম"],
-    ["/reports/btrc-traffic-graph","Traffic Graph","ট্রাফিক গ্রাফ"],
-    ["/reports/btrc-ip-log","IP Log","আইপি লগ"],
-    ["/btrc/settings","Settings","সেটিংস"],
-  ] as const
   const collected=new Map<string,UiNavItem>()
-  const reportPaths=new Set<string>(btrcOrder.map(row=>row[0]))
+  const reportPaths=new Set<string>(btrcReportItems.map(row=>row.path))
   function extractReports(nodes:UiNavItem[]):UiNavItem[]{
     return nodes.flatMap(node=>{
       if(!node.visible)return []
@@ -92,7 +92,7 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
     bucket.items=extractReports(bucket.items)
     bucket.settings=extractReports(bucket.settings)
   }
-  const btrcChildren=btrcOrder.flatMap(([href,en,bn])=>{
+  const btrcChildren=btrcReportItems.flatMap(({path:href,en,bn})=>{
     const existing=collected.get(href)
     return existing?[{...existing,label:{en,bn}}]:[]
   })

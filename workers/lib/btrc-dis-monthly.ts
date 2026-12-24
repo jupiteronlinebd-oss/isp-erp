@@ -1,3 +1,4 @@
+import {confirmedSyntheticExclusionSql,validActivationSql,verifiedNetTariffSql} from "../../app/lib/btrc-client-eligibility";
 import type { CollectorTelemetryEnv } from "../../app/lib/collector-telemetry.server";
 type BtrcDisStatement = {
   bind(...values: unknown[]): BtrcDisStatement;
@@ -42,8 +43,13 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string,
     ? "JOIN json_each(?) participation ON json_extract(participation.value,'$.customer_id')=c.id"
     : "JOIN network_pppoe_sessions s ON s.customer_id=c.id";
   const sessionCountExpression=participants ? "json_extract(participation.value,'$.session_count')" : "COUNT(s.id)";
-  const criteria=participants ? "" : "WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ? GROUP BY c.id";
-  const argumentsForQuery=participants ? [JSON.stringify(participants)] : [end,start];
+  // Preserve original snapshots. For newly generated evidence, require a
+  // real activation on/before the selected month's final Bangladesh date;
+  // apply only explicit installation-confirmed synthetic designations.
+  const nextMonthLocal=new Date(Date.parse(end)+6*60*60*1000).toISOString().slice(0,10);
+  const eligibility=validActivationSql+" AND c.connection_date<? AND "+confirmedSyntheticExclusionSql;
+  const criteria=participants ? "WHERE "+eligibility : "WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ? AND "+eligibility+" GROUP BY c.id";
+  const argumentsForQuery=participants ? [JSON.stringify(participants),nextMonthLocal] : [end,start,nextMonthLocal];
   const result = await db.prepare(`
     SELECT c.id AS customer_id,
       COALESCE(c.client_type,'') AS client_type,
@@ -62,7 +68,7 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string,
       COALESCE(c.address,c.present_address,'') AS address,
       COALESCE(c.mobile_number,c.phone,'') AS client_mobile,
       COALESCE(c.email,'') AS client_email,
-      c.monthly_bill AS selling_price_bdt_excluding_vat,
+      ${verifiedNetTariffSql} AS selling_price_bdt_excluding_vat,
       ${sessionCountExpression} AS session_count
     FROM customers c
     ${participationJoin}

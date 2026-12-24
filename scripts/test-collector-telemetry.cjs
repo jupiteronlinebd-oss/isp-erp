@@ -172,6 +172,11 @@ const realFetch = global.fetch;
   }).outputText;
   const monthlyModule = { exports: {} };
   new Function("module", "exports", "require", monthlyCompiled)(monthlyModule, monthlyModule.exports, name => {
+    if(name==="../../app/lib/btrc-client-eligibility"){
+      const source=fs.readFileSync("app/lib/btrc-client-eligibility.ts","utf8");
+      const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+      const result={exports:{}};new Function("module","exports",compiled)(result,result.exports);return result.exports;
+    }
     assert.equal(name, "../../app/lib/collector-telemetry.server");
     return mod.exports;
   });

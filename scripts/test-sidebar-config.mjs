@@ -21,7 +21,7 @@ const groups=groupSidebar(workspace.sidebar,workspace.sections,destinations)
 assert.deepEqual(groups.map(g=>g.en),["Overview","Client & POP","Billing & Accounts","Network & NOC","Communication & HR","System & Master Control"])
 function keys(nodes){return nodes.flatMap(n=>!n.visible?[]:[...(n.routeKey?[n.key+"="+n.routeKey]:[]),...keys(n.children)])}
 const inputKeys=keys([...workspace.sidebar,...workspace.sections]).sort()
-assert.deepEqual(keys(groups.flatMap(g=>g.items)).sort(),inputKeys.filter(k=>!k.endsWith("=payments")))
+assert.deepEqual(keys(groups.flatMap(g=>g.items)).sort(),inputKeys.filter(k=>!k.endsWith("=payments")&&!k.endsWith("=network-accounting")))
 assert.equal(JSON.stringify(initial),snapshot)
  assert.ok(inputKeys.some(k=>k.endsWith("=payments")),"authorization catalog entry preserved")
 const find=(items,key)=>items.find(n=>n.routeKey===key)||items.flatMap(n=>n.children).length&&find(items.flatMap(n=>n.children),key)
@@ -43,6 +43,12 @@ for(const lang of ["en","bn"]){
    if(group.settings)assert.ok(html.includes(group.settings[lang].replaceAll("&","&amp;")),group.id+" settings")
  }
  const hrefs=[...html.matchAll(/href="([^"]+)"/g)].map(m=>m[1])
+ const btrc=["/reports/btrc-dis","/reports/btrc-upstream","/reports/btrc-client-detail","/reports/btrc-traffic-graph","/reports/btrc-ip-log","/btrc/settings"]
+ assert.deepEqual(hrefs.filter(h=>btrc.includes(h)),btrc,lang)
+ assert.equal(hrefs.includes("/network/accounting"),false,"legacy accounting link remains inside IP Log, not duplicate menu")
+ const btrcOff=structuredClone(initial);find(btrcOff,"reports-btrc-upstream").visible=false
+ assert.doesNotMatch(render(btrcOff,lang,true),/href="\/reports\/btrc-upstream"/)
+
  assert.equal(new Set(hrefs).size,hrefs.length)
  // All seven authorized lifecycle destinations, unique and ordered. Both
  // status links inherit the same projected policy as the combined bookmark.
@@ -81,7 +87,7 @@ for(const lang of ["en","bn"]){
  assert.doesNotMatch(restricted,/module-health|#license-manager|#overview-heading|href="\/modules\/sms|href="\/payments|settings\/customizer|staff-permissions/)
  assert.equal(render([],lang,true),"")
 }
-console.log("PASS six groups, BN/EN, "+inputKeys.length+" original key/route pairs (Payments omitted only from staff display), contextual workspaces, ancestor OFF and restricted controls")
+console.log("PASS six groups, BN/EN, "+inputKeys.length+" original key/route pairs (Payments/legacy accounting omitted only from staff display), contextual workspaces, ancestor OFF and restricted controls")
 
 for(const [role,assigned,title] of [["super_admin",[],"Admin Dashboard"],["staff",["HR Manager"],"HRM Dashboard"],["technician",[],"Technician Dashboard"],["staff",["Billing Staff"],"Billing Dashboard"],["staff",["Support"],"Support Dashboard"],["manager",["POP Manager"],"POP Dashboard"],["staff",["Billing","Support"],"Staff Dashboard"]]){
  assert.equal(dashboardRoleTitle(role,assigned,"en"),title)

@@ -20,3 +20,6 @@ Consolidate existing authorized BTRC report links in the staff sidebar projectio
 
 ## Micro-step 2
 Upstream edit is append-only for purchase values: deactivate the original using a reserved source_file marker containing original metadata, then insert the corrected row in a single fenced D1 batch with audit. Delete only deactivates. Active and inactive history views are separate, including their CSV exports. No migration or production write was made. Existing source_file values must be checked for reserved-prefix collisions and regression tests must verify concurrent edits, audit rollback, historical totals, tenant fences and both themes before release. Historical audit retention alone is not the source of preservation; original purchase rows remain. No per-record Branch/POP access is granted by this step.
+
+## Reconciled candidate (no publish)
+See [BTRC_REPORT_SUITE_AUDIT.md](./BTRC_REPORT_SUITE_AUDIT.md) for the complete implementation and remaining source limits. The reserved marker, original source metadata, separate history view and nonce-fenced transaction are preserved. No production SQL mutation or publication occurred.

@@ -338,13 +338,13 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
   const changeRouterArchive = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const op=String(new FormData(event.currentTarget).get("op")||"");
-    if(op==="archive"&&!window.confirm(t("Remove (Archive) this UNUSED API-SSL router? Connected routers are protected; existing data and mappings will be kept and the router can be restored.")))return;
+    if(op==="deactivate"&&!window.confirm(t("Set this router Inactive? ERP polling, SNMP and auto-sync will stop. Customer service changes through ERP will wait until reactivated. Existing credentials, mappings and history stay saved.")))return;
     setPending(true);
     setResult(undefined);
     try {
       const response = await fetch("/api/mikrotik/routers", { method: "POST", body: new FormData(event.currentTarget), credentials: "same-origin", headers: { Accept: "application/json" } });
       const payload = await response.json().catch(() => ({})) as { success?: boolean; message?: string; error?: string };
-      if (!response.ok || !payload.success) throw new Error(payload.error || "Router archive action failed.");
+      if (!response.ok || !payload.success) throw new Error(payload.error || "Router status change failed.");
       setResult({ success: true, message: payload.message || "Router archive status updated." });
       await reloadRouters();
     } catch (error) {
@@ -482,7 +482,7 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       onScripts={id=>{clearStagedInstaller();setScriptRouterId(id);setAux("scripts")}}
       onRecord={id=>{setScriptRouterId(id);setAux("record")}} onRadius={id=>{setScriptRouterId(id);setAux("radius")}}
       onRefresh={reloadRouters}
-      filter={<label>{t("Inventory view")} <select value={routerView} onChange={e=>setRouterView(e.target.value as typeof routerView)}><option value="active">{t("Active")}</option><option value="hidden">{t("Hidden")}</option><option value="archived">{t("Archived")}</option></select></label>}/>
+      filter={<label>{t("Inventory view")} <select value={routerView} onChange={e=>setRouterView(e.target.value as typeof routerView)}><option value="active">{t("Active")}</option><option value="hidden">{t("Hidden")}</option><option value="archived">{t("Inactive")}</option></select></label>}/>
     {(routerLoadError||routerAccessDenied)&&<p role="alert">{t("Router inventory unavailable. Refresh before making changes.")}</p>}
     {result&&!connectionDialogOpen&&<p role="status">{result.error||result.message}</p>}
       {canManage&&!routerLoadError&&<dialog className="nm-router-dialog" ref={connectionDialog} aria-labelledby="mikrotik-connection-dialog-title" data-section-key="mikrotik-connection-dialog" onCancel={event=>{event.preventDefault();if(!pending)setConnectionDialogOpen(false);}} onClose={()=>{if(!connectionDialog.current?.open)setConnectionDialogOpen(false);}} >
@@ -612,7 +612,7 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
     </WorkspaceDialog>}
     {aux==="record"&&canManage&&<WorkspaceDialog title={t("Router record settings")} close={()=>setAux(null)}>
       {savedRouters.filter(r=>r.id===scriptRouterId&&r.can_edit).map(r=><div key={r.id}><h3>{r.name}</h3>
-      <form onSubmit={changeRouterArchive}><input type="hidden" name="id" value={r.id}/><input type="hidden" name="op" value={r.is_active?"archive":"restore"}/><button disabled={pending}>{r.is_active?t("Archive router"):t("Restore router")}</button></form>
+      <form onSubmit={changeRouterArchive}><input type="hidden" name="id" value={r.id}/><input type="hidden" name="op" value={r.is_active?"deactivate":"activate"}/><button disabled={pending}>{r.is_active?t("Set router Inactive"):t("Activate router")}</button></form>
       {!!r.is_active&&<form onSubmit={changeRouterVisibility}><input type="hidden" name="id" value={r.id}/><input type="hidden" name="op" value={r.ui_hidden?"show-list":"hide-list"}/><button disabled={pending}>{r.ui_hidden?t("Show in inventory"):t("Hide from inventory")}</button></form>}</div>)}
     </WorkspaceDialog>}
   </div>;

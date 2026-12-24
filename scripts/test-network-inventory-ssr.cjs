@@ -1177,7 +1177,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
  assert.match(source,/<InventoryDeviceForm key=.*?family=\{deviceType\} id=\{selected\?\.id\?\?null\}/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');
- const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore")'));
+ const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore"||op==="deactivate"||op==="activate")'));
  assert.match(routerEdit,/networkIsAdmin\(session\)/);
  assert.match(routerEdit,/networkBranchPopAllowed/);
  assert.match(routerEdit,/original\.serial!==verified\.serial/);

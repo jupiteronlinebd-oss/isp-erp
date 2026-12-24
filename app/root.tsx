@@ -1,3 +1,4 @@
+import {btrcReportItems} from "../src/config/sidebarMenuConfig";
 import {inventoryPanels,inventoryPanelHref} from "./lib/inventory-navigation";
 import {hasStudioTables} from "./lib/ui-fields.server";
 import {StudioWorkspace} from "./components/StudioWorkspace";
@@ -184,6 +185,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   if(!inventoryFlags?.inventory){hiddenEnterpriseRoutes.add("/inventory/items");hiddenEnterpriseRoutes.add("/inventory/customers");}
 
+  // Installation-wide historical/upstream records have no per-Branch evidence.
+  // Scoped staff retain the current downstream/IP/graph views permitted by their roles.
+  const canWholeBtrc=isAdmin&&await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first().then(row=>!row).catch(()=>false);
+  if(!canWholeBtrc){hiddenEnterpriseRoutes.add("/reports/btrc-dis");hiddenEnterpriseRoutes.add("/reports/btrc-upstream");}
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
   const centralMenu=await centralControls(env).catch(()=>null);
@@ -694,26 +699,10 @@ export default function App() {
                   <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
-                    {( [
-                      ["/reports/btrc-dis","btrc.dis.view"],["/reports/btrc-upstream","btrc.upstream.view"],
-                      ["/reports/btrc-client-detail","btrc.dis.view"],["/reports/btrc-traffic-graph","btrc.traffic_graph.view"],
-                      ["/reports/btrc-ip-log","btrc.accounting.view"],["/btrc/settings","btrc.accounting.manage"]
-                    ].some(([path,permission])=>menuVisible(path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(permission)))) && (
-            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-") || location.pathname.startsWith("/btrc/settings")}>
-              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC Report")}</summary>
-              <div className="j-subnav">
-                {[
-                  ["/reports/btrc-dis","BTRC Monthly DIS Report","btrc.dis.view"],
-                  ["/reports/btrc-upstream","Upstream","btrc.upstream.view"],
-                  ["/reports/btrc-client-detail","Downstream","btrc.dis.view"],
-                  ["/reports/btrc-traffic-graph","Traffic Graph","btrc.traffic_graph.view"],
-                  ["/reports/btrc-ip-log","IP Log","btrc.accounting.view"],
-                  ["/btrc/settings","Settings","btrc.accounting.manage"],
-                ].filter(([path,,permission])=>menuVisible(path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(permission))).map(([path,name])=><NavLink key={path} to={path}><span className="j-nav-icon">◦</span>{t(name)}</NavLink>)}
-              </div>
-            </details>
-
-                    )}
+            {btrcReportItems.some(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission)))&&<details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc")||location.pathname.startsWith("/btrc/")||location.pathname.startsWith("/network/accounting")}>
+              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <div className="j-subnav">{btrcReportItems.filter(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission))).map(item=><NavLink key={item.path} to={item.path}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?item.bn:item.en}</NavLink>)}</div>
+            </details>}
                   </div>
                 </details>
               ) : item.label === "Network" ? (
