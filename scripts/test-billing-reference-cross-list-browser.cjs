@@ -559,6 +559,13 @@ async function checkRestoredClientColumns(browser,origin){
        const statusSelect=root.locator('select[name="billing_status"]');
        if(view==="billing"){
         const advanced=root.locator('.bl-advanced-toggle[aria-controls="billing-advanced-filters"]');
+        if(!await advanced.isVisible()){
+         // Quick payment tabs stay visible even when mobile filters are closed.
+         const toggle=root.locator(".ref-mobile-filter");
+         assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+         await toggle.click();
+         assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+        }
         assert.equal(await advanced.getAttribute("aria-expanded"),"false","Billing advanced filters initially collapsed");
         await advanced.click();
         assert.equal(await advanced.getAttribute("aria-expanded"),"true","Open Billing advanced filters through the real button");

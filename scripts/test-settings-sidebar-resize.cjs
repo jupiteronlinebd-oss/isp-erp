@@ -92,7 +92,7 @@ module.exports = async function checkSettingsSidebar(browser, origin) {
         return {x:range.getBoundingClientRect().x,bullet:el.textContent.includes("↗")||[":before",":after"].some(p=>getComputedStyle(el,p).content.includes("↗"))};
       }));
       assert.ok(labels.length>1&&labels.every(({x,bullet})=>!bullet&&Math.abs(x-labels[0].x)<=1),"Text follows one guide without arrow bullets");
-      assert.equal((await sidebar.boundingBox()).width,155);
+      assert.equal(await sidebar.evaluate(el=>getComputedStyle(el).width),"155px");
       const filter=sidebar.getByRole('searchbox',{name:'Search menus'});
       await filter.fill('Add new client');
       await landing.waitFor({state:'hidden'});
