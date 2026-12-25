@@ -52,19 +52,23 @@ for (const [label, target] of [
   ["Pending Approvals", "/payments/approvals"], ["Unmatched Payments", "/billing/payment-matching"],
   ["New Connection Requests", "/customers/requests"], ["Package / Profile Changes", "/customers/change-requests"],
   ["Staff Attendance", "/modules/hrm-attendance-history"], ["Low-stock items", "/modules/inventory"],
-  ["Switches online / total", "/network/olt-switch?category=SWITCH"], ["Monthly Expenses", "/modules/expense"],
+  ["Switches online / total", "/network/olt-switch?category=SWITCH"], ["Monthly POP expenses", "/pop/funding"],
 ]) {
   const matches = links.filter(link => link.content.includes(label));
   assert.ok(matches.length > 0, "Expected operational link: " + label);
   assert.ok(matches.every(link => link.to === target), label + " must open its existing module");
 }
-const expense = links.find(link => link.content.includes("Monthly Expenses"));
-assert.ok(expense.content.includes('tr("Unavailable")') && expense.content.includes('tr("Expense module is planned")'),
-  "The planned expense module must not claim verified records or a measured monthly value");
+const expense = links.find(link => link.content.includes("Monthly POP expenses"));
+assert.ok(expense.content.includes("money(popExpenses?.total)") && expense.content.includes('tr("POP expense register")'),
+  "The authorized card uses the existing scoped POP expense register");
+assert.match(dashboard, /readPopExpenses\s*\?\s*<Link to="\/pop\/funding"[^]*?cardLayout\.cardProps\("expenses"\)[^]*?<\/Link>\s*:\s*null/,
+  "Without POP expense access, no placeholder expense card may be rendered");
+assert.ok(!links.some(link=>link.to==="/modules/expense"||link.content.includes('tr("Expense module is planned")')),
+  "The planned expense workflow has no visible dashboard shortcut");
 assert.ok(!expense.content.includes("Open verified expense records"));
 let localTranslations;
 visit(dashboardAst, node => { if (ts.isVariableDeclaration(node) && node.name.getText(dashboardAst) === "dashboardBn") localTranslations = node.initializer; });
-for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planned"]) {
+for (const text of ["Monthly POP expenses", "POP expense register", "Unavailable"]) {
   const translation = localTranslations.properties.find(property => ts.isPropertyAssignment(property) && ts.isStringLiteral(property.name) && property.name.text === text);
   assert.ok(translation && ts.isStringLiteral(translation.initializer) && /[\u0980-\u09ff]/.test(translation.initializer.text), "New expense state needs Bangla copy: " + text);
 }
@@ -251,7 +255,8 @@ try {
 } finally { expiredDb.close(); }
 
 // An unavailable read must remain distinct from a successful empty result.
-assert.ok(dashboard.includes('billingHistory === null ? <p role="status">'));
+assert.match(dashboard, /billingHistory\s*===\s*null\s*\?\s*<p role="status">\{tr\("Billing history unavailable"\)\}<\/p>\s*:\s*<CollectionsChart months=\{chartMonths\}/,
+  "A failed billing history read shows the status message and suppresses the chart");
 assert.ok(dashboard.includes('?? {month, billed:0, collected:0, due:0}'));
 assert.ok(dashboard.includes('zoneSummary === null ? <p role="status">'));
 assert.ok(dashboard.includes('readBilling && readCustomers ? db.prepare'));
