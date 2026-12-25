@@ -85,6 +85,14 @@ const visibleInventory=renderToStaticMarkup(React.createElement(MemoryRouter,{in
 assert.match(visibleInventory,/aria-current="page"[^>]* href="\/modules\/inventory\?tab=vendors"/);
 assert.doesNotMatch(visibleInventory,/tab=pos|tab=catalog|Customers &amp; Campaigns/);
 assert.ok(isRetiredInventoryRoute('modules-purchase'));
+const flatInventory=inventorySuiteMenu([item('legacy-single-inventory','modules-inventory')],defaultMenu());
+assert.equal(flatInventory[0].key,'legacy-single-inventory');
+assert.equal(flatInventory[0].routeKey,null);
+assert.deepEqual(flatInventory[0].children.map(n=>n.routeKey),suite.children.map(n=>n.routeKey));
+assert.equal(menuNodes(flatInventory).filter(n=>n.routeKey==='modules-inventory').length,1);
+const flatInventoryOff=inventorySuiteMenu([item('legacy-single-inventory','modules-inventory',[],false)],defaultMenu());
+assert.equal(flatInventoryOff[0].children.some(n=>n.visible),false);
+
 const one = item("one", route),
   two = item("two", route);
 const duplicates = [
@@ -189,7 +197,7 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
-assert.match(html,/href="\/customers"[^>]*>Client List<\/a><a[^>]*href="\/network\/online-clients"[^>]*>[^<]*<span[^>]*>[^<]*<\/span>Client Monitoring List<\/a>/);
+assert.match(html,/href="\/customers"[^>]*>Client List<\/a><a[^>]*href="\/network\/online-clients"[^>]*>Client Monitoring List<\/a>/);
 for(const path of ["/network/traffic-graphs","/network/packet-loss","/network/olt-dashboard","/network/ftth-gis","/network/devices","/support/noc","/network/collector/ubuntu","/network/collector"])
   assert.equal(hrefs.filter(h=>h===path).length,1,path);
 assert.equal((html.match(/data-network-section=/g)||[]).length,5,"Only five Network sidebar entries");
@@ -265,8 +273,8 @@ assert.match(settingsPage, /<a[^>]*aria-current="page"[^>]*href="\/payments"/);
 assert.doesNotMatch(settingsPage, /<summary[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/);
 for (const [path,groupName] of [["/staff-permissions","Settings"],["/modules/reports","Report"]]) {
   const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[path]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
-  assert.ok(markup.includes(groupName+"</summary>"));
-  assert.match(markup,new RegExp('<details[^>]* open=""[^>]*><summary[^>]*><span[^>]*>[^<]*</span>'+groupName+'</summary>'));
+  assert.ok(markup.includes(groupName+"</span></summary>"));
+  assert.match(markup,new RegExp('<details[^>]* open=""[^>]*><summary[^>]*>(?:(?!</summary>)[\\s\\S])*?<span class="j-nav-name"[^>]*>'+groupName+'</span></summary>'));
 }
 const settingsAtGeneral = renderToStaticMarkup(
   React.createElement(MemoryRouter, { initialEntries: ["/settings"] },
@@ -495,10 +503,7 @@ async function main() {
     normalized,
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
-  assert.deepEqual([...cacheMap.keys()].sort(), [
-    "ui:sidebar:v5:isp-a:r:1",
-    "ui:sidebar:v5:isp-b:r:1",
-  ]);
+  assert.deepEqual([...cacheMap.keys()], [], "Published custom data and role visibility must not enter shared KV");
   await assert.rejects(
     sidebarPublication({ ...a, PAYMENT_POLICY_TENANT_ID: "isp-b" }),
     (e) => e.status === 403,

@@ -215,6 +215,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM sqlite_schema WHERE name='bkash_v2_stage_control'").fetchone(),(0,))
         self.assertEqual(THROUGH_RELIABILITY[-4:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql"))
         self.assertEqual(release.planner.RELEASE[-2:], release.planner.CLIENT_WORKFLOW)
+        self.assertEqual(release.planner.RELEASE[-4:-2],(release.planner.SMS_LOGS,release.planner.FORENSIC))
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_reliability_upgrade_is_additive_and_keeps_receipts(self):
@@ -229,6 +230,32 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
         self.assertEqual(self.db.batches,2)
 
+    def test_history_and_forensics_are_isolated_and_replayable(self):
+        self.db.execute("CREATE TABLE sms_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, mobile TEXT NOT NULL, message TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General' CHECK (category IN ('Due Reminder','Money Receipt','Payment Confirmation','General')), status TEXT NOT NULL DEFAULT 'Queued' CHECK (status IN ('Sent','Failed','Skipped','Queued')), provider_response TEXT, sent_at TEXT NOT NULL DEFAULT (datetime('now')) )")
+        self.db.execute("INSERT INTO sms_logs(id,mobile,message) VALUES(1,'fixture','preserve')")
+        self.db.cx.commit()
+        self.run_release()
+        self.run_release()
+        self.assertEqual(self.db.batches,1)
+        self.backup.assert_called_once()
+        self.assertEqual(self.db.execute("SELECT mobile,message FROM sms_logs").fetchall(),[("fixture","preserve")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM sms_delivery_projection").fetchone(),(0,))
+        ledger={r[0] for r in self.db.execute("SELECT name FROM d1_migrations").fetchall()}
+        self.assertNotIn(release.planner.SMS_LOGS,ledger)
+        self.assertIn(release.planner.SMS_COMPAT,ledger)
+        self.assertIn(release.planner.FORENSIC,ledger)
+        for index in ("portable_forensic_node_status","portable_forensic_staff_expiry"):
+            self.assertEqual(self.db.execute("SELECT tbl_name FROM sqlite_schema WHERE type='index' AND name=?",(index,)).fetchone(),("portable_forensic_jobs",))
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(release.planner.SMS_LOGS,))
+        with self.assertRaisesRegex(ValueError,"SMS ledger conflicts"):
+            self.run_release()
+
+    def test_unrecognized_sms_history_aborts_before_backup(self):
+        self.db.execute("CREATE TABLE sms_logs(id INTEGER PRIMARY KEY, message TEXT)")
+        with self.assertRaisesRegex(ValueError,"Existing object differs: sms_logs"):
+            self.run_release()
+        self.backup.assert_not_called()
+        self.assertEqual(self.db.batches,0)
     def test_client_workflow_is_additive_replayable_and_preserves_history(self):
         with patch.object(release.planner,"RELEASE",THROUGH_RELIABILITY):
             self.run_release()
@@ -512,6 +539,9 @@ class MigrationTest(unittest.TestCase):
         expected={
             "2026-12-20-bkash-tokenized-v2.sql":"e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
             "2026-12-20-bkash-v2-credential-controls.sql":"4003806b7ec7336e624be3fb0c1008bd146f5152ceec6b6177ca433ab7000b29",
+            "2026-12-24-portable-forensic-jobs.sql":"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
+            "2026-12-24-sms-delivery-projection.sql":"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
+            "2026-12-22-sms-logs.sql":"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
             "2026-12-22-worker-reliability.sql":"3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
             "2026-12-22-client-request-workflow.sql":"246ae97c375bd5bb96d397a92e69c7c56a2b37d670183823e92fa94ff970959d",
             "2026-12-22-left-client-recovery-workflow.sql":"d6804c9b34c37f0e79af79885f7038987c8c65e0b27a4acf946b9373ea9a68bb",

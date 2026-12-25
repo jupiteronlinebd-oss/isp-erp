@@ -1,3 +1,4 @@
+import {committedSummaryChange} from "../../src/core/cacheLayer";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -114,6 +115,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   // D1 batch commits the customer update and its audit record together.
   const results = await db.batch([update, audit]);
   const updated = Number(results[0]?.meta?.changes || 0);
+  if(updated)await committedSummaryChange(env,"CLIENT_UPDATED");
   if(action==="extend-expiry"&&updated!==ids.length)return Response.json({success:false,message:"Customer unavailable in assigned scope"},{status:403});
   return Response.json({ success: true, message: "Bulk customer update completed and audited", updated }, { headers: { "Cache-Control": "no-store" } });
 }

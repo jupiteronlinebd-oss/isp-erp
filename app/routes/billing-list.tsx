@@ -1,3 +1,5 @@
+import {cascade} from "../lib/cascade.server";
+import {authorizedExport} from "../lib/transfer-access";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import { loadPendingCollections } from "../lib/pending-collections.server";
 import {allowedLedgerNetwork,ledgerFieldOn} from "../lib/ledger-network";
@@ -275,6 +277,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     for(const row of rows.results as any[]){row.connection_history=history.get(Number(row.id));row.online_since=row.connection_history?.currentSessionStartedAt??null;}
   }
   const listView=await listForStaff(db,session,"billing",rows.results,layout,env);
+  const rights=await cascade(env,session);
+  if(!rights.allowed.has("clients.phone"))for(const row of rows.results){
+    Object.assign(row,{phone:null,mobile_number:null,customer_phone:null});
+  }
+  listView.items=listView.items.filter(i=>{
+    if(["excel","csv","print"].includes(i.id))return rights.allowed.has("billing.export");
+    if(i.id==="download")return rights.allowed.has("billing.print");
+    if(i.id==="import")return rights.allowed.has("clients.import");
+    if(i.id.startsWith("bulk-"))return rights.allowed.has("clients.bulk");
+    return true;
+  });
   // New presentation aliases obey the original column's server-side permissions.
   const canNetworkDetails=(adminScope||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&readable("Server")&&readable("M.Status / Last Seen");
   if(canNetworkDetails&&rows.results.length){
@@ -333,7 +346,10 @@ export default function BillingListPage(){
   const s:any=d.summary||{};
   const ps:any=d.periodSummary||{};
   const periodLabel=new Date(d.billingPeriod+"-01T00:00:00Z").toLocaleDateString("en-GB",{month:"short",year:"numeric",timeZone:"UTC"});
-  const allClientsLabel=language==="bn"?"বিল থাকা গ্রাহক":"Billed clients";
+  const allClientsLabel=language==="bn"?"সব":"All";
+  const canDownloadInvoice=d.canBulk&&d.listView.items.some(i=>i.id==="download"&&i.enabled!==false&&i.place==="selected");
+  const invoiceLabel=<><ReferenceIcon name="invoice"/><span>{t("Invoice")}</span></>;
+  const invoiceAction=d.listView.items.find(i=>i.id==="invoices"&&i.enabled!==false&&i.href&&["row","row-button"].includes(i.place));
   const billedMonthLabel=language==="bn"?"এই মাসে বিল হয়েছে":"Billed this month";
   const noInvoiceLabel=language==="bn"?`${periodLabel} মাসে ইনভয়েস নেই`:`No invoice for ${periodLabel}`;
   const packageChargeLabel=language==="bn"?"মাসিক প্যাকেজ মূল্য":"Monthly package charge";
@@ -344,7 +360,7 @@ export default function BillingListPage(){
   const [copyNotice,setCopyNotice]=useState("");
   const copyValue=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice(t("Copied"));}catch{setCopyNotice(t("Copy unavailable"));}};
   const whatsapp=(value:unknown)=>{let number=String(value||"").replace(/\D/g,"");if(/^01\d{9}$/.test(number))number="88"+number;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;};
-  const receiveAction=d.listView.items.find(item=>item.id==="receive");
+  const receiveAction=d.listView.items.find(item=>item.id==="receive"&&item.enabled!==false);
   const mayCollect=Boolean(d.canPay&&d.canViewPayments&&receiveAction);
   const sourceFieldVisible=(id:string)=>d.listView.items.some(item=>item.id===id&&item.place==="column");
   const canShowPresence=sourceFieldVisible("c18");
@@ -359,6 +375,11 @@ export default function BillingListPage(){
   const expiryDays=(value:unknown)=>{const day=String(value||"").slice(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;const expires=Date.parse(day+"T00:00:00Z"),today=Date.parse(new Date(Date.now()+6*3600000).toISOString().slice(0,10)+"T00:00:00Z");return Number.isFinite(expires)?Math.round((expires-today)/86400000):null;};
   const expiryState=(value:unknown)=>{const days=expiryDays(value);return days===null?"unknown":days<0?"expired":"future";};
   const expiryLabel=(value:unknown)=>{if(!value)return t("Not set");const day=String(value).slice(0,10),remaining=expiryDays(value);return remaining===null?day:remaining<0?day+" · "+t("Expired"):day+" · "+remaining+"d";};
+  const paymentBadge=(r:any)=>{
+    if(!r.period_payment_status||!sourceFieldVisible("c19"))return null;
+    const state=Number(r.period_due)>0&&expiryState(r.bill_due_date)==="expired"?"expired":r.period_payment_status;
+    return <span className="bill-state" data-payment-state={state}>{t(({paid:"Paid",unpaid:"Due",partial:"Partial",expired:"Expired","no-invoice":"No Invoice"} as Record<string,string>)[state]||state)}</span>;
+  };
   const trafficRate=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)?(value/1_000_000).toLocaleString("en-BD",{maximumFractionDigits:1})+" Mbps":"—";
   const pageIds=(d.rows as any[]).map(r=>Number(r.id));
   const filterUrl=(values:Record<string,string>)=>{const x=new URLSearchParams(params);for(const [key,value] of Object.entries(values)){if(value)x.set(key,value);else x.delete(key);}x.set("page","1");return "/billing/list?"+x.toString();};
@@ -387,11 +408,11 @@ export default function BillingListPage(){
     } finally { setBulkBusy(false); }
   };
   const pageCommands={
-    excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
+    excel:<button onClick={()=>void authorizedExport("billing.export","xls",excel)}/>,csv:<button onClick={()=>void authorizedExport("billing.export","csv",csv)}/>,print:<button onClick={()=>void authorizedExport("billing.export","print/pdf",()=>window.print())}/>,
     refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
     download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
     sms:d.canNotify&&d.smsConfigured&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
-    email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
+    email:d.canNotify&&d.emailConfigured&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
     ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
     clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
   };
@@ -431,7 +452,6 @@ export default function BillingListPage(){
         <BillingReferenceAddClient allowed={d.canCreateClient} label={t("Add Client")} />
         {d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ <span className="ref-wide-caption">{t("Create Invoice")}</span><span className="ref-small-caption">{t("Add")}</span></Link>}
         {referenceInvoice&&d.listView.items.some(i=>i.id==="refresh"&&["menu","toolbar"].includes(i.place))&&<div className="ref-bill-refresh"><ListActions list="billing" mode="page" view={{...d.listView,canManage:false,items:d.listView.items.filter(i=>i.id==="refresh").map(i=>({...i,place:"toolbar" as const}))}} commands={pageCommands}/></div>}
-        {d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}
           {exportItems.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"billing-export"} as ComponentPropsWithoutRef<"summary">}><ListActions list="billing" mode="page" view={exportView} commands={pageCommands}/></ListActionDisclosure>}
           {(moreView.items.some(item=>item.place==="toolbar")||d.listView.canManage||selected.length>0)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"billing-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>
             <ListActions list="billing" mode="page" view={moreView} selected={selected.length} commands={pageCommands}/>
@@ -496,22 +516,27 @@ export default function BillingListPage(){
     </div></section>}
   <StaffSummaryCards list="billing" owner={d.preferenceOwner}><nav data-staff-kpis className="bl-stats" aria-label={t("Billing summary")} data-erp-style="item:billing-list-summary">
     {[
-      {label:"Total Bills",value:Number(ps.total_bills||0).toLocaleString("en-BD"),filter:"billed",kind:"all"},
-      {label:"Paid Clients",value:ps.paid_clients==null?"—":Number(ps.paid_clients).toLocaleString("en-BD"),filter:"paid",kind:"paid",percent:ps.billed_clients&&ps.paid_clients!=null?Math.round(Number(ps.paid_clients)/Number(ps.billed_clients)*100):null},
-      {label:"Unpaid / Due",value:ps.unpaid_clients==null?"—":Number(ps.unpaid_clients).toLocaleString("en-BD"),filter:"unpaid",kind:"due",percent:ps.billed_clients&&ps.unpaid_clients!=null?Math.round(Number(ps.unpaid_clients)/Number(ps.billed_clients)*100):null},
-      {label:"Partial Paid",value:ps.partial_clients==null?"—":Number(ps.partial_clients).toLocaleString("en-BD"),filter:"partial",kind:"partial"},
-      {label:"Collected Amount",value:ps.collected==null?"—":money(ps.collected),filter:"collected",kind:"collected"},
-      {label:"Total Amount",value:ps.billed_amount==null?"—":money(ps.billed_amount),filter:"billed",kind:"balance"},
-      {label:"Overdue",value:ps.overdue_clients==null?"—":Number(ps.overdue_clients).toLocaleString("en-BD"),filter:"overdue",kind:"overdue"},
-    ].map(card=><Link className="bl-stat" key={card.label} data-card-title={t(card.label)} data-status={card.kind} aria-disabled={card.value==="—"} tabIndex={card.value==="—"?-1:undefined} onClick={event=>{if(card.value==="—")event.preventDefault();}} aria-current={d.f.payment===card.filter?"page":undefined} to={filterUrl({payment_status:card.filter})}><span className="bl-stat-icon" aria-hidden="true"><ReferenceIcon name={card.kind==="paid"?"paid":card.kind==="due"?"due":card.kind==="partial"?"clock":card.kind==="collected"||card.kind==="balance"?"revenue":"invoice"}/></span><span className="ref-stat-desktop"><strong>{card.value}</strong><small>{t(card.label)}{card.percent!=null?" ("+card.percent+"%)":""}</small></span><span className="ref-stat-mobile"><strong>{card.kind==="all"?Number(ps.total_clients||0).toLocaleString("en-BD"):card.value}</strong><small>{t(({all:"Total Clients",paid:"Paid",due:"Due",overdue:"Overdue"} as Record<string,string>)[card.kind]||card.label)}</small></span></Link>)}
-  {d.canFilterPayment&&ps.due!=null&&<Link className="bl-stat" data-menu-key="billing-summary-due-amount" data-card-title={t("Due Amount")} data-optional-card to={filterUrl({payment_status:"due"})}><span className="bl-stat-icon" aria-hidden="true">৳</span><span><strong>{money(ps.due)}</strong><small>{t("Due Amount")}</small></span></Link>}
+      {label:language==="bn"?"মোট বিল":"Total Billed",value:ps.billed_amount,filter:"billed",kind:"balance",icon:"invoice"},
+      {label:t("Collected"),value:ps.collected,filter:"collected",kind:"collected",icon:"paid"},
+      {label:t("Due"),value:ps.due,filter:"due",kind:"outstanding",icon:"due",key:"billing-summary-due-amount"},
+      {label:t("Expired"),value:ps.overdue_clients,filter:"overdue",kind:"overdue",icon:"clock",count:true},
+      {label:t("Total Bills"),value:ps.total_bills,filter:"billed",kind:"all",icon:"invoice",optional:true,count:true},
+      {label:t("Paid Clients"),value:ps.paid_clients,filter:"paid",kind:"paid",icon:"paid",optional:true,count:true},
+      {label:t("Unpaid / Due"),value:ps.unpaid_clients,filter:"unpaid",kind:"due",icon:"due",optional:true,count:true},
+      {label:t("Partial Paid"),value:ps.partial_clients,filter:"partial",kind:"partial",icon:"clock",optional:true,count:true},
+    ].filter(card=>card.value!=null).map(card=>{
+      const props={"data-card-title":card.label,"data-status":card.kind,"data-menu-key":card.key,"data-optional-card":card.optional,className:"bl-stat",title:card.kind==="overdue"?t("Overdue"):card.label};
+      const content=<><span className="bl-stat-icon" aria-hidden="true"><ReferenceIcon name={card.icon as ComponentPropsWithoutRef<typeof ReferenceIcon>["name"]}/></span>
+        <span className="bill-figure"><small>{card.label}</small><strong>{card.count?Number(card.value).toLocaleString("en-BD"):money(card.value)}</strong></span></>;
+      return d.canFilterPayment?<Link key={card.kind} {...props} aria-current={d.f.payment===card.filter?"page":undefined} to={filterUrl({payment_status:card.filter})}>{content}</Link>:<div key={card.kind} {...props}>{content}</div>;
+    })}
   {d.canFilterConnection&&(["online","offline"] as const).map(state=>{const label=t(state==="online"?"Online Clients":"Offline Clients");return <Link key={state} className="bl-stat" data-menu-key={"billing-summary-"+state} data-card-title={label} data-optional-card data-connection-card={state} preventScrollReset to={filterUrl({connection_status:state,page:"1"})}><span className="bl-stat-icon" aria-hidden="true">{state==="online"?"●":"○"}</span><span><strong>{ps[state+"_clients"]==null?"—":Number(ps[state+"_clients"]).toLocaleString("en-BD")}</strong><small>{label}</small></span></Link>})}</nav></StaffSummaryCards>
   <div className="bl-period-note"><span>{periodLabel} · {t("Collections and dues for this invoice month")}</span>{d.canFilterPayment&&<nav className="bl-invoice-scope" aria-label={language==="bn"?"মাসিক ইনভয়েসের পরিসর":"Monthly invoice coverage"}><Link data-menu-key="billing-billed-month" aria-current={d.f.payment==="billed"?"page":undefined} to={filterUrl({payment_status:"billed"})}>{billedMonthLabel} <b>{Number(ps.billed_clients||0).toLocaleString("en-BD")}</b></Link><span data-menu-key="billing-no-invoice">{t("No Invoice")} <b>{Number(ps.no_invoice_clients||0).toLocaleString("en-BD")}</b></span></nav>}</div>
   <section data-staff-filters className="bl-filter"><BillingReferenceQuickFilters label={t("Billing quick filters")}>
     <Link preventScrollReset aria-current={!d.f.payment?"page":undefined} className={!d.f.payment?"is-active":""} to={filterUrl({payment_status:""})}>{allClientsLabel} <b>{Number(ps.billed_clients||0).toLocaleString("en-BD")}</b></Link>
-    <Link preventScrollReset aria-current={d.f.payment==="paid"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="paid"?"is-active bl-paid-pill":"bl-paid-pill"} to={filterUrl({payment_status:"paid"})}>{t("Paid")} <b>{ps.paid_clients??"—"}</b></Link>
-    <Link preventScrollReset aria-current={d.f.payment==="unpaid"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="unpaid"?"is-active bl-due-pill":"bl-due-pill"} to={filterUrl({payment_status:"unpaid"})}>{t("Due")} <b>{ps.unpaid_clients??"—"}</b></Link>
-    <Link preventScrollReset aria-current={d.f.payment==="partial"?"page":undefined} aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="partial"?"is-active bl-partial-pill":"bl-partial-pill"} to={filterUrl({payment_status:"partial"})}>{t("Partial")} <b>{ps.partial_clients??"—"}</b></Link>
+    {d.canFilterPayment&&<Link preventScrollReset aria-current={d.f.payment==="paid"?"page":undefined} className={d.f.payment==="paid"?"is-active bl-paid-pill":"bl-paid-pill"} to={filterUrl({payment_status:"paid"})}>{t("Paid")} <b>{ps.paid_clients??"—"}</b></Link>}
+    {d.canFilterPayment&&<Link preventScrollReset aria-current={d.f.payment==="unpaid"?"page":undefined} className={d.f.payment==="unpaid"?"is-active bl-due-pill":"bl-due-pill"} to={filterUrl({payment_status:"unpaid"})}>{t("Due")} <b>{ps.unpaid_clients??"—"}</b></Link>}
+    {d.canFilterPayment&&<Link preventScrollReset aria-current={d.f.payment==="partial"?"page":undefined} className={d.f.payment==="partial"?"is-active bl-partial-pill":"bl-partial-pill"} to={filterUrl({payment_status:"partial"})}>{t("Partial")} <b>{ps.partial_clients??"—"}</b></Link>}
       </BillingReferenceQuickFilters><h2 className="ref-ledger-title">{t("Filters")}</h2>
     <BillingReferenceFilterControls>
       <Form method="get" action="/billing/list" className="bl-main-filters" data-filters-open={mobileFilters} role="search" aria-label={t("Billing List")} data-erp-style="item:billing-list-search">
@@ -521,7 +546,7 @@ export default function BillingListPage(){
         <button type="button" className="ref-mobile-filter" aria-expanded={mobileFilters} onClick={()=>setMobileFilters(v=>!v)}>{t("Filter")}</button>
         <select aria-label={t("Zone")} name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(zone=><option key={zone.id} value={zone.id}>{zone.name}</option>)}</select>
         <select aria-label={t("Package")} name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(pkg=><option key={pkg.id} value={pkg.id}>{pkg.name}</option>)}</select>
-        <select disabled={!d.canFilterMethod} aria-label={t("Payment Method")} name="payment_method" defaultValue={d.f.method}><option value="">{t("All Methods")}</option>{[["cash","Cash"],["bkash","bKash"],["nagad","Nagad"],["bank","Bank"]].map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>
+    {d.canFilterMethod&&<select aria-label={t("Payment Method")} name="payment_method" defaultValue={d.f.method}><option value="">{t("All Methods")}</option>{[["cash","Cash"],["bkash","bKash"],["nagad","Nagad"],["bank","Bank"]].map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>}
       </Form>
 
       <div className="bl-filter-tools">
@@ -532,15 +557,15 @@ export default function BillingListPage(){
     {expanded&&<Form id="billing-advanced-filters" className="bl-advanced-filters" method="get" action="/billing/list">
       <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/><input type="hidden" name="payment_method" value={d.f.method}/><input type="hidden" name="sort" value={d.sortKey}/><input type="hidden" name="dir" value={d.sortDirection}/>
       <div className="bl-fields">
-        <div className="bl-field"><label>{t("Server")}</label><select disabled={!d.canFilterServer} name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></div>
+    {d.canFilterServer&&<div className="bl-field"><label>{t("Server")}</label><select name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></div>}
         <div className="bl-field"><label>{t("Protocol Type")}</label><select name="protocol" defaultValue={d.f.protocol}><option value="">{t("All Protocols")}</option>{(d.protocols as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Zone")}</label><select name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Sub Zone")}</label><select name="sub_zone" defaultValue={d.f.sub}><option value="">{t("All Sub Zones")}</option>{(d.subs as any[]).filter((x:any)=>!d.f.zone||String(x.parent_id)===d.f.zone).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Box")}</label><select name="box" defaultValue={d.f.box}><option value="">{t("All Boxes")}</option>{(d.boxes as any[]).filter((x:any)=>!d.f.sub||String(x.parent_id)===d.f.sub).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Package")}</label><select name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         {d.canFilterBilling!==false&&<div className="bl-field"><label>{t("Billing Status")}</label><select name="billing_status" aria-label={t("Billing Status")} key={d.f.billing} defaultValue={d.f.billing}><option value="">{t("All")}</option>{directoryStatusOptions([...d.billings,{value:"expired",label:t("Expired")},{value:"due",label:t("Due")}],language==="bn").filter(option=>["active","expired","due"].includes(option.value)).map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></div>}
-        <div className="bl-field"><label>{t("Payment Status")}</label><select name="payment_status" defaultValue={d.f.payment}><option value="">{allClientsLabel}</option><option value="billed">{billedMonthLabel}</option><option value="paid">{t("Paid")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="due">{t("Outstanding balance")}</option></select></div>
-        <div className="bl-field"><label>{t("Connection Snapshot")}</label><select disabled={!d.canFilterConnection} name="connection_status" defaultValue={d.f.live}><option value="">{t("All statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown")}</option></select></div>
+    {d.canFilterPayment&&<div className="bl-field"><label>{t("Payment Status")}</label><select name="payment_status" defaultValue={d.f.payment}><option value="">{allClientsLabel}</option><option value="billed">{billedMonthLabel}</option><option value="paid">{t("Paid")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="due">{t("Outstanding balance")}</option></select></div>}
+    {d.canFilterConnection&&<div className="bl-field"><label>{t("Connection Snapshot")}</label><select name="connection_status" defaultValue={d.f.live}><option value="">{t("All statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown")}</option></select></div>}
         <div className="bl-field"><label>{t("Connection Type")}</label><select name="connection_type" defaultValue={d.f.connection}><option value="">{t("All")}</option>{(d.connections as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Client Type")}</label><select name="client_type" defaultValue={d.f.client}><option value="">{t("All")}</option>{(d.clients as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         {d.f.status&&<input type="hidden" name="customer_status" value={d.f.status}/>}
@@ -575,14 +600,15 @@ export default function BillingListPage(){
           <td><span title={r.period_payment_status==="no-invoice"?noInvoiceLabel:undefined} className={"bl-payment-line "+(r.period_payment_status==="no-invoice"?"is-unbilled":r.period_payment_status==="partial"?"is-partial":Number(r.period_due)>0?"is-due":"is-paid")}>{r.period_payment_status==null?"—":r.period_payment_status==="paid"?money(r.period_received):r.period_payment_status==="partial"?t("Partial")+": "+money(r.period_due):r.period_payment_status==="unpaid"?t("Due")+": "+money(r.period_due):t("No Invoice")}</span>{r.period_payment_status==="no-invoice"&&sourceFieldVisible("c11")&&r.monthly_bill!=null&&<small className="bl-package-charge" data-list-col="c11" title={packageChargeLabel} aria-label={packageChargeLabel+": "+money(r.monthly_bill)}>{t("Package")}: {money(r.monthly_bill)}</small>}</td><td>{money(r.advance)}</td><td><span className="bl-payment-meta">{r.period_payment_method&&<PaymentMethodBadge method={r.period_payment_method}/>}{r.period_last_payment&&<span>{dateText(r.period_last_payment)}</span>}</span></td><td><span className="roster-package">◉ {r.server_name||t("Not assigned")}</span></td>
           <td>{/* BEGIN owner-freeze: billing-list-internet-control */}<CustomerConnectionControl customerId={Number(r.id)} customerName={r.name||""} customerCode={r.client_code||r.username||""} observedStatus={observedPresence(r)} connectionHistory={r.connection_history} onlineSince={canShowPresence?r.online_since:undefined} offlineSince={r.offline_since} statusVisible={canShowPresence} allowed={d.canBulk&&d.canSync} lazy compact presentation="list"/>{/* END owner-freeze: billing-list-internet-control */}</td>
 
-          <td><ConfiguredBillingStatus options={d.billings as {value:string;label:string}[]} value={r.billing_status} customerId={Number(r.id)} canEdit={d.canBulk&&d.listView.items.some(item=>item.id==="edit")}/>{r.period_payment_status?<BillingStatusAction pendingCount={r.pending_collection_count} billingStatus={r.billing_status} compactActions={referenceInvoice&&!openCards.includes(r.id)} customerId={Number(r.id)} customerCode={r.client_code||r.username||""} customerName={r.name||""} phone={r.mobile_number||r.phone||undefined} due={r.period_due} received={r.period_received} expiry={r.expire_date} period={d.billingPeriod} status={r.period_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={d.canViewPayments} canEditPayment={d.canEditPayment} receiptPaymentId={r.period_receipt_payment_id}/>:<span>—</span>}{/* BEGIN owner-freeze: billing-list-observed-badge */}{/* Connection status is displayed once beneath the Internet control. */}{/* END owner-freeze: billing-list-observed-badge */}</td>
+          <td>{paymentBadge(r)}<ConfiguredBillingStatus options={d.billings as {value:string;label:string}[]} value={r.billing_status} customerId={Number(r.id)} canEdit={d.canBulk&&d.listView.items.some(item=>item.id==="edit")}/><div className="bill-controls">{r.period_payment_status?<BillingStatusAction collectLabel={language==="bn"?"বিল আদায়":"Collect Bill"} pendingCount={r.pending_collection_count} billingStatus={r.billing_status} compactActions={referenceInvoice&&!openCards.includes(r.id)} customerId={Number(r.id)} customerCode={r.client_code||r.username||""} customerName={r.name||""} phone={r.mobile_number||r.phone||undefined} due={r.period_due} received={r.period_received} expiry={r.expire_date} period={d.billingPeriod} status={r.period_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={d.canViewPayments} canEditPayment={d.canEditPayment} receiptPaymentId={r.period_receipt_payment_id}/>:<span>—</span>}{invoiceAction?<Link className="bill-invoice" title={t("Invoice")} data-menu-key="billing-invoices" to={invoiceAction.href.replaceAll("{id}",encodeURIComponent(String(r.id)))} aria-label={t("Invoice")+" · "+(r.name||r.client_code||"")}>{invoiceLabel}</Link>:
+            canDownloadInvoice&&r.period_invoice_count>0&&<a className="bill-invoice" data-menu-key="billing-download" href={"/billing/invoices/print?customer_ids="+encodeURIComponent(r.id)} target="_blank" rel="noopener noreferrer" title={t("Invoices")+" · "+r.name} aria-label={t("Invoice")+" · "+(r.name||r.client_code||"")}>{invoiceLabel}</a>}</div>{/* BEGIN owner-freeze: billing-list-observed-badge */}{/* Connection status is displayed once beneath the Internet control. */}{/* END owner-freeze: billing-list-observed-badge */}</td>
           </GroupedListCells>
           {referenceInvoice&&<>
             {sourceFieldVisible("c0")&&<td className="ref-invoice-cell ref-invoice-code" data-list-col="c0"><span>{r.client_code||"—"}</span></td>}
             {sourceFieldVisible("c11")&&<><td className="ref-invoice-cell ref-invoice-month" data-list-col="c11">{periodLabel}</td><td className="ref-invoice-cell ref-invoice-amount" data-list-col="c11">{r.period_invoice_count===0?"—":money(r.period_amount)}</td></>}
             {sourceFieldVisible("c12")&&<td className="ref-invoice-cell ref-invoice-received" data-list-col="c12">{money(r.period_received)}</td>}
             {sourceFieldVisible("c14")&&<td className="ref-invoice-cell ref-invoice-due" data-list-col="c14">{money(r.period_due)}</td>}
-            {sourceFieldVisible("c19")&&<td className="ref-invoice-cell ref-invoice-state" data-list-col="c19">{r.period_payment_status&&<span data-payment-state={r.period_payment_status}>{t(({paid:"Paid",unpaid:"Due",partial:"Partial","no-invoice":"No Invoice"} as Record<string,string>)[r.period_payment_status]||r.period_payment_status)}</span>}</td>}
+            {sourceFieldVisible("c19")&&<td className="ref-invoice-cell ref-invoice-state" data-list-col="c19">{paymentBadge(r)}</td>}
             {sourceFieldVisible("c10")&&<td className="ref-invoice-cell ref-invoice-date" data-list-col="c10">{r.bill_due_date?t("Bill due"):t("Expiry")} · {String(r.bill_due_date||r.expire_date||"—").slice(0,10)}</td>}
           </>}
           <td className="roster-group roster-actions" data-roster-label={t("Action")} data-roster-group="actions"><ListActions rowDetails={referenceInvoice?<button type="button" className="ref-mobile-card-toggle roster-details-item" aria-expanded={openCards.includes(r.id)} aria-label={t("Card details")+" · "+r.name} onClick={event=>{const menu=event.currentTarget.closest("details");if(menu)menu.open=false;setOpenCards(ids=>ids.includes(r.id)?ids.filter(id=>id!==r.id):[...ids,r.id]);}} title={t("Details")}>{openCards.includes(r.id)?t("Hide details"):t("Details")}</button>:undefined} list="billing" mode="row" view={rowView} row={r} receiveAllowed={mayCollect} receivePeriod={d.billingPeriod} commands={{status:d.canBulk&&<button type="button" className={"bl-status-toggle "+(r.status==="active"?"is-on":"is-off")} disabled={bulkBusy} aria-label={t(r.status==="active"?"Set customer inactive (stops future invoices)":"Set customer active (resumes future billing)")} aria-pressed={r.status==="active"} title={t("Customer Status")+": "+t(r.status==="active"?"Active":"Inactive")} onClick={()=>toggleCustomerStatus(Number(r.id),String(r.status||"inactive"))}><span className="bl-toggle-dot"/>{localizedKnownStatus(r.status==="active"?"active":"inactive")}</button>}}/></td>
@@ -602,7 +628,6 @@ export default function BillingListPage(){
   {selected.length>0&&<div className="roster-bulk-bar" role="region" aria-label={t("Selected clients")}>
     <strong>{selected.length} {t("selected")}</strong>
     {d.canNotify&&d.smsConfigured&&d.listView.items.some(item=>item.id==="sms")&&<button type="button" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("Send Bulk SMS")}</button>}
-    {d.canNotify&&<button type="button" disabled title={t("Selected-client generation unavailable; use the authorized billing run for a complete month")}>{t("Generate Invoice")}</button>}
     <CustomerConnectionBulkControl ids={selected} allowed={d.canBulk&&d.canSync&&d.listView.items.some(item=>item.id==="c18")} onUpdated={()=>revalidator.revalidate()}/>
     <button type="button" onClick={()=>{setSelected([]);setBulkMode("");}}>{t("Clear Selection")}</button>
   </div>}

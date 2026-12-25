@@ -226,7 +226,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "", metadata:D1PreparedStatement[] = []) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, nameBn = "", metadata:D1PreparedStatement[] = [], receipt?:D1PreparedStatement) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -306,14 +306,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500),value("registration_form_photo_key",500)
   ];
   if(binding){columns.push("mikrotik_router_id");values.push(binding.mikrotik_router_id);}
-  const duplicate = await db.prepare(`
-    SELECT id, client_code, username FROM customers
-    WHERE lower(trim(client_code)) = lower(trim(?))
+  const identifierPredicate = `lower(trim(client_code)) = lower(trim(?))
        OR (? IS NOT NULL AND lower(trim(username)) = lower(trim(?)))
        OR (? IS NOT NULL AND lower(trim(username)) = lower(trim(?)))
-       OR (? IS NOT NULL AND lower(trim(client_code)) = lower(trim(?)))
-    LIMIT 1
-  `).bind(clientCode, pppoeUsername, pppoeUsername, clientCode, clientCode, pppoeUsername, pppoeUsername).first<{ id: number; client_code: string; username: string }>();
+       OR (? IS NOT NULL AND lower(trim(client_code)) = lower(trim(?)))`;
+  const identifierArgs=[clientCode,pppoeUsername,pppoeUsername,clientCode,clientCode,pppoeUsername,pppoeUsername];
+  const findDuplicate=()=>db.prepare("SELECT id,client_code,username FROM customers WHERE "+identifierPredicate+" LIMIT 1")
+    .bind(...identifierArgs).first<{id:number;client_code:string;username:string}>();
+  const duplicate=await findDuplicate();
   if (duplicate) {
     const existingCode = String(duplicate.client_code || "").trim().toLowerCase();
     const existingUsername = String(duplicate.username || "").trim().toLowerCase();
@@ -335,14 +335,17 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     extensions=[profile,...extensions];
   }
   const placeholders = columns.map(() => "?").join(", ");
+  // Race-safe across concurrent D1 Workers. A preliminary SELECT is useful
+  // for field feedback but must not be the only unique identifier check.
   const fromValues = layoutRevision === undefined
-    ? `VALUES (${placeholders})`
-    : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
+    ? `SELECT ${placeholders} WHERE NOT EXISTS(SELECT 1 FROM customers WHERE ${identifierPredicate})`
+    : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=? AND NOT EXISTS(SELECT 1 FROM customers WHERE ${identifierPredicate})`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
-  const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const extraWrites=[...metadata,...(banglaEntry?[banglaEntry,...extensions]:extensions)];
+  const statement=insert.bind(...values,...(layoutRevision===undefined?[]:[layoutRevision]),...identifierArgs);
+  const extraWrites=[...(receipt?[receipt]:[]),...metadata,...(banglaEntry?[banglaEntry,...extensions]:extensions)];
   const result=extraWrites.length?(await db.batch([statement,...extraWrites]))[0]:await statement.run();
-  if (layoutRevision !== undefined && !result.meta.changes) {
+  if (!result.meta.changes) {
+    if(await findDuplicate())throw new CustomerFieldError("client_code","Customer Code or PPPoE Username already exists.");
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }
   const customerId = Number(result.meta?.last_row_id || 0);

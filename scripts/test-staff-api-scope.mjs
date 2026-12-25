@@ -40,7 +40,7 @@ const mocks = {
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
   'sms.ts': {...smsContract,renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'customer-retention.server.ts': {retentionAccess:async()=>{throw Error('Unexpected retention action in legacy SMS fixture')},retentionPreview:async()=>{throw Error('Unexpected retention preview in legacy SMS fixture')}},
-  'sms-vault.server.ts': {revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => smsVaultConfigured,smsGatewayEnabled: async () => {smsVaultEnabledReads++;return false;},setSmsGatewayEnabled: async () => {throw new Error('Unexpected gateway state change');},updateSmsGatewayCredentials: async () => {throw new Error('Unexpected gateway credential update');},refreshSmsGatewayBalance:async()=>{throw Error('Unexpected live balance request');},checkKhudebartaDelivery:async()=>{throw Error('Unexpected DLR request');},probeBulk24Gateway:async()=>{throw Error('Unexpected connection probe');},saveSmsGatewayPortal:async()=>{throw Error('Unexpected portal update');},setSmsGatewayService:async()=>{throw Error('Unexpected service change');},smsGatewayServiceEnabled:async()=>{throw Error('Unexpected service selection');}},
+  'sms-vault.server.ts': {openSmsRetry:async()=>{throw Error('Unexpected SMS retry payload disclosure');},sealSmsRetry:async()=>{throw Error('Unexpected SMS retry payload write');},retireCustomSmsGateway:async()=>{throw Error('Unexpected SMS gateway retirement');},revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => smsVaultConfigured,smsGatewayEnabled: async () => {smsVaultEnabledReads++;return false;},setSmsGatewayEnabled: async () => {throw new Error('Unexpected gateway state change');},updateSmsGatewayCredentials: async () => {throw new Error('Unexpected gateway credential update');},refreshSmsGatewayBalance:async()=>{throw Error('Unexpected live balance request');},checkKhudebartaDelivery:async()=>{throw Error('Unexpected DLR request');},probeBulk24Gateway:async()=>{throw Error('Unexpected connection probe');},saveSmsGatewayPortal:async()=>{throw Error('Unexpected portal update');},setSmsGatewayService:async()=>{throw Error('Unexpected service change');},smsGatewayServiceEnabled:async()=>{throw Error('Unexpected service selection');}},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original,name="loader") {
@@ -66,7 +66,7 @@ function loaderDeclaration(original,name="loader") {
   }
   throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
 }
-async function load(filename) {
+async function load(filename,dependency=false) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
   const mock = mocks[path.basename(absolute)];
@@ -83,22 +83,29 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(pending-collections.server|ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,14,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(cascade.server|pending-collections.server|ledger-network|ledger-network.server|configuration-options|billing-status|db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,15,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original)+'\n'+loaderDeclaration(original,'loadCustomerDirectory')+'\nexport default null;';
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});
   modules.set(absolute,module);
-  await module.link(async(specifier,owner)=>{
+  if(dependency)return module;
+  // Node links the dependency graph recursively. Linking each child again
+  // races when two modules import the same tenant policy.
+  if(module.status==="unlinked")await module.link(async(specifier,owner)=>{
     const base=path.resolve(path.dirname(owner.identifier),specifier);
     const target=[base,base+'.ts',base+'.tsx'].find(candidate=>fs.existsSync(candidate));
     if(!target)throw new Error('Unexpected import: '+specifier);
-    return load(target);
+    return load(target,true);
   });
   return module;
 }
-async function route(name) {const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
+async function route(name) {
+  const module=await load('app/routes/'+name);
+  if(module.status!=='evaluated')await module.evaluate();
+  return module.namespace;
+}
 const sqlite = new DatabaseSync(':memory:');
 const textColumns = 'customer_photo_key name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
 sqlite.exec(`
@@ -117,6 +124,8 @@ sqlite.exec(`
   CREATE TABLE package_changes(id INTEGER,customer_id INTEGER,old_package_name TEXT,new_package_name TEXT,change_type TEXT,old_price REAL,new_price REAL,price_difference REAL,requested_by TEXT,created_at TEXT);
   CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+  CREATE TABLE roles(id INTEGER PRIMARY KEY,is_active INTEGER);
+  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
   CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id INTEGER,field_name TEXT,old_value TEXT,new_value TEXT,changed_by INTEGER);
   INSERT INTO erp_mikrotik_routers VALUES(1,10,1,1),(2,10,2,1),(3,20,3,1),(4,10,1,0);
   INSERT INTO packages(id,name,mikrotik_router_id) VALUES(1,'North A',1),(2,'North B',2),(3,'South',3),(4,'Inactive',4),(5,'Unmapped',NULL);
@@ -163,7 +172,12 @@ function statement(sql,args=[]) {
 const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
 const permissions=['customers.view','billing.view','payments.view','billing.create_invoice','payments.create','payments.remarks.edit','customers.create'];
 const actor=(id=100,role='manager',grants=permissions)=>({staffId:id,role,name:'Fixture',email:'fixture@example.invalid',permissions:grants});
-const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db}}}});
+const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db,PAYMENT_POLICY_MODE:'owner_standalone'}}}});
+// Pre-link shared authority once; concurrent VM import paths otherwise
+// attempt to link the same unlinked SourceTextModule.
+await load("app/lib/installation-identity.server.ts");
+await load("src/core/cacheLayer.ts");
+await load("src/core/idempotency.ts");
 const customerApi=await route('api.customers.tsx');
 const invoiceApi=await route('api.invoices.tsx');
 const paymentApi=await route('api.payments.tsx');
@@ -448,10 +462,20 @@ assert.equal(sqlite.prepare('SELECT status FROM tickets WHERE id=1').get().statu
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='support.ticket.update'").get().n,1);
 // A cashier with create/view rights cannot edit an existing payment reference.
 principal=actor(100,'manager',['payments.view','payments.create']);
+let authorizedAudits=0;
 const referenceChange={intent:'update',payment_id:1,reference:'DEMO-REVIEW'};
-assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,403);
+const auditedReferenceArgs=()=>{const requestArgs=args('/api/payments','POST',referenceChange),before=writes;
+ Object.assign(requestArgs.context,{verificationRequest:requestArgs.request,paymentAuthorizationAudit:async staffId=>{
+   assert.equal(staffId,100);assert.equal(writes,before,'Audit must precede the business mutation');authorizedAudits++;
+ }});return requestArgs;};
+assert.equal((await paymentApi.action(auditedReferenceArgs())).status,403);
+assert.equal(authorizedAudits,0,'Denied payment edit must not record authorization');
 principal=actor(100,'manager',['payments.view','payments.entry.edit']);
-assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,200);
+const noAudit=auditedReferenceArgs();delete noAudit.context.paymentAuthorizationAudit;
+await assert.rejects(paymentApi.action(noAudit),error=>error.status===503);
+assert.equal(authorizedAudits,0,'Missing Worker audit callback fails closed');
+assert.equal((await paymentApi.action(auditedReferenceArgs())).status,200);
+assert.equal(authorizedAudits,1,'Allowed edit requires exactly one authorization audit');
 assert.equal(sqlite.prepare("SELECT reference FROM payments WHERE id=1").get().reference,'DEMO-REVIEW');
 assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM payment_change_history WHERE payment_id=1 AND field_name='reference'").get().n,1);
 principal=actor();sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id=100');
@@ -468,6 +492,7 @@ sqlite.exec("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(1
 principal=actor();
 for(const id of [2,3,4,5,6,8])assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id='+id))).status,404,'Profile drawer rejects foreign, conflicting, archived or unmapped clients');
 let profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer.phone,undefined,"Customer access alone does not grant phone disclosure");
 assert.equal(profile.customer_id,1);assert.equal(profile.customer.name,'Customer 1');assert.ok(!('pppoe_secret' in profile.customer));
 setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
@@ -495,8 +520,8 @@ principal=actor(100,'admin',['*']);
 smsVaultConfigured=true;
 assert.equal((await smsApi.action(suiteArgs({action:'test',...message()}))).status,503,'Configured but disabled vault gateway must not dispatch');
 assert.equal(smsVaultEnabledReads,1,'Gateway ON/OFF must be evaluated after configuration');
-assert.equal((await smsApi.action(suiteArgs({action:'profile-toggle',enabled:true}))).status,400,'Gateway changes require current password');
-assert.equal((await smsApi.action(suiteArgs({action:'live-toggle',enabled:true}))).status,400,'Live SMS changes require current password');
+assert.equal((await smsApi.action(suiteArgs({action:'profile-delete'}))).status,400,'Gateway deletions require current password');
+assert.equal((await smsApi.action(suiteArgs({action:'reveal'}))).status,400,'Secret disclosures require current password');
 smsVaultConfigured=false;
 principal=actor();
 assert.equal(notificationCalls,callsBefore);

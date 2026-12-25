@@ -709,7 +709,9 @@ class ReviewedMigrationTests(unittest.TestCase):
                "2026-12-12-commercial-licenses.sql",
                "0102_zero_code_master_studio.sql","2026-12-13-zero-code-page-inspector.sql",
                "2026-12-20-bkash-tokenized-v2.sql","2026-12-20-bkash-v2-credential-controls.sql","2026-12-20-payment-suite.sql",
-               "2026-12-22-worker-reliability.sql","2026-12-22-client-request-workflow.sql","2026-12-22-left-client-recovery-workflow.sql")
+               "2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql",
+               "2026-12-24-portable-forensic-jobs.sql","2026-12-22-client-request-workflow.sql","2026-12-22-left-client-recovery-workflow.sql")
+    COMPAT="2026-12-24-sms-delivery-projection.sql"
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
     DATABASE="11111111-1111-1111-1111-111111111111"
@@ -728,7 +730,7 @@ class ReviewedMigrationTests(unittest.TestCase):
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(SCRIPTS.parent/name,target)
         self.live=self.commit()
-        for name in self.ADDITIONS:
+        for name in self.ADDITIONS+(self.COMPAT,):
             shutil.copyfile(SCRIPTS.parent/"migrations"/name,self.repo/"migrations"/name)
         self.candidate=self.commit()
         self.config=self.repo/"build/server/wrangler.json"
@@ -812,6 +814,19 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.assertTrue(any("customer_left_workflow_events LIMIT 0" in sql for sql in self.reads))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
 
+    def test_legacy_sms_requires_separate_ledger_and_readback(self):
+        self.db.execute("CREATE TABLE sms_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, mobile TEXT NOT NULL, message TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General' CHECK (category IN ('Due Reminder','Money Receipt','Payment Confirmation','General')), status TEXT NOT NULL DEFAULT 'Queued' CHECK (status IN ('Sent','Failed','Skipped','Queued')), provider_response TEXT, sent_at TEXT NOT NULL DEFAULT (datetime('now')) )")
+        self.apply([n for n in self.ADDITIONS if n!=self.preflight.SMS_LOGS])
+        self.invoke(before=True)
+        with self.assertRaisesRegex(ValueError,"Unapplied migrations:.*sms-delivery-projection"):
+            self.invoke()
+        self.apply([self.COMPAT])
+        self.invoke()
+        self.assertTrue(any("FROM sms_delivery_projection LIMIT 0" in sql for sql in self.reads))
+        self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(self.preflight.SMS_LOGS,))
+        with self.assertRaisesRegex(ValueError,"SMS ledger conflicts"):
+            self.invoke()
+
     def test_master_secrets_required_before_migration_and_publish(self):
         self.apply(self.ADDITIONS)
         original=self.config.read_text()
@@ -881,7 +896,7 @@ class ReviewedMigrationTests(unittest.TestCase):
 
     def test_changed_reviewed_bytes_rejected_even_with_ledger(self):
         self.apply(self.ADDITIONS)
-        for name in self.ADDITIONS:
+        for name in self.ADDITIONS+(self.COMPAT,):
             with self.subTest(name=name):
                 path=self.repo/"migrations"/name
                 original=path.read_bytes()
@@ -941,12 +956,12 @@ class ReviewedMigrationTests(unittest.TestCase):
                                    self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=90)
         result=install(candidate)
         self.assertEqual(result.returncode,0,result.stderr)
-        expected=set(self.TOOLS)|{"migrations/"+n for n in self.ORIGINAL+self.ADDITIONS}
+        expected=set(self.TOOLS)|{"migrations/"+n for n in self.ORIGINAL+self.ADDITIONS+(self.COMPAT,)}
         self.assertEqual({p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file()},expected)
         for name in expected:
             self.assertEqual((bundle/name).read_bytes(),(self.repo/name).read_bytes())
         shutil.rmtree(bundle)
-        for name in self.ADDITIONS:
+        for name in self.ADDITIONS+(self.COMPAT,):
             with self.subTest(name=name):
                 path=self.repo/"migrations"/name
                 original=path.read_bytes()

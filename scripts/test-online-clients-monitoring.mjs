@@ -563,7 +563,8 @@ assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includ
 assert.ok(hiddenMetadata.includes('Partial ৳250'),'Authorized balances remain available when metadata is denied');
 routeData={...previewData,canPay:false,canViewPayments:false,canEditPayment:false};
 const billingOnly=renderPage(),dueOnly=billingOnly.match(/<tr data-client-id="3"[\s\S]*?<\/tr>/)[0];
-assert.match(dueOnly,/class="billing-status-button unpaid"[^>]*disabled=""/,'Billing read access does not grant payment collection');
+assert.match(dueOnly,/Due ৳/,'The scoped balance remains readable');
+assert.doesNotMatch(billingOnly,/class="billing-status-button|data-menu-key="receive-bill"|data-menu-key="collect-payment-advance"/,'Billing read access hides every collection control');
 assert.ok(!billingOnly.includes('Payment History')&&!billingOnly.includes('Edit Payment Notes'),'Payment menu entries require payment read access');
 
 // Unknown rates stay dashes while a real measured zero is visible in both layouts.

@@ -1,3 +1,6 @@
+import {customerCreationReceipt,customerFormSignature} from "../../src/core/idempotency";
+import {committedSummaryChange,unrestrictedDashboardScope} from "../../src/core/cacheLayer";
+import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import {studioWritesFor, studioFieldsFor} from "../lib/ui-fields.server";
 import {DynamicCustomFields} from "../components/DynamicCustomFields";
 import { EmployeeChoice } from "../components/EmployeeChoice";
@@ -16,7 +19,9 @@ import { customerConnectors, customerPackages } from "../lib/customer-onboarding
 import { CustomerFieldError } from "../lib/customer-field-error";
 import { CustomerFieldIssues, CustomerFieldMessage } from "../components/CustomerFieldIssues";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
+import { Form, Link, redirect, useLoaderData, useActionData, useFetcher, useNavigation, useLocation } from "react-router";
+import { LoadingSubmitButton, useSubmissionGuard } from "../components/LoadingSubmitButton";
+import { matchesSubmission } from "../lib/ui-loading";
 import React, { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerAgeField from "../components/CustomerAgeField";
@@ -50,7 +55,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
   const policy=configuredProtocols(await networkPolicy(env.DB),configRows.results);
-  return { studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { requestId:crypto.randomUUID(),studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -61,7 +66,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(!isSameOrigin(request)) return {error:"Invalid request origin."};
     const actor=await getStaffSession(locationEnv as AuthEnv,request);
     if(!actor || !hasPermission(actor,"customers.create") || !(["admin","super_admin"].includes(actor.role)||hasPermission(actor,"customers.form.manage"))) return {error:"Form management permission required."};
-    return Response.json(await saveEntryLayout(locationEnv.DB,String(form.get("layout")||"")));
+    const result=await saveEntryLayout(locationEnv.DB,String(form.get("layout")||""));
+    return Response.json(result,{status:"status" in result&&result.status===409?409:200});
   }
   if (intent === "quick-add-location") {
     if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin."},{status:403});
@@ -269,7 +275,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
     try{await env.DB.prepare(`SELECT id FROM ${kycTable} LIMIT 0`).all();}
     catch{return {error:"KYC storage migration is not installed yet; existing client data remains unchanged."};}
   }
+  let receipt:Awaited<ReturnType<typeof customerCreationReceipt>>|undefined;
   try {
+    const key=form.get("request_id");
+    if(key!==null){
+      if(typeof key!=="string")return {error:"Invalid customer submission key."};
+      receipt=await customerCreationReceipt(env as AuthEnv,session.staffId,key,await customerFormSignature(form));
+      const prior=await receipt.replay();
+      if(prior){
+        const head=await unrestrictedDashboardScope(env.DB,session);
+        const allowed=await env.DB.prepare("SELECT c.id FROM customers c WHERE c.id=? AND c.archived_at IS NULL AND "+(head?"1=1":STAFF_CUSTOMER_SCOPE_SQL))
+          .bind(prior.customerId,...(head?[]:[session.staffId])).first();
+        if(!allowed)return {error:"Customer submission is no longer available in your scope."};
+        if(prior.completed)return redirect("/customers");
+        return {error:"The customer was already created. Check Client List and follow-up documents or router status. Do not submit again."};
+      }
+    }
     // The authenticated create permission and complete file selection were checked above.
     if (paperlessEkyc) {
       const secret = getCustomerOtpSecret(env);
@@ -319,10 +340,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn,studioWrites);
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn,studioWrites,receipt?.stamp());
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
+    await committedSummaryChange(env as AuthEnv,"CLIENT_UPDATED");
     if (customerId > 0 && nidBackObjectKey) {
       // Append a private back version; the existing front pointer and OCR records stay independent.
       await nidBackHistoryStatement(env.DB, customerId, nidBackObjectKey, session.staffId).run();
@@ -380,6 +402,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         return {error:"Customer created but MikroTik provisioning could not be queued. Do not create a duplicate customer; retry sync from the saved profile."};
       }
     }
+    if(receipt)await receipt.complete(customerId);
     return redirect("/customers");
   } catch (error) {
     // A failed response can follow a committed customer insert. Only clean up
@@ -388,7 +411,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if ((!customerCreateAttempted || knownFieldFailure) && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
     if (bucket && (!customerCreateAttempted || knownFieldFailure)) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
     if (error instanceof CustomerFieldError && knownFieldFailure) return error.field ? {field:error.field,error:error.message} : {error:error.message};
-    const message = error instanceof Error ? error.message : "Customer could not be created";
+    const message = error instanceof Response ? "Customer submission could not be verified. Open Client List before retrying." : error instanceof Error ? error.message : "Customer could not be created";
     return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : customerCreateAttempted ? message + " Check Client List before retrying; the save result could not be confirmed and uploaded documents have been kept." : message };
   }
 }
@@ -580,7 +603,10 @@ function CustomerMapPicker({label}:{label:string}) {
 
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const navigation=useNavigation(), location=useLocation(), guardSubmit=useSubmissionGuard();
+  const submitting=matchesSubmission(navigation,location.pathname);
+  const { requestId,studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const createRequestId=useRef(requestId);
   const choices=(category:string)=>configurationChoices(configOptions||[],category);
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
@@ -725,10 +751,11 @@ export default function NewCustomerPage() {
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
       if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
-    }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    }} onSubmit={e=>{if(kycBusy)e.preventDefault();else guardSubmit(e,submitting);}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}
+      <input type="hidden" name="request_id" value={createRequestId.current}/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="client_profile" value="Home"/>
       {layout.sections.map(({id:section,label:title})=>
@@ -736,7 +763,7 @@ export default function NewCustomerPage() {
       <PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+        <LoadingSubmitButton type="submit" pending={submitting} disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</LoadingSubmitButton>
       </div></div>
     </Form>
     </CustomerFieldIssues>

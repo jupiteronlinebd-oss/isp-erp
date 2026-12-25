@@ -128,7 +128,7 @@ await retention.recordRetentionAction(businessEnv,access,review,{...action,reque
 assert.equal(sqlite.prepare('SELECT sms_opt_in FROM customer_notification_consent WHERE customer_id=1').get().sms_opt_in,0);
 assert.deepEqual({...sqlite.prepare('SELECT status,expire_date FROM customers WHERE id=1').get()},{status:'inactive',expire_date:'2020-01-01'});
 
-const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-vault.server':{revealSmsGatewayCredentials:async()=>{throw Error('Unexpected credential disclosure')},sendSmsViaVault:async()=>{throw Error('Unexpected encrypted gateway dispatch')},smsGatewayConfigured:async()=>false,smsGatewayEnabled:async()=>false,setSmsGatewayEnabled:async()=>{throw Error('Unexpected gateway state change')},updateSmsGatewayCredentials:async()=>{throw Error('Unexpected gateway credential update')}},'../lib/customer-retention.server':retention});
+const api=load('app/routes/api.sms-send.tsx',{'../lib/auth.server':auth,'../lib/customer-branch-scope.server':scope,'../lib/list-layout.server':layouts,'../lib/ui-table.server':tables,'../lib/sms':sms,'../lib/sms-log.server':load('app/lib/sms-log.server.ts'),'../lib/sms-vault.server':{revealSmsGatewayCredentials:async()=>{throw Error('Unexpected credential disclosure')},sendSmsViaVault:async()=>{throw Error('Unexpected encrypted gateway dispatch')},smsGatewayConfigured:async()=>false,smsGatewayEnabled:async()=>false,setSmsGatewayEnabled:async()=>{throw Error('Unexpected gateway state change')},updateSmsGatewayCredentials:async()=>{throw Error('Unexpected gateway credential update')}},'../lib/customer-retention.server':retention});
 const submit=async(id,snapshot)=>api.action({request:new Request('https://erp.example.test/api/sms-send',{method:'POST',headers:{Origin:'https://erp.example.test','Content-Type':'application/json'},body:JSON.stringify({customer_id:1,request_id:id,message:'Please contact support if you would like help.',purpose:'retention',retention_snapshot:snapshot})}),context:{cloudflare:{env:businessEnv}},params:{}});
 review=await retention.retentionPreview(businessEnv,access,1);
 assert.equal((await submit(crypto.randomUUID(),review.snapshot)).status,409);assert.equal(dispatches,0,'No consent means no dispatch');
@@ -186,7 +186,11 @@ const masterSettingsAccess=load("app/lib/master-settings-access.server.ts",{
  "./enterprise-controls.server":{centralControls:async()=>{throw Error("Restricted staff must not load the registry")}},
  "./master-settings-groups":load("app/lib/master-settings-groups.ts"),
 });
+const unexpectedSettingsUi=()=>{throw Error("The restricted loader must not invoke settings form controls")};
 const masterSettings=load("app/routes/settings.master.tsx",{
+ "../components/LoadingSubmitButton":{LoadingSubmitButton:unexpectedSettingsUi,useSubmissionGuard:unexpectedSettingsUi},
+ "../lib/ui-loading":{matchesSubmission:unexpectedSettingsUi},
+ "../lib/module-access.server":(await import("./fixtures/cascade-route-fixture.cjs")).default.moduleAccess,
  "../lib/master-settings-access.server":masterSettingsAccess,
  "../lib/commercial-license-registry.server":{canManageLicenses:async()=>{throw Error("Restricted staff must not load the registry")}},
  "../lib/login-location.server":{loginLocationRequired:async()=>{throw Error("Do not read global settings for restricted staff")}},

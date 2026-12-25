@@ -1,3 +1,4 @@
+import {committedSummaryChange} from "../../src/core/cacheLayer";
 import {studioWritesFor, studioFieldsFor} from "../lib/ui-fields.server";
 import {DynamicCustomFields} from "../components/DynamicCustomFields";
 import { EmployeeChoice } from "../components/EmployeeChoice";
@@ -608,6 +609,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     // objects until the result is known; never delete a potentially saved NID.
     return { error: "Customer changes could not be confirmed. Reload the saved profile before retrying; existing documents have been kept." };
   }
+  await committedSummaryChange(env,"CLIENT_UPDATED");
   // A saved PPPoE profile/package/username change must reach the actual RouterOS
   // secret. Previously the edit only updated D1 and never queued Router Agent sync.
   if (changes.mikrotik_profile || changes.package_id || changes.username ||

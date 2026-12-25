@@ -15,6 +15,8 @@ let authOutage = false;
 let smsReads = 0;
 const { pageColumnsFor } = await import('../app/lib/ui-fields.server.ts');
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console, pageColumnsFor });
+const {fixtureCascade}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
+context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId));
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
 context.getStaffSession = async () => {
@@ -590,7 +592,7 @@ assert.equal((defaultHeader.match(/data-menu-key="billing-refresh"/g)||[]).lengt
 assert.equal((defaultHeader.match(/data-menu-key="billing-excel"/g)||[]).length,1);
 assert.equal((defaultHeader.match(/data-menu-key="billing-csv"/g)||[]).length,1);
 assert.match(defaultHeader,/data-menu-key="billing-generate-bill"/);
-assert.match(defaultHeader,/<button[^>]*data-menu-key="billing-import"[^>]*disabled=""/,'Unsupported invoice import stays honestly disabled');
+assert.doesNotMatch(defaultHeader,/data-menu-key="billing-import"/,'Unsupported invoice import is absent');
 const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-export"[\s\S]*?<\/details>/)[0];
 assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
 assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
@@ -612,7 +614,7 @@ console.log('PASS actual Billing header: primary actions, real export formats, o
 
 pageData={...noBills,listView:headerView,rows:noBills.rows.filter(row=>row.id===1)};
 const noInvoiceHtml=renderToStaticMarkup(React.createElement(pageExports.default));
-assert.match(noInvoiceHtml,/Billed clients <b>0<\/b>/);
+assert.match(noInvoiceHtml,/All <b>0<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-billed-month"[^>]*>Billed this month <b>0<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-no-invoice"[^>]*>No Invoice <b>6<\/b>/);
 assert.doesNotMatch(noInvoiceHtml,/data-client-id=/,"No rows when there are no bills");

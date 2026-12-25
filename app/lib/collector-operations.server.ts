@@ -127,6 +127,22 @@ async function adminAction(
 ) {
   const a = intent(b);
   await allowed(env, tenant, a);
+  if(b.phase==="diagnostic"){
+    if(!["ping","traceroute","port-check"].includes(a.op))return fail(403,"Diagnostic only");
+    // Only an existing, active device in this registered host's own POP.
+    const now=Date.now(),id=crypto.randomUUID(),control=await readCollectorControl(env.DB);
+    const insert=env.DB.prepare(`INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms)
+      SELECT h.tenant_id,?,h.id,?,?,?,?,? FROM collector_hosts h
+      WHERE h.tenant_id=? AND h.id=? AND h.enabled=1 AND h.token_hash IS NOT NULL
+       AND h.last_seen_at>=datetime('now',?) AND EXISTS(SELECT 1 FROM json_each(h.capabilities) WHERE value=?)
+       AND EXISTS(SELECT 1 FROM network_devices WHERE id=? AND pop_id=h.pop_id AND ${diagnosticDevice})
+       AND NOT EXISTS(SELECT 1 FROM collector_host_actions WHERE tenant_id=h.tenant_id AND node_id=h.id
+         AND status IN ('pending','claimed') AND expires_ms>?)`)
+     .bind(id,a.op,a.target,staff.staffId,now,now+control.offline_after_seconds*1000,tenant,a.node,
+       "-"+control.offline_after_seconds+" seconds",a.op,Number(a.target),now);
+    const result=await insert.run();
+    return result.meta.changes===1?reply({id,state:"pending"}):fail(409,"Device unavailable or another action pending");
+  }
   const session = readSessionToken(request),
     scope = configuredPasskeyScope(env, staff.staffId, request);
   if (!scope || scope.tenantId !== tenant || !session)
