@@ -26,8 +26,6 @@
     ]
   },
   "sql": {
-    "migrations/2026-12-24-system-hub-security.sql": "a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
-    "migrations/2026-12-24-platform-security-audit.sql": "bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
     "schema.sql": "59ec597bcd0349a06c4a570f9c6d543b3e6a21887af1cc3da029201e622b512a",
     "apps/control-plane/schema.sql": "72ad7e72b85a26740679f908d8258001cfd65860eac25eee25c60459d86ac8dd",
     "migrations/0001_staff_auth.sql": "c0d77dfb92d5bd564676c03795e981355f3ba32a6b1fe19fdeca561a956b89ee",
@@ -262,8 +260,10 @@
     "migrations/enterprise/0006_inv_products.sql": "5866a7de15706a9b9852749b606954ea6eb2cffd27d3124c7380467e259bf26f",
     "migrations/enterprise/0007_inv_standalone_presets.sql": "c7d19e33123e8ebdf550106b85acc780a6ab9dc73aef314f311cbe591e44d77c",
     "migrations/enterprise/0008_inv_vendor_purchase_links.sql": "abfa7d367d1c79b7d95223f10a832a53d44964e4c3472188ca8c02c08b688de5",
-    "migrations/2026-12-24-ai-constitution.sql": "d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c",
-    "scripts/storage-outbox/2026-12-22-dynamic-storage-mirror-targets.sql": "1f38a5ecf4014dcbe18c3a49aaf43150379d6e174a3148e46c7aaaadc67d2f3b"
+    "scripts/storage-outbox/2026-12-22-dynamic-storage-mirror-targets.sql": "1f38a5ecf4014dcbe18c3a49aaf43150379d6e174a3148e46c7aaaadc67d2f3b",
+    "migrations/2026-12-24-system-hub-security.sql": "a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
+    "migrations/2026-12-24-platform-security-audit.sql": "bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
+    "migrations/2026-12-24-ai-constitution.sql": "d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c"
   },
   "edges": [
     "app/lib/auto-suspend.ts -> app/lib/sms.ts",
@@ -310,6 +310,7 @@
     "app/lib/payments-suite-webhook.server.ts -> app/lib/auth.server.ts",
     "app/lib/pppoe-agent.server.ts -> app/lib/auth.server.ts",
     "app/lib/sms-vault.server.ts -> app/lib/payment-merchant-vault.server.ts",
+    "app/lib/sms-vault.server.ts -> src/core/circuitBreaker.ts",
     "app/lib/support-delivery.server.ts -> app/lib/sms-vault.server.ts",
     "app/root.tsx -> app/lib/sms.ts",
     "app/routes/api.billing-notifications.tsx -> app/lib/auth.server.ts",
@@ -399,5 +400,5 @@
     "workers/app.ts runAutoSuspend 2",
     "workers/app.ts sendSms 5"
   ],
-  "tests": "f2b13257e4a32e1ebb570d1bf6ad467f8cf5fcadece200320a6f74f485a63983"
+  "tests": "22451b54ba5fd0c1e08397833f2bf2a533eecd99020f6123303b3acfbe0b0033"
 }

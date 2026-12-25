@@ -27,7 +27,7 @@ export async function readEntryLayout(db: D1Database): Promise<EntryLayout> {
   return { revision: row.revision, sections, fields };
 }
 export async function saveEntryLayout(db: D1Database, raw: string) {
-  let change;
+  let change: Partial<EntryLayout>;
   try {
     change = JSON.parse(raw);
   } catch {
@@ -35,6 +35,7 @@ export async function saveEntryLayout(db: D1Database, raw: string) {
   }
   if (
     !change ||
+    typeof change.revision !== "number" ||
     !Number.isSafeInteger(change.revision) ||
     !validSections(change.sections) ||
     !validateLayout(change.fields, change.sections)
@@ -44,12 +45,17 @@ export async function saveEntryLayout(db: D1Database, raw: string) {
         "Check field rules and dependencies. A visible field must have its prerequisite fields available.",
     };
   const existing=await readEntryLayout(db);
-  const nextIds=new Set(change.fields.map((f:{id:string})=>f.id));
-  const removed=existing.fields.filter(f=>f.kind!=="standard"&&!nextIds.has(f.id)).map(f=>f.id);
-  const q=removed.length?customerValues(await entryValueTable(db),removed):null;
+  const nextFields=new Map(change.fields.map(f=>[f.id,f] as const));
+  // Removing a field, hiding a visible field or changing its type can make stored values inaccessible.
+  const affected=existing.fields.filter(field=>{
+    if(field.kind==="standard")return false;
+    const next=nextFields.get(field.id);
+    return !next||(!field.hidden&&next.hidden)||field.kind!==next.kind;
+  }).map(field=>field.id);
+  const q=affected.length?customerValues(await entryValueTable(db),affected):null;
   const blocked=async()=>{
     const n=q?await countValues(db,q):0;
-    return n?{error:dependencyMessage(n),status:409,count:n}:null;
+    return n?{error:dependencyMessage(n)+" This field contains customer data. Transfer or clear its values first.",status:409,count:n}:null;
   };
   const dependency=await blocked();
   if(dependency)return dependency;

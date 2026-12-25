@@ -36,7 +36,6 @@ export default function PaymentApprovalsPage(){
  async function decide(kind:"payment"|"transfer",id:number,decision:"approve"|"reject"){
   const payment=kind==="payment"?payments.find(row=>row.id===id):null;
   if(kind==="payment"&&(!payment?.can_review||(decision==="reject"&&!payment.can_reject)))return;
-  if(payment&&!payment.can_reject&&!window.confirm((language==="bn"?"নিজের বিল এন্ট্রি অনুমোদন করবেন? অনুমোদন অডিট লগে থাকবে।":"Approve your own entry? The audit log will record this self-approval.")+" · #"+id+" · "+money(payment.amount)))return;
   let reason="";
   if(payment&&decision==="reject"){
    const answer=window.prompt((language==="bn"?"বিল এন্ট্রি বাতিলের কারণ লিখুন":"Enter the reason for rejecting this payment")+" · "+payment.customer_name+" · "+money(payment.amount));

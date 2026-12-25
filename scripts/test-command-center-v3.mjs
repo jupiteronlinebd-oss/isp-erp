@@ -48,23 +48,27 @@ assert.ok(cardTargets.size > 30, "Inspect literal actions and legacy card-array 
 assert.deepEqual(missingTargets, [], "Dashboard destinations must exist in app/routes.ts, not fall through to404");
 for (const [label, target] of [
   ["Open Tickets", "/support"], ["OLTs online / total", "/network/olt-dashboard"],
-  ["OLT Dashboard →", "/network/olt-dashboard"], ["SMS Balance", "/modules/sms"],
+  ["Weak ONU report →", "/network/olt-snmp-monitoring?filter=weak"], ["SMS Balance", "/modules/sms"],
   ["Pending Approvals", "/payments/approvals"], ["Unmatched Payments", "/billing/payment-matching"],
   ["New Connection Requests", "/customers/requests"], ["Package / Profile Changes", "/customers/change-requests"],
   ["Staff Attendance", "/modules/hrm-attendance-history"], ["Low-stock items", "/modules/inventory"],
-  ["Switches online / total", "/modules/switches"], ["Monthly Expenses", "/modules/expense"],
+  ["Switches online / total", "/network/olt-switch?category=SWITCH"], ["Monthly POP expenses", "/pop/funding"],
 ]) {
   const matches = links.filter(link => link.content.includes(label));
   assert.ok(matches.length > 0, "Expected operational link: " + label);
   assert.ok(matches.every(link => link.to === target), label + " must open its existing module");
 }
-const expense = links.find(link => link.content.includes("Monthly Expenses"));
-assert.ok(expense.content.includes('tr("Unavailable")') && expense.content.includes('tr("Expense module is planned")'),
-  "The planned expense module must not claim verified records or a measured monthly value");
+const expense = links.find(link => link.content.includes("Monthly POP expenses"));
+assert.ok(expense.content.includes("money(popExpenses?.total)") && expense.content.includes('tr("POP expense register")'),
+  "The authorized card uses the existing scoped POP expense register");
+assert.match(dashboard, /readPopExpenses\s*\?\s*<Link to="\/pop\/funding"[^]*?cardLayout\.cardProps\("expenses"\)[^]*?<\/Link>\s*:\s*null/,
+  "Without POP expense access, no placeholder expense card may be rendered");
+assert.ok(!links.some(link=>link.to==="/modules/expense"||link.content.includes('tr("Expense module is planned")')),
+  "The planned expense workflow has no visible dashboard shortcut");
 assert.ok(!expense.content.includes("Open verified expense records"));
 let localTranslations;
 visit(dashboardAst, node => { if (ts.isVariableDeclaration(node) && node.name.getText(dashboardAst) === "dashboardBn") localTranslations = node.initializer; });
-for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planned"]) {
+for (const text of ["Monthly POP expenses", "POP expense register", "Unavailable"]) {
   const translation = localTranslations.properties.find(property => ts.isPropertyAssignment(property) && ts.isStringLiteral(property.name) && property.name.text === text);
   assert.ok(translation && ts.isStringLiteral(translation.initializer) && /[\u0980-\u09ff]/.test(translation.initializer.text), "New expense state needs Bangla copy: " + text);
 }
@@ -75,7 +79,13 @@ const topLayout=readFileSync("app/lib/dashboard-layout.ts","utf8");
 for (const [,target] of topLayout.matchAll(/to:"([^"]+)"/g)) assert.ok(matchesRegisteredRoute(target),target+" is registered");
 assert.match(topLayout,/id:"billingList",label:"Billing List",to:"\/billing\/list"/);
 assert.match(topLayout,/defaultTopMenu:TopMenuId\[\] = \["routers","newClient","receive","tickets"\]/);
-assert.ok(dashboard.includes("filter(id=>menuAccess[id])"),"Filter configured shortcuts by the user's permissions");
+// The four owner-approved header shortcuts must still pass the permission
+// filter before their presentation receipt reaches the root layout.
+assert.match(dashboard,/const visibleMenu=\(sharedLayout\.topMenu \?\? defaultTopMenu\)\.filter\(id=>defaultTopMenu\.includes\(id\)&&menuAccess\[id\]\)\.filter\(id=>!dashboardAccess\?\.hiddenMenuPaths\?\.includes\(topMenuItems\.find\(t=>t\.id===id\)\?\.to\.split\("\?"\)\[0\]\?\?""\)\);/,"Filter configured shortcuts by approved IDs AND user permissions");
+assert.match(dashboard,/const headerPills=visibleMenu\.map\(id=>\{/,"Only permission-filtered menu entries reach the header receipt");
+const staffRoot=readFileSync("app/root.tsx","utf8");
+assert.match(staffRoot,/dashboardHeaderReceipt\.staffId===currentStaffId&&\s*dashboardHeaderReceipt\.permissions===JSON\.stringify\(\[\.\.\.sessionPermissions\]\.sort\(\)\)/,"A dashboard receipt is valid only for the same staff member and current permissions");
+assert.match(staffRoot,/headerShortcuts=dashboardHeaderReceipt\.pills\.filter\(item=>\s*item\.to!==clientMonitoringLink\.to&&hardwareVisible\(item\.to\)&&\s*\(item\.id!=="tickets"\|\|showSupportShortcut\)&&\s*\(item\.id!=="newClient"\|\|sessionPermissions\.some\(p=>p==="\*"\|\|p==="customers\.create"\)\)\);/,"Root must retain the current menu, ticket, and client-create permission checks");
 assert.match(dashboard, /const activeSupportTickets = \(tickets as any\[\]\)\.filter\(\(ticket:any\)=>\["open","pending","in_progress"\]\.includes\(String\(ticket\.status\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)/, "Active Support Tickets excludes resolved and closed tickets");
 // The heading can be renamed in Studio. Check the actual rows rendered by the support table.
 const supportRowSources = [];
@@ -245,7 +255,8 @@ try {
 } finally { expiredDb.close(); }
 
 // An unavailable read must remain distinct from a successful empty result.
-assert.ok(dashboard.includes('billingHistory === null ? <p role="status">'));
+assert.match(dashboard, /billingHistory\s*===\s*null\s*\?\s*<p role="status">\{tr\("Billing history unavailable"\)\}<\/p>\s*:\s*<CollectionsChart months=\{chartMonths\}/,
+  "A failed billing history read shows the status message and suppresses the chart");
 assert.ok(dashboard.includes('?? {month, billed:0, collected:0, due:0}'));
 assert.ok(dashboard.includes('zoneSummary === null ? <p role="status">'));
 assert.ok(dashboard.includes('readBilling && readCustomers ? db.prepare'));

@@ -17,7 +17,7 @@ try{
  if(!Number.isSafeInteger(data.revision)||data.revision<1||! /^[a-f0-9]{64}$/.test(data.sourceDigest||"")||!Array.isArray(data.rules)||!data.rules.length||data.rules.length>101||data.rules.some(r=>!r||typeof r.body!=="string"||typeof r.title!=="string"||typeof r.id!=="string"||typeof r.required!=="boolean"))fail();
  // Verify the immutable original and both frozen reference fences before
  // reporting success. An authenticated response alone is not cutover evidence.
- const approved="fc25d8d820e5fa99e9ce2e19959bfc47f9c442ba40d8e5c818482b30a68df1a2";
+ const approved="93488abaf0d06890f3a3f157e1d8e7252512298484eca69218efb697369f6a81";
  const baseline=data.rules.filter(r=>r.required);
  if(baseline.length!==1||baseline[0].id!=="approved-baseline"||data.sourceDigest!==approved||hash(baseline[0].body)!==approved)fail();
  const reference=baseline[0].body;

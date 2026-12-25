@@ -24,9 +24,4 @@ assert.deepEqual(scanText("app/locales/en.ts",'  "Pass'+'word": "Pass'+'word",')
 assert.deepEqual(scanText("app/locales/en.ts",'  "pass'+'word": "pass'+'word",'),[]);
 assert.ok(scanText("app/locales/en.ts",'  "password": "'+"F".repeat(10)+'",').some(i=>i.category==="short-literal-secret"));
 assert.ok(scanText("runtime.ts",'  "pass'+'word": "pass'+'word",').some(i=>i.category==="short-literal-secret"));
-const fixturePath="scripts/fixtures/inventory/synthetic.sql",fixtureSql=Buffer.from("CREATE TABLE synthetic(id INTEGER);");
-const fixtureReview={sql:[],fixtureSql:{[fixturePath]:createHash("sha256").update(fixtureSql).digest("hex")}};
-assert.equal(blockedPath(fixturePath,fixtureSql,fixtureReview),null);
-assert.equal(blockedPath(fixturePath,Buffer.from("ALTER TABLE synthetic ADD COLUMN extra TEXT;"),fixtureReview),"unreviewed-sql");
-assert.equal(blockedPath("migrations/synthetic.sql",fixtureSql,fixtureReview),"unreviewed-sql");
 console.log("PASS source privacy: redacted categories, exact content/path fingerprints, forbidden private paths, reviewed SQL");

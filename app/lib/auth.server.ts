@@ -231,10 +231,12 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
    return null;
   }
   const admin=staff.role==="admin"||staff.role==="super_admin";
+  // Only an installation-wide administrator is exempt from an assigned geo policy.
+  const scoped=admin&&await retrySessionRead(()=>env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(staffId).first());
   // GPS delays revoke only explicitly blocked employees. The current role and
   // policy take effect immediately; alert/default monitoring is never a login TTL.
   stage="geo_policy";
-  const mode=parsed.geoEnforced&&!admin?await staffGeoPolicyMode(env,staffId):"disabled";
+  const mode=parsed.geoEnforced&&(!admin||scoped)?await staffGeoPolicyMode(env,staffId):"disabled";
   if(mode==="block"){
    const digest=await digestHex(token);
    stage="geo_freshness";
@@ -261,7 +263,6 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
   stage="permissions";
   // Scope takes precedence over legacy administrator wildcards. Recompute
   // on session verification so moving a manager to a POP drops global rights.
-  const scoped=admin&&await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(staffId).first();
   const role=scoped?"scoped_admin":staff.role;
   const current={staffId:Number(staff.id),name:staff.name,email:staff.email,role,permissions:await currentStaffPermissions(env.DB,staffId,role)};
   if(env.PAYMENT_POLICY_MODE&&(env.PAYMENT_POLICY_MODE==="central_managed"||!current.permissions.includes("*"))){

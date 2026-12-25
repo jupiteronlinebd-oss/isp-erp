@@ -4,7 +4,6 @@ import catalog from "../config/access-capabilities.json";
 import type {AuthEnv,StaffSession} from "./auth.server";
 import {installationTenant} from "./installation-identity.server";
 import {moduleAccess} from "./module-access.server";
-import {settingsAreaForPath} from "./master-settings-groups";
 
 type Scope={branch_id:number|null;pop_id:number|null};
 type Identity={id:number;role:string;name:string};
@@ -141,10 +140,6 @@ export async function cascade(env:AuthEnv,actor:StaffSession){
     add(member(user.id),user.name+" · "+user.role,options);
    }
    const pages=Object.entries(resources).flatMap(([key,r])=>{
-    // Platform-only pages are never delegable by an ISP or branch owner.
-    // Existing route guards still independently enforce platform identity/PIN.
-    const area=r.path&&settingsAreaForPath(r.path);
-    if(area&&area!=="ui_studio")return [];
     const max=level(key);
     if(!max||(r.path?!access.pathAllowed(r.path):!access.has("dashboard")))return [];
     return [{key,label:r.label,path:r.path,parent:r.parent,max}];

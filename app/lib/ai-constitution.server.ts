@@ -5,7 +5,7 @@ import {paymentPortalTenant} from "./payment-tenant-policy.server";
 // The original document is never bundled or seeded into the private manager.
 // Its normalized digest identifies the exact approved import. The separate
 // frozen reference verification continues to pin the runtime template bytes.
-export const sourceDigest="fc25d8d820e5fa99e9ce2e19959bfc47f9c442ba40d8e5c818482b30a68df1a2";
+export const sourceDigest="93488abaf0d06890f3a3f157e1d8e7252512298484eca69218efb697369f6a81";
 export type ConstitutionEnv=AuthEnv & {AI_CONSTITUTION_ENCRYPTION_KEY?:string;MASTER_RULES_TOKEN_SHA256?:string;MASTER_RULES_TOKEN_EXPIRES_AT?:string};
 export type Rule={id:string;title:string;body:string;enabled:boolean;required:boolean};
 type Revision={tenant_id:string;revision:number;actor_staff_id:number;operation:string;source_digest:string;ciphertext:string;iv:string;created_at:string};

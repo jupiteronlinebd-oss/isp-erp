@@ -1,5 +1,8 @@
 {
-  "fixtureSql": {"scripts/fixtures/inventory/sku-allocation.sql": "dc6949fcdf9d7848b6d0cc5c1e90a8681d605fe51069da77bf3b6acb656cf53b", "scripts/fixtures/inventory/transfer-transit.sql": "63efccfcff957e0ca108f69e08a9b9d5ba99bba7b89061dafc0a480df2aac2cf"},
+  "fixtureSql": {
+    "scripts/fixtures/inventory/sku-allocation.sql": "dc6949fcdf9d7848b6d0cc5c1e90a8681d605fe51069da77bf3b6acb656cf53b",
+    "scripts/fixtures/inventory/transfer-transit.sql": "63efccfcff957e0ca108f69e08a9b9d5ba99bba7b89061dafc0a480df2aac2cf"
+  },
   "sql": [
     "348bb2a130f5428697bf5265633b500049ca5900f8533d778fa64c0e1fd94625",
     "c822355de9baff7eb0cc32c128b87d436c475a7578db32c425ea84959620b1dd",
@@ -1034,6 +1037,97 @@
       "line": 212,
       "category": "email-shaped",
       "reason": "Public WireGuard protocol transcript identifier"
+    },
+    {
+      "fingerprint": "0821965233d2f2ca3eaa9dac14a05478ef6d474ea93a8368bce4bc938fbaa82c",
+      "fileSha256": "79742921489584376e15a5e7581c066d9bc8d266b98ddd2835af10b4e009fbd7",
+      "line": 82,
+      "category": "short-literal-secret",
+      "reason": "Synthetic PayBill settlement fixture"
+    },
+    {
+      "fingerprint": "7606cfc6c29f39bef7d40ee39d7247b9f720f56d3f51380d8f05ae5612c1c8a6",
+      "fileSha256": "596f3d9ace18beed07ace047b8c682f4a897f71445a50ef6e2aa394fd6111564",
+      "line": 25,
+      "category": "short-literal-secret",
+      "reason": "Synthetic PayBill API fixture"
+    },
+    {
+      "fingerprint": "afbacac6466f2b692974ac5eea1bfbae647c846f8b8a3519fd7d676bdabe4429",
+      "fileSha256": "596f3d9ace18beed07ace047b8c682f4a897f71445a50ef6e2aa394fd6111564",
+      "line": 74,
+      "category": "short-literal-secret",
+      "reason": "Synthetic PayBill wrong-password rejection test"
+    },
+    {
+      "fingerprint": "d5827aa411096dd0d93c77a11ec63de23d804cc34357cafbdc6378a2d1394e84",
+      "fileSha256": "05bdb427abab8e24e202e8f9193752f6f0b14d6323fa21a4cbfbf001b75d054f",
+      "line": 88,
+      "category": "short-literal-secret",
+      "reason": "Synthetic bKash paused profile denial test"
+    },
+    {
+      "fingerprint": "4cc808eb97081efe1e7122468e7466676e47def201fdf67581c66f91f2e79d46",
+      "fileSha256": "6c684c5065e7378f463c4f6def7f4401a29bf88089325a5f8d3ff6016b364698",
+      "line": 255,
+      "category": "short-literal-secret",
+      "reason": "Synthetic native API expected transport credential"
+    },
+    {
+      "fingerprint": "ffa4c74c7bc24bf95a6d1e48e5196e6c12a8e86b4e6aaf4e9d0e156f2e8e4949",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 137,
+      "category": "short-literal-secret",
+      "reason": "Synthetic SMS Khude credential fixture"
+    },
+    {
+      "fingerprint": "4d9d72ea3a1600136fc7bad454bfbe377fb4c99deab4f8f4d010911ea8d7b64c",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 325,
+      "category": "short-literal-secret",
+      "reason": "Synthetic SMS pending provider credential fixture"
+    },
+    {
+      "fingerprint": "7a6723dbc431a574628f27a36263cc9b555a50f67edadafd84844dbf781ef50b",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 332,
+      "category": "short-literal-secret",
+      "reason": "SMS test parameter-name mapping, not a secret"
+    },
+    {
+      "fingerprint": "84a26e013387ed99a8b7228ee03cbfbcd3af0d470f23701e0e6c6620ca398122",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 540,
+      "category": "short-literal-secret",
+      "reason": "Synthetic SMS custom gateway fixture"
+    },
+    {
+      "fingerprint": "d15faefe4b9b06f2d4260743b1f8b0a7448f8c6d09a0ab307a786ab46a5d7ae5",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 540,
+      "category": "short-literal-secret",
+      "reason": "Synthetic SMS custom gateway fixture"
+    },
+    {
+      "fingerprint": "d15faefe4b9b06f2d4260743b1f8b0a7448f8c6d09a0ab307a786ab46a5d7ae5",
+      "fileSha256": "823ed427ec09248ebd2345002407d374a1e165c31028cd8e583d20947a05c33c",
+      "line": 540,
+      "category": "short-literal-secret",
+      "reason": "Synthetic SMS custom gateway fixture"
+    },
+    {
+      "fingerprint": "125e87919a4756029b7c2650450b110a27697f1cccdaafbaf9c8b39a1cce9fd3",
+      "fileSha256": "916284218789e1bdd24e9fca304e0a9d38f6294f645f05880f5d9dcbe9df2826",
+      "line": 89,
+      "category": "short-literal-secret",
+      "reason": "Synthetic tenant business-boundary per-tenant password fixture"
+    },
+    {
+      "fingerprint": "31e45332b57aeb26e70a93581bd3ee0c3535979e338e2da962b7ec934cb4df14",
+      "fileSha256": "916284218789e1bdd24e9fca304e0a9d38f6294f645f05880f5d9dcbe9df2826",
+      "line": 95,
+      "category": "short-literal-secret",
+      "reason": "Synthetic tenant scoped router password fixture"
     }
   ]
 }

@@ -60,7 +60,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   };
   const gaps:string[]=[];
   let report:Awaited<ReturnType<typeof readReport>>;
-  try{report=await readReport(normalized(union));}
+  if(!projectionTable)gaps.push("sms_logs");
+  try{report=await readReport(projectionTable?normalized(union):union);}
   catch{
     // A rolling upgrade or older D1 may be missing a table/legacy column.
     // Probe known fixed SQL fragments independently. Never expose SQL errors.
@@ -72,8 +73,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     }
     const projection="SELECT source,source_system_log_id AS id,status,created_at,provider,recipient,counted,NULL AS delivery_status,0 AS can_refresh,provider_http_status,response_shape FROM "+projectionTable+" WHERE tenant_id='owner_standalone'";
     let projected=false;
-    try{await env.DB.prepare(`SELECT id FROM (${projection}) LIMIT 0`).all();projected=true;}
-    catch{gaps.push("sms_logs");}
+    if(projectionTable){try{await env.DB.prepare(`SELECT id FROM (${projection}) LIMIT 0`).all();projected=true;}
+    catch{gaps.push("sms_logs");}}
     const legacy=boundedSmsReportUnion(available);
     const combined=projected&&legacy?normalized(legacy):legacy;
     const recoverable=["manual","automatic_api"].filter(name=>gaps.includes(name));

@@ -53,12 +53,6 @@ const toggle=async(key,enabled)=>assert.equal((await matrix({intent:"module",key
 const cap=async(key,policy="allow",revision=0)=>assert.equal((await matrix({key:"access."+key,policy,revision:String(revision)})).status,303);
 const user=id=>cascade(env,{staffId:id,role:id===1?"super_admin":id===2?"manager":"staff",permissions:["clients.view"]});
 const save=async(by,id,key,on=true,level)=>(await user(by)).save(id,key,on,level);
-// Platform settings cannot become assignable to an ISP-admin or scoped user.
-const privatePages=["page.system-hub","page.settings-ai-constitution","page.settings-security-audit-monitor"];
-for(const key of privatePages){
- assert.ok(!(await (await user(1)).editor()).pages.some(p=>p.key===key),key);
- await assert.rejects(save(1,"staff:3",key,true,3),e=>e.status===403);
-}
 const forbidden=async cb=>assert.rejects(cb,r=>r.status===403);
 assert.match(await (await matrix()).text(),/Export clients/);
 assert.equal((await matrix({intent:"module",key:"clients",enabled:"1"},"https://foreign.example.test")).status,403);

@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 const sha=s=>createHash("sha256").update(s).digest("hex");
-const knownOriginal="fc25d8d820e5fa99e9ce2e19959bfc47f9c442ba40d8e5c818482b30a68df1a2";
+const knownOriginal="93488abaf0d06890f3a3f157e1d8e7252512298484eca69218efb697369f6a81";
 const rules=[
  ["provider-token",/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[0-9A-Za-z-]{15,}|AIza[0-9A-Za-z_-]{30,})\b/g],
  ["private-key-block",/-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/=\r\n]{48,}-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g],

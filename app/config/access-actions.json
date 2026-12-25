@@ -60,7 +60,6 @@
   "payments.accounts.manage",
   "payments.approve",
   "payments.assign_receiver",
-  "payments.branch_ledger.view",
   "payments.create",
   "payments.date.backdate",
   "payments.discount.apply",

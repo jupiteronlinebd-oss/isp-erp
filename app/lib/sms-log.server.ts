@@ -1,12 +1,19 @@
-// Use only fixed table identifiers. Never read or copy the original message history.
-export async function smsProjectionTable(db:D1Database):Promise<"sms_logs"|"sms_delivery_projection"> {
+// Use only fixed table identifiers. Legacy customer messages are not a projection.
+export async function smsProjectionTable(db:D1Database):Promise<"sms_logs"|"sms_delivery_projection"|null> {
+ // Validate the complete projection shape before preparing any projection SQL.
+ // The separate canonical table is preferred on installations with legacy logs.
  try {
-   const alternate=await db.prepare("SELECT 1 AS ready FROM sqlite_schema WHERE type='table' AND name='sms_delivery_projection' AND EXISTS(SELECT 1 FROM pragma_table_info('sms_logs') WHERE name='mobile')").first<{ready:number}>();
-   if(alternate?.ready===1)return "sms_delivery_projection";
- } catch {
-   // Older installations may not expose schema metadata. Retain the original report fallback.
- }
- return "sms_logs";
+   const result=await db.prepare(`SELECT m.name FROM sqlite_schema m
+    WHERE m.type='table' AND m.name IN ('sms_delivery_projection','sms_logs')
+    AND (SELECT count(*) FROM pragma_table_info(m.name)
+      WHERE name IN ('tenant_id','source_system_log_id','source','provider','recipient','status','provider_http_status','response_shape','counted','created_at'))=10
+    AND (SELECT count(*) FROM pragma_table_info(m.name) WHERE pk>0)=3
+    AND (SELECT count(*) FROM pragma_table_info(m.name)
+      WHERE (pk=1 AND name='tenant_id') OR (pk=2 AND name='source') OR (pk=3 AND name='source_system_log_id'))=3
+    AND NOT EXISTS(SELECT 1 FROM pragma_table_info(m.name) WHERE name IN ('mobile','message'))
+    ORDER BY CASE m.name WHEN 'sms_delivery_projection' THEN 0 ELSE 1 END LIMIT 1`).first<{name:string}>();
+   return result?.name==="sms_delivery_projection"||result?.name==="sms_logs"?result.name:null;
+ } catch {return null;}
 }
 
 /**
@@ -19,6 +26,7 @@ export async function projectSmsLog(db:D1Database,tenant:string,id:unknown,sourc
  const category=source==="manual"?"sms":"sms-auto-diagnostic";
  try{
    const projection=await smsProjectionTable(db);
+   if(!projection)return false;
    const result=await db.prepare(`INSERT INTO ${projection}(tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at)
    SELECT ?,id,?,
     CASE WHEN typeof(json_extract(doc,'$.provider'))='text' AND length(json_extract(doc,'$.provider')) BETWEEN 1 AND 64 AND json_extract(doc,'$.provider') NOT GLOB '*[^a-z0-9_-]*' THEN json_extract(doc,'$.provider') END,

@@ -86,13 +86,13 @@ async function fixture(tag,amount,port,digit){
  "CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,token_hash TEXT UNIQUE,is_active,profiles_synced_at,pending_token_hash);"
  ].join("\n"));
  sqlite.prepare("INSERT INTO tenant_installation_state VALUES(?)").run("isp-"+tag);
- const name="ISP "+tag.toUpperCase(),password=crypto.randomUUID();
+ const name="ISP "+tag.toUpperCase(),password="synthetic-"+tag+"-password";
  const hashed=await auth.hashPassword(password);
  sqlite.prepare("INSERT INTO staff VALUES(1,?,?,'admin',1)").run(name+" Staff","same@example.test");
  sqlite.prepare("INSERT INTO customers VALUES(1,?,?,?,?,'active',NULL)").run(name+" Customer",code,pppoe,privateIp);
  sqlite.prepare("INSERT INTO customer_portal_auth VALUES(1,?,?,?,1)").run(hashed.passwordHash,hashed.passwordSalt,hashed.iterations);
  sqlite.prepare("INSERT INTO invoices VALUES(1,1,'INV-1001',?,'unpaid',NULL)").run(amount);
- const key=digit.repeat(64),routerPassword=crypto.randomUUID(),encrypted=await routerCredentials.encryptRouterPassword(routerPassword,key);
+ const key=digit.repeat(64),routerPassword="synthetic-router-"+tag,encrypted=await routerCredentials.encryptRouterPassword(routerPassword,key);
  sqlite.prepare("INSERT INTO erp_mikrotik_routers(id,name,host,port,username,password_ciphertext,connection_mode) VALUES(1,?,?,?,?,?,'router_agent')").run(name+" Router",sharedHost,port,"same-user",encrypted);
  const agentToken="josmt_"+digit.repeat(64);
  sqlite.prepare("INSERT INTO mikrotik_router_agent_tokens VALUES(1,?,1,NULL,NULL)").run(await agents.hashMikrotikToken(agentToken));

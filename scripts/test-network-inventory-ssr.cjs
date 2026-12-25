@@ -906,14 +906,31 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!shell.includes('mikrotik-workspace-tabs'));
   assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Network destinations live in the vertical sidebar');
   assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
-  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label={t("Open tickets")}')&&shell.includes('aria-label={t("Unpaid invoices")}'));
+  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"'));
+  // The compact header keeps both links, adding the ticket count (or its
+  // localized unavailable state) to the accessible name of the support pill.
+  assert.match(shell,/data-header-shortcut="support"\s+aria-label=\{t\("Open tickets"\)\+" "\+\(stats\?\.openTickets==null\?t\("Unavailable"\):headerBadgeText\(stats.openTickets\)\)\}/);
+  assert.match(shell,/item.id==="tickets"\?showSupportShortcut:/);
+  assert.match(shell,/item.id!=="tickets"\|\|showSupportShortcut/);
+  assert.match(shell,/menuVisible\("\/billing\/list"\) && <NavLink[^\n]*to="\/billing\/list\?payment_status=due" aria-label=\{t\("Unpaid invoices"\)\}/);
   const labelsEn=loadLocalTypescript("app/locales/en.ts").en;
   const labelsBn=loadLocalTypescript("app/locales/bn.ts").bn;
   for(const [key,text] of [["Open tickets","খোলা সাপোর্ট টিকিট"],["Unpaid invoices","অপরিশোধিত ইনভয়েস"]]){
     assert.equal(labelsEn[key],key);
     assert.equal(labelsBn[key],text);
   }
-  assert.ok(shell.includes('["/network","Network"') && shell.includes('hardwareVisible(path)') && shell.includes('to={path}'),'The existing dashboard shortcut remains Network');
+  // The owner moved dashboard actions into a four-action receipt. Keep the
+  // Network destination in the permission-filtered mobile dock, and ensure
+  // Router Online uses its existing MikroTik route rather than a duplicate
+  // customer-monitoring shortcut. The real browser suite checks visibility,
+  // action order and targets across permissions, themes and screen widths.
+  const {defaultTopMenu,topMenuItems}=loadLocalTypescript('app/lib/dashboard-layout.ts');
+  assert.deepEqual(Array.from(defaultTopMenu),['routers','newClient','receive','tickets']);
+  assert.equal(topMenuItems.find(item=>item.id==='routers').to,'/modules/mikrotik');
+  assert.match(shell,/\{path:"\/network",name:"Network",icon:[^,]+,permission:"network\.view"\}/,'Network remains a mobile destination');
+  assert.match(shell,/staffDock\.filter\(\(\{path,permission\}\)=>hardwareVisible\(path\)/,'Network uses the projected hardware permissions');
+  assert.match(shell,/item\.to!==clientMonitoringLink\.to&&hardwareVisible\(item\.to\)/,'Dashboard quick actions exclude the monitoring shortcut and retain route permissions');
+  assert.match(shell,/data-header-shortcut=\{item\.id\}/);
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});
@@ -1164,7 +1181,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
  assert.match(source,/<InventoryDeviceForm key=.*?family=\{deviceType\} id=\{selected\?\.id\?\?null\}/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');
- const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore")'));
+ const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore"||op==="deactivate"||op==="activate")'));
  assert.match(routerEdit,/networkIsAdmin\(session\)/);
  assert.match(routerEdit,/networkBranchPopAllowed/);
  assert.match(routerEdit,/original\.serial!==verified\.serial/);

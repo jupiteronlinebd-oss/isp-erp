@@ -1,3 +1,4 @@
+import {committedSummaryChange} from "../../src/core/cacheLayer";
 import {configuredProtocols,choicesSql} from "../lib/configuration-options";
 import {installationTenant} from "../lib/installation-identity.server";
 import {ensurePackageSchema} from "../lib/package-schema.server";
@@ -129,6 +130,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
     const toggle=db.prepare("UPDATE config_options SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND category=? AND status=?").bind(next,id,type,prior);
     const [r]=await db.batch(type==="zone"?[toggle,db.prepare("UPDATE zones SET status=? WHERE changes()=1 AND id=(SELECT operational_id FROM config_options WHERE id=? AND category='zone')").bind(next,id)]:[toggle]);
     if(!r.meta.changes)return Response.json({error:"Configuration changed. Reload before retrying."},{status:409});
+    await committedSummaryChange(context.cloudflare.env as AuthEnv,"SETTINGS_SAVED");
     return Response.json({ok:true});
    }
  }
@@ -153,6 +155,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
      const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? UNION ALL SELECT id FROM customer_requests WHERE requested_package_id=? LIMIT 1").bind(id,id,id).first();
      if(used)return Response.json({error:"Cannot delete: this package is used by customers or invoices. Set it inactive instead."},{status:409});
      await db.batch([db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),db.prepare("DELETE FROM packages WHERE id=?").bind(id)]);
+     await committedSummaryChange(context.cloudflare.env as AuthEnv,"PACKAGE_UPDATED");
      return Response.redirect(new URL("/configuration/package",request.url).toString(),303);
     }
     await ensurePackageSchema(db);
@@ -219,6 +222,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
      const statements=[change,metadata(id),...(tariffExists?[db.prepare("UPDATE package_tariff_rates SET monthly_minor=? WHERE package_id=? AND scope='global'").bind(Math.round(price*100),id)]:[]),...fieldWrites(db,"package",actor.staffId,extra,id),db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),...vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(id,vasId,assignmentMode))];
      const [updated]=await db.batch(statements);
      if(Number(updated.meta?.changes??0)!==1)return Response.json({error:"Package was not updated. Refresh the package list."},{status:409});
+     await committedSummaryChange(context.cloudflare.env as AuthEnv,"PACKAGE_UPDATED");
      return Response.json({ok:true,packageId:id,message:"Package changes saved successfully."});
     }
     const insert=db.prepare("INSERT INTO packages("+baseColumns.join(",")+") VALUES("+baseColumns.map(()=>"?").join(",")+")").bind(...values);
@@ -228,7 +232,8 @@ export async function action({context,params,request}:ActionFunctionArgs){
     const [created]=await db.batch(statements);
     const packageId=Number(created.meta?.last_row_id);
     if(!Number.isSafeInteger(packageId)||packageId<1)return Response.json({error:"Package creation could not be confirmed. Refresh the package list before retrying."},{status:500});
-    return Response.json({ok:true,packageId,message:"Package saved successfully."});
+    await committedSummaryChange(context.cloudflare.env as AuthEnv,"PACKAGE_UPDATED");
+     return Response.json({ok:true,packageId,message:"Package saved successfully."});
    }catch(error){return packageSaveFailure(error);}
  }
  if(intent==="delete"){
@@ -260,6 +265,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
     if(/linked to existing records|FOREIGN KEY/i.test(String(error)))return Response.json({error:"This option is linked to existing records. Set it inactive to keep its history."},{status:409});
     throw error;
   }
+  await committedSummaryChange(context.cloudflare.env as AuthEnv,"SETTINGS_SAVED");
   return type==="box"?Response.redirect(new URL("/configuration/"+type,request.url).toString(),303):Response.json({ok:true});
  }
  const name=String(form.get("name")||"").trim().slice(0,120);
@@ -309,7 +315,8 @@ export async function action({context,params,request}:ActionFunctionArgs){
    else await create.run();
   }
  }catch(e){return Response.json({error:"Could not save. Check for duplicate names and valid parent selection."},{status:409});}
- return type==="box"?Response.redirect(new URL("/configuration/"+type,request.url).toString(),303):Response.json({ok:true});
+ await committedSummaryChange(context.cloudflare.env as AuthEnv,"SETTINGS_SAVED");
+  return type==="box"?Response.redirect(new URL("/configuration/"+type,request.url).toString(),303):Response.json({ok:true});
 }
 
 type BoxItem={code?:string|null;id:number;name:string;description:string|null;status:string;parent_id:number;parent_name:string;zone_id:number;zone_name:string};

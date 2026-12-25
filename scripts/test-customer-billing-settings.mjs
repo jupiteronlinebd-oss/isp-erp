@@ -6,14 +6,13 @@ import {readFileSync,existsSync} from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {DatabaseSync} from 'node:sqlite';
-import {stripTypeScriptTypes,createRequire} from 'node:module';
+import {stripTypeScriptTypes} from 'node:module';
 import {transform} from 'esbuild';
 import ts from 'typescript';
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 
 const context=vm.createContext({Response,Request,URL,Headers,FormData,crypto,TextEncoder,TextDecoder,Date,Intl,console,setTimeout,clearTimeout});
-const {cascade}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
 const modules=new Map(),mocks={react:React,'react/jsx-runtime':jsxRuntime,'react-router':{Form(){},Link(){},useLoaderData(){},useActionData(){},useNavigation(){},useFetcher(){}}};
 async function load(file){
  if(modules.has(file))return modules.get(file);
@@ -22,12 +21,15 @@ async function load(file){
  if(path.basename(file) === 'CustomerBillingSettings.tsx')mock={CustomerBillingSettings(){}};
  if(mock){const mod=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,mod);return mod;}
  let code=readFileSync(file,'utf8');code=file.endsWith('.tsx')?(await transform(code,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(code,{mode:'strip'});
- const mod=new vm.SourceTextModule(code,{context,identifier:file,async importModuleDynamically(specifier){
-  assert.equal(specifier,'./cascade.server','Only the real cascade dependency may load dynamically');
-  const key='real-cascade';
-  let dynamic=modules.get(key);
-  if(!dynamic){dynamic=new vm.SyntheticModule(['cascade'],function(){this.setExport('cascade',cascade);},{context,identifier:key});modules.set(key,dynamic);await dynamic.link(()=>{throw Error('Unexpected cascade dependency')});await dynamic.evaluate();}
-  return dynamic;
+ const mod=new vm.SourceTextModule(code,{context,identifier:file,async importModuleDynamically(name,owner){
+   assert.equal(name,'./cascade.server');
+   assert.equal(owner.identifier,path.resolve('app/lib/auth.server.ts'));
+   // The real bundled policy imports its JSON catalog and uses this fixture's DB.
+   const {cascade}=await import('./fixtures/cascade-route-fixture.cjs').then(m=>m.default);
+   const access=new vm.SyntheticModule(['cascade'],function(){this.setExport('cascade',cascade)},{context,identifier:name});
+   await access.link(()=>assert.fail('Unexpected import from a bound module'));
+   await access.evaluate();
+   return access;
  }});modules.set(file,mod);
  await mod.link(async(specifier,owner)=>{if(mocks[specifier])return load(specifier);const base=path.resolve(path.dirname(owner.identifier),specifier);return load([base,base+'.ts',base+'.tsx'].find(existsSync)||base+'.ts');});return mod;
 }

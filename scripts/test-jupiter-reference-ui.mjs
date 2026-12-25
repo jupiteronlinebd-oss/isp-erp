@@ -59,7 +59,7 @@ assert.ok(!edit.includes('data-edit-tab-panel="personal"'), "Edit must not use a
 for (const key of ["jbd-command-bar", "jbd-executive-grid", "jbd-command-mini", "jbd-reference-row", "jbd-operations-panels"]) {
   assert.ok(dashboard.includes(key), "Command Center section not retained: " + key);
 }
-assert.match(dashboard, /getDashboardStats\(db,\s*session,\s*\{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll\}\)/, "Live dashboard metrics must retain authenticated Branch/POP scope and module read gates");
+assert.match(dashboard, /getDashboardStats\(db,\s*scopedSession,\s*\{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll\}\)/, "Live dashboard metrics must retain authenticated Branch/POP scope and module read gates");
 assert.match(dashboard, /const session = await getStaffSession\(env as AuthEnv,\s*request,\s*false,\s*\{throwOnError:true\}\)/, "Live dashboard principal must come from explicit server authentication (without treating KV/D1 outages as logout)");
 assert.match(dashboard, /if\s*\(!session\)\s*throw new Response\(/, "Anonymous requests must stop before live dashboard reads");
 assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboard must preserve dark-mode design");
@@ -95,6 +95,7 @@ vm.runInNewContext(ts.transpileModule(read("app/components/PublishedUi.tsx"), {
   require(name) {
     if (name === "react/jsx-runtime") return require(name);
     if (name === "react-router") return {};
+    if (name === "./ReferenceDesign") return loadThemeFixture("app/components/ReferenceDesign.tsx", {react:require("react"),"react/jsx-runtime":require("react/jsx-runtime")});
     if (name === "./InventoryMenuIcon") return {}; // PublishedRules does not render menu icons.
     if (name === "./ModuleHealth") return loadThemeFixture("app/components/ModuleHealth.tsx", {react:require("react"),"react/jsx-runtime":require("react/jsx-runtime")});
     if (name === "../../src/config/sidebarMenuConfig") return loadThemeFixture("src/config/sidebarMenuConfig.ts", {"../../app/lib/sidebar-menu":sidebar});

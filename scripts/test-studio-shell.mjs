@@ -22,8 +22,6 @@ for(const row of labels)assert.match(row[3],/^\/(settings\/(customizer|nocode-st
 const restore=read("app/components/RestoreSectionDefaults.tsx");
 assert.ok(restore.includes('type="button"')&&restore.indexOf("window.confirm")<restore.indexOf("await restore()"));
 assert.ok(!restore.includes("fetch("));
-// Core Studio and the latest isolated Collector/Storage resets compose without
-// transplanting older payment or SMS re-auth bypasses into this integration.
-for(const file of ["routes/team-access","routes/settings-customizer","routes/settings.nocode-studio","routes/backup-settings","routes/btrc-log-control","components/CollectorHostAlerts","components/StorageProviderRoutingPanel","components/StorageRoutingDraftPanel"])
- assert.ok(read("app/"+file+".tsx").includes("<RestoreSectionDefaults"),file);
+for(const name of ["team-access","settings-customizer","settings.nocode-studio","settings.payments.bkash-v2","settings.payments.bkash-paybill-v14","module-placeholder"])
+ assert.ok(read("app/routes/"+name+".tsx").includes("<RestoreSectionDefaults"),name);
 console.log("PASS studio navigation, narrow editor, hidden routes, bilingual labels, gateway layout parity and scoped restore bindings");

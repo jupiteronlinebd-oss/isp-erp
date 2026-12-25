@@ -230,12 +230,12 @@
     "parent": "page.branches"
   },
   "page.pop-add": {
-    "label": "Add POP",
+    "label": "Add Branch",
     "path": "/pop/add",
     "parent": "page.branches"
   },
   "page.pop-list": {
-    "label": "POP List",
+    "label": "Branch List",
     "path": "/pop/list",
     "parent": "page.branches"
   },
@@ -354,11 +354,6 @@
     "path": "/settings/master",
     "parent": "page.modules-settings"
   },
-  "page.settings-ai-constitution": {
-    "label": "AI & System Rules",
-    "path": "/settings/ai-constitution",
-    "parent": "page.modules-settings"
-  },
   "page.settings-customizer": {
     "label": "Menu Organizer",
     "path": "/settings/customizer",
@@ -457,11 +452,6 @@
   "page.security-activity": {
     "label": "Security Activity",
     "path": "/security-activity",
-    "parent": "page.modules-settings"
-  },
-  "page.settings-security-audit-monitor": {
-    "label": "Platform Security Audit Monitor",
-    "path": "/settings/security-audit-monitor",
     "parent": "page.modules-settings"
   },
   "page.security-geofence": {
@@ -587,11 +577,6 @@
   "page.settings-nocode-studio": {
     "label": "settings/nocode studio",
     "path": "/settings/nocode-studio",
-    "parent": ""
-  },
-  "page.system-hub": {
-    "label": "system hub",
-    "path": "/system-hub",
     "parent": ""
   },
   "page.billing-payment-receipt": {

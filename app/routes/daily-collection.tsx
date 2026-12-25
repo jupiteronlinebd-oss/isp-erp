@@ -540,16 +540,18 @@ function CollectionView({data}:{data:any}){
    return ()=>dialog.close();
  },[review]);
  const submitReview=async()=>{
+  if(!data.canApprove||!review||invalidSelection)return;
+  const decision=review,rows=selected;
   const reason=rejectReason.trim();
-  if(!review||invalidSelection||reviewLock.current||bulkBusy||(review==="reject"&&(includesOwn||!reason)))return;
+  if(reviewLock.current||bulkBusy||(decision==="reject"&&(includesOwn||!reason)))return;
   reviewLock.current=true;setBulkBusy(true);setBulkNotice("");
   try{
-   const response=await fetch("/api/payments/approvals",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({payment_ids:selectedPaymentIds,decision:review,...(review==="reject"?{reason}:{})})});
+   const response=await fetch("/api/payments/approvals",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({payment_ids:rows.map((p:any)=>Number(p.id)),decision,...(decision==="reject"?{reason}:{})})});
    const result=await response.json() as {success?:boolean;message?:string;error?:string};
    if(!response.ok||!result.success)throw new Error(result.error||"Payment decision failed");
-   setBulkNotice(review==="approve"?(bn?"বিল এন্ট্রি অনুমোদিত হয়েছে।":"Payment approved."):(bn?"এন্ট্রি বাতিল হয়েছে। বাতিলের কারণ সংরক্ষিত আছে।":"Payment rejected. The audit history retains the reason."));
+   setBulkNotice(decision==="approve"?(bn?"বিল এন্ট্রি অনুমোদিত হয়েছে।":"Payment approved."):(bn?"এন্ট্রি বাতিল হয়েছে। বাতিলের কারণ সংরক্ষিত আছে।":"Payment rejected. The audit history retains the reason."));
    setSelection([]);setReview(null);setRejectReason("");setSubmittedClient(null);
-   for(const id of new Set<number>(selected.map((p:any)=>Number(p.customer_id))))publishCustomerUpdate(id,"payment");
+   for(const id of new Set<number>(rows.map((p:any)=>Number(p.customer_id))))publishCustomerUpdate(id,"payment");
    void revalidator.revalidate();
   }catch(error){setBulkNotice(error instanceof Error?error.message:"Check the payment history before retrying.");}
   finally{reviewLock.current=false;setBulkBusy(false);}

@@ -125,8 +125,12 @@ let providerResponse={Status:"0",Text:"ACCEPTD",Message_ID:"7001"},khudeCalls=[]
 const envelopes=load("app/lib/payment-merchant-vault.server.ts",{crypto:globalThis.crypto,btoa,atob,TextEncoder,TextDecoder});
 const mapped=load("app/lib/sms-http-mapping.server.ts",{Headers,crypto:globalThis.crypto});
 const diagnostics=load("app/lib/sms-diagnostics.server.ts",{Headers,URLSearchParams});
-const khudeVault=load("app/lib/sms-vault.server.ts",{Headers,crypto:globalThis.crypto,btoa,
- require:(p)=>p==="./sms"?shared:p==="./payment-merchant-vault.server"?envelopes:p==="./sms-http-mapping.server"?mapped:p==="./sms-diagnostics.server"?diagnostics:assert.fail("Unexpected module: "+p),
+const events=load("src/core/eventBus.ts",{console});
+const circuit=load("src/core/circuitBreaker.ts",{crypto:globalThis.crypto,console,require:p=>{
+  if(p==="./eventBus")return events;throw Error("Unexpected circuit module: "+p);
+}});
+const khudeVault=load("app/lib/sms-vault.server.ts",{Headers,crypto:globalThis.crypto,TextEncoder,btoa,
+ require:(p)=>p==="./sms"?shared:p==="./payment-merchant-vault.server"?envelopes:p==="./sms-http-mapping.server"?mapped:p==="./sms-diagnostics.server"?diagnostics:p==="../../src/core/circuitBreaker"?circuit:assert.fail("Unexpected module: "+p),
  fetch:async(url,init)=>{khudeCalls.push({url,init});return {ok:true,status:200,json:async()=>providerResponse}}
 });
 const khudeCtx={db:khudeDb,tenantId:"owner_standalone",rootSecret:"f".repeat(64),approvedEndpoints:{}};
@@ -318,14 +322,14 @@ console.log("PASS D1 five-term compound SELECT limit on complete and degraded li
 
 
 const pendingProvider="sms_bangladesh",bulk24Provider="bulk24_sms_bd";
-await khudeVault.updateSmsGatewayCredentials(khudeCtx,pendingProvider,{apiKey:"fixture-user",apiSecret:["fixture","password"].join("-"),smsType:"non_masking"},"",1);
+await khudeVault.updateSmsGatewayCredentials(khudeCtx,pendingProvider,{apiKey:"fixture-user",apiSecret:"fixture-password",smsType:"non_masking"},"",1);
 assert.equal(await khudeVault.smsGatewayEnabled(khudeCtx,pendingProvider),false);
 await assert.rejects(khudeVault.setSmsGatewayEnabled(khudeCtx,pendingProvider,true,1),/contract not verified/);
 assert.equal(await khudeVault.smsGatewayServiceEnabled(khudeCtx,pendingProvider,"non_masking"),false);
 // Explicitly upgrade the old encrypted OFF draft without reinterpreting its secrets.
 const mapFields={
  user:"fixture-user-new",password:"fixture-password-new",senderId:"FIXTURE",
- requestMethod:"POST_FORM",parameterMap:JSON.stringify({user:"user",password:["pass","word"].join(""),from:"senderId",to:"to",text:"message"}),
+ requestMethod:"POST_FORM",parameterMap:JSON.stringify({user:"user",password:"password",from:"senderId",to:"to",text:"message"}),
  acceptanceRule:JSON.stringify({success:1,response_code:100}),
  rejectionRule:JSON.stringify({success:0,message:"User name empty"})
 };
@@ -533,7 +537,7 @@ console.log("PASS: 36 gateway summaries, tenant scoping, changed destinations an
 // name as a secret or a fixed endpoint. Negative/unknown never imply acceptance.
 const customA="custom_00000000-0000-4000-8000-000000000001",customB="custom_00000000-0000-4000-8000-000000000002";
 const customEndpoint="https://gateway.example.com/send";
-const customFields={name:"Fixture custom",priority:"1",smsType:"non_masking",user:"synthetic-user",password:["synthetic","secret"].join("-"),requestMethod:"POST_FORM",parameterMap:JSON.stringify({user:"user",password:["pass","word"].join(""),to:"to",body:"message"}),headerMap:"{}",acceptanceRule:'{"success":1}',rejectionRule:'{"success":0,"response_code":100}',balanceEndpoint:"https://gateway.example.com/balance",balanceMethod:"POST_FORM",balanceParameterMap:JSON.stringify({user:"user",password:["pass","word"].join("")}),balanceHeaderMap:"{}",balanceField:"remaining"};
+const customFields={name:"Fixture custom",priority:"1",smsType:"non_masking",user:"synthetic-user",password:"synthetic-secret",requestMethod:"POST_FORM",parameterMap:'{"user":"user","password":"password","to":"to","body":"message"}',headerMap:"{}",acceptanceRule:'{"success":1}',rejectionRule:'{"success":0,"response_code":100}',balanceEndpoint:"https://gateway.example.com/balance",balanceMethod:"POST_FORM",balanceParameterMap:'{"user":"user","password":"password"}',balanceHeaderMap:"{}",balanceField:"remaining"};
 const beforeCustom=khudeCalls.length;
 await khudeVault.updateSmsGatewayCredentials(khudeCtx,customA,customFields,customEndpoint,1);
 await khudeVault.updateSmsGatewayCredentials(khudeCtx,customB,{...customFields,priority:"2",name:"Second"},customEndpoint,1);

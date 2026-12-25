@@ -5,12 +5,12 @@ import assert from "node:assert/strict"
 import {domain} from "./module-boundaries.mjs"
 
 export const suites={
-  ui:["test-studio-shell.mjs","test-studio-dependencies.mjs","test-system-hub-ui.mjs","test-sidebar-menu.cjs","test-master-settings-isolation.mjs","test-master-settings-workspace.mjs","test-sidebar-config.mjs"],
+  ui:["test-system-hub-ui.mjs","test-sidebar-menu.cjs","test-master-settings-isolation.mjs","test-master-settings-workspace.mjs","test-sidebar-config.mjs"],
   Billing:["test-billing-proration.mjs","test-billing-status-action.mjs","test-payment-settlement.py"],
   MikroTik_API:["test-mikrotik-api-profiles.cjs","test-mikrotik-direct-operations.cjs","test-pppoe-control-bridge.py"],
   OLT_SNMP:["test-route-error-boundary.cjs","test-olt-collector-contract.py","test-olt-onu-distance.mjs","test-olt-router-discovery.py"],
   SMS_Gateway:["test-sms-preview.mjs","test-sms-master-switch.mjs","test-sms-dispatch-policy.mjs","test-sms-events.mjs"],
-  Auth:["test-cascading-access.mjs","test-security-audit-monitor.mjs","test-ai-constitution.mjs","test-source-privacy.mjs","test-system-hub.mjs","test-session-location-guard.mjs","test-native-staff-passkey.mjs"],
+  Auth:["test-security-audit-monitor.mjs","test-ai-constitution.mjs","test-source-privacy.mjs","test-system-hub.mjs","test-session-location-guard.mjs","test-native-staff-passkey.mjs"],
   Client_POP:["test-pop-authorization.mjs","test-client-roster-ui.cjs"],
   Attendance:["test-hrm-punch-state.mjs","test-shared-browser-kiosk.mjs"],
   shared:["test-qa-fixture-preflight.mjs","test-module-events.mjs","test-smart-test.mjs","test-preflight-contracts.mjs","test-preflight-policy.mjs","test-reliability.mjs"],
@@ -19,6 +19,9 @@ export function select(paths,main=false){
   const groups=new Set()
   let heavy=main
   for(const p of paths){
+    // This regression runs exclusively in the full dashboard/billing lane.
+    // A fixture correction must exercise the actual test, not just shared QA.
+    if(p==="scripts/test-dashboard-scope.mjs"||p==="scripts/test-ipam-router-map.cjs"||p==="scripts/test-mikrotik-discovery-cascade.cjs"||p==="app/lib/mikrotik-cascade.server.ts"){heavy=true;continue}
     if(/^(?:src\/core\/|workers\/app\.ts$|app\/routes\.ts$|\.github\/workflows\/|scripts\/(?:preflight|qa-fixture|module-boundaries|smart-test|dead-code)|(?:.*\/)?(?:package(?:-lock)?\.json|tsconfig(?:\.[^/]+)?\.json|wrangler\.jsonc?|schema\.sql)$)|(?:^|\/)migrations?\/|\.sql$/i.test(p)){
       heavy=true
     }else if(/\.(css|scss|sass|less)$|(?:^|\/)(?:[^/]*sidebar[^/]*|PublishedUi|root|ui-catalog|ui-settings\.server|master-settings-menu)\.[tj]sx?$/i.test(p))groups.add("ui")

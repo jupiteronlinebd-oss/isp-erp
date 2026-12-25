@@ -209,7 +209,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (input.linked_customer_id !== undefined && (!Number.isSafeInteger(input.linked_customer_id) || !customer || Number(customer.id)!==input.linked_customer_id)) {
     return Response.json({success:false,error:"Selected customer and payment account do not match."},{status:409});
   }
-  const provided = request.headers.get("Idempotency-Key") ?? input.event_id ?? input.request_id ?? input.trx_id;
+  const explicitKey = request.headers.get("Idempotency-Key") ?? input.event_id ?? input.request_id ?? input.trx_id;
+  const provided = explicitKey ?? (reference ? "legacy-reference:"+reference.toLowerCase() : null);
   const receiptFor=async (owner:number|null)=>{
     if(provided==null)return null;
     return paymentReceipt(env,session.staffId,owner,typeof provided==="string"?provided:"",input);
@@ -218,7 +219,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(input.intent==="collect_months")return Response.json({success:false,error:"Customer unavailable"},{status:404});
     const guard=await receiptFor(null);
     const replay=await guard?.replay();
-    if(replay)return replay;
+    if(replay)return explicitKey==null?Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409}):replay;
     if (reference) {
       const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
       if (exists) return Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409});
@@ -251,7 +252,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const guard=await receiptFor(customer.id);
   const replay=await guard?.replay();
-  if(replay)return replay;
+  if(replay)return explicitKey==null?Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409}):replay;
   // Explicit multi-invoice cash collection: one atomic D1 batch, existing
   // pending-payment/approval workflow, no provider settlement or renewal bypass.
   if(input.intent==="collect_months"){

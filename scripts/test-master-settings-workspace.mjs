@@ -141,7 +141,7 @@ assert.match(adopted,/প্রতিষ্ঠানের মেসেজ/);
 function assertGatewayOnly(html) {
   assert.doesNotMatch(html,/আদায় নিয়ন্ত্রণ|href="\/payments"/);
   assert.equal((html.match(/href="\/payments\?tab=gateways"/g) ?? []).length,1,"Exactly one authorized Payment Gateways link");
-  assert.match(html,/data-sidebar-section="billing"[\s\S]*?data-menu-key="section\.billing\.settings"[\s\S]*?href="\/payments\?tab=gateways"/);
+  assert.match(html,/data-sidebar-section="system"[\s\S]*?data-menu-key="section\.system\.settings"[\s\S]*?data-menu-key="section\.billing\.settings"[\s\S]*?href="\/payments\?tab=gateways"/);
 }
 assertGatewayOnly(adopted);
 assert.equal(adopted.match(/href="\/modules\/sms"/g).length,1);
