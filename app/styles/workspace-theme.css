@@ -545,3 +545,130 @@
  .j-shell .j-topbar .j-header-shortcuts>a {max-height:28px!important}
 }
 }
+
+
+/* Desktop header and logo/profile share the same fixed chrome height and
+   frame. Phones retain the compact one-row bar and its existing controls. */
+@layer workspace {
+@media screen and (min-width:768px) and (min-device-width:761px) {
+ .j-shell.appearance-shell {--ws-bar:64px!important;--ws-rail:clamp(185px,calc(100vw - 1255px),210px)!important}
+ .j-shell .j-sidebar .j-nav :is(a,summary) {font-size:13.5px!important;font-weight:650!important;height:30px!important}
+ .j-shell .j-sidebar .j-nav .j-subnav :is(a,summary) {font-size:13px!important;font-weight:600!important;height:27px!important;line-height:27px!important}
+ .j-shell .j-topbar {padding-inline-end:12px!important;gap:clamp(5px,.4vw,8px)!important}
+ .j-shell .j-topbar .j-brand {padding-inline:12px!important;margin-inline-end:0!important}
+ .j-shell .j-topbar .j-brand-mark,.j-shell .j-topbar .j-account-menu>.j-account-button {
+   width:36px!important;height:36px!important;flex:0 0 36px!important;
+ }
+ .j-shell .j-topbar>.j-header-shortcuts {flex:0 1 auto!important;overflow-x:auto!important;justify-content:flex-start!important}
+ .j-shell .j-topbar>.j-top-search-wrap {flex:1 1 165px!important;min-width:0!important;max-width:240px!important}
+}
+@media screen and (min-width:1536px) {
+ .j-shell .j-topbar>.j-notification-ticker {flex:1 1 12rem!important;min-width:180px!important;max-width:none!important}
+ .j-shell .j-topbar>.j-header-shortcuts {flex:0 1 auto!important;justify-content:flex-start!important;margin-inline-start:0!important;gap:8px!important}
+}
+/* Attendance sits with the dashboard's heading (not the global toolbar).
+   Use the existing card, buttons and status colors; only compact the layout. */
+@media screen {
+ .j-shell .jbd-dashboard>.jbd-compact-title {
+   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title>h1 {flex:0 1 auto}
+ .j-shell .jbd-dashboard>.jbd-compact-title>.jbd-attendance-row {
+   flex:1 1 auto;min-width:0;justify-content:flex-start;display:flex!important;grid-template-columns:none!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title>div:not(.jbd-attendance-row) {margin-inline-start:auto}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-strip {
+   display:flex!important;flex:0 1 auto;align-items:center;gap:6px!important;
+   width:auto;max-width:100%;min-width:0;margin:0!important;padding:0!important;
+   background:transparent!important;border:0!important;box-shadow:none!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-strip h2 {
+   flex:0 0 auto;margin:0!important;font-size:11px!important;white-space:nowrap;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history {
+   height:38px;margin:0!important;padding:4px 7px!important;font-size:11px!important;
+   box-sizing:border-box;white-space:nowrap;background:var(--ws-card);color:var(--ws-ink);
+   border:1px solid var(--ws-stroke);border-radius:8px;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls {
+   width:auto!important;min-width:0;max-width:none!important;grid-template-columns:minmax(0,1fr)!important;
+   flex:1 1 auto;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls>section>div:first-child {
+   grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:4px!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls button[data-punch] {
+   min-width:92px;width:100%;min-height:38px!important;padding:3px 6px!important;gap:0 4px!important;
+   border-radius:8px;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls button[data-punch]>svg {width:14px;height:14px}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-label {font-size:11px!important;white-space:nowrap}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-detail {font-size:9px!important;line-height:1.15;overflow-wrap:anywhere}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls>section>p {margin:3px 0 0!important}
+}
+@media screen and (max-width:767px),screen and (max-device-width:760px) {
+ .j-shell .j-sidebar .j-nav :is(a,summary) {font-size:12px!important;font-weight:650!important}
+ .j-shell .j-sidebar .j-nav .j-subnav :is(a,summary) {font-size:11.5px!important;font-weight:600!important}
+}
+@media screen and (max-width:850px) {
+ .j-shell .jbd-dashboard>.jbd-compact-title>.jbd-attendance-row {flex-basis:100%;order:2}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-strip {flex:1 1 100%}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls button[data-punch] {min-width:0;min-height:40px!important}
+}
+@media screen and (max-width:540px) {
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-strip h2 {
+   flex-basis:30px;width:30px;overflow:hidden;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history {
+   width:30px;height:40px;padding:0!important;justify-content:center;font-size:0!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history svg {width:16px;height:16px;flex:none}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls button[data-punch] {
+   grid-template-columns:minmax(0,1fr)!important;padding:2px 3px!important;text-align:center;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-controls button[data-punch]>svg {display:none}
+ .j-shell .jbd-dashboard>.jbd-compact-title :is(.jbd-punch-label,.jbd-punch-detail) {grid-column:1!important}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-punch-label {font-size:10px!important;white-space:normal}
+}
+}
+
+/* Semantic color on the dashboard only. Tint the existing surfaces rather
+   than changing text colors, chart meaning or owner-published card colors. */
+@layer workspace {
+@media screen {
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is(
+   .metric-card:not(.metric-collection),.jbd-panel:not(.jbd-ops-row),.jbd-mini-card,
+   .jbd-ops-panel,.jbd-executive-card,.jbd-added-cards>article,.jbd-kpi,.jbd-finance
+ ):not([data-card-color]) {
+   --dash-card-tint:16%;
+   background:linear-gradient(140deg,color-mix(in srgb,var(--dash-card-accent,var(--ws-sky)) var(--dash-card-tint),var(--ws-card)),var(--ws-card) 90%)!important;
+   border-color:color-mix(in srgb,var(--dash-card-accent,var(--ws-sky)) 32%,var(--ws-stroke))!important;
+   border-top:3px solid var(--dash-card-accent,var(--ws-sky))!important;
+ }
+ .j-shell[data-workspace-surface=default][data-theme=dark] .jbd-dashboard :is(
+   .metric-card:not(.metric-collection),.jbd-panel:not(.jbd-ops-row),.jbd-mini-card,
+   .jbd-ops-panel,.jbd-executive-card,.jbd-added-cards>article,.jbd-kpi,.jbd-finance
+ ):not([data-card-color]) {--dash-card-tint:22%}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=due],[data-dash-card=expiry],[data-dash-card=stock],[data-tone=amber]):not([data-card-color]) {--dash-card-accent:#d08c1b}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=clients],[data-dash-card=status],[data-dash-card=collections],[data-tone=green]):not([data-card-color]) {--dash-card-accent:#25935a}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=weak],[data-dash-card=history],[data-dash-card=expenses],[data-dash-card=modules],[data-tone=purple]):not([data-card-color]) {--dash-card-accent:var(--ws-violet)}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=latency],[data-dash-card=sms],[data-dash-card=zones],[data-dash-card=switches],[data-tone=teal]):not([data-card-color]) {--dash-card-accent:#138c91}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=tickets],[data-dash-card=support],[data-dash-card=top-unpaid-clients],[data-tone=red]):not([data-card-color]) {--dash-card-accent:#cd507a}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is([data-dash-card=approval],[data-dash-card=hrm]):not([data-card-color]) {--dash-card-accent:#2675be}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard [data-dash-card=requests]:not([data-card-color]) {--dash-card-accent:#8a53c9}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is(.metric-outstanding,.metric-clients,.metric-health):not([data-card-color]):before {background:var(--dash-card-accent,var(--ws-sky))!important}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard :is(.jbd-panel,.jbd-ops-panel,.jbd-executive-card):not([data-card-color]) :is(.jbd-section-icon,.jbd-ops-heading>span,.jbd-exec-icon) {
+   background:color-mix(in srgb,var(--dash-card-accent,var(--ws-sky)) 21%,var(--ws-card))!important;
+ }
+ /* The central overview already uses status tones on KPI tiles; retain them
+    and give its additional charts and summary cards matching surfaces. */
+ .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview :is(.ref-bills,.ref-chart,.ref-revenue,.overview-groups>div,.overview-business) {
+   background:linear-gradient(140deg,color-mix(in srgb,var(--dash-summary-accent,var(--ws-sky)) 12%,var(--ws-card)),var(--ws-card))!important;
+   border-top:2px solid var(--dash-summary-accent,var(--ws-sky))!important;
+ }
+ .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview .ref-revenue {--dash-summary-accent:#25935a}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview .ref-chart {--dash-summary-accent:#138c91}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview .overview-groups>div[aria-live] {--dash-summary-accent:#d08c1b}
+ .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview .ref-secondary>div {--dash-summary-accent:var(--ws-violet)}
+}
+}

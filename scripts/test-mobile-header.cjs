@@ -84,6 +84,69 @@ async function run(){
     const readActions=()=>bar.locator("a").evaluateAll(list=>list.map(a=>[a.dataset.headerShortcut,a.getAttribute("href")]));
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Page overflow");
     const minimum=[];
+    const punchSelector=".jbd-compact-title .jbd-attendance-strip [data-punch]";
+    const attendanceReads=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith("/api/hrm/attendance")));
+    for(const [width,theme,lang] of [[320,"light","en"],[390,"dark","bn"],[768,"light","en"],[1440,"light","en"],[1920,"dark","en"]]){
+      await check("title attendance "+[width,theme,lang].join(" "),async()=>{
+        await load(width,"dashboard&attendance_title=ready&theme="+theme+"&language="+lang);
+        await page.locator(punchSelector+'[data-punch=check_in][data-state=done]').waitFor();
+        assert.equal(await page.locator(".jbd-punch-controls").count(),1);
+        assert.equal(await page.locator(".j-topbar [data-punch], .jbd-dashboard > .jbd-attendance-row").count(),0);
+        assert.equal(await page.locator(".jbd-compact-title .jbd-attendance-history").getAttribute("href"),"/modules/hrm-my-attendance");
+        assert.deepEqual(await page.locator(punchSelector).evaluateAll(items=>items.map(el=>[el.dataset.punch,el.dataset.state])),[["check_in","done"],["check_out","ready"],["break_start","ready"],["break_end","locked"]]);
+        assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.every(el=>{
+          const b=el.getBoundingClientRect(),header=el.closest(".jbd-compact-title").getBoundingClientRect(),title=el.closest(".jbd-compact-title").querySelector("h1").getBoundingClientRect();
+          return b.left>=header.left-1&&b.right<=header.right+1&&b.top>=header.top-1&&b.bottom<=header.bottom+1&&b.height>=36&&(innerWidth>850?b.left>=title.right:b.top>=title.bottom-1);
+        })),"Each punch control fits beside or beneath dashboard title");
+        assert.equal((await attendanceReads()).length,1);
+        await fits();
+      });
+    }
+    for(const variant of ["denied","widget-off","studio-off"]){
+      await check("No attendance request or controls when "+variant,async()=>{
+        await load(1440,"dashboard&attendance_title="+variant);
+        await page.locator(".jbd-compact-title h1").waitFor();
+        assert.equal(await page.locator(".jbd-punch-controls").count(),0);
+        assert.equal((await attendanceReads()).length,0);
+      });
+    }
+    await check("Awaiting review remains non-actionable",async()=>{
+      await load(390,"dashboard&attendance_title=review");
+      await page.locator(punchSelector+'[data-state=pending]').first().waitFor();
+      assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.some(el=>el.disabled)));
+      assert.equal((await attendanceReads()).length,1);
+    });
+    await check("No attendance UI or request on other routes",async()=>{
+      await load(1440,"customers&attendance_title=ready");
+      assert.equal(await page.locator(".jbd-punch-controls").count(),0);
+      assert.equal((await attendanceReads()).length,0);
+    });
+
+    for(const theme of ["light","dark"]){
+      await check("Semantic dashboard colors and owner override "+theme,async()=>{
+        await load(1440,"dashboard&theme="+theme+"&color_preview=1");
+        const cards=page.locator(".jbd-dashboard [data-dash-card]");
+        await cards.first().waitFor();
+        const expected={due:"#d08c1b",clients:"#25935a",weak:"",history:"",latency:"#138c91",status:"#25935a",expiry:"#d08c1b",tickets:"#cd507a",expenses:"",sms:"#138c91",zones:"#138c91"};
+        const colors=await cards.evaluateAll((items,expected)=>Object.fromEntries(items.filter(el=>Object.hasOwn(expected,el.dataset.dashCard)).map(el=>{
+          const s=getComputedStyle(el);return [el.dataset.dashCard,[s.getPropertyValue("--dash-card-accent").trim(),s.backgroundImage,s.borderTopColor]];
+        })),expected);
+        assert.equal(Object.keys(colors).length,Object.keys(expected).length);
+        for(const [id,color] of Object.entries(expected)){
+          assert.ok(colors[id][1].startsWith("linear-gradient"),id+" gradient");
+          assert.ok(colors[id][0]&&colors[id][2]!=="rgba(0, 0, 0, 0)",id+" accent");
+          if(color)assert.equal(colors[id][0],color,id+" semantic accent");
+        }
+        assert.ok(new Set(Object.values(colors).map(v=>v[2])).size>=5,"Distinct semantic accents");
+        await page.evaluate(()=>localStorage.setItem("jupiter-dashboard-layout:1",JSON.stringify({due:{color:"green"}})));
+        await page.reload();
+        const due=page.locator('[data-dash-card="due"][data-card-color="green"]');
+        await due.waitFor();
+        assert.equal(await due.evaluate(el=>getComputedStyle(el).getPropertyValue("--dash-card-accent").trim()),"");
+        await page.evaluate(()=>localStorage.removeItem("jupiter-dashboard-layout:1"));
+        await fits();
+      });
+    }
     for(const [width,theme,lang] of [[320,"light","en"],[360,"light","bn"],[390,"light","en"],[412,"dark","bn"],[430,"dark","en"],[768,"light","en"],[1440,"light","en"]]){
       await check("dashboard "+[width,theme,lang].join(" "),async()=>{
         await load(width,"dashboard&pending_case=full&theme="+theme+"&language="+lang);
@@ -189,7 +252,7 @@ async function run(){
             });
             const label=[theme,view,width,JSON.stringify(metrics)].join(" ");
             assert.ok(metrics.scrolled>0,label);
-            assert.deepEqual(metrics.before,{y:0,height:width<768?46:48,reachable:true,aligned:true},label);
+            assert.deepEqual(metrics.before,{y:0,height:width<768?46:64,reachable:true,aligned:true},label);
             assert.deepEqual(metrics.after,metrics.before,label);
           }
         }
