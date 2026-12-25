@@ -1254,7 +1254,15 @@ async function checkDailyReviewDialogs(page,origin,theme) {
 
 async function checkProviderHistory(page,origin,width,theme) {
   await page.setViewportSize({width,height:900});
-  await page.goto(origin+'/?page=daily&provider-history=1&theme='+theme);
+  const history=origin+'/?page=daily&provider-history=1&theme='+theme;
+  for(const [rights,csv,print] of [['none',0,0],['csv',1,0],['print',0,1]]){
+    await page.goto(history+'&history-rights='+rights);
+    await page.locator('.collection .tabs').getByRole('link',{name:'Paybill Payments',exact:true}).click();
+    await page.getByRole('table',{name:'Paybill Payment History'}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'Export CSV'}).count(),csv,rights+' export entitlement');
+    assert.equal(await page.getByRole('link',{name:'Print / PDF'}).count(),print,rights+' print entitlement');
+  }
+  await page.goto(history+'&history-rights=both');
   await page.locator('.collection .tabs').getByRole('link',{name:'Paybill Payments',exact:true}).click();
   const table=page.getByRole('table',{name:'Paybill Payment History'});
   assert.match(await page.locator('.provider-panel > p.muted').first().innerText(),/Paybill history matching the current filters/);

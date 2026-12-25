@@ -510,6 +510,10 @@ if(search.get('collection-review')==='1'){
  daily.payments=[{...daily.payments[0],payment_status:'pending',approved_at:null,entry_by:2,received_by:2}];
 }
 if(search.get('provider-history')==='1'){
+ // Match the route loader. The export and print capabilities are independent.
+ const rights=search.get('history-rights');
+ daily.exportAllowed=rights==='csv'||rights==='both';
+ daily.printAllowed=rights==='print'||rights==='both';
  daily.canReviewUnmatched=true;
  daily.canAssignUnmatched=true;
  daily.providerHistory=[{id:111,payment_date:'2026-11-20',payment_method:'bkash',reference:'FIXTURE-PAYBILL-001',
