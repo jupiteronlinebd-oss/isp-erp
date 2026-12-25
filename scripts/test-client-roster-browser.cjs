@@ -1778,7 +1778,15 @@ async function main() {
         assert.equal(measured.rowCount,5);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Saved settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
-        if(width<500)assert.deepEqual(measured.groupOverflows,[]);
+        if(width<500){
+          assert.deepEqual(measured.groupOverflows,[]);
+          const safeArea=await page.evaluate(()=>{
+            const content=document.querySelector('.j-shell>.j-main>.j-content');
+            const dock=document.querySelector('.j-shell>.j-staff-dock');
+            return {reserved:parseFloat(getComputedStyle(content).paddingBlockEnd),scrollPadding:parseFloat(getComputedStyle(document.documentElement).scrollPaddingBlockEnd),dock:dock.getBoundingClientRect().height};
+          });
+          assert.ok(safeArea.dock>0&&safeArea.reserved>=safeArea.dock&&safeArea.scrollPadding>=safeArea.dock,'Mobile scroll and content reserve the full fixed dock height so the final row action stays tappable');
+        }
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
         assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');

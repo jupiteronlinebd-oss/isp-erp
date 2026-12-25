@@ -985,6 +985,14 @@
 }
 @media screen and (max-width:850px) {
  .j-shell.appearance-shell[data-jupiter-brand] {--staff-gap:6px}
+ /* Preserve the existing mobile safe area when the shared page inset
+    overrides workspace-theme's less-specific padding shorthand. */
+ .j-shell.appearance-shell[data-jupiter-brand]>.j-main>.j-content {
+   padding-block-end:calc(72px + env(safe-area-inset-bottom))!important;
+ }
+ html:has(.j-shell.appearance-shell[data-jupiter-brand]>.j-staff-dock) {
+   scroll-padding-block-end:calc(72px + env(safe-area-inset-bottom));
+ }
  .j-shell[data-jupiter-brand] .j-content .jbd-dashboard>.jbd-panel.central-overview {
    padding:0;border:0!important;box-shadow:none;background:transparent!important;
  }
