@@ -27,7 +27,7 @@ export async function readEntryLayout(db: D1Database): Promise<EntryLayout> {
   return { revision: row.revision, sections, fields };
 }
 export async function saveEntryLayout(db: D1Database, raw: string) {
-  let change;
+  let change: Partial<EntryLayout>;
   try {
     change = JSON.parse(raw);
   } catch {
@@ -35,6 +35,7 @@ export async function saveEntryLayout(db: D1Database, raw: string) {
   }
   if (
     !change ||
+    typeof change.revision !== "number" ||
     !Number.isSafeInteger(change.revision) ||
     !validSections(change.sections) ||
     !validateLayout(change.fields, change.sections)
