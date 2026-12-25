@@ -1155,7 +1155,8 @@
      border-color:var(--list-rule)!important;border-radius:8px!important;
     }
     & .list-row-actions:is([open],:hover,:focus-within)>summary {
-     background:var(--list-purple)!important;color:#fff!important;
+     /* The bright Dark text token is not a white-ink button surface. */
+     background:var(--jos-plum)!important;color:#fff!important;
     }
     & :is(.roster-avatar,.ledger-portrait) {
      border-radius:10px!important;background:color-mix(in srgb,var(--list-blue) 12%,var(--list-sheet))!important;

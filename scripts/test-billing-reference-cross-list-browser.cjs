@@ -660,7 +660,15 @@ async function checkRestoredClientColumns(browser,origin){
     const billing=billingRowHeight.get(width+"-"+theme);
     assert.ok(height<=Math.max(94,billing*2.1),"Saved custom Client roster is still abnormally tall at "+width+" "+theme+": "+height+"px vs Billing "+billing+"px");
     assert.ok(await first.locator(".roster-details-item").count(),"Saved layout must retain its own Details action");
-    await first.locator(".list-row-actions>summary").first().click();
+    const rowMenu=first.locator(".list-row-actions>summary").first();
+    await rowMenu.click();
+    const actionContrast=await rowMenu.evaluate(el=>{
+      const style=getComputedStyle(el),canvas=document.createElement("canvas");canvas.width=canvas.height=1;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      const lum=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(n=>{const v=n/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0)};
+      const a=lum(style.color),b=lum(style.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    });
+    assert.ok(actionContrast>=4.5,"Open row menu readable in "+theme+": "+actionContrast);
     await first.locator(".roster-details-item").first().click();
     assert.equal(await first.getAttribute("data-ref-expanded"),"true","Saved Client layout must expand authorized detail");
     await page.screenshot({path:path.join(evidence,"customers-custom-"+width+"-"+theme+".png"),fullPage:false});
