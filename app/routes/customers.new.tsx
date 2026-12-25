@@ -1,3 +1,5 @@
+import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
+import { ClientFieldIcon, ClientSectionHeader } from "../components/ClientFormPresentation";
 import {entryPresets,fixedPassword} from "../lib/onboarding-settings.server";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips,useEntryDefaults} from "../components/ClientWorkflow";
@@ -58,7 +60,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
   const policy=configuredProtocols(await networkPolicy(env.DB),configRows.results);
-  return { tools:await entryTools(env,session,layout),presets:await entryPresets(env),requestId:crypto.randomUUID(),studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { tools:await entryTools(env,session,layout),presets:await entryPresets(env),requestId:crypto.randomUUID(),studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations, canQuickConfigure:canManageLocations&&hasPermission(session,"roles.manage") };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -428,7 +430,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
 
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,defaultValue,children}:any) {
-  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption"><ClientFieldIcon field={name}/>{label}{required&&<em className="client-required" aria-hidden="true"> *</em>}<ClientQuickAddButton field={name}/></span>
     {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
     <CustomerFieldMessage name={name} value={required}/>
@@ -451,7 +453,7 @@ function MonthlyBillField({price,editable,label}:{label:string;price:number|null
 
 function Section({title,tone,children}:{title:string;tone:string;children:React.ReactNode}) {
   return <section className="new-customer-card" data-help-section="" data-tone={tone}>
-    <header><h2>{title}</h2></header>
+    <ClientSectionHeader title={title} tone={tone}/>
     <div className="registration-grid">{children}</div>
   </section>;
 }
@@ -580,12 +582,12 @@ function CustomerMapPicker({label}:{label:string}) {
     }
   }
   const useMyLocation = () => setGpsPromptOpen(true);
-  return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
+  return <div className="full client-location-map" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>{label}</strong>
       <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
     </div>
-    <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    <div ref={mapElement} className="client-map-surface" style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
     {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
       <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
         <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
@@ -614,7 +616,7 @@ export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const navigation=useNavigation(), location=useLocation(), guardSubmit=useSubmissionGuard();
   const submitting=matchesSubmission(navigation,location.pathname);
-  const { tools,presets,requestId,studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { tools,presets,requestId,studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations,canQuickConfigure } = useLoaderData<typeof loader>();
   const auto=useEntryDefaults(presets,suggestedCode,suggestedUsername);
   const createRequestId=useRef(requestId);
   const choices=(category:string)=>configurationChoices(configOptions||[],category);
@@ -760,7 +762,7 @@ export default function NewCustomerPage() {
       <div><Link to="/customers">{t("Customers")}</Link><h1>{t("Add New Client")}</h1></div>
       <div className="client-entry-header-actions">{canManageFields && <CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div>
     </header>
-    <CustomerFieldIssues issue={result && "field" in result && typeof result.field==="string"?result as {field:string;error:string}:null}>
+    <ClientQuickAddProvider allowed={!!canQuickConfigure} zoneId={zoneId} subZoneId={subZoneId}><CustomerFieldIssues issue={result && "field" in result && typeof result.field==="string"?result as {field:string;error:string}:null}>
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
       if(el instanceof HTMLInputElement&&["name","mobile_number"].includes(el.name))auto.change(el.name,el.value);
@@ -780,7 +782,7 @@ export default function NewCustomerPage() {
         <LoadingSubmitButton type="submit" pending={submitting} disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</LoadingSubmitButton>
       </div></div>
     </Form>
-    </CustomerFieldIssues>
+    </CustomerFieldIssues></ClientQuickAddProvider>
   </main>;
 }
 

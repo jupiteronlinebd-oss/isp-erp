@@ -1,0 +1,162 @@
+/* Reference client form: compact, high-contrast input groups without altering
+   the tenant-configured field order, visibility or validation. */
+.appearance-shell.j-shell[data-theme] .new-customer-page {
+  --cf-input:color-mix(in srgb,var(--ws-card,#fff) 93%,#dbeafe);
+  --cf-label:var(--ws-ink,#17344b);
+  --cf-icon:var(--ws-sky,#0284c7);
+  --cf-edge:var(--ws-stroke,#d8e2ef);
+  --cf-red:#b91c1c;
+  --cf-required-bg:#fef2f2;
+  --cf-section-bg:linear-gradient(180deg,#f0f7ff,#dceafe);
+  --cf-selected:linear-gradient(120deg,#0284c7,#2563eb);
+}
+.appearance-shell.j-shell[data-theme=dark] .new-customer-page {
+  --cf-input:#152238; --cf-label:#e5eefb; --cf-icon:#7dd3fc;
+  --cf-edge:#394b66; --cf-red:#fda4af; --cf-required-bg:#4c2634;
+  --cf-section-bg:linear-gradient(180deg,#1e304d,#182b46);
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {
+  gap:12px 16px!important; padding:14px 16px 16px!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page form {counter-reset:client-section}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card {
+  counter-increment:client-section; overflow:visible!important; border-radius:13px!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card>header.client-section-heading {
+  border:0!important; border-bottom:1px solid var(--cf-edge)!important;
+  border-radius:12px 12px 0 0; padding:10px 12px!important; background:var(--cf-section-bg)!important;
+  display:flex; align-items:center; gap:9px; position:relative;
+  box-shadow:0 2px 3px #0e2d5810;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading::before {
+  content:""; width:3px; height:40px; border-radius:6px; background:linear-gradient(#60a5fa,#1d4ed8); flex:none;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading::after {
+  content:counter(client-section); margin-inline-start:auto; flex:none; min-width:25px; height:25px;
+  display:grid; place-items:center; border-radius:8px; color:white; font:700 12px/1 var(--workspace-font,Inter,system-ui,sans-serif);
+  background:var(--cf-selected); box-shadow:0 3px 8px #2563eb35;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading h2 {font-size:14px!important;line-height:1.35;color:var(--cf-label)!important;font-weight:700!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading small {font-size:11px!important;color:var(--ws-muted,#52627b)!important;line-height:1.4}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-icon {display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:8px;background:color-mix(in srgb,var(--cf-icon) 12%,transparent);color:var(--cf-icon)}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-field-icon {color:var(--cf-icon);flex:none;vertical-align:-3px;margin-inline-end:5px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-icon .client-field-icon {margin:0}
+.appearance-shell.j-shell[data-theme] .new-customer-page :is(.jos-field-caption,.client-employees legend) {
+  font:600 13px/1.5 var(--workspace-font,Inter,"Noto Sans Bengali",system-ui,sans-serif)!important;
+  color:var(--cf-label)!important; letter-spacing:0!important; min-height:20px;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-required:not(.client-form-key *) {
+  display:inline-flex; justify-content:center; align-items:center; min-width:16px; min-height:16px; margin-inline-start:5px;
+  font:800 15px/1 var(--workspace-font,Inter,system-ui,sans-serif)!important; font-style:normal!important;
+  color:var(--cf-red)!important; background:var(--cf-required-bg); border-radius:5px; vertical-align:middle;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),select,textarea,summary) {
+  color:var(--cf-label)!important; background:var(--cf-input)!important; border:1px solid var(--cf-edge)!important;
+  border-radius:8px!important; font-family:var(--workspace-font,Inter,"Noto Sans Bengali",system-ui,sans-serif)!important;
+  font-weight:500!important; box-shadow:none!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input,select,textarea,summary):focus-visible {
+  outline:2px solid var(--cf-icon)!important; outline-offset:2px;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input,textarea)::placeholder {color:var(--ws-muted,#63758a)!important;opacity:1}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input,select):disabled {opacity:.7;cursor:not-allowed}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input,select)[readonly] {background:color-mix(in srgb,var(--cf-input) 87%,var(--cf-edge))!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employees summary {
+  cursor:pointer; display:flex!important; flex-wrap:wrap; align-items:center; gap:5px; line-height:1.35; height:auto; min-height:40px; white-space:normal; padding:5px 9px;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-panel {
+  z-index:50; border-radius:9px!important; border:1px solid var(--cf-edge)!important;
+  background:var(--ws-card,#fff)!important; color:var(--cf-label)!important; padding:7px!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-options label {
+  display:flex; align-items:center; min-height:34px; padding:7px 9px; border-radius:8px; font-size:13px; font-weight:500;
+  color:var(--cf-label)!important; cursor:pointer;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-options label:has(:checked) {background:var(--cf-selected);color:white!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-options label[hidden] {display:none!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-options label:has(:focus-visible) {outline:2px solid var(--cf-icon);outline-offset:-2px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-chip {
+  border:1px solid var(--cf-edge); background:color-mix(in srgb,var(--cf-icon) 11%,var(--cf-input)); color:var(--cf-label)!important;
+  border-radius:6px; font-size:12px; font-weight:600; padding:3px 6px; max-width:100%; display:inline-flex; align-items:center; gap:5px; overflow-wrap:anywhere;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-remove {
+  display:inline-grid;place-items:center;min-width:20px;min-height:20px;padding:0!important;background:transparent!important;border:0!important;color:inherit!important;font-size:16px!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employees details[data-placement=above]>.client-employee-panel {top:auto;bottom:100%;margin:0 0 4px}
+@container client-form (max-width:570px) {
+  .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {padding:12px!important;gap:12px!important}
+  .appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-panel {position:static!important;margin:4px 0 0!important}
+  .appearance-shell.j-shell[data-theme] .new-customer-page .client-employee-options label {min-height:40px}
+  .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=file],[type=checkbox],[type=radio],[type=hidden]),select,textarea) {font-size:16px!important}
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .jos-field-caption:has(.client-quick-add-button) {display:flex!important;align-items:center;flex-wrap:wrap;gap:3px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-quick-add-button {
+  margin-inline-start:auto; color:#1d4ed8!important; background:#eff6ff!important; border:1px solid #bfdbfe!important;
+  border-radius:20px!important; padding:2px 8px!important; min-height:24px; font:600 11px/1.3 var(--workspace-font,Inter,system-ui,sans-serif)!important; white-space:nowrap;
+}
+.appearance-shell.j-shell[data-theme=dark] .new-customer-page .client-quick-add-button {color:#bfdbfe!important;background:#182c4c!important;border-color:#42678e!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-stack:has(> .client-form-field .client-quick-add-button) > :is(.client-location-add,details) {display:none!important}
+.client-quick-add-dialog {width:min(540px,calc(100vw - 28px));max-height:calc(100dvh - 28px);padding:0;border:1px solid #d8e2ef;border-radius:14px;background:#fff;color:#162640;box-shadow:0 18px 48px #142b5340;overflow:auto;font:500 14px/1.4 var(--workspace-font,"Plus Jakarta Sans",Inter,system-ui,sans-serif)}
+.client-quick-add-dialog::backdrop {background:rgba(15,23,42,.48)}
+.client-quick-add-dialog>header {position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;background:linear-gradient(110deg,#2446a8,#327bea);color:#fff}
+.client-quick-add-dialog h2 {font-size:16px;font-weight:700;margin:0;color:white}
+.client-quick-add-dialog>header button {border:0;border-radius:7px;background:#ffffff26;color:white;font-size:22px;min-width:32px;min-height:32px;cursor:pointer}
+.client-quick-add-body {padding:16px}
+.client-quick-add-body>form {display:grid;gap:12px}
+.client-quick-add-body label {font-size:13px;font-weight:600;color:inherit!important}
+.client-quick-add-body label:has(> :is(input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea)) {display:grid;gap:5px;min-width:0}
+.client-quick-add-body em {color:#b91c1c;display:inline;font-style:normal;font-weight:800}
+.client-quick-add-body :is(input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea) {background:#f6f8fb!important;color:#162640!important;border:1px solid #dbe3ed!important;border-radius:8px!important;min-height:39px;font-family:inherit;font-weight:500;font-size:14px;line-height:1.4;width:100%;box-sizing:border-box;padding:8px 10px}
+.client-quick-add-body footer {display:flex;justify-content:flex-end;gap:8px;padding-top:12px;border-top:1px solid #e2e8f0}
+.client-quick-add-body footer button,.client-quick-add-body button[type=submit] {padding:8px 15px;border:1px solid #dbe3ed;border-radius:7px;font-weight:600;cursor:pointer;min-height:37px}
+.client-quick-add-body button[type=submit] {background:linear-gradient(120deg,#377def,#2045a9)!important;color:white!important;border:0}
+.client-quick-add-body button:disabled {opacity:.6;cursor:not-allowed}
+body:has(.j-shell[data-theme=dark]) .client-quick-add-dialog {background:#18253a;color:#eef4ff;border-color:#354961}
+body:has(.j-shell[data-theme=dark]) .client-quick-add-body :is(input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea,section,label) {background:#152238!important;color:#e5eefb!important;border-color:#40536e!important}
+body:has(.j-shell[data-theme=dark]) .client-quick-add-body em {color:#fda4af}
+.client-quick-add-dialog :focus-visible {outline:2px solid #38bdf8;outline-offset:2px}
+@media(max-width:570px){.client-quick-add-body{padding:12px}.client-quick-add-body :is(input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea){font-size:16px!important}.client-quick-add-body form{grid-template-columns:1fr!important}.client-quick-add-body form>label{grid-column:1/-1}}
+/* Compact reference density: no hidden customer fields or workflow controls.
+   Keep four PC columns and wrap long items only where they need more room. */
+.appearance-shell.j-shell[data-theme] .new-customer-page {padding:10px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-intro {padding:9px 13px!important;margin-bottom:8px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-intro h1 {font-size:20px!important;line-height:1.25!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card {margin-bottom:8px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card>header.client-section-heading {padding:7px 10px!important;gap:8px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading::before {height:34px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading h2 {font-size:13.5px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading small {font-size:10.5px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {padding:10px 12px!important;gap:8px 12px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page :is(.client-form-field,.client-form-stack) {gap:4px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .jos-field-caption {min-height:19px;line-height:1.35!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),select) {height:35px!important;min-height:35px!important;padding-block:5px!important;line-height:1.35!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid textarea {min-height:51px!important;resize:vertical}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-upload-row {padding-top:6px;gap:6px 10px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-social-fields {grid-template-columns:repeat(3,minmax(0,1fr));width:100%;max-width:none;gap:6px 12px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-location-map {gap:5px!important;align-content:start}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-map-surface {height:140px!important;border-radius:8px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-map-coordinates {gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-consent-details {margin-top:4px}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-consent-details .client-onboarding-panel {margin:4px 0 0!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-consent-details .client-onboarding-panel>div {padding:8px!important;gap:7px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .workflow-block {padding:8px!important;gap:8px!important;margin-bottom:0!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .workflow-wide:has([name=package_id]) {grid-column:span 1}
+.appearance-shell.j-shell[data-theme] .new-customer-page .workflow-wide:has([name=billing_status]) {grid-column:span 1}
+.appearance-shell.j-shell[data-theme] .new-customer-page .workflow-chips {gap:4px;padding:0}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employees summary {min-height:35px!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-action-bar {padding:8px 12px!important}
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid:has(> .client-identity-check + .client-location-map) > :is(.client-identity-check,.client-location-map) {grid-column:span 2!important}
+}
+@container client-form (max-width:570px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {padding:9px!important;gap:8px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),select) {height:auto!important;min-height:40px!important;padding-block:5px!important;line-height:1.4!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-employees summary {min-height:40px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-map-surface {height:160px!important}
+}
+@container client-form (330px <= width <= 570px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > :is(.client-span-two,.client-note,.client-form-stack:has([name=device_serial]),.workflow-wide) {grid-column:1/-1!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-social-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-quick-add-button:disabled {opacity:.5;cursor:not-allowed}

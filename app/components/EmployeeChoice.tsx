@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { ClientFieldIcon } from "./ClientFormPresentation";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 
 export function EmployeeChoice({name, label, staff, selectLabel, required, initial = []}: {
@@ -24,8 +25,24 @@ export function EmployeeChoice({name, label, staff, selectLabel, required, initi
       if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
     }
     const doc = details.ownerDocument;
+    function placePicker() {
+      if (!details?.open) return;
+      const rect = details.querySelector("summary")?.getBoundingClientRect();
+      const panel = details.querySelector<HTMLElement>(".client-employee-panel");
+      if (!rect || !panel) return;
+      const viewport = doc.defaultView?.innerHeight ?? 0;
+      details.dataset.placement = viewport - rect.bottom < panel.offsetHeight && rect.top > viewport - rect.bottom ? "above" : "below";
+    }
+    details.addEventListener("toggle", placePicker);
+    doc.defaultView?.addEventListener("resize", placePicker);
+    doc.addEventListener("scroll", placePicker, true);
     doc.addEventListener("pointerdown", closeOutside, true);
-    return () => doc.removeEventListener("pointerdown", closeOutside, true);
+    return () => {
+      details.removeEventListener("toggle", placePicker);
+      doc.defaultView?.removeEventListener("resize", placePicker);
+      doc.removeEventListener("scroll", placePicker, true);
+      doc.removeEventListener("pointerdown", closeOutside, true);
+    };
   }, []);
 
   function closePicker() {
@@ -35,7 +52,7 @@ export function EmployeeChoice({name, label, staff, selectLabel, required, initi
   }
 
   return <fieldset className="client-employees">
-    <legend>{label}{required && <em className="client-required"> *</em>}</legend>
+    <legend><ClientFieldIcon field={name}/>{label}{required && <em className="client-required"> *</em>}</legend>
     <details ref={picker} onToggle={event => {
       if (!event.currentTarget.open) setQuery("");
     }} onKeyDown={event => {
@@ -49,7 +66,7 @@ export function EmployeeChoice({name, label, staff, selectLabel, required, initi
       }
     }}>
       <summary aria-label={label} data-validation-field={name}>
-        {selected.length ? selected.map(person => <span className="client-employee-chip" key={person}>{person}</span>) : selectLabel}
+        {selected.length ? selected.map(person => <span className="client-employee-chip" key={person}><button type="button" className="client-employee-remove" aria-label={t("Remove") + " " + person} onClick={event => {event.preventDefault();event.stopPropagation();setSelected(values=>values.filter(value=>value!==person));}}>×</button>{person}</span>) : selectLabel}
       </summary>
       <div className="client-employee-panel">
         <input type="search" aria-label={t("Search staff")} placeholder={t("Search staff")} value={query}

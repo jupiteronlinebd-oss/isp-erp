@@ -28,7 +28,7 @@ assert.ok(shell.includes('import "./styles/jupiter-reference-ui.css";'), "Refere
 
 // No replacement form, action route or separate submission endpoint is introduced.
 assert.equal(add.split('<Form method="post" encType="multipart/form-data"').length - 1, 1, "New Customer must keep its one multipart form");
-assert.equal(edit.split('<Form className="customer-edit-form" method="post" encType="multipart/form-data"').length - 1, 1, "Edit Customer must keep its one multipart form");
+assert.equal((edit.match(/<Form\b[^>]*\bclassName="customer-edit-form"\s+method="post"\s+encType="multipart\/form-data"/g)||[]).length, 1, "Edit Customer must keep its one multipart form");
 for (const section of ["Personal Information", "Contact Information", "Network & Product Information", "Service Information"]) {
   assert.ok(read("app/lib/customer-entry.ts").includes('"'+section+'"') && add.includes("layout.sections.map("), "New Customer section missing: " + section);
 }

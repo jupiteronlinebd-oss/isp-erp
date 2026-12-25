@@ -1,3 +1,5 @@
+import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
+import { ClientFieldIcon, ClientSectionHeader } from "../components/ClientFormPresentation";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips} from "../components/ClientWorkflow";
 import {committedSummaryChange} from "../../src/core/cacheLayer";
@@ -143,7 +145,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   // A blank Edit input is not proof that the saved identity number is absent.
   delete customer.nid_number;
   delete customer.nid_number_ciphertext;
-  return { tools:await entryTools(context.cloudflare.env,session,entryLayout,id),studio:await studioFieldsFor(context.cloudflare.env,"customer",id),hasSavedNid,proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { tools:await entryTools(context.cloudflare.env,session,entryLayout,id),studio:await studioFieldsFor(context.cloudflare.env,"customer",id),hasSavedNid,proposedBilling:new URL(request.url).searchParams.get("billing_status"),policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canQuickConfigure:canManageLocations&&hasPermission(session,"roles.manage"),canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results.map(r=>({...r,value:optionValue(r)})), routerOptions:routerOptions.results||[], selectedZoneId, selectedSubZoneId, hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -755,12 +757,12 @@ function CustomerMapPicker({label,initialLatitude,initialLongitude}:{label:strin
     }
   }
   const useMyLocation = () => setGpsPromptOpen(true);
-  return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
+  return <div className="full client-location-map" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>{label}</strong>
       <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
     </div>
-    <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    <div ref={mapElement} className="client-map-surface" style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
     {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
       <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
         <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
@@ -787,7 +789,7 @@ function CustomerMapPicker({label,initialLatitude,initialLongitude}:{label:strin
 
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step,children}:any) {
-  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{children || (multiline
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption"><ClientFieldIcon field={name}/>{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}<ClientQuickAddButton field={name}/></span>{children || (multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...control,resize:"vertical",minHeight:name==="special_note"?36:76}}/>
     : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
@@ -796,7 +798,7 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
 }
 function Section({title,children,tone,id}:any) {
   return <section id={id} className="new-customer-card" data-help-section="" data-tone={tone}>
-    <header><h2>{title}</h2></header>
+    <ClientSectionHeader title={title} tone={tone}/>
     <div className="registration-grid">{children}</div>
   </section>;
 }
@@ -806,7 +808,7 @@ function SelectField({label,name,value,children}:any) {
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {tools,studio,hasSavedNid,proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {tools,studio,hasSavedNid,proposedBilling,policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canQuickConfigure,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
@@ -862,7 +864,7 @@ export default function EditCustomerPage() {
     const options=choices(category),saved=String(current??"");
     return <>{saved&&!options.some(o=>o.value===saved)&&<option value={saved} hidden>{t("Keep saved value")}</option>}{options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</>;
   };
-  const configuredSelect=(id:string,category:string)=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} id={"edit-"+id} defaultValue={id==="billing_status"&&choices(category).some(o=>o.value===proposedBilling)?String(proposedBilling):String(c[id]??"")} style={control}><option value="">{t("Select")}</option>{configuredOptions(category,c[id])}</select></label>;
+  const configuredSelect=(id:string,category:string)=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}<ClientQuickAddButton field={id}/></span><select name={id} required={required(id)} id={"edit-"+id} defaultValue={id==="billing_status"&&choices(category).some(o=>o.value===proposedBilling)?String(proposedBilling):String(c[id]??"")} style={control}><option value="">{t("Select")}</option>{configuredOptions(category,c[id])}</select></label>;
   const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
   const inputs:Record<string,React.ReactNode>={
     name:fieldNode("name"),
@@ -918,7 +920,7 @@ export default function EditCustomerPage() {
     vendor:fieldNode("vendor"),
     purchase_date:fieldNode("purchase_date","date"),
     client_code:fieldNode("client_code"),
-    package_id:<div className="workflow-wide"><label className="client-form-field"><span className="jos-field-caption">{label("package_id")}<em className="client-required"> *</em></span><select name="package_id" value={selectedPackageId} required onChange={e=>{setSelectedPackageId(e.currentTarget.value);const next=(packages as any[]).find(p=>String(p.id)===e.currentTarget.value);if(next)setMonthlyBill(String(next.price));}} style={control}><option value="">{t("Select Package")}</option>{(packages as any[]).map(p=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}{selectedPackageId&&!selectedPackage&&<option value={selectedPackageId}>{selectedPackageId}</option>}</select></label><Chips items={(packages as {id:number;name:string}[]).map(p=>({value:String(p.id),label:p.name}))} active={selectedPackageId} onPick={v=>{setSelectedPackageId(v);const next=packages.find(p=>String(p.id)===v);if(next)setMonthlyBill(String(next.price));}}/></div>,
+    package_id:<div className="workflow-wide"><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="package_id"/>{label("package_id")}<em className="client-required"> *</em><ClientQuickAddButton field="package_id"/></span><select name="package_id" value={selectedPackageId} required onChange={e=>{setSelectedPackageId(e.currentTarget.value);const next=(packages as any[]).find(p=>String(p.id)===e.currentTarget.value);if(next)setMonthlyBill(String(next.price));}} style={control}><option value="">{t("Select Package")}</option>{(packages as any[]).map(p=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}{selectedPackageId&&!selectedPackage&&<option value={selectedPackageId}>{selectedPackageId}</option>}</select></label><Chips items={(packages as {id:number;name:string}[]).map(p=>({value:String(p.id),label:p.name}))} active={selectedPackageId} onPick={v=>{setSelectedPackageId(v);const next=packages.find(p=>String(p.id)===v);if(next)setMonthlyBill(String(next.price));}}/></div>,
     monthly_bill_override:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-monthly-bill">{label("monthly_bill_override")} <em className="client-required">*</em></label><input id="edit-client-monthly-bill" name="monthly_bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={monthlyBill} required onChange={e=>setMonthlyBill(e.target.value)} style={control}/>{selectedPackage&&Number(monthlyBill)!==Number(selectedPackage.price)&&<button type="button" className="client-reset-price" onClick={()=>setMonthlyBill(String(selectedPackage.price))}>{t("Use package rate")} · ৳{selectedPackage.price}</button>}</div>,
     mikrotik_profile:fieldNode("mikrotik_profile"),
     client_type:configuredSelect("client_type","client-type"),
@@ -966,7 +968,7 @@ export default function EditCustomerPage() {
   }
   return <main className="new-customer-page">
     <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions">{canManageFields&&<CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
-    <CustomerFieldIssues issue={null}>
+    <ClientQuickAddProvider allowed={!!canQuickConfigure} zoneId={zoneId} subZoneId={subZoneId}><CustomerFieldIssues issue={null}>
     <Form ref={editForm} className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result&&"error" in result&&result.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="intent" value="entry-parity"/>
@@ -994,7 +996,7 @@ export default function EditCustomerPage() {
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
       </div></div>
     </Form>
-    </CustomerFieldIssues>
+    </CustomerFieldIssues></ClientQuickAddProvider>
     <div className="client-consent-details"><strong>{t("Connection status")}</strong><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/>{canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.connection_history?.currentSessionStartedAt:c.offline_since} history={c.connection_history} neverLabel={t("Never connected")}/></>:null}</div>
   </main>;
 }

@@ -1,3 +1,4 @@
+import { ClientFieldIcon } from "./ClientFormPresentation";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
   colors,
@@ -120,8 +121,8 @@ export function CoreColor({
   return (
     <label className="client-form-field">
       <span className="jos-field-caption">
-        {label}
-        {required ? " *" : ""}
+        <ClientFieldIcon field="core_color"/>{label}
+        {required && <em className="client-required" aria-hidden="true">*</em>}
       </span>
       <input
         name="core_color"
@@ -157,7 +158,7 @@ export function ClientStatus({
   return (
     <div className="client-form-field workflow-wide">
       <span className="jos-field-caption">
-        Client Status{required ? " *" : ""}
+        <ClientFieldIcon field="client_type"/>Client Status{required && <em className="client-required" aria-hidden="true">*</em>}
       </span>
       <Chips
         items={items}
