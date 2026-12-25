@@ -107,6 +107,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
+    if(specifier==='./lib/dashboard-layout')return require('../app/lib/dashboard-layout.ts');
     if(specifier==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
     if(specifier==='./lib/module-access.server')return {moduleAccess:unexpected};
     if(specifier==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
@@ -117,7 +118,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/SidebarSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -245,6 +246,8 @@ vm.runInNewContext(transpileFixture('app/lib/ui-navigation.ts'),{
 const shellNavigation={...navigation,navGroups:[]};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if(name==='./components/SidebarSearch')return {SidebarSearch:()=>null};
+    if(name==='./lib/dashboard-layout')return require('../app/lib/dashboard-layout.ts');
     if(name==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
     if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if(['./lib/ui-catalog','./lib/sidebar-menu','./lib/master-settings-menu','./components/MasterSettingsWorkspace','./components/SettingsWorkspaceNav'].includes(name))return networkCatalog;
@@ -258,7 +261,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
     if(name==='./lib/ui-navigation')return shellNavigation;
-    if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
+    if(name==='./components/PublishedUi')return {StaffMenuIcon:()=>null,PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
     if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
     if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null,AppearanceModeToggle:()=>null};
@@ -417,7 +420,9 @@ void (async () => {
         },
         hasPermission: () => false,
       };
-      if(name==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
+      if(name==='./components/SidebarSearch')return {SidebarSearch:()=>null};
+    if(name==='./lib/dashboard-layout')return require('../app/lib/dashboard-layout.ts');
+    if(name==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
     if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
@@ -428,7 +433,7 @@ void (async () => {
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
         './lib/ui-navigation', './components/NetworkManagementNav', './components/ErpAppearance', './components/StaffAccountMenu',
-        './components/PageHelp', './components/SupportLauncher', './components/CustomerSearch',
+        './components/PageHelp', './components/SupportLauncher', './components/CustomerSearch','./components/SidebarSearch',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};

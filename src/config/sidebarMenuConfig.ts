@@ -97,7 +97,7 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
     return existing?[{...existing,label:{en,bn}}]:[]
   })
   if(btrcChildren.length)buckets.get("network")!.items.push({
-    key:"presentation.btrc-report",routeKey:null,label:{en:"BTRC Report",bn:"বিটিআরসি রিপোর্ট"},
+    key:"presentation.btrc-report",routeKey:null,label:{en:"BTRC Reports",bn:"বিটিআরসি রিপোর্ট"},
     icon:"chart",visible:true,children:btrcChildren
   })
   const clientsBucket=buckets.get("clients")!

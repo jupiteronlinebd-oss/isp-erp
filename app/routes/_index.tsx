@@ -1,5 +1,6 @@
 import {cascade} from "../lib/cascade.server";
 import {resources} from "../lib/access-levels";
+import {CollectionsChart,DeviceTable,SplitMeter,Trend,dashboardDevices} from "../components/DashboardMetrics";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import {useRouteLoaderData} from "react-router";
 import type {Item} from "../services/zeroCodeEngine.server";
@@ -466,7 +467,7 @@ export default function DashboardPage() {
   const dashboardAccess=useRouteLoaderData("root") as {studioCards?:Item[];canManageSms?:boolean;smsModuleEnabled?:boolean;hiddenMenuPaths?:string[];ui?:{widgets?:{page:string;renderer:string;key:string;visible:boolean}[]}}|undefined;
   const showSms=dashboardAccess?.canManageSms===true&&dashboardAccess.smsModuleEnabled===true&&!dashboardAccess.hiddenMenuPaths?.includes("/modules/sms");
   const studioCards=dashboardAccess?.studioCards??[];
-  const cardTitles=new Map(studioCards.map(c=>[c.id,c[lang]]));
+  const cardTitles=new Map(studioCards.filter(c=>c.revision||c.spec?.type!=="builtin").map(c=>[c.id,c[lang]]));
   const configuring=useLocalSettingsControls();
   const showAppearanceWidget = useAppearanceShortcutVisible("pin_dashboard_widget");
   const dashboardData = useLoaderData<typeof loader>();
@@ -719,7 +720,7 @@ export default function DashboardPage() {
     {id:"expiry",label:"Expiring in 3 Days",allowed:showBilling},
     {id:"weak",label:"Weak ONU signal",allowed:showOptical},
     {id:"tickets",label:"Open Tickets",allowed:showSupport},
-    {id:"expenses",label:"Monthly Expenses",allowed:readPopExpenses || showBilling},
+    {id:"expenses",label:"Monthly Expenses",allowed:readPopExpenses},
     {id:"sms",label:"SMS Balance",allowed:showSms&&(isSuperUser || canViewModule("settings"))},
     {id:"history",label:"Bill collection vs. due",allowed:showBilling},
     {id:"latency",label:"Network latency",allowed:showNetwork},
@@ -742,6 +743,18 @@ export default function DashboardPage() {
   const receipts = operations[9]?.total;
   const targetPercent = receipts != null && Number(target) > 0
     ? Math.round(100 * Number(receipts) / Number(target)) : null;
+  const bn=lang==="bn";
+  const available=(path:string)=>!dashboardAccess?.hiddenMenuPaths?.includes(path);
+  const opticalVisible=showOptical&&available("/network/olt-snmp-monitoring");
+  const devices=dashboardDevices(showNetwork&&telemetryIsAvailable?liveTelemetry:null,
+    menuAccess.routers&&available("/modules/mikrotik")?telemetryRouters:[],routerFresh,pingIsStale,formatRate,showOlt&&available("/network/olt-dashboard"));
+  const uptime=devices.find(row=>row.uptime);
+  // Compare completed invoice months only. No estimate of yesterday's receipts.
+  const previous=billingHistory?.find(row=>row.month===lastSixDhakaMonths[4]);
+  const baseline=billingHistory?.find(row=>row.month===lastSixDhakaMonths[3]);
+  const growth=previous&&baseline&&baseline.collected>0?
+    new Intl.NumberFormat(bn?"bn-BD":"en-BD",{style:"percent",signDisplay:"exceptZero",maximumFractionDigits:1})
+      .format(previous.collected/baseline.collected-1):null;
   const weakCount = optical && optical.sampled > 0 ? optical.weak : null;
   return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard jbd-overview">
     <style>{`
@@ -1127,11 +1140,63 @@ export default function DashboardPage() {
         <button type="button" className="jbd-settings-gear" onClick={()=>setSettingsTab("cards")} popoverTarget="dashboard-card-settings" aria-label={tr("Dashboard settings")} title={tr("Dashboard settings")}>⚙</button>
       </div>}
     </header>
-    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"} presence={showCustomers?presence:undefined} traffic={showNetwork?trafficSamples:undefined} billed={showBilling?(billingHistory==null?null:Number(billingHistory.find((row:BillingMonth)=>row.month===dhakaCalendarDate(new Date()).slice(0,7))?.billed??0)):undefined}/>}
+
     <style>{`@media(min-width:651px){.jbd-dashboard div:has(>[data-studio-width="one"],>[data-studio-width="two"],>[data-studio-width="full"]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr))!important}
       .jbd-dashboard [data-studio-width="one"]{grid-column:span 1!important}.jbd-dashboard [data-studio-width="two"]{grid-column:span 2!important}.jbd-dashboard [data-studio-width="full"]{grid-column:1/-1!important}}
       @media(max-width:650px){.jbd-dashboard [data-studio-width]:not([data-studio-width="native"]){grid-column:1/-1!important}}`}</style>
     <DashboardCardRows order={sharedLayout.order}>
+    <CardRow className="jbd-executive-grid executive-metrics" label="Executive KPI overview">
+      {showBilling&&available("/billing/collections")&&<Link to="/billing/collections" className="metric-card metric-collection" {...cardLayout.cardProps("today")}>
+        <span className="metric-label">{cardTitles.get("today")??tr("Today's Collection")}</span>
+        <strong>{money(todayCollection?.total)}</strong>
+        {todayCollection?<><small className="metric-notes">
+          {growth&&<b className="metric-pill" title={baseline!.month+" → "+previous!.month}>{growth} {bn?"গত মাসে":"last month"}</b>}
+          <span>{tr("Cash")} {money(todayCollection.cash)}</span><span>{tr("Digital")} {money(todayCollection.digital)}</span>
+          {!!todayCollection.other&&<span>{tr("Other")} {money(todayCollection.other)}</span>}
+        </small><SplitMeter values={[todayCollection.cash,todayCollection.digital,todayCollection.other]}/></>:<small>{tr("Collection data unavailable")}</small>}
+      </Link>}
+      {showBilling&&available("/billing/list")&&<Link to="/billing/list?payment_status=due" className="metric-card metric-outstanding" {...cardLayout.cardProps("due")}>
+        <span className="metric-label">{cardTitles.get("due")??(bn?"মোট বকেয়া":"Total Outstanding")}</span>
+        <strong>{money(finance.due)}</strong>
+        {billingHistory&&billingHistory.length>1&&<Trend values={chartMonths.map(m=>m.due)}/>}
+        <small className="metric-notes"><span className="metric-pill">{countLabel(unpaidClientCount)} {unpaidClientCount==null?null:tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")}</span>
+          <b className="metric-collect">{bn?"বকেয়া আদায় →":"Collect Due →"}</b></small>
+      </Link>}
+      {showCustomers&&available("/customers")&&<Link to="/customers?billing_status=active" className="metric-card metric-clients" {...cardLayout.cardProps("clients")}>
+        <i className="metric-badge"><DashboardIcon name="clients"/></i>
+        <span className="metric-label">{cardTitles.get("clients")??(bn?"সক্রিয় গ্রাহক":"Active Clients")}</span>
+        <strong>{countLabel(stats.activeCustomers)}</strong>
+        {presence.available?<><small className="metric-notes" title={tr("All connections")+" · "+countLabel(presence.total)}>
+          <span>{countLabel(presence.online)} {tr("Online")}</span><span>{countLabel(presence.offline)} {tr("Offline")}</span>
+          {presence.unknown>0&&<span>{countLabel(presence.unknown)} {tr("Unverified")}</span>}
+        </small><SplitMeter values={[presence.online,presence.offline,presence.unknown]}/></>:<small>{tr("PPPoE presence not verified")}</small>}
+      </Link>}
+      {opticalVisible&&<Link to="/network/olt-snmp-monitoring?filter=weak" className="metric-card metric-health" {...cardLayout.cardProps("weak")}>
+        <i className="metric-badge"><DashboardIcon name="network"/></i>
+        <span className="metric-label">{cardTitles.get("weak")??(bn?"নেটওয়ার্ক ও OLT":"Network & OLT Health")}</span>
+        <strong title={uptime?.name}>{uptime?.uptime??"—"}</strong>
+        <small className="metric-notes"><span>{bn?"আপটাইম":"Uptime"}{uptime&&" · "+uptime.name}</span>
+          <b className="metric-pill" title={optical?.configured===false?tr("Configure an optical warning threshold"):weakCount===null?tr("No fresh readings"):tr("Configured optical threshold")}>{bn?"দুর্বল ONU":"Weak ONU"} · {weakCount??"—"}</b>
+        </small>
+      </Link>}
+    </CardRow>
+    <CardRow className="jbd-reference-row overview-insights">
+      {showBilling&&available("/billing/list")&&<section className="jbd-panel insight-panel" {...cardLayout.cardProps("history")}>
+        <h2>{cardTitles.get("history")??(bn?"মাসিক আদায় ও বকেয়া":"Monthly Collection vs Due")}</h2>
+        {billingHistory===null?<p role="status">{tr("Billing history unavailable")}</p>:
+          <CollectionsChart months={chartMonths} peak={chartPeak} bn={bn} tr={tr} money={money} short={shortTaka}/>}
+        {available("/billing/collections")&&<Link className="insight-link" to="/billing/collections">{tr("View details")} →</Link>}
+      </section>}
+      {showNetwork&&(showOlt||menuAccess.routers&&available("/modules/mikrotik")||available("/network/packet-loss"))&&<section className="jbd-panel insight-panel" {...cardLayout.cardProps("latency")}>
+        <h2>{cardTitles.get("latency")??(showOlt&&menuAccess.routers&&available("/modules/mikrotik")?(bn?"লাইভ রাউটার ও OLT টেলিমেট্রি":"Live Router & OLT Telemetry"):tr("Network latency"))}</h2>
+        {devices.length?<DeviceTable rows={devices} bn={bn}/>:<p role="status">{bn?"ডিভাইসের তথ্য পাওয়া যায়নি":"No device readings available"}</p>}
+        {available("/network/packet-loss")&&<details className="metric-latency"><summary>{tr("Network latency")}</summary>
+        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span><i aria-hidden="true" className="jbd-latency-rule"/>
+          <strong>{sample && telemetryIsAvailable && !pingIsStale(sample) && sample.latency_ms!=null && Number(sample.packet_loss)<100 ? pingLatencyLabel(sample.latency_ms) : "—"}</strong></div>)}
+        <Link to="/network/packet-loss">{tr("View details")} →</Link>
+        </details>}
+      </section>}
+    </CardRow>
     <CardRow className="jbd-executive-grid">{studioCards.filter(c=>c.enabled&&!c.archived&&c.spec.type!=="builtin").map(c=>{
       const source=c.spec.source;
       if(source==="active"?!showCustomers:!showBilling)return null;
@@ -1149,17 +1214,8 @@ export default function DashboardPage() {
         <StaffAttendancePunch compact/>
       </section>}
     </CardRow>
-    <CardRow className="jbd-executive-grid" label="Executive KPI overview">
+    <CardRow className="jbd-executive-grid">
       {configuring && showAppearanceWidget && <AppearanceShortcut data-dash-card="appearance-studio" placement="pin_dashboard_widget" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"} description={lang==="bn"?"ফন্ট, রং ও টেবিলের ঘনত্ব":"Fonts, colors and table density"}/>}
-      {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple" {...cardLayout.cardProps("clients")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="clients"/></span><span className="jbd-exec-label">{(cardTitles.get("clients")??tr("Total Active Clients"))}</span><strong>{countLabel(stats.activeCustomers)}</strong><small className="jbd-presence">{presence.available?<><span><i/>{countLabel(presence.online)} {tr("Online")}</span><span><i/>{countLabel(presence.offline)} {tr("Offline")}</span>{presence.unknown>0&&<span>{countLabel(presence.unknown)} {tr("Unverified")}</span>}<span>{tr("All connections")} ({countLabel(presence.total)})</span></>:tr("PPPoE presence not verified")}</small></Link>}
-      {showBilling&&<Link to="/billing/collections" className="jbd-executive-card jbd-exec-green" {...cardLayout.cardProps("today")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="coins"/></span><span className="jbd-exec-label">{(cardTitles.get("today")??tr("Today's Collection"))}</span><strong>{money(todayCollection?.total)}</strong><small className="jbd-methods">{todayCollection?<><span>{tr("Cash")} <b>{money(todayCollection.cash)}</b></span><span>{tr("Digital")} <b>{money(todayCollection.digital)}</b></span>{Number(todayCollection.other)!==0 && <span>{tr("Other")} <b>{money(todayCollection.other)}</b></span>}</>:tr("Collection data unavailable")}</small></Link>}
-      {showBilling && <Link to="/billing/collections" className="jbd-executive-card jbd-exec-blue" {...cardLayout.cardProps("month")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="chart"/></span>
-        <span className="jbd-exec-label">{(cardTitles.get("month")??tr("Monthly Collected"))}</span><strong>{money(receipts)}</strong>
-        {targetPercent !== null && <b className="jbd-goal-percent">{targetPercent}%</b>}
-        <small>{tr("Monthly subscription target")} {money(target)}</small>
-        {targetPercent !== null && <progress aria-label={tr("Monthly collection target")} value={Math.min(targetPercent,100)} max={100}/>}
-      </Link>}
-      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{(cardTitles.get("due")??tr("Total Outstanding Amount"))}</span><strong>{money(finance.due)}</strong><small>{countLabel(unpaidClientCount)} {unpaidClientCount==null?null:tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={(cardTitles.get("status")??tr("Client status"))}>
@@ -1191,37 +1247,20 @@ export default function DashboardPage() {
         </details>}
       </section>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card" {...cardLayout.cardProps("expiry")} style={{"--mini-accent":"#dd982c"} as React.CSSProperties}><span>◷ {(cardTitles.get("expiry")??tr("Expiring in 3 Days"))}</span><strong>{expiringClients===null?"Unavailable":expiringClients}</strong></Link>}
-      {showOptical && <Link to="/network/olt-snmp-monitoring?filter=weak" className="jbd-mini-card" {...cardLayout.cardProps("weak")} style={{"--mini-accent":"#e76f47"} as React.CSSProperties}><span>{(cardTitles.get("weak")??tr("Weak ONU signal"))}</span>
-        <strong>{weakCount ?? "—"}</strong><small>{optical?.configured===false?tr("Configure an optical warning threshold"):weakCount === null ? tr("No fresh readings") : tr("Configured optical threshold")}</small>
-      </Link>}
       {showSupport&&<Link to="/support" className="jbd-mini-card" {...cardLayout.cardProps("tickets")} style={{"--mini-accent":"#d9547c"} as React.CSSProperties}><span>🎫 {(cardTitles.get("tickets")??tr("Open Tickets"))}</span><strong>{openTicketCount}</strong></Link>}
       {readPopExpenses ? <Link to="/pop/funding" className="jbd-mini-card" {...cardLayout.cardProps("expenses")} style={{"--mini-accent":"#8d55c9"} as React.CSSProperties}>
         <span>{tr("Monthly POP expenses")}</span><strong>{money(popExpenses?.total)}</strong><small>{tr("POP expense register")}</small>
-      </Link> : showBilling&&<Link to="/modules/expense" className="jbd-mini-card" {...cardLayout.cardProps("expenses")} style={{"--mini-accent":"#8d55c9"} as React.CSSProperties}><span>↘ {(cardTitles.get("expenses")??tr("Monthly Expenses"))}</span><strong>{tr("Unavailable")}</strong><small>{tr("Expense module is planned")}</small></Link>}
+      </Link> : null}
       {showSms&&(isSuperUser||canViewModule("settings"))&&<Link to="/modules/sms" className="jbd-mini-card" {...cardLayout.cardProps("sms")} style={{"--mini-accent":"#36aaaa"} as React.CSSProperties}><span>✉ {(cardTitles.get("sms")??tr("SMS Balance"))}</span><strong>—</strong><small>{tr("Provider balance unavailable")}</small></Link>}
     </CardRow>
-    <CardRow className="jbd-reference-row">
-      {showBilling && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("history")}>
-        <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="chart"/></i>{(cardTitles.get("history")??tr("Bill collection vs. due"))}</h2><Link className="jbd-pill" to="/billing/collections">{tr("View details")} →</Link></div>
-        <small>{tr("Last six billing months · completed receipts and remaining dues")}</small>
-        {billingHistory === null ? <p role="status">{tr("Billing history unavailable")}</p> : <>
-          <div className="jbd-chart-legend"><span>■ {tr("Collected")}</span><span>■ {tr("Due")}</span></div>
-          <div className="jbd-chart-plot"><div className="jbd-chart-ticks" aria-hidden="true">{[1,.75,.5,.25,0].map(fraction=><span key={fraction}>৳ {shortTaka(chartPeak*fraction)}</span>)}</div><div className="jbd-billing-bars">{chartMonths.map(row => <div className="jbd-billing-month" key={row.month}
-            role="group" aria-label={`${row.month}: ${tr("Collected")} ${money(row.collected)}, ${tr("Due")} ${money(row.due)}`}>
-            <div className="jbd-billing-columns" aria-hidden="true">
-              <div title={money(row.collected)} style={{height:100*row.collected/chartPeak+"%"}}>{row.collected/chartPeak>=.2 && <em>{shortTaka(row.collected)}</em>}</div>
-              <div title={money(row.due)} style={{height:100*row.due/chartPeak+"%"}}>{row.due/chartPeak>=.2 && <em>{shortTaka(row.due)}</em>}</div>
-            </div><span>{new Intl.DateTimeFormat(lang==="bn"?"bn-BD":"en-GB",{month:"short",year:"2-digit",timeZone:"UTC"}).format(new Date(row.month+"-01T00:00:00Z"))}</span>
-          </div>)}</div></div>
-        </>}
-      </section>}
-      {showNetwork && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("latency")}>
-        <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="network"/></i>{(cardTitles.get("latency")??tr("Network latency"))}</h2></div>
-        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span><i aria-hidden="true" className="jbd-latency-rule"/>
-          <strong>{sample && telemetryIsAvailable && !pingIsStale(sample) && sample.latency_ms!=null && Number(sample.packet_loss)<100 ? pingLatencyLabel(sample.latency_ms) : "—"}</strong></div>)}
-        <Link to="/network/packet-loss">{tr("View details")} →</Link>
-      </section>}
-      {(showNetwork || (showBilling && showCustomers)) && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("zones")}>
+    <CardRow className="jbd-reference-row overview-insights">
+      {showBilling && <Link to="/billing/collections" className="jbd-executive-card jbd-exec-blue" {...cardLayout.cardProps("month")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="chart"/></span>
+        <span className="jbd-exec-label">{(cardTitles.get("month")??tr("Monthly Collected"))}</span><strong>{money(receipts)}</strong>
+        {targetPercent !== null && <b className="jbd-goal-percent">{targetPercent}%</b>}
+        <small>{tr("Monthly subscription target")} {money(target)}</small>
+        {targetPercent !== null && <progress aria-label={tr("Monthly collection target")} value={Math.min(targetPercent,100)} max={100}/>}
+      </Link>}
+      {(opticalVisible || (showBilling && showCustomers)) && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("zones")}>
         <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="wifi"/></i>{(cardTitles.get("zones")??tr("Zone performance & optical health"))}</h2></div>
         {showBilling && showCustomers && <>
           <small>{tr("Collection rate on this month’s invoices")}</small>
@@ -1233,7 +1272,7 @@ export default function DashboardPage() {
               </div>;
             })}
         </>}
-        {showOptical && <Link className="jbd-optical-link" to="/network/olt-snmp-monitoring?filter=weak">
+        {opticalVisible&&!cardLayout.cardProps("weak").hidden && <Link className="jbd-optical-link" to="/network/olt-snmp-monitoring?filter=weak">
           <b>{(cardTitles.get("weak")??tr("Weak ONU signal"))} · {weakCount ?? "—"}</b><small>{optical?.configured===false?tr("Configure an optical warning threshold"):weakCount === null ? tr("No fresh readings") : tr("Configured optical threshold")}</small>
           <span>{tr("Weak ONU report →")}</span></Link>}
       </section>}
@@ -1274,6 +1313,7 @@ export default function DashboardPage() {
       </article>)}
     </CardRow>
     </DashboardCardRows>
+    {dashboardData.centralOverview && <CentralOverview key={dashboardData.staffId} initial={dashboardData.centralOverview} bn={lang==="bn"} presence={showCustomers?presence:undefined} traffic={showNetwork?trafficSamples:undefined} billed={showBilling?(billingHistory==null?null:Number(billingHistory.find((row:BillingMonth)=>row.month===dhakaCalendarDate(new Date()).slice(0,7))?.billed??0)):undefined}/>}
     {configuring&&<div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>

@@ -28,7 +28,7 @@ export function DashboardCardRows({children,order}:{children:ReactNode;order:str
       isValidElement<CardProps>(card) && !card.props.hidden && !hidden.has(card.props["data-dash-card"]) ? [{row:row.props,card}] : []);
   });
   const runs:{row:RowProps;cards:ReactElement<CardProps>[]}[]=[];
-  for(const entry of byDashboardOrder(entries,effectiveOrder,entry=>entry.card.props["data-dash-card"])) {
+  for(const entry of effectiveOrder.length?byDashboardOrder(entries,effectiveOrder,entry=>entry.card.props["data-dash-card"]):entries) {
     const last=runs[runs.length-1];
     if(last?.row===entry.row) last.cards.push(entry.card);
     else runs.push({row:entry.row,cards:[entry.card]});

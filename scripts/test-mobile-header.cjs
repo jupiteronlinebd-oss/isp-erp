@@ -93,7 +93,7 @@ async function run(){
         assert.deepEqual(await heading.evaluate(el=>{
           const style=getComputedStyle(el);
           return [style.fontSize,style.fontWeight];
-        }),["15px","800"]);
+        }),["15px","700"]);
         assert.ok(await page.locator(".central-overview .ref-client-grid").evaluate(grid=>{
           const style=getComputedStyle(grid);
           return parseFloat(style.rowGap)<=6&&parseFloat(style.columnGap)<=6&&
@@ -104,10 +104,10 @@ async function run(){
         assert.doesNotMatch(await page.locator(".jbd-dashboard").innerText(),/analy[sz]er|অ্যানালাইজার/i);
         assert.ok(await page.locator(".j-content").evaluate(el=>{
           const style=getComputedStyle(el);
-          return parseFloat(style.paddingLeft)<=(innerWidth<=850?8:12)&&
+          return parseFloat(style.paddingLeft)<=(innerWidth<=767?8:14)&&
             style.paddingLeft===style.paddingRight&&Number(style.fontWeight)>=500;
         }));
-        const font=lang==="bn"?"Noto Sans Bengali":"Roboto";
+        const font=lang==="bn"?"Noto Sans Bengali":"Plus Jakarta Sans";
         assert.ok(await heading.evaluate(async(el,font)=>{
           await document.fonts.ready;
           return getComputedStyle(el).fontFamily.includes(font)&&
@@ -117,8 +117,8 @@ async function run(){
           labels.length>0&&labels.every(el=>el.scrollWidth<=el.clientWidth+1)),"Dashboard navigation labels fit");
         assert.deepEqual(await readActions(),shortcuts);
         if(lang==="en")assert.deepEqual(await bar.locator("a>span").allTextContents(),
-          ["○ — Router Online","＋ New Client","৳ Quick Receive","Open Ticket"]);
-        else assert.match(await bar.innerText(),/নতুন ক্লায়েন্ট/);
+          ["— Router Online","New Client","Quick Receive","Open Ticket"]);
+        else assert.match(await bar.textContent(),/নতুন ক্লায়েন্ট/);
         assert.equal(await bar.locator('[data-header-shortcut="support"] b').innerText(),"3");
         const support=bar.getByRole("link",{name:lang==="bn"?"খোলা সাপোর্ট টিকিট 3":"Open tickets 3",exact:true});
         assert.equal(await support.getAttribute("href"),"/support");
@@ -126,10 +126,10 @@ async function run(){
         assert.ok(await bar.evaluate(nav=>{
           const header=nav.parentElement.getBoundingClientRect(),rect=nav.getBoundingClientRect();
           if(rect.left<header.left-1||rect.right>header.right+1)return false;
-          if(innerWidth<=960 ? Math.abs(rect.top-header.bottom)>2 : rect.top<header.top-1||rect.bottom>header.bottom+1)return false;
+          if(rect.top<header.top-1||rect.bottom>header.bottom+1)return false;
           return [...nav.children].every(a=>{
             const b=a.getBoundingClientRect();
-            return b.width>0&&b.height>=30&&b.left>=rect.left-1&&b.right<=rect.right+1&&b.top>=rect.top-1&&b.bottom<=rect.bottom+1&&
+            return b.width>0&&b.height>=26&&b.left>=rect.left-1&&b.right<=rect.right+1&&b.top>=rect.top-1&&b.bottom<=rect.bottom+1&&
               a.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
           });
         }),"All header actions are reachable");
@@ -137,9 +137,8 @@ async function run(){
           const css=getComputedStyle(el);
           return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
         });
-        if(theme==="light")assert.equal(surface.side,"rgb(13, 29, 67)");
-        if(theme==="light")assert.match(surface.image,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
-        else assert.equal(surface.image,"none");
+        assert.equal(surface.side,theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)");
+        assert.equal(surface.image,"none");
         assert.equal(surface.color,surface.side);
         assert.equal(await page.locator('[data-dash-card="pending-clients"]').count(),1);
         assert.equal(await card.locator("a[data-status=pending]").getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
@@ -170,7 +169,7 @@ async function run(){
             await page.setViewportSize({width,height:400});
             const metrics=await page.locator(".j-topbar").evaluate(async header=>{
               const settle=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-              const logo=document.querySelector("#staff-sidebar>.j-brand"),content=document.querySelector(".j-content");
+              const logo=header.querySelector(".j-brand"),content=document.querySelector(".j-content");
               function measure(){
                 const box=header.getBoundingClientRect(),brand=logo.getBoundingClientRect();
                 const button=header.querySelector(".j-top-actions > .erp-theme-tools button");
@@ -178,10 +177,9 @@ async function run(){
                 return {
                   y:box.y,height:box.height,
                   reachable:b.top>=box.top&&b.bottom<=box.bottom&&button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
-                  aligned:css.paddingLeft===getComputedStyle(content).paddingLeft &&
-                    css.paddingRight===getComputedStyle(content).paddingRight &&
-                    (!brand.width || (brand.top===box.top && brand.bottom===box.bottom &&
-                      Math.abs(brand.right-box.left)<=1 && getComputedStyle(logo).paddingLeft===css.paddingLeft))
+                  aligned:css.position==="fixed"&&brand.top>=box.top&&brand.bottom<=box.bottom&&
+                    Math.abs(document.querySelector("#staff-sidebar").getBoundingClientRect().top-box.bottom)<1&&
+                    (innerWidth<=1100||Math.abs(brand.right-content.getBoundingClientRect().left)<1)
                 };
               }
               scrollTo(0,0);await settle();
@@ -191,7 +189,7 @@ async function run(){
             });
             const label=[theme,view,width,JSON.stringify(metrics)].join(" ");
             assert.ok(metrics.scrolled>0,label);
-            assert.deepEqual(metrics.before,{y:0,height:48,reachable:true,aligned:true},label);
+            assert.deepEqual(metrics.before,{y:0,height:width<768?46:48,reachable:true,aligned:true},label);
             assert.deepEqual(metrics.after,metrics.before,label);
           }
         }
@@ -212,9 +210,10 @@ async function run(){
       await toggle.tap();
       await page.locator('.j-shell[data-theme="light"]').waitFor();
       assert.equal(await toggle.getAttribute("aria-label"),"ডার্ক মোড চালু করুন");
-      await page.locator(".j-preferences-trigger").tap();
-      await page.locator(".j-preferences-panel .j-language-tabs").waitFor();
-      await page.locator(".j-preferences-heading button").tap();
+      const tabs=page.locator(".j-topbar .j-language-tabs");
+      await tabs.waitFor();
+      assert.equal(await tabs.locator("button").count(),2);
+      assert.ok(await tabs.locator('button[aria-pressed=false]').isVisible());
       await fits();
     });
     await check("published typography overrides staff defaults",async()=>{
@@ -339,11 +338,11 @@ async function run(){
       assert.ok(await monitoring.isVisible());
       const banner=()=>page.locator(".j-topbar").evaluate(el=>getComputedStyle(el).backgroundImage);
       const phoneBanner=await banner();
-      assert.match(phoneBanner,/^linear-gradient\(110deg, .*rgb\(122, 35, 130\)\)$/);
+      assert.equal(phoneBanner,"none");
       for(const width of [850,851,960,961,1100,1101,1440]){
         await page.setViewportSize({width,height:820});
         assert.equal(await monitoring.isVisible(),width<=850);
-        assert.equal(await banner(),phoneBanner,"Same header gradient at "+width+"px");
+        assert.equal(await banner(),phoneBanner,"Same frosted header at "+width+"px");
         const sidebar=await page.locator("#staff-sidebar").evaluate(el=>getComputedStyle(el).backgroundImage);
         assert.equal(sidebar,width>1100?phoneBanner:"none","Desktop sidebar matches phone header at "+width+"px");
       }

@@ -4,42 +4,33 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
 // Check the surfaces that actually paint the sidebar. A matching parent alone
 // can hide different fills on the logo strip, scrollable menu or footer.
 // Expected colours are calculated from the approved base palette and weights, not read from the shell CSS.
-async function expectedChrome(page,theme,primary="#0088CC") {
- return page.evaluate(({theme,primary})=>{
-  const probe=document.createElement("span");probe.hidden=true;document.body.append(probe);
-  const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
-  const surface=theme==="dark"?"#17243A":"#FFFFFF",rail=`color-mix(in srgb,${primary} 5%,${surface})`;
-  const expected={rail:normalize(rail),active:normalize(`color-mix(in srgb,${primary} 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
-  const image=theme==="light"?"linear-gradient(110deg, color-mix(in srgb,"+primary+" 83%,#10233f), "+(primary==="#0088CC"?"#7a2382":"#aa3300")+")":"none";
-  probe.style.backgroundImage=image;
-  const headerImage=getComputedStyle(probe).backgroundImage;
-  if(theme==="light"){
-   expected.rail=normalize("#0d1d43");expected.ink=normalize("#fff");
-   expected.active=normalize("color-mix(in srgb,"+primary+" 83%,#10233f)");
-  }
-  probe.remove();return {...expected,header:expected.rail,headerInk:expected.ink,headerImage};
- },{theme,primary});
+function expectedChrome(theme){
+ return theme==="dark"?{paper:"rgb(10, 15, 30)",ink:"rgb(248, 250, 252)"}:
+  {paper:"rgba(255, 255, 255, 0.9)",ink:"rgb(15, 23, 42)"};
 }
-async function checkShellShade(page,theme,label,primary="#0088CC"){
- const {rail:expected,ink,header,headerInk,headerImage}=await expectedChrome(page,theme,primary);
+async function checkShellShade(page,theme,label){
+ const {paper,ink}=expectedChrome(theme);
  const surfaces=await page.locator(".j-shell[data-jupiter-brand]").evaluate(shell=>{
-  const parts=[":scope>.j-main>.j-topbar",":scope>.j-sidebar",":scope>.j-sidebar>.j-brand",":scope>.j-sidebar>.j-nav",":scope>.j-sidebar>.j-side-foot"];
-  if(getComputedStyle(shell.querySelector(":scope>.j-sidebar>.j-mobile-logout")).display!=="none")parts.push(":scope>.j-sidebar>.j-mobile-logout");
-  const pinned=matchMedia("(min-width:1101px) and (min-device-width:761px)").matches&&shell.dataset.navPlacement!=="topbar";
-  return {theme:shell.dataset.theme,pinned,colors:parts.map(selector=>{
-   const style=getComputedStyle(shell.querySelector(selector));
-   return {selector,color:style.backgroundColor,image:style.backgroundImage,ink:style.color};
-  })};
+  const header=shell.querySelector(".j-topbar").getBoundingClientRect(),sidebar=shell.querySelector(".j-sidebar").getBoundingClientRect();
+  const parts=[".j-topbar",".j-sidebar",".j-topbar>.j-brand",".j-sidebar>.j-nav",".j-sidebar>.j-mobile-logout"];
+  return {theme:shell.dataset.theme,bar:header.height,top:sidebar.top,rail:sidebar.width,
+   phone:matchMedia("(max-width:767px),(max-device-width:760px)").matches,
+   search:shell.querySelector(".j-menu-search").getBoundingClientRect().height,
+   colors:parts.map(selector=>{
+    const style=getComputedStyle(shell.querySelector(selector));
+    return {selector,color:style.backgroundColor,image:style.backgroundImage,ink:style.color};
+   })};
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
- const bannerRail=theme==="light"&&surfaces.pinned;
+ assert.equal(surfaces.bar,surfaces.phone?46:48,label+" exact header height");
+ assert.equal(surfaces.rail,surfaces.phone?155:185,label+" exact sidebar width");
+ assert.equal(surfaces.top,surfaces.bar,label+" no seam");
+ assert.equal(surfaces.search,28,label+" sidebar search");
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
-  const isHeader=selector.endsWith(".j-topbar");
-  const isRail=selector.endsWith(".j-sidebar");
-  const transparent=bannerRail&&!isHeader&&!isRail;
-  assert.equal(image,isHeader||(bannerRail&&isRail)?headerImage:"none",label+" "+selector+" background");
-  assert.equal(color,transparent?"rgba(0, 0, 0, 0)":isHeader?header:expected,label+" "+selector+" surface");
-  assert.equal(actualInk,isHeader?headerInk:ink,label+" "+selector+" ink");
+  const glass=selector===".j-topbar"||selector===".j-sidebar";
+  assert.equal(image,"none",label+" "+selector+" background");
+  assert.equal(color,glass?paper:"rgba(0, 0, 0, 0)",label+" "+selector+" surface");
+  assert.equal(actualInk,ink,label+" "+selector+" ink");
  }
 }
 
@@ -164,7 +155,7 @@ async function checkLedgerSources(page,table,start,expected,view){
    await page.goto(origin+"/?page=customers&theme=light");
    await shortcuts.first().waitFor();
    assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0,"No detached toolbar below the header");
-   if(width===360)assert.ok(await topbar.evaluate(el=>el.getBoundingClientRect().height)<=56,"Phone client header remains a single 56px row");
+   if(width===360)assert.ok(await topbar.evaluate(el=>el.getBoundingClientRect().height)===46,"Phone client header remains a single 46px row");
    assert.deepEqual(await shortcutKeys(),["support"]);
    assert.equal(await shortcuts.getAttribute("href"),"/support");
    assert.equal(await shortcuts.locator("b").innerText(),"3");
@@ -187,7 +178,7 @@ async function checkLedgerSources(page,table,start,expected,view){
   }
   for(const [theme,language] of [["light","en"],["light","bn"],["dark","en"],["dark","bn"]]){
    await page.goto(origin+"/?page=dashboard&theme="+theme+"&language="+language+"&header_shortcuts=fresh");
-   await topbar.locator('[data-header-shortcut="routers"] small').filter({hasText:"Gbps"}).waitFor();
+   await topbar.locator('[data-header-shortcut="routers"][data-observed][title*="Gbps"]').waitFor();
    await page.locator('.j-shell[data-theme="'+theme+'"]').waitFor();
    if(language==="en")assert.equal(await page.locator(".jbd-compact-title h1").innerText(),"Admin Dashboard");
    assert.equal(await page.locator(".jbd-dashboard .jbd-command-bar").count(),0,"Old dashboard banner removed");
@@ -202,10 +193,7 @@ async function checkLedgerSources(page,table,start,expected,view){
      await document.fonts.ready;
      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
      const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect(),strip=nav.getBoundingClientRect();
-     const separate=innerWidth<=960;
-     const aligned=separate
-       ? Math.abs(strip.top-rect.bottom)<=2 && strip.bottom<=document.querySelector(".j-content").getBoundingClientRect().top+1
-       : strip.top>=rect.top-1 && strip.bottom<=rect.bottom+1;
+     const aligned=strip.top>=rect.top-1&&strip.bottom<=rect.bottom+1;
      const links=Array.from(nav.children,a=>a.getBoundingClientRect());
      const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
      const ticker=bar.querySelector(":scope > .j-notification-ticker")?.getBoundingClientRect();
@@ -213,19 +201,19 @@ async function checkLedgerSources(page,table,start,expected,view){
      const gapBefore=links[0].left-(ticker?.width?ticker.right:searchRight);
      const gapAfter=bar.querySelector(".erp-theme-tools button").getBoundingClientRect().left-links.at(-1).right;
      const tickerGap=ticker?.width?ticker.left-searchRight:0;
-     const compact=separate||[tickerGap,gapBefore,gapAfter].every(gap=>gap>=0&&gap<=8);
+     const compact=[tickerGap,gapBefore].every(gap=>gap>=0&&gap<=8)&&gapAfter>=0;
      if((innerWidth>=1536)!==!!ticker?.width)throw new Error("Dashboard notification strip visibility");
      const more=document.querySelector(".j-staff-dock button svg");
-     return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===48&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+     return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===(innerWidth<=767?46:48)&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
        links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),
-       ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".ref-mobile-title")).color,
-       search:getComputedStyle(search,"::after").backgroundColor,dots:getComputedStyle(more).fill};
+       ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".j-brand")).color,
+       search:getComputedStyle(search.querySelector(".erp-search-button")).color,dots:getComputedStyle(more).fill};
     });
     assert.ok(metrics.fits,[width,theme,language,"dashboard actions fit in one header row"].join(" "));
     assert.ok(metrics.compact,[width,theme,language,"shortcut gaps",metrics.gapBefore,metrics.gapAfter].join(" "));
     if(width<=412&&theme==="light"){
-     const {ink}=await expectedChrome(page,theme);
-     assert.equal(metrics.dots,"rgb(13, 29, 67)","Navy More icon on white");
+     const {ink}=expectedChrome(theme);
+     assert.equal(metrics.dots,ink,"More icon follows the light ink");
      for(const key of ["ink","menu","title","search"])assert.equal(metrics[key],ink,key+" uses readable light header ink");
     }
    }
@@ -310,7 +298,7 @@ async function checkLedgerSources(page,table,start,expected,view){
   const packagePanel=page.locator('[data-master-section="/configuration/package"]');
   await packagePanel.locator("table tbody tr").first().waitFor();
   const sidebarToggle=page.locator('.j-topbar .j-menu-toggle[aria-controls="staff-sidebar"]');
-  if(await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
+  if(await sidebarToggle.isVisible() && await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
   const selectedMaster=page.locator('.j-sidebar a[aria-current="page"][href="/settings/master"]');
   await selectedMaster.scrollIntoViewIfNeeded();
   assert.ok(await selectedMaster.isVisible());
@@ -324,8 +312,8 @@ async function checkLedgerSources(page,table,start,expected,view){
    const table=page.locator("table[data-personal-grid=true]").first(),tools=page.locator(".staff-list-tools"),header=key=>table.locator("th[data-staff-col='"+key+"']");
    await header("ledger-name").waitFor();
    if(view==="billing"){const note=await page.locator(".bl-period-note").boundingBox(),pills=await page.getByRole("navigation",{name:"Billing quick filters"}).boundingBox(),form=await page.locator(".bl-main-filters").boundingBox();assert.ok(note.y+note.height<=pills.y+1&&pills.y+pills.height<=form.y+1,"Month, quick filters and search occupy separate rows at 1645px");
-   const quick=page.getByRole("navigation",{name:"Billing quick filters"});for(const name of ["Paid","Due","Partial","Billed clients"]){const link=quick.getByRole("link",{name:new RegExp("^"+name,"i")});const count=Number((await link.locator("b").innerText()).replace(/,/g,""));await link.click();await page.waitForFunction(n=>document.querySelectorAll("#billing-list-table tbody tr[data-client-id]").length===n,count);assert.equal(await link.getAttribute("aria-current"),"page");}}
-   for(const w of [1248,1664,1920]){await page.setViewportSize({width:w,height:895});await page.waitForFunction(()=>document.querySelector("table[data-personal-grid=true]")?.offsetWidth>1000);const position=await table.evaluate(el=>{const visible=[...el.querySelectorAll("thead th .staff-sort")].filter(b=>b.getBoundingClientRect().width);const rail=document.querySelector(".j-sidebar"),bar=document.querySelector(".j-topbar"),brand=rail.querySelector(".j-brand"),style=getComputedStyle(rail),top=getComputedStyle(bar),wrap=el.closest(".client-roster-wrap")||el.parentElement;const offsets=visible.map(b=>{const a=b.closest("th").getBoundingClientRect(),r=b.getBoundingClientRect();return [a.right-r.right,Math.abs((a.y+a.height/2)-(r.y+r.height/2)),b.textContent]});return {offsets,rail:style.borderInlineEndColor,bar:top.backgroundColor,border:top.borderBottomColor,logoLine:getComputedStyle(brand).borderBottomColor,logoWidth:parseFloat(getComputedStyle(brand).borderBottomWidth),join:Math.abs(brand.getBoundingClientRect().bottom-bar.getBoundingClientRect().bottom),sw:parseFloat(style.borderInlineEndWidth),tw:parseFloat(top.borderBottomWidth),overflow:document.documentElement.scrollWidth-innerWidth,wide:el.offsetWidth,viewport:wrap.clientWidth}});assert.ok(position.offsets.length>=10&&position.offsets.every(([right,mid,glyph])=>right>=4&&right<=8&&mid<2&&glyph==="↕"),view+" stable sort placement "+JSON.stringify(position));assert.ok(position.rail===position.logoLine&&position.logoLine===position.border&&position.bar!=="rgb(255, 255, 255)"&&position.sw===1&&position.tw===1&&position.logoWidth===1&&position.join<=0.5&&position.overflow<=1&&position.wide>=position.viewport,view+" connected rail and inner table scroll "+JSON.stringify(position));}
+   const quick=page.getByRole("navigation",{name:"Billing quick filters"});for(const name of ["Paid","Due","Partial","All"]){const link=quick.getByRole("link",{name:new RegExp("^"+name,"i")});const count=Number((await link.locator("b").innerText()).replace(/,/g,""));await link.click();await page.waitForFunction(n=>document.querySelectorAll("#billing-list-table tbody tr[data-client-id]").length===n,count);assert.equal(await link.getAttribute("aria-current"),"page");}}
+   for(const w of [1248,1664,1920]){await page.setViewportSize({width:w,height:895});await page.waitForFunction(()=>document.querySelector("table[data-personal-grid=true]")?.offsetWidth>1000);const position=await table.evaluate(el=>{const visible=[...el.querySelectorAll("thead th .staff-sort")].filter(b=>b.getBoundingClientRect().width);const rail=document.querySelector(".j-sidebar"),bar=document.querySelector(".j-topbar"),brand=bar.querySelector(".j-brand"),style=getComputedStyle(rail),top=getComputedStyle(bar),wrap=el.closest(".client-roster-wrap")||el.parentElement;const offsets=visible.map(b=>{const a=b.closest("th").getBoundingClientRect(),r=b.getBoundingClientRect();return [a.right-r.right,Math.abs((a.y+a.height/2)-(r.y+r.height/2)),b.textContent]});return {offsets,rail:style.borderInlineEndColor,bar:top.backgroundColor,border:top.borderBottomColor,logoLine:getComputedStyle(brand).borderRightColor,logoWidth:parseFloat(getComputedStyle(brand).borderRightWidth),join:Math.abs(brand.getBoundingClientRect().bottom-bar.getBoundingClientRect().bottom),sw:parseFloat(style.borderInlineEndWidth),tw:parseFloat(top.borderBottomWidth),overflow:document.documentElement.scrollWidth-innerWidth,wide:el.offsetWidth,viewport:wrap.clientWidth}});assert.ok(position.offsets.length>=10&&position.offsets.every(([right,mid,glyph])=>right>=4&&right<=8&&mid<2&&glyph==="↕"),view+" stable sort placement "+JSON.stringify(position));assert.ok(position.rail===position.logoLine&&position.logoLine===position.border&&position.bar!=="rgb(255, 255, 255)"&&position.sw===1&&position.tw===1&&position.logoWidth===1&&position.join<=1&&position.overflow<=1&&position.wide>=position.viewport,view+" connected rail and inner table scroll "+JSON.stringify(position));}
    await page.setViewportSize({width:view==="billing"?1645:1600,height:view==="billing"?1193:760});
    const expected=["select","ledger-code","ledger-username","ledger-name","ledger-phone","ledger-zone","ledger-clientType","ledger-connectionType","ledger-package","ledger-speed","ledger-expire","ledger-monthly","ledger-received","ledger-vat","ledger-due","ledger-advance","ledger-paymentDate","ledger-server","control","status","actions"];
    // Check the compact Monitoring profile before exercising the full ledger.
@@ -365,7 +353,7 @@ async function checkLedgerSources(page,table,start,expected,view){
     const st=q=>getComputedStyle(el.querySelector(q)),name=st("td[data-ledger-key=name] .ledger-name-text");
     // Check the default English/Bangla stack on the actual table. Exercise the
     // optional Studio font separately, even when the sample names are Latin.
-    const fonts=await Promise.all([["Roboto","Clients"],["Noto Sans Bengali","বাংলা"],["Hind Siliguri","বাংলা"]].map(async([family,sample])=>{
+    const fonts=await Promise.all([["Plus Jakarta Sans","Clients"],["Noto Sans Bengali","বাংলা"],["Hind Siliguri","বাংলা"]].map(async([family,sample])=>{
      const style='700 14px "' +family+ '"';
      const faces=await document.fonts.load(style,sample);
      return faces.some(f=>f.status==="loaded"&&f.family.includes(family))&&document.fonts.check(style,sample);
@@ -374,9 +362,9 @@ async function checkLedgerSources(page,table,start,expected,view){
      body:parseFloat(st("tbody tr:nth-child(2) td[data-ledger-key=name]").fontSize),weight:Number(name.fontWeight),family:name.fontFamily,fonts};
    });
    assert.ok(textStyle.head>textStyle.first&&textStyle.first>textStyle.body&&textStyle.weight>=700&&
-    /Roboto.*Noto Sans Bengali/.test(textStyle.family)&&textStyle.fonts.every(Boolean),view+JSON.stringify(textStyle));
+    /Plus Jakarta Sans.*Inter.*Noto Sans Bengali/.test(textStyle.family)&&textStyle.fonts.every(Boolean),view+JSON.stringify(textStyle));
    const payment=table.locator("tr[data-ref-expanded=false] .billing-status-button.unpaid:enabled").first();await payment.waitFor();
-   for(const state of ["rest","hover","focus"]){if(state==="hover")await payment.hover();if(state==="focus")await payment.focus();const face=payment.locator(".staff-ledger-pay-label");assert.equal(await face.innerText(),"Pay Now");const g=await payment.evaluate(el=>{const b=el.getBoundingClientRect(),c=el.closest("td").getBoundingClientRect(),v=el.querySelector(".staff-ledger-pay-label").getBoundingClientRect();return {fit:b.x>=c.x-1&&b.right<=c.right+1&&v.x>=b.x&&v.right<=b.right+1,center:Math.abs(v.x+v.width/2-b.x-b.width/2),height:b.height}});assert.ok(g.fit&&g.center<2&&g.height>=23,view+" Pay Now fits the cell at "+state+JSON.stringify(g));}
+   for(const state of ["rest","hover","focus"]){if(state==="hover")await payment.hover();if(state==="focus")await payment.focus();const face=payment.locator(".staff-ledger-pay-label");assert.equal(await face.innerText(),view==="billing"?"Collect Bill":"Pay Now");const g=await payment.evaluate(el=>{const b=el.getBoundingClientRect(),c=el.closest("td").getBoundingClientRect(),v=el.querySelector(".staff-ledger-pay-label").getBoundingClientRect();return {fit:b.x>=c.x-1&&b.right<=c.right+1&&v.x>=b.x&&v.right<=b.right+1,center:Math.abs(v.x+v.width/2-b.x-b.width/2),height:b.height}});assert.ok(g.fit&&g.center<2&&g.height>=23,view+" Pay Now fits the cell at "+state+JSON.stringify(g));}
    const menu=tools.locator(".staff-col-settings>summary"),choice=tools.locator("[data-col-choice=ledger-name]");
    await editor.locator("summary").click();await editor.getByRole("button",{name:"Save",exact:true}).click();assert.equal(await editor.locator("details").getAttribute("open"),null);
    await menu.click();await page.locator(".staff-list-tools>strong").first().click();assert.equal(await tools.locator(".staff-col-settings").getAttribute("open"),null);
@@ -465,24 +453,24 @@ async function checkLedgerSources(page,table,start,expected,view){
     return {bg:css(".j-content").backgroundColor,dock:css(".j-staff-dock").position,dockVisible:css(".j-staff-dock").display!=="none",top:css(".j-topbar").position,overflow:document.documentElement.scrollWidth-innerWidth};
    });
    await checkShellShade(page,"light",view+" "+width);
-   assert.equal(metrics.bg,"rgb(248, 250, 252)");
-   assert.equal(metrics.dockVisible,width===360);assert.equal(metrics.top,"sticky");if(metrics.overflow>1)console.error(view,width,await page.evaluate(()=>[...document.querySelectorAll(".j-content *")].filter(e=>e.getBoundingClientRect().right>innerWidth+2).slice(0,12).map(e=>[e.tagName,e.className,Math.round(e.getBoundingClientRect().width)])));assert.ok(metrics.overflow<=1,view+" "+width+" "+JSON.stringify(metrics));
+   assert.equal(metrics.bg,"rgba(0, 0, 0, 0)");
+   assert.equal(metrics.dockVisible,width===360);assert.equal(metrics.top,"fixed");if(metrics.overflow>1)console.error(view,width,await page.evaluate(()=>[...document.querySelectorAll(".j-content *")].filter(e=>e.getBoundingClientRect().right>innerWidth+2).slice(0,12).map(e=>[e.tagName,e.className,Math.round(e.getBoundingClientRect().width)])));assert.ok(metrics.overflow<=1,view+" "+width+" "+JSON.stringify(metrics));
    if(width===360)assert.equal(metrics.dock,"fixed");
    if(view==="customers"){
     // Approved staff chrome and active menu follow the saved primary tint.
     const active=page.locator('.j-sidebar a[aria-current="page"]').first();
     async function checkActive(primary){
-     const expected=await expectedChrome(page,"light",primary);
+     const expected=primary==="#0284C7"?"rgb(124, 58, 237)":"rgb(170, 51, 0)";
      const seen=await active.evaluate(async el=>{
       const css=getComputedStyle(el);
       await Promise.allSettled(el.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
       return {paper:css.backgroundColor,ink:css.color,image:css.backgroundImage,shadow:css.boxShadow};});
-     assert.equal(seen.paper,expected.active);assert.equal(seen.ink,expected.ink);assert.equal(seen.image,"none");assert.match(seen.shadow,/inset/);
+     assert.equal(seen.paper,"rgba(0, 0, 0, 0)");assert.equal(seen.ink,expected);assert.match(seen.image,/^linear-gradient/);assert.match(seen.shadow,/inset/);
     }
-    await checkActive("#0088CC");
+    await checkActive("#0284C7");
     const original=await page.locator(".j-shell").evaluate(s=>{
      const style=s.getAttribute("style");
-     s.style.setProperty("--color-primary","#117733");s.style.setProperty("--color-accent","#aa3300");
+     s.style.setProperty("--ws-sky","#117733");s.style.setProperty("--ws-violet","#aa3300");
      s.style.setProperty("--bg-sidebar","#15324b");return style;
     });
     await checkActive("#117733");
@@ -501,7 +489,7 @@ async function checkLedgerSources(page,table,start,expected,view){
     let closedInvoiceHeight;
     if(compactBilling){
      assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters default closed");
-     assert.equal(await quick.isVisible(),false,"Closed Billing filters hide the quick bar");
+     assert.equal(await quick.isVisible(),true,"Quick tabs remain available alongside closed advanced filters");
      assert.equal(await search.isVisible(),true,"Closed Billing filters retain search");
      closedInvoiceHeight=(await firstInvoice.boundingBox()).height;
      await mobileFilter.click();
@@ -516,7 +504,7 @@ async function checkLedgerSources(page,table,start,expected,view){
      assert.equal(await page.locator(".bl-filter-tools .list-columns>summary").isVisible(),true,"Opened Billing filters expose column settings");
      await mobileFilter.click();
      assert.equal(await mobileFilter.getAttribute("aria-expanded"),"false","Billing mobile filters close again");
-     assert.equal(await quick.isVisible(),false,"Closing Billing filters restores compact quick bar state");
+     assert.equal(await quick.isVisible(),true,"Closing advanced filters retains quick tabs");
      assert.equal(await search.isVisible(),true,"Search remains reachable after closing filters");
      assert.ok(Math.abs((await firstInvoice.boundingBox()).height-closedInvoiceHeight)<1,"Filter toggle preserves compact Billing invoice row height");
     }
@@ -578,10 +566,10 @@ async function checkLedgerSources(page,table,start,expected,view){
     const layout=await row.evaluate(el=>{
       const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
       const get=q=>box(el.querySelector(q)),fields=["identity","package","control","status"].map(key=>get('[data-roster-group="'+key+'"]'));
-      return {row:box(el),fields,cells:["state","amount","date","month","received","due"].map(key=>get(".ref-invoice-"+key)),title:box(document.querySelector(".bl-head h1")),search:box(document.querySelector(".bl-main-filters")),tools:box(document.querySelector(".bl-head-actions"))};
+      return {row:box(el),invoice:el.querySelector(".bill-invoice")?.getBoundingClientRect().height||0,fields,cells:["state","amount","date","month","received","due"].map(key=>get(".ref-invoice-"+key)),title:box(document.querySelector(".bl-head h1")),search:box(document.querySelector(".bl-main-filters")),tools:box(document.querySelector(".bl-head-actions"))};
     });
     const [id,plan,control,action]=layout.fields,[state,amount,date,month,received,due]=layout.cells;
-    if(width===360){assert.ok(layout.row.h<=120&&layout.row.y<350,"Compact first invoice on phone");assert.ok(control.x<id.x&&id.x<state.x&&state.y<amount.y&&amount.y<action.y,"Photo/control, client metadata, and payment occupy the reference columns");assert.ok(date.x>=plan.x-1&&month.w===0&&received.w===0&&due.w===0,"Secondary ledger columns are folded on mobile");assert.ok(layout.tools.y>=layout.title.y+layout.title.h-1,"Toolbar clears the Billing title");}
+    if(width===360){assert.ok(layout.invoice>=25&&layout.row.h<=120&&layout.row.y<350,"Compact first invoice including its direct action on phone "+JSON.stringify(layout));assert.ok(control.x<id.x&&id.x<state.x&&state.y<amount.y&&amount.y<action.y,"Photo/control, client metadata, and payment occupy the reference columns");assert.ok(date.x>=plan.x-1&&month.w===0&&received.w===0&&due.w===0,"Secondary ledger columns are folded on mobile");assert.ok(layout.tools.y>=layout.title.y+layout.title.h-1,"Toolbar clears the Billing title");}
     else{assert.ok(layout.row.h<=55,"Compact reference ledger");assert.ok((await page.locator("#billing-list-table th[data-ledger-key=monthly]").boundingBox()).width>0);}
    }
    if(view==="billing"){const field=page.locator('[name=q][type=search]').last();assert.ok((await field.boundingBox()).width>100,"Readable billing search at "+width)}
@@ -628,13 +616,13 @@ async function checkLedgerSources(page,table,start,expected,view){
    await drawer.waitFor();
    await checkShellShade(page,theme,view+" open drawer "+width);
    const geometry=await drawer.evaluate(el=>{
-    const b=el.querySelector(".j-brand").getBoundingClientRect(),nav=el.querySelector(".j-nav"),n=nav.getBoundingClientRect(),foot=el.querySelector(".j-mobile-logout").getBoundingClientRect();
+    const b=el.querySelector(".j-menu-search").getBoundingClientRect(),nav=el.querySelector(".j-nav"),n=nav.getBoundingClientRect(),foot=el.querySelector(".j-mobile-logout").getBoundingClientRect();
     const links=Array.from(nav.querySelectorAll("a,summary")).filter(x=>x.getClientRects().length>0).map(x=>({height:x.getBoundingClientRect().height,scroll:x.scrollWidth,client:x.clientWidth}));
     return {header:b.height,navHeight:n.height,headerBottom:b.bottom,navTop:n.top,navBottom:n.bottom,footerTop:foot.top,links};
    });
-   assert.ok(geometry.header<=55&&geometry.navHeight>0,view+" compact independent drawer header");
+   assert.ok(geometry.header===28&&geometry.navHeight>0,view+" compact independent drawer header");
    assert.ok(geometry.headerBottom<=geometry.navTop+1&&geometry.navBottom<=geometry.footerTop+1,view+" drawer header/list/footer do not overlap");
-   assert.ok(geometry.links.length&&geometry.links.every(l=>l.height>=32&&l.height<=76&&l.scroll<=l.client+1),view+" compact readable menu items "+JSON.stringify(geometry.links));
+   assert.ok(geometry.links.length&&geometry.links.every(l=>l.height>=25&&l.height<=28&&l.client<=155),view+" compact readable menu items "+JSON.stringify(geometry.links));
    await page.locator(".j-sidebar-backdrop").click({position:{x:width-10,y:100}});
    await page.waitForFunction(()=>!document.querySelector(".j-sidebar").classList.contains("j-sidebar-open"));
   }

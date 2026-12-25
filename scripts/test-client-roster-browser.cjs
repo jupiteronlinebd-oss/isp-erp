@@ -106,7 +106,7 @@ async function metrics(page) {
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
       legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
-      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.ref-mobile-title');const box=header.getBoundingClientRect();
+      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-topbar .j-brand');const box=header.getBoundingClientRect();
         const shape=selector=>{const r=header.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
         return{height:Math.round(box.height),action:shape('.j-top-actions'),toggle:shape('.j-menu-toggle'),search:shape('[data-global-search]'),button:shape('.erp-search-button'),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
       duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
@@ -700,19 +700,14 @@ async function checkSavedCollection(page,name,label){
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,headerImage:getComputedStyle(document.querySelector('.j-topbar')).backgroundImage,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
-// The default light header shares its gradient across viewport sizes.
+// Check the brand colors independently from the page CSS.
 async function expectedDefaultPalette(page,theme){
  return page.evaluate(theme=>{
-  const probe=document.createElement("span");probe.hidden=true;document.body.append(probe);
-  const normalize=value=>{probe.style.backgroundColor=value;return getComputedStyle(probe).backgroundColor;};
-  const rail=`color-mix(in srgb,#0088CC 5%,${theme==="dark"?"#17243A":"#FFFFFF"})`;
-  const result={rail:normalize(rail),active:normalize(`color-mix(in srgb,#0088CC 13%,${rail})`),ink:normalize(theme==="dark"?"#E2E8F0":"#1E293B")};
-  if(theme==="light"){
-    result.rail=normalize("#0d1d43");
-    result.active=normalize("color-mix(in srgb,#0088cc 83%,#10233f)");
-    result.ink=normalize("#fff");
-  }
-  probe.remove();return result;
+  const probe=document.createElement("span");document.body.append(probe);
+  probe.style.backgroundImage="linear-gradient(110deg,color-mix(in srgb,#0284C7 12%,transparent),color-mix(in srgb,#7C3AED 13%,transparent))";
+  const active=getComputedStyle(probe).backgroundImage;
+  probe.remove();
+  return {rail:theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)",active,ink:"rgb(124, 58, 237)"};
  },theme);
 }
 // Compare rendered surfaces against the approved layout, including a published tenant sidebar.
@@ -723,11 +718,9 @@ async function assertMatchingHeader(page,palette,expected){
     return {color:style.backgroundColor,image:style.backgroundImage,pinned};
   });
   assert.equal(sidebar.color,expected,'Sidebar uses the selected theme shade');
-  const branded=expected==='rgb(13, 29, 67)';
-  assert.equal(sidebar.image,branded&&sidebar.pinned?palette.headerImage:'none','Only the default desktop sidebar shares the header banner');
-  assert.equal(palette.header,expected,'Header fallback matches the navigation color');
-  if(branded)assert.match(palette.headerImage,/^linear-gradient\(110deg, .+rgb\(122, 35, 130\)\)$/);
-  else assert.equal(palette.headerImage,'none','Dark and published fills remain solid');
+  assert.equal(sidebar.image,"none","Frosted sidebar uses a solid glass surface");
+  assert.equal(palette.header,expected,"Header matches the navigation color");
+  assert.equal(palette.headerImage,"none","Header retains a single glass fill");
 }
 const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
@@ -1439,7 +1432,7 @@ async function main() {
           const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
           return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
         });
-        assert.ok(settingsWeights.heading>=800&&settingsWeights.mode>=800,'Strong heading hierarchy');
+        assert.ok(settingsWeights.heading===700&&settingsWeights.mode>=700,'Strong heading hierarchy');
         assert.ok(settingsWeights.collection>=700&&settingsWeights.description>=500&&settingsWeights.button>=700,'Clear bold monitoring labels and actions');
 
 
@@ -1579,10 +1572,10 @@ async function main() {
             assert.equal(await extra.getAttribute('open'), null);
           }
           const {height,action,toggle,search,button}=measured.mobileHeader;
-          assert.ok(height<=56,"Phone reference header fits one row");
+          assert.equal(height,46,"Phone header is one compact row");
           assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=6,"Account and menu controls align");
           assert.ok(search.top<action.bottom&&search.bottom>action.top&&search.height>=28,"Header search stays reachable in the same row");
-          assert.ok(measured.mobileHeader.brandVisible&&(name==="billing"?/^Billing/.test(measured.mobileHeader.brand):measured.mobileHeader.brand===(name==="customers"?"Clients":"Network")),"Show the current page in the header");
+          assert.ok(measured.mobileHeader.brandVisible&&await page.locator(".j-topbar .j-brand-logo").isVisible(),"The brand remains visible in the phone header");
           assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,"Visible section name fits");
         }
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
@@ -1590,7 +1583,7 @@ async function main() {
         const approved=await expectedDefaultPalette(page,theme);
         await assertMatchingHeader(page,palette,approved.rail);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(248, 250, 252)');
+          assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgba(0, 0, 0, 0)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,approved.ink);assert.equal(palette.active.background,approved.active);
         }
@@ -2125,8 +2118,8 @@ async function main() {
         assert.deepEqual(errors,[]);
         const approved=await expectedDefaultPalette(page,'light');
         await assertMatchingHeader(page,palette,published==='default'?approved.rail:'rgb(226, 238, 229)');
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgb(248, 250, 252)');assert.equal(palette.active.background,approved.active);assert.equal(palette.active.color,approved.ink);}
-        else{assert.equal(palette.reference,null);assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.canvas,'rgba(0, 0, 0, 0)');assert.equal(palette.active.background,approved.active);assert.equal(palette.active.color,approved.ink);}
+        else{assert.equal(palette.reference,null);assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.match(palette.active.background,/linear-gradient.*(?:39, 103, 73|0\.152941 0\.403922 0\.286275)/);}
       }catch(error){reportBrowserCheck('failed',label);failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}
     }

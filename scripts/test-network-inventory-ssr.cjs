@@ -910,7 +910,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   // The compact header keeps both links, adding the ticket count (or its
   // localized unavailable state) to the accessible name of the support pill.
   assert.match(shell,/data-header-shortcut="support"\s+aria-label=\{t\("Open tickets"\)\+" "\+\(stats\?\.openTickets==null\?t\("Unavailable"\):headerBadgeText\(stats.openTickets\)\)\}/);
-  assert.match(shell,/if\(showSupportShortcut\)headerShortcuts=\[\{id:"tickets",to:"\/support",label:t\("Open Ticket"\)\}\]/);
+  assert.match(shell,/item.id==="tickets"\?showSupportShortcut:/);
+  assert.match(shell,/item.id!=="tickets"\|\|showSupportShortcut/);
   assert.match(shell,/menuVisible\("\/billing\/list"\) && <NavLink[^\n]*to="\/billing\/list\?payment_status=due" aria-label=\{t\("Unpaid invoices"\)\}/);
   const labelsEn=loadLocalTypescript("app/locales/en.ts").en;
   const labelsBn=loadLocalTypescript("app/locales/bn.ts").bn;

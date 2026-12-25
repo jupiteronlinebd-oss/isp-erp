@@ -73,7 +73,9 @@ for(const lang of ["en","bn"]){
  assert.ok(pendingOffHtml.includes('href="/customers"'))
  assert.ok(hrefs.includes("/payments?tab=gateways"))
  assert.ok(!hrefs.includes("/payments"),"redundant Payments link removed")
- const billing=html.slice(html.indexOf('data-sidebar-section="billing"'),html.indexOf('data-sidebar-section="network"'))
+ assert.equal((html.match(/data-menu-key="section\.system\.settings"/g)||[]).length,1)
+ assert.doesNotMatch(html.slice(0,html.indexOf('data-sidebar-section="system"')),/section\.[a-z]+\.settings/)
+ const billing=system
  assert.ok(billing.indexOf("section.billing.settings")>=0 && billing.indexOf("/payments?tab=gateways")>billing.indexOf("section.billing.settings"),"Gateway remains under Billing & Payment Settings")
  assert.ok(hrefs.includes("/modules/sms#master-sms"))
  assert.ok(hrefs.includes("/#overview-heading"))

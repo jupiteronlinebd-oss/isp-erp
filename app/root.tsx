@@ -46,7 +46,7 @@ import { readPendingClientCount } from "./lib/pending-clients.server";
 import { getStaffSession, sessionVerifyReason, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
@@ -61,6 +61,9 @@ import "./styles/global-layout-margins.css";
 import "./styles/unified-search.css";
 import "./styles/support-assistant.css";
 import "./styles/monitoring-product.css";
+import "./styles/workspace-theme.css";
+import { SidebarSearch } from "./components/SidebarSearch";
+import {defaultTopMenu,topMenuItems} from "./lib/dashboard-layout";
 import { SupportLauncher } from "./components/SupportLauncher";
 import { useCustomerUpdates } from "./lib/customer-updates";
 
@@ -279,7 +282,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
         <style>{`
           @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
-          :root{font-family:'Inter','Hind Siliguri',Arial,Tahoma,sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+          :root{font-family:'Plus Jakarta Sans',Inter,'Noto Sans Bengali','Hind Siliguri',Arial,sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
           *{box-sizing:border-box}html,body{margin:0;min-height:100%;}body{font-size:15px;line-height:1.45}a{color:inherit;text-decoration:none}button,input{font:inherit}
           :root{--navy:#12344a;--navy2:#1b526e;--blue:#079bd3;--muted:#68758a;--line:#dce6ed;--surface:#fff;--brand-accent:#8d278f;--jupiter-purple:#8d278f;--jupiter-purple-dark:#65216f;--jupiter-cyan:#079bd3;--jupiter-cyan-soft:#e8f8ff}
           /* Shared ERP theme: dashboard, sidebar, header, content and common controls. */
@@ -372,6 +375,7 @@ export default function App() {
   const hardwareVisible=(path:string)=>{if(!menuVisible(path))return false;if(path==="/network/collector/ubuntu")return !!(rootData&&"collectorOperator" in rootData&&rootData.collectorOperator);if(path==="/network/collector")return !!(rootData&&"vendorMib" in rootData&&rootData.vendorMib);if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
   const showNocLink=rootData&&"showNocDesk" in rootData&&rootData.showNocDesk&&menuVisible("/support/noc");
   const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.flatMap(item=>{
+    if(!item.visible)return [];
     const path=item.routeKey&&destinations[item.routeKey]?.path;
     if(path&&(!menuVisible(path)||(!smsEnabled&&path==="/modules/sms")))return [];
     const children=visibleMenu(item.children);
@@ -499,10 +503,18 @@ export default function App() {
   const {language:uiLanguage,t,select:setUiLanguage}=useUiLanguage();
   const centralized=Boolean(rootData&&"studioTools" in rootData&&rootData.studioTools?.length);
   // Dashboard actions come from the saved, permission-filtered dashboard menu.
-  // Other staff pages keep the existing ticket shortcut without dashboard telemetry.
+  // Off the dashboard, only use projected destinations. No extra telemetry requests.
   let headerShortcuts:DashboardHeaderReceipt["pills"]=[];
   if(location.pathname!=="/"){
-    if(showSupportShortcut)headerShortcuts=[{id:"tickets",to:"/support",label:t("Open Ticket")}];
+    const granted=(permission:string)=>sessionPermissions.includes("*")||sessionPermissions.includes(permission);
+    const projected=(path:string)=>(!!menuToken(path)||(rootData&&"groupedSidebar" in rootData&&rootData.groupedSidebar===false))&&hardwareVisible(path);
+    headerShortcuts=topMenuItems.filter(item=>defaultTopMenu.includes(item.id)&&(
+      item.id==="tickets"?showSupportShortcut:projected(item.to)&&(
+      item.id==="routers"?granted("network.mikrotik.view"):
+      item.id==="newClient"?granted("customers.create")&&granted("customers.view"):
+      item.id==="receive"&&granted("billing.view"))))
+      .map(item=>({id:item.id,to:item.to,label:item.id==="routers"?t("Router Online"):
+        (item.id==="newClient"?"＋ ":"")+t(item.label)}));
   }else if(sessionRole&&dashboardHeaderReceipt&&dashboardHeaderReceipt.staffId===currentStaffId&&
       dashboardHeaderReceipt.permissions===JSON.stringify([...sessionPermissions].sort())){
     headerShortcuts=dashboardHeaderReceipt.pills.filter(item=>
@@ -621,6 +633,8 @@ export default function App() {
   const legacySettingsGroup = !publishedMenu && canUseMaster
     ? navGroups.flatMap(group => group.items).find(item => item.to === "/modules/settings")
     : undefined;
+  const legacyReports=publishedMenu?[]:btrcReportItems.filter(item=>menuVisible(item.path)&&
+    (canUseMaster||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission)));
   const legacyPaths = new Set<string>(legacySettingsGroup ? [legacySettingsGroup.to] : []);
   function includeLegacy(children: NavItem[]) {
     for (const child of children) {
@@ -683,11 +697,12 @@ export default function App() {
   const usesDefaultType = (!typography || (typography.fontFamily===shippedTheme?.typography.fontFamily &&
     typography.body.weight===shippedTheme?.typography.body.weight && typography.table.weight===shippedTheme?.typography.table.weight)) &&
     (!studio || (studio.fontStyle===DEFAULT_APPEARANCE_CONFIG.fontStyle && studio.fontWeight===DEFAULT_APPEARANCE_CONFIG.fontWeight));
-  const referenceChrome = usesDefaultPalette && !studioStyle && erpTheme==="light" &&
+  const defaultSurfaces = usesDefaultPalette && !studioStyle &&
     (!studio || (studio.primary.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.primary &&
       studio.accent.toUpperCase()===DEFAULT_APPEARANCE_CONFIG.accent));
+  const referenceChrome=defaultSurfaces&&erpTheme==="light";
   return (
-    <UnifiedAppShell data-staff-typography={usesDefaultType?"default":undefined} data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell data-workspace-surface={defaultSurfaces?"default":"custom"} data-staff-typography={usesDefaultType?"default":undefined} data-reference-chrome={referenceChrome||undefined} data-studio-theme={studioStyle?"active":undefined} data-studio-compact={s?.compact||undefined} studioStyle={studioStyle} data-jupiter-brand={usesDefaultPalette?"default":"tenant"} className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       <style>{`.studio-native-nav{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.75rem;margin-block-end:.75rem;border:1px solid var(--surface-border);border-radius:var(--radius-card);background:var(--bg-surface);color:var(--color-text-main)}
       .studio-native-nav nav{display:flex;flex-wrap:wrap;gap:.65rem}.studio-native-nav label,.studio-native-nav select{min-width:0;max-width:100%}
       .studio-native-nav label{display:grid;gap:.25rem}.studio-native-nav a{color:inherit}
@@ -699,10 +714,7 @@ export default function App() {
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label={t("Close navigation menu")} className={"j-sidebar-backdrop" + (drawerLayout && drawerOpen ? " j-backdrop-open" : "")} onClick={() => {setDrawerOpen(false); sidebarTrigger.current?.focus();}} />
       <aside id="staff-sidebar" className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
-        <a href="/" className="j-brand" aria-label="JupiterBD ERP dashboard">
-          {brand?.logoMode!=="hidden"&&<span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src={brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg?v=20261122-ref"} alt="" /></span>}
-          <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
-        </a>
+        <SidebarSearch key={location.pathname+uiLanguage} bn={uiLanguage==="bn"}/>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setDrawerOpen(false); }}>
           {publishedMenu?<PublishedMenu items={workspace.sidebar} lang={uiLanguage}
             directory={{
@@ -719,17 +731,17 @@ export default function App() {
                       ||sessionRole==="admin"||sessionRole==="super_admin"
                       ||sessionPermissions.includes("hrm.view")
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.to === "/modules/settings" && workspace.master
-                        ? <PublishedMenu key={item.to} items={[workspace.master]} lang={uiLanguage} activeRouteKey={masterActive?"settings-master":undefined}/> : item.label === "Report" ? (
-                <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-                  <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">
-                    <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
-            {btrcReportItems.some(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission)))&&<details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc")||location.pathname.startsWith("/btrc/")||location.pathname.startsWith("/network/accounting")}>
-              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-              <div className="j-subnav">{btrcReportItems.filter(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission))).map(item=><NavLink key={item.path} to={item.path}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?item.bn:item.en}</NavLink>)}</div>
-            </details>}
-                  </div>
-                </details>
+                        ? <details key={item.to} className="j-nav-parent" open={masterActive||location.pathname.startsWith("/settings")}>
+                          <summary data-menu-key="Settings"><StaffMenuIcon path={item.to}/>{t("Settings")}</summary>
+                          <div className="j-subnav"><PublishedMenu items={[workspace.master]} lang={uiLanguage} activeRouteKey={masterActive?"settings-master":undefined}/></div>
+                        </details> : item.label === "Report" ? (
+                <Fragment key={item.to}>
+                  <NavLink to="/modules/reports"><StaffMenuIcon path={item.to}/>{t("Report Overview")}</NavLink>
+                  {legacyReports.length>0&&<details className="j-nav-parent" open={legacyReports.some(({path})=>path===location.pathname)}>
+                    <summary data-menu-key="BTRC"><StaffMenuIcon path="/modules/reports"/>{uiLanguage==="bn"?"বিটিআরসি রিপোর্ট":"BTRC Reports"}</summary>
+                    <div className="j-subnav">{legacyReports.map(report=><NavLink key={report.path} to={report.path}>{report[uiLanguage]}</NavLink>)}</div>
+                  </details>}
+                </Fragment>
               ) : item.label === "Network" ? (
           <NetworkManagementNav key={item.to} allowed={path=>hardwareVisible(path)&&(path!==clientMonitoringLink.to||!hardwareVisible("/customers"))} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}/>
               ) : item.children ? (
@@ -749,14 +761,14 @@ export default function App() {
                     {item.label==="Clients"&&<>
                       {item.children.filter(child=>["/customers/requests","/customers/new"].includes(child.to)&&menuVisible(child.to)&&
                         (child.to!=="/customers/new"||sessionPermissions.some(p=>p==="*"||p==="customers.create")))
-                        .map(child=><NavLink key={child.to} to={child.to} end><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}
+                        .map(child=><NavLink key={child.to} to={child.to} end>{t(child.label)}</NavLink>)}
                       {menuVisible(inactivePendingClientsLink.to)&&<a href={clientLifecycleLinks.pending.to} data-menu-key={inactivePendingClientsLink.key} data-client-lifecycle="pending"
-                        aria-current={clientLifecycleStatus(location.pathname,location.search)==="pending"?"page":undefined} className={clientLifecycleStatus(location.pathname,location.search)==="pending"?"active":undefined}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientLifecycleLinks.pending.bn:clientLifecycleLinks.pending.label}</a>}
-                      {menuVisible("/customers")&&<NavLink to="/customers" end><span className="j-nav-icon">◦</span>{t("Client List")}</NavLink>}
-                      {monitoringVisible&&<NavLink to={clientMonitoringLink.to} end data-menu-key={clientMonitoringLink.key}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
+                        aria-current={clientLifecycleStatus(location.pathname,location.search)==="pending"?"page":undefined} className={clientLifecycleStatus(location.pathname,location.search)==="pending"?"active":undefined}>{uiLanguage==="bn"?clientLifecycleLinks.pending.bn:clientLifecycleLinks.pending.label}</a>}
+                      {menuVisible("/customers")&&<NavLink to="/customers" end>{t("Client List")}</NavLink>}
+                      {monitoringVisible&&<NavLink to={clientMonitoringLink.to} end data-menu-key={clientMonitoringLink.key}>{uiLanguage==="bn"?clientMonitoringLink.bn:clientMonitoringLink.label}</NavLink>}
                       {menuVisible(inactivePendingClientsLink.to)&&<a href={clientLifecycleLinks.inactive.to} data-menu-key={inactivePendingClientsLink.key} data-client-lifecycle="inactive"
-                        aria-current={clientLifecycleStatus(location.pathname,location.search)==="inactive"?"page":undefined} className={clientLifecycleStatus(location.pathname,location.search)==="inactive"?"active":undefined}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?clientLifecycleLinks.inactive.bn:clientLifecycleLinks.inactive.label}</a>}
-                      {menuVisible("/customers/left")&&<NavLink to="/customers/left" end><span className="j-nav-icon">◦</span>{t("Left Client")}</NavLink>}
+                        aria-current={clientLifecycleStatus(location.pathname,location.search)==="inactive"?"page":undefined} className={clientLifecycleStatus(location.pathname,location.search)==="inactive"?"active":undefined}>{uiLanguage==="bn"?clientLifecycleLinks.inactive.bn:clientLifecycleLinks.inactive.label}</a>}
+                      {menuVisible("/customers/left")&&<NavLink to="/customers/left" end>{t("Left Client")}</NavLink>}
                     </>}
                     {item.children.filter(child=>{
                       if(!menuVisible(child.to))return false;
@@ -794,10 +806,10 @@ export default function App() {
                       return false;
                     }).map((child) => child.children ? (
                     <details key={child.label} className="j-nav-parent" open={location.pathname===child.to || child.children.some(nested=>location.pathname===nested.to) || location.pathname.startsWith("/configuration/")}>
-                      <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      <summary data-menu-key={child.to}>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to} end={child.end||child.to==="/settings"||child.to==="/network"||(child.to==="/customers"&&(location.pathname===inactivePendingClientsLink.to||/^\/customers\/left(?:\/|$)/.test(location.pathname)))}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"&&child.bn?child.bn:t(child.label)}</NavLink>)}
+                  ) : <NavLink key={child.label} to={child.to} end={child.end||child.to==="/settings"||child.to==="/network"||(child.to==="/customers"&&(location.pathname===inactivePendingClientsLink.to||/^\/customers\/left(?:\/|$)/.test(location.pathname)))}>{uiLanguage==="bn"&&child.bn?child.bn:t(child.label)}</NavLink>)}
                     {item.to==="/support" && showNocLink &&
                       <NavLink data-menu-key="smart-noc" to="/support/noc">{t("Smart NOC & Live Chat")}</NavLink>}
                   </div>
@@ -821,8 +833,8 @@ export default function App() {
           </section>}
           {!centralized&&<AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>}
         </nav>
-        <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
-        <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
+        <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></svg>{t("Logout")}</button></form>
+
       </aside>
       <section className="j-main">
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
@@ -832,6 +844,10 @@ export default function App() {
               <path d={sidebarOpen?"M5 5l14 14M19 5 5 19":"M3 5h18M3 12h18M3 19h18"}/>
             </svg>
           </button>
+        <a href={menuVisible("/")?"/":undefined} className="j-brand" aria-label={brand?.companyName||t("Dashboard")}>
+          {brand?.logoMode!=="hidden"&&<span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src={brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg?v=20261122-ref"} alt="" /></span>}
+          <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
+        </a>
           {sessionRole&&<span className="ref-mobile-title">
             {location.pathname==="/billing/list"?<>
               <b>{t("Billing")}</b><small className="ref-bill-platform">{brand?.companyName||"JupiterBD ERP"}</small>
@@ -856,15 +872,19 @@ export default function App() {
           </div>}
           {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
             {headerShortcuts.map(item=>item.id==="tickets"?
-              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut="support"
+              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} title={item.label} data-header-shortcut="support"
                 aria-label={t("Open tickets")+" "+(stats?.openTickets==null?t("Unavailable"):headerBadgeText(stats.openTickets))}>
-                {location.pathname!=="/"&&<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                {<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                   <path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4Z M15 6v2m0 3v2m0 3v2"/>
                 </svg>}
                 <span>{item.label}</span><b>{headerBadgeText(stats?.openTickets)}</b>
               </NavLink>:
-              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut={item.id}>
-                <span>{item.label}</span>{item.title&&<small>{item.title}</small>}
+              <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut={item.id}
+                aria-label={item.label} title={[item.label,item.title].filter(Boolean).join(" · ")}
+                data-observed={item.id==="routers"&&/^● [1-9১-৯]/.test(item.label)||undefined}>
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={item.id==="routers"?referencePaths.router:item.id==="newClient"?"M4 12h16M12 4v16":referencePaths.invoice}/>
+                </svg><span>{item.label.replace(/^(?:[＋৳] |[●○] )/,"")}</span>
               </NavLink>)}
           </nav>}
           <div className="j-top-actions">
@@ -872,7 +892,8 @@ export default function App() {
               <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
             )}
             {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
-            <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
+            <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><span aria-hidden="true">|</span><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>
+            <div className="j-header-preferences" hidden={!subscription||!menuVisible("/settings/software-subscription")} ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
             }}>
               <button type="button" className="j-preferences-trigger" data-menu-key="display-language" ref={preferencesTrigger} aria-label={t("Display & language")} aria-expanded={preferencesOpen} aria-controls="j-header-preferences-panel" onClick={()=>setPreferencesOpen(value=>!value)}>
@@ -880,11 +901,10 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
-            {sessionRole&&rootData&&"canManageTeam" in rootData&&rootData.canManageTeam&&<NavLink to="/team-access">{t("Team access")}</NavLink>}
-            <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
+{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
-            name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
+            </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")} title={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 10a7 7 0 1 1 14 0q0 4 2 7H3q2-3 2-7ZM10 20q2 3 4 0"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
+            canManageTeam={!!(rootData&&"canManageTeam" in rootData&&rootData.canManageTeam)} name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-network-page={networkWorkspaceActive||undefined}><UiLanguageContext.Provider value={uiLanguage}>
