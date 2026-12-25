@@ -1,3 +1,6 @@
+import {entryPresets,fixedPassword} from "../lib/onboarding-settings.server";
+import {entryTools,traceWrite} from "../lib/onboarding-data.server";
+import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips,useEntryDefaults} from "../components/ClientWorkflow";
 import {customerCreationReceipt,customerFormSignature} from "../../src/core/idempotency";
 import {committedSummaryChange,unrestrictedDashboardScope} from "../../src/core/cacheLayer";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
@@ -55,7 +58,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
   const policy=configuredProtocols(await networkPolicy(env.DB),configRows.results);
-  return { requestId:crypto.randomUUID(),studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { tools:await entryTools(env,session,layout),presets:await entryPresets(env),requestId:crypto.randomUUID(),studio:await studioFieldsFor(env,"customer"),policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -138,6 +141,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const rules=new Map(layout.fields.map(f=>[f.id,f]));
   const needed=(id:string)=>entryRequired(rules.get(id)!,conditions);
   const customValues:Record<string,string>={};
+  let trace;
+  try{trace=await traceWrite(env,layout,form)}catch(error){return {error:(error as Error).message}}
+  if(form.get("use_fixed")==="yes"&&!input.pppoe_secret&&!rules.get("pppoe_secret")?.hidden&&(binding?.protocol_type??input.protocol_type)==="pppoe"){
+    try{input.pppoe_secret=await fixedPassword(env,form)}catch{return {field:"pppoe_secret",error:"Review the current PPPoE default or enter a password."}}
+  }
   if(rules.get("ekyc")?.hidden && (form.get("onboarding_ekyc")==="1" || (form.get("kyc_document_image") as File|null)?.size)) return {error:"Smart KYC is hidden in the current form."};
   if(rules.get("location")?.hidden && (form.get("latitude") || form.get("longitude"))) return {error:"Location is hidden in the current form."};
   for(const field of layout.fields) {
@@ -340,7 +348,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn,studioWrites,receipt?.stamp());
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding,nameBn,trace?[trace,...studioWrites]:studioWrites,receipt?.stamp());
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -403,6 +411,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       }
     }
     if(receipt)await receipt.complete(customerId);
+    context.cloudflare.ctx?.waitUntil(import("../lib/onboarding-sync.server").then(({afterClientSave})=>afterClientSave(env,session,request,customerId)).catch(()=>{}));
     return redirect("/customers");
   } catch (error) {
     // A failed response can follow a committed customer insert. Only clean up
@@ -605,7 +614,8 @@ export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const navigation=useNavigation(), location=useLocation(), guardSubmit=useSubmissionGuard();
   const submitting=matchesSubmission(navigation,location.pathname);
-  const { requestId,studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { tools,presets,requestId,studio,policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,joiningDate,suggestedCode,suggestedUsername,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const auto=useEntryDefaults(presets,suggestedCode,suggestedUsername);
   const createRequestId=useRef(requestId);
   const choices=(category:string)=>configurationChoices(configOptions||[],category);
   const result = useActionData<typeof action>();
@@ -614,7 +624,8 @@ export default function NewCustomerPage() {
   const [quickZoneName,setQuickZoneName] = useState("");
   const [quickSubZoneName,setQuickSubZoneName] = useState("");
   const [quickBoxName,setQuickBoxName] = useState("");
-  const initialZone=zones.length===1?String(zones[0].id):"";
+  const defaultZone=presets?.enabled.zone?zones.find(z=>String(z.id)===presets.zone):null;
+  const initialZone=presets?(defaultZone&&!presets.clean?String(defaultZone.id):""):zones.length===1?String(zones[0].id):"";
   const initialSubZones=subZones.filter(item=>String(item.parent_id)===initialZone);
   const [zoneId,setZoneId] = useState(initialZone);
   const [subZoneId,setSubZoneId] = useState(initialSubZones.length===1?String(initialSubZones[0].id):"");
@@ -623,7 +634,7 @@ export default function NewCustomerPage() {
   const [permanentAddress,setPermanentAddress]=useState("");
   const [protocol,setProtocol]=useState(choices("protocol-type").length===1?choices("protocol-type")[0].value:"");
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
-  const [selectedPackageId,setSelectedPackageId] = useState(packages.length===1?String(packages[0].id):"");
+  const [selectedPackageId,setSelectedPackageId] = useState(presets?(presets.enabled.package&&!presets.clean&&packages.some(p=>String(p.id)===presets.package)?presets.package:""):packages.length===1?String(packages[0].id):"");
   const [smartKycBusy,setKycBusy] = useState(false);
   const [nidFrontBusy,setNidFrontBusy] = useState(false);
   const [nidBackBusy,setNidBackBusy] = useState(false);
@@ -632,7 +643,7 @@ export default function NewCustomerPage() {
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
   const selectedPackage = packages.find((item:any)=>String(item.id)===selectedPackageId);
-  const billingDefault=choices("billing-status").find(x=>x.value==="active")?.value||"";
+  const billingDefault=presets?(presets.enabled.status&&!presets.clean&&choices("billing-status").some(i=>i.value===presets.status)?presets.status:""):choices("billing-status").find(x=>x.value==="active")?.value||"";
   const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:billingDefault});
   const conditions={...conditionValues,protocol_type:protocol};
   const required=(id:string)=>{const spec=layout.fields.find(f=>f.id===id);return !!spec && entryRequired(spec,conditions);};
@@ -653,7 +664,7 @@ export default function NewCustomerPage() {
     return t(label);
   }
   const inputs:Record<string,React.ReactNode>={
-    name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
+    name:<Field required={required("name")} label={fieldLabel("name")} name="name" placeholder="Full name as on ID"/>,
     name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn"/>,
     father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
     mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
@@ -669,7 +680,7 @@ export default function NewCustomerPage() {
     nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")} onScanBusyChange={setNidBackBusy}/>,
     mobile_number:<Field required={required("mobile_number")} label={fieldLabel("mobile_number")} name="mobile_number" type="tel"/>,
     phone:<Field required={required("phone")} label={fieldLabel("phone")} name="phone" type="tel"/>,
-    email:<div className="client-span-two"><Field required={required("email")} label={fieldLabel("email")} name="email" type="email"/></div>,
+    email:<div><Field name="email" label={fieldLabel("email")} required={required("email")}><input type="email" {...auto.email} required={required("email")} style={inputStyle}/></Field>{auto.emailHint}</div>,
     district:<Field required={required("district")} label={fieldLabel("district")} name="district"><select name="district" required={required("district")} style={inputStyle}><option value="">{t("Select")}</option>{choices("district").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     upazila:<Field required={required("upazila")} label={fieldLabel("upazila")} name="upazila"><select name="upazila" required={required("upazila")} style={inputStyle}><option value="">{t("Select")}</option>{choices("upazila").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     road_number:<Field required={required("road_number")} label={fieldLabel("road_number")} name="road_number"/>,
@@ -685,57 +696,59 @@ export default function NewCustomerPage() {
           <input readOnly aria-label={t("Server")} style={inputStyle} value={selectedPackage?.server_name || ""} placeholder={selectedPackage?t("No linked server"):t("Select Package")}/>
         </Field>,
     protocol_type:<Field required={required("protocol_type")} label={fieldLabel("protocol_type")} name="protocol_type"><select required={required("protocol_type")} name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={inputStyle}><option value="">{t("Select Protocol")}</option>{choices("protocol-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
-    zone:<div className="client-form-stack">
+    zone:<div className="client-form-stack">{presets?.clean&&defaultZone&&<div className="workflow-chips"><button type="button" onClick={()=>{setZoneId(String(defaultZone.id));setSubZoneId("")}}>{String(defaultZone.name)}</button></div>}
           <Field required={required("zone")} label={fieldLabel("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+          {canManageLocations && <div className="client-location-add"><strong style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"default"}}>＋ Add Zone</strong><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</div>}
         </div>,
     sub_zone:<div className="client-form-stack">
           <Field required={required("sub_zone")} label={fieldLabel("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+          {canManageLocations && <div className="client-location-add"><strong style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</strong><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</div>}
         </div>,
     box_id:<div className="client-form-stack">
           <Field required={required("box_id")} label={fieldLabel("box_id")} name="box_id"><select required={required("box_id")} name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+          {canManageLocations && <div className="client-location-add"><strong style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</strong><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</div>}
         </div>,
     connection_type:<Field required={required("connection_type")} label={fieldLabel("connection_type")} name="connection_type"><select required={required("connection_type")} name="connection_type" defaultValue={choices("connection-type").length===1?choices("connection-type")[0].value:""} style={inputStyle}><option value="">Select</option>{choices("connection-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     cable_requirement_m:<Field required={required("cable_requirement_m")} label={fieldLabel("cable_requirement_m")} name="cable_requirement_m" type="number"/>,
-    fiber_code:<Field required={required("fiber_code")} label={fieldLabel("fiber_code")} name="fiber_code"/>,
+    fiber_code:<Field required={required("fiber_code")} label={fieldLabel("fiber_code")} name="fiber_code" placeholder="Cable or route reference"/>,
     core_number:<Field required={required("core_number")} label={fieldLabel("core_number")} name="core_number"/>,
-    core_color:<Field required={required("core_color")} label={fieldLabel("core_color")} name="core_color"/>,
+    core_color:<CoreColor label={fieldLabel("core_color")} required={required("core_color")} />,
     device_type:<Field required={required("device_type")} label={fieldLabel("device_type")} name="device_type"/>,
-    device_serial:<div className="client-form-stack"><Field required={required("device_serial")} label={fieldLabel("device_serial")} name="device_serial"/><CustomerMacScanner targetName="device_serial"/></div>,
+    device_serial:<div className="client-form-stack"><Field required={required("device_serial")} label={fieldLabel("device_serial")} name="device_serial" placeholder="ONU MAC / serial number"/><CustomerMacScanner targetName="device_serial"/></div>,
     vendor:<Field required={required("vendor")} label={fieldLabel("vendor")} name="vendor"/>,
     purchase_date:<Field required={required("purchase_date")} label={fieldLabel("purchase_date")} name="purchase_date" type="date"/>,
-    client_code:<Field required={required("client_code")} label={fieldLabel("client_code")} name="client_code" defaultValue={suggestedCode} placeholder={required("client_code")?"":t("Auto-generated if empty")}/>,
-    package_id:<Field required={required("package_id")} label={fieldLabel("package_id")} name="package_id"><select required={required("package_id")} name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} ref={packageControl} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>,
+    client_code:<div><Field name="client_code" label={fieldLabel("client_code")} required={required("client_code")}><input type="text" {...auto.code} required={required("client_code")} style={inputStyle}/></Field>{auto.codeHint}</div>,
+    package_id:<div className="workflow-wide"><Field required={required("package_id")} label={fieldLabel("package_id")} name="package_id"><select required={required("package_id")} name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} ref={packageControl} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field><Chips items={(packages as {id:number;name:string}[]).map(p=>({value:String(p.id),label:p.name}))} active={selectedPackageId} onPick={v=>{setSelectedPackageId(v);}}/></div>,
     monthly_bill_override:<MonthlyBillField label={fieldLabel("monthly_bill_override")} key={selectedPackageId} price={selectedPackage?.price??null} editable={canEditMonthlyBill}/>,
     mikrotik_profile:<Field required={required("mikrotik_profile")} label={fieldLabel("mikrotik_profile")} name="mikrotik_profile"><input required={required("mikrotik_profile")} key={selectedPackageId} name="mikrotik_profile" style={inputStyle} readOnly={!!selectedPackage?.profile_name} defaultValue={selectedPackage?.profile_name || ""} placeholder={t("Router profile name")}/></Field>,
     client_type:<Field required={required("client_type")} label={fieldLabel("client_type")} name="client_type"><select required={required("client_type")} name="client_type" defaultValue={choices("client-type").length===1?choices("client-type")[0].value:""} style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
-    billing_status:<Field required={required("billing_status")} label={fieldLabel("billing_status")} name="billing_status"><select required={required("billing_status")} name="billing_status" defaultValue={billingDefault} style={inputStyle}><option value="">{t("Select")}</option>{choices("billing-status").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
-    username:<Field required={required("username")} label={fieldLabel("username")} name="username" defaultValue={suggestedUsername} placeholder="User login or IP"/>,
+    billing_status:<ClientStatus name="billing_status" items={choices("billing-status")} initial={conditionValues.billing_status} required={required("billing_status")} invoice={tools?.invoice??null} onPick={v=>setConditionValues(old=>({...old,billing_status:v}))}/>,
+    username:<div><Field name="username" label={fieldLabel("username")} required={required("username")}><input type="text" {...auto.login} required={required("username")} style={inputStyle}/></Field>{auto.userHint}</div>,
     pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="new-client-password">{fieldLabel("pppoe_secret")}{required("pppoe_secret") && <em className="client-required" aria-hidden="true"> *</em>}</label>
-          <div className="client-password"><input id="new-client-password" name="pppoe_secret" required={required("pppoe_secret")} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={inputStyle}/><button type="button" aria-controls="new-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"}>{t(showPppoeSecret?"Hide":"Show")}</button></div><CustomerFieldMessage name="pppoe_secret" value={required("pppoe_secret")}/>
+          <div className="client-password"><input id="new-client-password" {...auto.password} name="pppoe_secret" required={required("pppoe_secret")&&!auto.fixed} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={auto.fixed?"Default ••••••":t("Enter PPPoE password")} style={inputStyle}/>
+          {auto.fixed&&<><input type="hidden" name="use_fixed" value="yes"/><input type="hidden" name="preset_revision" value={presets?.revision}/></>}
+          <button type="button" aria-label="Generate a new random password" onClick={auto.generate}>↻</button><button type="button" aria-controls="new-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"}>{t(showPppoeSecret?"Hide":"Show")}</button></div>{auto.passHint}<CustomerFieldMessage name="pppoe_secret" value={required("pppoe_secret")}/>
         </div>,
     connection_date:<Field required={required("connection_date")} label={fieldLabel("connection_date")} name="connection_date" type="date" defaultValue={joiningDate}/>,
     billing_start_month:<Field required={required("billing_start_month")} label={fieldLabel("billing_start_month")} name="billing_start_month" type="month" defaultValue={billingMonth}/>,
     expire_date:<Field required={required("expire_date")} label={fieldLabel("expire_date")} name="expire_date" type="date"/>,
-    billing_day:<Field required={required("billing_day")} label={fieldLabel("billing_day")} name="billing_day"><select required={required("billing_day")} name="billing_day" style={inputStyle}><option value="">{t("Use day from Expire Date")}</option>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></Field>,
+    billing_day:<Cycle tools={tools} required={required("billing_day")} rate={String(selectedPackage?.price??"")} joining={joiningDate}/>,
     reference_by:<Field required={required("reference_by")} label={fieldLabel("reference_by")} name="reference_by"/>,
     connected_by:<EmployeeChoice required={required("connected_by")} label={fieldLabel("connected_by")} name="connected_by" staff={staff} selectLabel={t("Select")}/>,
     assigned_to:<EmployeeChoice required={required("assigned_to")} label={fieldLabel("assigned_to")} name="assigned_to" staff={staff} selectLabel={t("Select")}/>,
     affiliate_id:<Field required={required("affiliate_id")} label={fieldLabel("affiliate_id")} name="affiliate_id"/>,
     is_vip:<label className="client-flag"><span><input required={required("is_vip")} type="checkbox" name="is_vip" value="1"/> {fieldLabel("is_vip")}{required("is_vip") && <em className="client-required"> *</em>}</span></label>,
-    greeting:<label className="client-flag"><span><input type="checkbox" disabled/> {fieldLabel("greeting")}</span><small>{t("Greeting SMS is unavailable")}</small></label>,
-    ekyc:<div className="client-identity-check"><CustomerKycOcr heading={fieldLabel("ekyc")} compact onBusyChange={setKycBusy}/><details className="client-consent-details"><summary>{t("Signed consent and onboarding")}</summary><CustomerOnboardingExtras phoneField="mobile_number" compact/></details></div>
+    greeting:null,
+    ekyc:<div className="client-identity-check"><CustomerKycOcr heading={fieldLabel("ekyc")} compact onBusyChange={setKycBusy}/><div className="client-consent-details"><strong>{t("Signed consent and onboarding")}</strong><CustomerOnboardingExtras phoneField="mobile_number" compact/></div></div>
   };
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
+    const visible=layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {
       const f=visible[i], group=family(f.id);
-      if(!group) {nodes.push(render(f));continue;}
+      if(!group){nodes.push(render(f));if(f.id==="fiber_code"&&tools?.trace)nodes.push(<FiberTrace key={"trace-"+"new"} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);continue;}
       const items=[render(f)];
       while(i+1<visible.length && family(visible[i+1].id)===group) items.push(render(visible[++i]));
       nodes.push(<div className={group} key={f.id}>{items}</div>);
@@ -750,6 +763,7 @@ export default function NewCustomerPage() {
     <CustomerFieldIssues issue={result && "field" in result && typeof result.field==="string"?result as {field:string;error:string}:null}>
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
+      if(el instanceof HTMLInputElement&&["name","mobile_number"].includes(el.name))auto.change(el.name,el.value);
       if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
     }} onSubmit={e=>{if(kycBusy)e.preventDefault();else guardSubmit(e,submitting);}} style={{background:"transparent",borderRadius:10,padding:0}}>
 

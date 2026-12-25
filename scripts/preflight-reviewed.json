@@ -252,6 +252,7 @@
     "migrations/2026-12-22-worker-reliability.sql": "3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
     "migrations/2026-12-24-portable-forensic-jobs.sql": "49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     "migrations/2026-12-24-sms-delivery-projection.sql": "387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
+    "migrations/2026-12-25-customer-fiber-traces.sql": "1f2f1f90f77cf4a8268373d8c5b9e65ab88ef4b68550104d518a89d650e22662",
     "migrations/enterprise/0001_inv_setup.sql": "f366be6496b76c3d20a4ea8e03f839f6aeb7beb8fc26b51dd41e562b7459d50a",
     "migrations/enterprise/0002_inv_public_tokens.sql": "8ee1503d486bde6535b1fc76c7a9b45a648f74f9bcaf41f2ae6b7f4060214921",
     "migrations/enterprise/0003_inv_crm.sql": "2052fc47840aef0443203521f0e4a4a6c36fe8d1fa7e3f5e3d348829a995c592",
