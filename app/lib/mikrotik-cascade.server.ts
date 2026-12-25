@@ -416,7 +416,8 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
 async function dbQueueMaintenance(db:D1Database,routerId:number,customerId:number){
   await db.prepare(`INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
    SELECT ?,?,'sync','pending' WHERE NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands
-   WHERE router_id=? AND customer_id=? AND status='pending')`).bind(routerId,customerId,routerId,customerId).run();
+   WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))
+   ON CONFLICT(router_id,customer_id) WHERE status IN ('pending','claimed') DO NOTHING`).bind(routerId,customerId,routerId,customerId).run();
 }
 export async function queueCascade(db:D1Database,routerId:number,customerId:number) {
   const results=await db.batch([

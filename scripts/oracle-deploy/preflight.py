@@ -10,6 +10,9 @@ import subprocess
 import sys
 from urllib.request import Request, urlopen
 
+SMS_LOGS="2026-12-22-sms-logs.sql"
+SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
+LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 REVIEWED = (
     "2026-11-29-staff-session-d1-authority.sql",
     "2026-11-29-staff-passkey-recovery.sql",
@@ -27,12 +30,17 @@ REVIEWED = (
     "2026-12-20-bkash-v2-credential-controls.sql",
     "2026-12-20-payment-suite.sql",
     "2026-12-22-worker-reliability.sql",
+    SMS_LOGS,
+    "2026-12-24-portable-forensic-jobs.sql",
     "2026-12-22-bandwidth-buy.sql",
     "2026-12-22-bandwidth-sale.sql",
 )
 REVIEWED_SHA256 = {
     "2026-12-22-bandwidth-buy.sql": "ecbfb81d3e63c514dbd4b1fe68d9eed3f029adf19bd2eb0f3f2ca05a22c88293",
     "2026-12-22-bandwidth-sale.sql": "a6299f2a24da1a936a1443e8db3163ca3774c471f53944435854972f5d36f67b",
+    "2026-12-24-portable-forensic-jobs.sql": "49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
+    "2026-12-24-sms-delivery-projection.sql": "387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
+    "2026-12-22-sms-logs.sql": "7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
     "2026-12-22-worker-reliability.sql": "3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
     "2026-12-20-payment-suite.sql": "bb977952bbe5072c5443bd8684974baebd49cefcaca28f371cd9f780a288173e",
     "2026-12-20-bkash-tokenized-v2.sql": "e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
@@ -219,7 +227,18 @@ def main():
             raise ValueError("Recovery migration scope differs from the reviewed historical additions")
         verify_recovery_schema("/d1/database/" + db + "/query", git, new)
         print("Verified dedicated Storage Outbox migration scope; excluded only from ERP recovery ledger.", file=sys.stderr)
-    missing = required - {r["name"] for r in rows["results"]}
+    # Both source digests are pinned. Exactly one SMS layout is installed.
+    history = request("/d1/database/"+db+"/query",
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='sms_logs'")[0]["results"]
+    legacy_sms = bool(history and hashlib.sha256(" ".join(history[0]["sql"].split()).encode()).hexdigest()==LEGACY_SMS_SCHEMA)
+    selected, unused = (SMS_COMPAT, SMS_LOGS) if legacy_sms else (SMS_LOGS, SMS_COMPAT)
+    applied = {r["name"] for r in rows["results"]}
+    if unused in applied:
+        raise ValueError("SMS ledger conflicts with the installed table")
+    reviewed.add(SMS_COMPAT)
+    required.discard(unused)
+    required.add(selected)
+    missing = required - applied
     before = sys.argv[4:] == ["--before-migrations"]
     if missing - reviewed or (missing and not before):
         raise ValueError("Unapplied migrations: " + ", ".join(sorted(missing)))
@@ -249,6 +268,10 @@ def main():
         bw_guards=request("/d1/database/"+db+"/query","SELECT name FROM sqlite_schema WHERE type='trigger' AND name IN ('bw_buy_bill_post_check','bw_buy_payment_link_check','bw_sale_receipt_approve','bw_sale_receipt_reverse','bw_sale_journal_reverse_guard')")[0]["results"]
         if len(bw_guards) != 5:
             raise ValueError("Bandwidth payable, receipt or journal linkage guard missing")
+
+        request("/d1/database/"+db+"/query","SELECT tenant_id,id,node_id,node_token_digest,staff_id,created_ms,expires_ms,status,lease,query_envelope,result_envelope,result_digest FROM portable_forensic_jobs LIMIT 0")
+        projection="sms_delivery_projection" if legacy_sms else "sms_logs"
+        request("/d1/database/"+db+"/query","SELECT tenant_id,source_system_log_id,source,provider,recipient,status,provider_http_status,response_shape,counted,created_at FROM "+projection+" LIMIT 0")
 
 if __name__ == "__main__":
     subprocess.run(["/usr/bin/bash", "/usr/local/lib/jupiter-oracle-deploy/design-gate.sh", "publish", sys.argv[3]], check=True)

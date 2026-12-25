@@ -7,9 +7,9 @@ for(const [p,g] of [
  ["src/modules/MikroTik_API/sample.ts","MikroTik_API"],["app/routes/network-olt-dashboard.tsx","OLT_SNMP"],
  ["src/modules/Attendance/entry.ts","Attendance"],["app/lib/auth.server.ts","Auth"],
  ["app/routes/bandwidth-buy.tsx","Bandwidth"], ["app/lib/bandwidth-sale.server.ts","Bandwidth"],
- ["app/styles/bandwidth-sale.css","Bandwidth"], ["scripts/test-bandwidth-money.mjs","Bandwidth"]
+ ["app/styles/bandwidth-sale.css","Bandwidth"], ["scripts/test-bandwidth-money.mjs","Bandwidth"],["scripts/test-bandwidth-access.mjs","Bandwidth"]
 ])assert.deepEqual(select([p]),{heavy:false,groups:[g]},p)
-for(const p of ["package.json","package-lock.json","src/core/eventBus.ts","migrations/001.sql","db/migrations/up.ts","app/routes.ts"])
+for(const p of ["package.json","package-lock.json","src/core/eventBus.ts","migrations/001.sql","db/migrations/up.ts","app/routes.ts","scripts/test-dashboard-scope.mjs","scripts/test-ipam-router-map.cjs","scripts/test-mikrotik-discovery-cascade.cjs","app/lib/mikrotik-cascade.server.ts"])
   assert.equal(select([p]).heavy,true,p)
 assert.ok(select(["migrations/2026-12-22-bandwidth-buy.sql"]).groups.includes("Bandwidth"))
 assert.equal(plan({},"push","refs/heads/main",()=>assert.fail()).heavy,true)

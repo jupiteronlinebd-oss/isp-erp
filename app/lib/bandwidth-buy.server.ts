@@ -1,9 +1,11 @@
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
+import {cascade} from "./cascade.server";
 import {installationTenant} from "./installation-identity.server";
 import {authorizeExport,markCsv} from "./export-guard.server";
 import {calculateBandwidthLine,parseBandwidthQuantity,parseBandwidthRate,parseBandwidthMoney,parseBandwidthVat,formatBandwidthMoney} from "./bandwidth-money";
 
-type Access={env:AuthEnv;tenant:string;actor:StaffSession};
+const buyPath="/modules/bandwidth-buy";
+type Access={env:AuthEnv;tenant:string;actor:StaffSession;rights:Awaited<ReturnType<typeof cascade>>};
 export const BUY_TABS=["categories","items","providers","bills"] as const;
 type Tab=typeof BUY_TABS[number];
 export type Category={id:string;name:string;parent_id:string|null;description:string;status:string;requestId:string};
@@ -12,7 +14,7 @@ export type Provider={id:number;name:string;company:string|null;contact_person:s
 export type Line={item_id:string;item_name:string;unit:string;quantity_milli:number;rate_minor:number;vat_bps:number;from_date:string|null;to_date:string|null;base_minor:number;vat_minor:number};
 export type Bill={id:string;provider_id:number;provider_name:string;bill_no:string;provider_invoice:string;period:string;issued_on:string;due_on:string;notes:string;return_note:string;daily:number;net_minor:number;vat_minor:number;discount_minor:number;status:string;revision:number;voucher_id:number|null;active_voucher_id:number|null;payable_minor:number;paid_minor:number;due_minor:number;approval_date:string|null;requestId:string;payRequestId:string;voidRequestId:string;approvalRequestId:string;lines:Line[]};
 export type Payment={bill_id:string;request_id:string;voucher_id:number;paid_minor:number;discount_minor:number;method:string;paid_by:string;received_by:string;reference:string;notes:string;posted_on:string;reversed_by_reference:string|null};
-export type BuyData={tab:Tab;today:string;month:string;search:string;status:string;provider:string;categories:Category[];items:Item[];providers:Provider[];bills:Bill[];payments:Payment[];accounts:{id:number;account_name:string}[];canManage:boolean;canApprove:boolean;canSettle:boolean;canCorrect:boolean;requestId:string;totalMinor:number;paidMinor:number;dueMinor:number};
+export type BuyData={tab:Tab;today:string;month:string;search:string;status:string;provider:string;categories:Category[];items:Item[];providers:Provider[];bills:Bill[];payments:Payment[];accounts:{id:number;account_name:string}[];canManage:boolean;canApprove:boolean;canSettle:boolean;canCorrect:boolean;canExport:boolean;canViewJournal:boolean;requestId:string;totalMinor:number;paidMinor:number;dueMinor:number};
 function fail(message:string,status=400):never{throw new Response(message,{status,headers:{"Cache-Control":"private, no-store"}});}
 const uuid=()=>crypto.randomUUID();
 const validUUID=(s:string)=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s);
@@ -23,7 +25,8 @@ function status(s:string){if(s!=="active"&&s!=="inactive")fail("Invalid status")
 function date(s:string){if(!/^\d{4}-\d\d-\d\d$/.test(s)||!Number.isFinite(Date.parse(s))||new Date(s).toISOString().slice(0,10)!==s)fail("Invalid date");return s;}
 const monthValid=(s:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 function today(){return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());}
-function requirePerm(a:Access,p:string){if(!hasPermission(a.actor,p))fail("Bandwidth permission required",403);}
+function canAct(a:Access,p:string){return a.rights.pathLevel(buyPath)===3&&a.rights.permission(p)&&hasPermission(a.actor,p);}
+function requirePerm(a:Access,p:string){if(!canAct(a,p))fail("Bandwidth permission required · ব্যান্ডউইথ অনুমতি প্রয়োজন",403);}
 function finance(a:Access){requirePerm(a,"finance.journal.manage");}
 export async function buyAccess(env:AuthEnv,request:Request):Promise<Access>{
  const actor=await getStaffSession(env,request,false,{throwOnError:true});
@@ -31,10 +34,11 @@ export async function buyAccess(env:AuthEnv,request:Request):Promise<Access>{
  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"finance.journal.manage"))fail("Bandwidth Buy administrator finance permission required",403);
  // Like the canonical journal, global vendor balances are installation-wide.
  if(await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId,actor.staffId).first())fail("Installation-wide vendor permission required",403);
- const tenant=await installationTenant(env);
- const ready=await env.DB.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('bw_catalog_items','bw_buy_bills','bw_buy_mutations','accounting_journal_documents','bw_provider_profiles','bw_providers','accounting_journal_seals','accounting_journal_corrections')").first<{n:number}>();
- if(Number(ready?.n)!==8)fail("Bandwidth purchase schema is unavailable; complete reviewed migration first",503);
- return {env,tenant,actor};
+ const tenant=await installationTenant(env),rights=await cascade(env,actor);
+ if(rights.pathLevel(buyPath)<1||!rights.permission("finance.journal.manage"))fail("Bandwidth permission required",403);
+ const ready=await env.DB.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('bw_catalog_items','bw_buy_bills','bw_buy_mutations','accounting_journal_documents','bw_provider_profiles','bw_providers','accounting_journal_seals','accounting_journal_corrections','bw_catalog_categories','bw_buy_lines','bw_buy_payments')").first<{n:number}>();
+ if(Number(ready?.n)!==11)fail("Bandwidth purchase schema is unavailable; complete reviewed migration first",503);
+ return {env,tenant,actor,rights};
 }
 async function digest(value:unknown){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value))))).map(n=>n.toString(16).padStart(2,"0")).join("");}
 async function mutation(a:Access,requestId:string,action:string,target:string,value:unknown,build:()=>Promise<D1PreparedStatement[]>|D1PreparedStatement[],revision:number|null=null){
@@ -62,6 +66,8 @@ const projection=`SELECT b.*,v.id active_voucher_id, v.posted_on approval_date,
  FROM bw_buy_bills b LEFT JOIN ${activeVouchers} v ON v.tenant_id=b.tenant_id AND v.bill_id=b.id`;
 export async function loadBandwidthBuy(env:AuthEnv,request:Request):Promise<BuyData|Response>{
  const a=await buyAccess(env,request),{tenant}=a,u=new URL(request.url),db=env.DB,tabArg=u.searchParams.get("tab")||"items";
+ const exportMode=u.searchParams.get("format")==="csv";
+ if(exportMode){requirePerm(a,"reports.bulk_export");await a.rights.auditAction("bandwidth.buy.export","csv");}
  const tab=BUY_TABS.includes(tabArg as Tab)?tabArg as Tab:"items",month=u.searchParams.get("month")??today().slice(0,7),search=(u.searchParams.get("q")??"").trim().slice(0,140),filter=u.searchParams.get("status")||"all",provider=u.searchParams.get("provider")||"";
  if(month&&!monthValid(month))fail("Invalid month");if(!["all","draft","posted","paid","due","void","reversed"].includes(filter))fail("Invalid status filter");if(provider)numericId(provider);
  const bind=[tenant,month,month,provider,provider||0,search,escLike(search),escLike(search),escLike(search)];
@@ -70,7 +76,7 @@ export async function loadBandwidthBuy(env:AuthEnv,request:Request):Promise<BuyD
  const result=await db.prepare(filtered+" ORDER BY issued_on DESC,id LIMIT 501").bind(...bind,filter,filter,filter,filter,filter).all<Omit<Bill,"requestId"|"payRequestId"|"voidRequestId"|"approvalRequestId"|"lines">>();
  if(result.results.length>500)fail("Too many bills; narrow month or provider filters",400);
  const totals=await db.prepare(`WITH x AS (${filtered}) SELECT coalesce(sum(CASE WHEN status='posted' THEN payable_minor ELSE 0 END),0) total,coalesce(sum(CASE WHEN status='posted' THEN paid_minor ELSE 0 END),0) paid,coalesce(sum(CASE WHEN status='posted' THEN due_minor ELSE 0 END),0) due FROM x`).bind(...bind,filter,filter,filter,filter,filter).first<{total:number;paid:number;due:number}>();
- if(u.searchParams.get("format")==="csv"){
+ if(exportMode){
   const fingerprint=await authorizeExport(env,a.actor,"bandwidth.buy"),cell=(v:unknown)=>{const s=String(v??"");return '"'+(typeof v!=="number"&&/^[\s]*[=+@-]/.test(s)?"'":"")+s.replaceAll('"','""')+'"';};
   const data=[["Bill no","Provider","Provider invoice","Period","Issue date","Due date","Status","Payable (BDT)","Paid (BDT)","Due (BDT)"],...result.results.map(b=>[b.bill_no,b.provider_name,b.provider_invoice,b.period,b.issued_on,b.due_on,b.status,formatBandwidthMoney(b.payable_minor),formatBandwidthMoney(b.paid_minor),formatBandwidthMoney(b.due_minor)])];
   return new Response("\uFEFF"+markCsv(data.map(r=>r.map(cell).join(",")).join("\r\n"),fingerprint),{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=bandwidth-purchase.csv","Cache-Control":"private, no-store","X-ERP-Document":fingerprint}});
@@ -88,9 +94,9 @@ export async function loadBandwidthBuy(env:AuthEnv,request:Request):Promise<BuyD
  ]);
  if([cats,items,providers,accounts].some(x=>x.results.length>1000)||payments.results.length>5000)fail("Too many records; narrow the view",503);
  const lines=new Map<string,Line[]>();for(const {bill_id,...line} of lineRows.results){const group=lines.get(bill_id)||[];group.push(line);lines.set(bill_id,group);}
- const canFinance=hasPermission(a.actor,"finance.journal.manage"),canManage=canFinance,canApprove=canFinance,canSettle=canFinance;
+ const canFinance=canAct(a,"finance.journal.manage"),canManage=canFinance,canApprove=canFinance,canSettle=canFinance;
  return {tab,today:today(),month,search,status:filter,provider,categories:cats.results.map(x=>({...x,requestId:uuid()})),items:items.results.map(x=>({...x,requestId:uuid()})),providers:providers.results.map(x=>({...x,requestId:uuid()})),accounts:accounts.results,
- bills:result.results.map(b=>({...b,requestId:uuid(),payRequestId:uuid(),voidRequestId:uuid(),approvalRequestId:uuid(),lines:lines.get(b.id)||[]})),payments:payments.results,canManage,canApprove,canSettle,canCorrect:canSettle&&hasPermission(a.actor,"finance.journal.correct"),requestId:uuid(),totalMinor:totals?.total??0,paidMinor:totals?.paid??0,dueMinor:totals?.due??0};
+ bills:result.results.map(b=>({...b,requestId:uuid(),payRequestId:uuid(),voidRequestId:uuid(),approvalRequestId:uuid(),lines:lines.get(b.id)||[]})),payments:payments.results,canManage,canApprove,canSettle,canCorrect:canSettle&&canAct(a,"finance.journal.correct"),canExport:canAct(a,"reports.bulk_export"),canViewJournal:a.rights.pathLevel("/finance/journal")>=1&&a.rights.permission("finance.journal.manage"),requestId:uuid(),totalMinor:totals?.total??0,paidMinor:totals?.paid??0,dueMinor:totals?.due??0};
 }
 async function account(db:D1Database,f:FormData,name:string){const raw=field(f,name,16);if(!raw)return null;const id=numericId(raw);if(!await db.prepare("SELECT 1 FROM finance_accounts WHERE id=? AND status='active' AND branch_id IS NULL AND pop_id IS NULL").bind(id).first())fail("Invalid installation account");return id;}
 function optionalUrl(s:string){if(!s)return "";try{const u=new URL(s);if(!["https:","http:"].includes(u.protocol)||u.username||u.password)fail("Invalid website or social link");return u.href;}catch{fail("Invalid website or social link");}}
@@ -123,7 +129,7 @@ function lineWrites(db:D1Database,tenant:string,id:string,lines:Awaited<ReturnTy
  const writes:D1PreparedStatement[]=[];for(let i=0;i<lines.length;i+=7){const batch=lines.slice(i,i+7);const args=batch.flatMap((l,n)=>[tenant,id,i+n+1,l.itemId,l.itemName,l.unit,l.quantityMilli,l.rateMinor,l.vatBps,l.fromDate,l.toDate,l.baseMinor,l.vatMinor]);writes.push(db.prepare("INSERT INTO bw_buy_lines(tenant_id,bill_id,line_no,item_id,item_name,unit,quantity_milli,rate_minor,vat_bps,from_date,to_date,base_minor,vat_minor) VALUES "+batch.map(()=>"(?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",")).bind(...args));}return writes;
 }
 export async function mutateBandwidthBuy(env:AuthEnv,request:Request){
- const a=await buyAccess(env,request),{tenant,actor}=a,db=env.DB;if(!isSameOrigin(request))fail("Same-origin request required",403);
+ const a=await buyAccess(env,request),{tenant,actor}=a,db=env.DB;if(request.method!=="POST"||!isSameOrigin(request))fail("Same-origin POST required",403);
  const length=Number(request.headers.get("Content-Length")||0);if(!Number.isSafeInteger(length)||length>65536)fail("Bandwidth form exceeds size limit",413);
  if(!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded"))fail("Only bounded URL-encoded forms are supported; file upload is unavailable",415);
  const f=await limitedForm(request),intent=field(f,"intent",40,true),requestId=ident(field(f,"request_id",36,true));

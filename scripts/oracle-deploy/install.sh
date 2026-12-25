@@ -54,6 +54,9 @@ bb977952bbe5072c5443bd8684974baebd49cefcaca28f371cd9f780a288173e 2026-12-20-paym
 3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a 2026-12-22-worker-reliability.sql
 ecbfb81d3e63c514dbd4b1fe68d9eed3f029adf19bd2eb0f3f2ca05a22c88293 2026-12-22-bandwidth-buy.sql
 a6299f2a24da1a936a1443e8db3163ca3774c471f53944435854972f5d36f67b 2026-12-22-bandwidth-sale.sql
+7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6 2026-12-22-sms-logs.sql
+49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f 2026-12-24-portable-forensic-jobs.sql
+387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66 2026-12-24-sms-delivery-projection.sql
 REVIEWED_SQL
 }
 stage="verifying reviewed migration digests"
@@ -154,7 +157,7 @@ for file in scripts/collector-release-plan.py scripts/mikrotik/collector-vault.p
   migrations/2026-12-03-vpn-node-registry.sql migrations/2026-12-03-vpn-node-authorities.sql migrations/2026-12-10-router-verification-clock.sql migrations/2026-12-06-unified-configuration.sql \
   migrations/2026-12-12-commercial-licenses.sql migrations/0102_zero_code_master_studio.sql \
   migrations/2026-12-13-zero-code-page-inspector.sql migrations/2026-12-20-bkash-tokenized-v2.sql migrations/2026-12-20-bkash-v2-credential-controls.sql migrations/2026-12-20-payment-suite.sql \
-  migrations/2026-12-22-worker-reliability.sql migrations/2026-12-22-bandwidth-buy.sql migrations/2026-12-22-bandwidth-sale.sql; do
+  migrations/2026-12-22-worker-reliability.sql migrations/2026-12-22-sms-logs.sql migrations/2026-12-24-portable-forensic-jobs.sql migrations/2026-12-24-sms-delivery-projection.sql migrations/2026-12-22-bandwidth-buy.sql migrations/2026-12-22-bandwidth-sale.sql; do
   install -d -m 0755 "$bundle" "$bundle/scripts" "$bundle/$(dirname "$file")"
   git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:$file" > "$bundle/$file.new"
   chmod 0644 "$bundle/$file.new"

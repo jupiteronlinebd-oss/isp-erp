@@ -14,15 +14,22 @@ BKASH_V2=('2026-12-20-bkash-tokenized-v2.sql', '2026-12-20-bkash-v2-credential-c
 PAYMENT_SUITE="2026-12-20-payment-suite.sql"
 RELIABILITY="2026-12-22-worker-reliability.sql"
 BANDWIDTH=("2026-12-22-bandwidth-buy.sql","2026-12-22-bandwidth-sale.sql")
+SMS_LOGS="2026-12-22-sms-logs.sql"
+SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
+FORENSIC="2026-12-24-portable-forensic-jobs.sql"
+LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
          "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
-         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, *BANDWIDTH)
+         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC, *BANDWIDTH)
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
     BANDWIDTH[0]:"ecbfb81d3e63c514dbd4b1fe68d9eed3f029adf19bd2eb0f3f2ca05a22c88293",
     BANDWIDTH[1]:"a6299f2a24da1a936a1443e8db3163ca3774c471f53944435854972f5d36f67b",
+    FORENSIC:"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
+    SMS_COMPAT:"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
+    SMS_LOGS:"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
     RELIABILITY:"3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
     "2026-12-20-payment-suite.sql":"bb977952bbe5072c5443bd8684974baebd49cefcaca28f371cd9f780a288173e",
     "2026-12-20-bkash-tokenized-v2.sql":"e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
@@ -78,7 +85,7 @@ def norm(sql):
             del tokens[i-2:i+1]
     return tokens
 def statements(name):
-    if name not in RELEASE:
+    if name not in RELEASE and name != SMS_COMPAT:
         raise ValueError("Unreviewed release migration "+name)
     source=(MIGRATIONS/name).read_bytes()
     if name in REVIEWED_SHA256 and hashlib.sha256(source).hexdigest()!=REVIEWED_SHA256[name]:
@@ -87,13 +94,17 @@ def statements(name):
     for line in source.decode("utf-8").splitlines(keepends=True):
         if line.lstrip().startswith("--"):
             continue
-        buffer.append(line)
-        statement="".join(buffer).strip()
-        if statement.endswith(";") and sqlite3.complete_statement(statement):
-            if len(statement.encode("utf-8"))>100_000:
-                raise ValueError("Reviewed statement exceeds the D1 byte limit: "+name)
-            yield statement
-            buffer.clear()
+        # Reviewed bandwidth SQL contains adjacent complete trigger definitions
+        # on one line. Split only those pinned files at complete SQLite statement
+        # boundaries without altering their reviewed bytes or earlier parsing.
+        for fragment in re.split(r"(?<=;)",line) if name in BANDWIDTH else [line]:
+            buffer.append(fragment)
+            statement="".join(buffer).strip()
+            if statement.endswith(";") and sqlite3.complete_statement(statement):
+                if len(statement.encode("utf-8"))>100_000:
+                    raise ValueError("Reviewed statement exceeds the D1 byte limit: "+name)
+                yield statement
+                buffer.clear()
     if "".join(buffer).strip():
         raise ValueError("Incomplete source migration "+name)
 
@@ -174,6 +185,15 @@ def plan_statements(cx):
     studio_ledger=set()
     suite_tracked=PAYMENT_SUITE in RELEASE and bool(cx.execute("SELECT 1 FROM d1_migrations WHERE name=?",(PAYMENT_SUITE,)).fetchone())
     for file in RELEASE:
+        if file == SMS_LOGS:
+            # A pre-existing customer history table must never be renamed or overwritten.
+            row=cx.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='sms_logs'").fetchone()
+            legacy=bool(row and hashlib.sha256(" ".join(row[0].split()).encode()).hexdigest()==LEGACY_SMS_SCHEMA)
+            other=SMS_LOGS if legacy else SMS_COMPAT
+            if cx.execute("SELECT 1 FROM d1_migrations WHERE name=?",(other,)).fetchone():
+                raise ValueError("SMS ledger conflicts with the installed table")
+            if legacy:
+                file=SMS_COMPAT
         pending=[]
         check_prerequisites(cx,file)
         tracked=cx.execute("SELECT 1 FROM d1_migrations WHERE name=?",(file,)).fetchone()

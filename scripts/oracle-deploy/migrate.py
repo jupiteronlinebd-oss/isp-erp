@@ -39,7 +39,7 @@ def check_revision(sha):
     if head != [sha, "refs/heads/main"]:
         raise ValueError("GitHub main moved")
     checkout = qa / "source"
-    for filename in planner.RELEASE:
+    for filename in (*planner.RELEASE, planner.SMS_COMPAT):
         contents = subprocess.check_output(["git", "-c", "safe.directory=" + str(checkout), "-C", str(checkout),
                                             "cat-file", "blob", f"{sha}:migrations/{filename}"])
         if contents != (planner.MIGRATIONS / filename).read_bytes():

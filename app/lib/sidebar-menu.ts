@@ -30,7 +30,7 @@ export const isRetiredInventoryRoute=(key:string|null)=>key==='modules-purchase'
 export function inventorySuiteMenu(items:UiNavItem[],defaults:UiNavItem[]):UiNavItem[]{
  const source=canonicalMenu(items),seed=defaults.find(n=>n.children.some(child=>child.key==='inventory.stock-serials'));
  if(!seed)return source;
- const root=menuNodes(source).find(n=>n.key===seed.key)??menuNodes(source).find(n=>n.routeKey==='modules-inventory'&&n.children.length>0);
+ const root=menuNodes(source).find(n=>n.key===seed.key)??menuNodes(source).find(n=>n.routeKey==='modules-inventory');
  if(!root)return source;
  const oldNodes=menuNodes(root.children);
  const visible=new Map<UiNavItem,boolean>();
