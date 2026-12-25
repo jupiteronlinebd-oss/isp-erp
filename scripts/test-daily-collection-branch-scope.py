@@ -98,7 +98,12 @@ print("PASS: dashboard expiry read uses branch/POP scope and excludes VIP/unmapp
 
 # Dashboard zone-summary must be Branch/POP scoped BEFORE aggregation, not
 # filtered client-side after company-wide totals were serialized.
-assert 'const scopeAdmin=session.role==="admin"||session.role==="super_admin";' in dashboard
+assert 'const scopeAdmin=await unrestrictedDashboardScope(db,session);' in dashboard
+scope_guard=Path("src/core/cacheLayer.ts").read_text("utf8").split("export async function unrestrictedDashboardScope",1)[1].split("export async function dashboardCounters",1)[0]
+assert '["admin","super_admin"].includes(actor.role)' in scope_guard
+for scope_table in ("enterprise_staff_scopes","staff_branch_scopes","staff_direct_pop_scopes"):
+    assert scope_table in scope_guard
+assert "catch{return false}" in scope_guard
 assert 'const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
 assert 'const scopeArgs=scopeAdmin?[]:[session.staffId];' in dashboard
 zone_marker = "readBilling && readCustomers ? db.prepare("

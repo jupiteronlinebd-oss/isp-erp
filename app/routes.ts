@@ -156,6 +156,7 @@ export default [
   route("api/reports", "routes/api.reports.tsx"),
   route("modules/reports", "routes/reports.tsx"),
   route("reports/btrc-dis", "routes/btrc-dis-report.tsx"),
+  route("reports/btrc-export", "routes/btrc-export.ts"),
   route("reports/btrc-ip-log", "routes/cloud-ip-log-report.tsx"),
   route("reports/btrc-ip-log.csv", "routes/cloud-ip-log-download.ts"),
   route("reports/btrc-ip-log.xlsx", "routes/cloud-ip-log-xlsx.ts"),

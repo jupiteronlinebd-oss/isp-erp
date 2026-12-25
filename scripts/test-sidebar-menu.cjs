@@ -503,10 +503,7 @@ async function main() {
     normalized,
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
-  assert.deepEqual([...cacheMap.keys()].sort(), [
-    "ui:sidebar:v5:isp-a:r:1",
-    "ui:sidebar:v5:isp-b:r:1",
-  ]);
+  assert.deepEqual([...cacheMap.keys()], [], "Published custom data and role visibility must not enter shared KV");
   await assert.rejects(
     sidebarPublication({ ...a, PAYMENT_POLICY_TENANT_ID: "isp-b" }),
     (e) => e.status === 403,

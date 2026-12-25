@@ -15,7 +15,14 @@ export function rawPdf(result){
   const text=ascii(row.received_at)+'  '+ascii(row.source_ip)+'  '+ascii(row.raw);
   for(let i=0;i<text.length;i+=95)lines.push(text.slice(i,i+95));
  }
- if(lines.length>2000)throw Error('PDF exceeds bounded export; narrow search or use CSV');
+ return textPdf(lines,2000);
+}
+// Shared standards-based text PDF writer. Preserve non-ASCII text as reversible
+// code point escapes when the built-in PDF font cannot display it.
+export function textPdf(lines,maxLines=2000){
+ if(!Array.isArray(lines)||!lines.length||lines.length>maxLines||maxLines>50000)throw Error('PDF exceeds bounded export; narrow search or use CSV');
+ lines=lines.flatMap(line=>{const text=ascii(line);return text.length?Array.from({length:Math.ceil(text.length/95)},(_,i)=>text.slice(i*95,(i+1)*95)):[''];});
+ if(lines.length>maxLines)throw Error('PDF exceeds bounded export; narrow search or use CSV');
  const pages=[];for(let i=0;i<lines.length;i+=48)pages.push(lines.slice(i,i+48));
  const objs=['<< /Type /Catalog /Pages 2 0 R >>','', '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>'];
  const kids=[];
@@ -25,9 +32,9 @@ export function rawPdf(result){
   objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents '+(index+1)+' 0 R >>','<< /Length '+byteLength(content)+' >>\nstream\n'+content+'\nendstream');
  }
  objs[1]='<< /Type /Pages /Count '+pages.length+' /Kids ['+kids.join(' ')+'] >>';
- let pdf='%PDF-1.4\n';const offsets=[0];
- for(const [i,obj] of objs.entries()){offsets.push(byteLength(pdf));pdf+=(i+1)+' 0 obj\n'+obj+'\nendobj\n';}
- const xref=byteLength(pdf);
+ let pdf='%PDF-1.4\n',offset=byteLength(pdf);const offsets=[0];
+ for(const [i,obj] of objs.entries()){offsets.push(offset);const part=(i+1)+' 0 obj\n'+obj+'\nendobj\n';pdf+=part;offset+=byteLength(part);if(offset>8*1024*1024)throw Error('PDF exceeds bounded export');}
+ const xref=offset;
  pdf+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
  return new TextEncoder().encode(pdf);
 }

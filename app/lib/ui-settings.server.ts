@@ -23,19 +23,13 @@ export async function published(db:D1Database,cache?:KVNamespace,tenant?:string)
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key=tenant?"ui:sidebar:v5:"+tenant+":r:"+revision:"";
- if(cache&&key){
-   const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
-   if(cached?.revision===revision&&cached.config)return cached;
- }
+ // Published custom labels, role visibility and branding are not safe shared-KV metadata.
  const row=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(revision).first<{config_json:string}>();
  if(!row)throw new Error("Published revision is missing");
  const config=JSON.parse(row.config_json) as UiConfig;
  const state=tenant?await readMenu(db,tenant,`revision.${revision}`,config.navigation):null;
  if(state)config.navigation=state.navigation;
  const result:Snapshot={revision,config,aliases:state?.aliases};
- if(cache&&key){const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(row.config_json));
-   await cache.put(key,JSON.stringify({schemaVersion:1,...result,sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")}),{expirationTtl:86400}).catch(()=>{});}
  return result;
 }
 export async function requireUi(env:UiEnv,request:Request,permission:string){
@@ -241,6 +235,7 @@ export async function persist(env:UiEnv,request:Request){
  if(config.branding.loginLogoAsset)statements.push(db.prepare("INSERT OR IGNORE INTO erp_ui_asset_refs(revision_id,asset_id) SELECT id,? FROM erp_ui_revisions WHERE request_id=?").bind(config.branding.loginLogoAsset,id));
  statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));
  const result=await db.batch(statements);
+ await (await import("../../src/core/cacheLayer")).committedSummaryChange(env,"MENU_PUBLISHED");
  return {revision:Number((result[at].results[0] as {id:number}).id),version:0};
 }
 

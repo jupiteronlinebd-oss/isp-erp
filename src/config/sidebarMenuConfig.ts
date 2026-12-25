@@ -12,6 +12,14 @@ export const sidebarMenuConfig = [
 type Group = typeof sidebarMenuConfig[number]["id"]
 type Catalog = Readonly<Record<string,{path:string}>>
 type Bucket = {items:UiNavItem[],settings:UiNavItem[]}
+export const btrcReportItems=[
+  {path:"/reports/btrc-dis",en:"BTRC Monthly DIS Report",bn:"বিটিআরসি মাসিক ডিআইএস রিপোর্ট",permission:"btrc.dis.view"},
+  {path:"/reports/btrc-upstream",en:"Upstream",bn:"আপস্ট্রিম",permission:"btrc.upstream.view"},
+  {path:"/reports/btrc-client-detail",en:"Downstream",bn:"ডাউনস্ট্রিম",permission:"btrc.dis.view"},
+  {path:"/reports/btrc-traffic-graph",en:"Traffic Graph",bn:"ট্রাফিক গ্রাফ",permission:"btrc.traffic_graph.view"},
+  {path:"/reports/btrc-ip-log",en:"IP Log",bn:"আইপি লগ",permission:"btrc.accounting.view"},
+  {path:"/btrc/settings",en:"Settings",bn:"সেটিংস",permission:"btrc.accounting.manage"}
+] as const;
 
 export function moduleFor(href:string):Group {
   const path=href.split(/[?#]/,1)[0]
@@ -60,6 +68,38 @@ export function groupSidebar(items:UiNavItem[], sections:UiNavItem[], destinatio
   }
   items.forEach(n=>place(n,false))
   sections.forEach(n=>place(n,true))
+  // Presentation only: collect already-visible BTRC destinations after the
+  // staff projection and settings partition. Never synthesize a missing grant.
+  const collected=new Map<string,UiNavItem>()
+  const reportPaths=new Set<string>(btrcReportItems.map(row=>row.path))
+  function extractReports(nodes:UiNavItem[]):UiNavItem[]{
+    return nodes.flatMap(node=>{
+      if(!node.visible)return []
+      const href=link(node)
+      const children=extractReports(node.children)
+      if(href&&reportPaths.has(href)){
+        if(!collected.has(href))collected.set(href,{...node,children:[]})
+        return children
+      }
+      // Accounting and log-control are distinct working destinations, not
+      // duplicate reports. They remain accessible by their existing routes
+      // and contextual links, without a separate report sidebar entry.
+      if(href==="/network/accounting"||href==="/btrc/log-control")return children
+      return href||children.length?[{...node,children}]:[]
+    })
+  }
+  for(const bucket of buckets.values()){
+    bucket.items=extractReports(bucket.items)
+    bucket.settings=extractReports(bucket.settings)
+  }
+  const btrcChildren=btrcReportItems.flatMap(({path:href,en,bn})=>{
+    const existing=collected.get(href)
+    return existing?[{...existing,label:{en,bn}}]:[]
+  })
+  if(btrcChildren.length)buckets.get("network")!.items.push({
+    key:"presentation.btrc-report",routeKey:null,label:{en:"BTRC Report",bn:"বিটিআরসি রিপোর্ট"},
+    icon:"chart",visible:true,children:btrcChildren
+  })
   const clientsBucket=buckets.get("clients")!
   function findClient(nodes:UiNavItem[]):UiNavItem|undefined {
     for(const n of nodes){if(link(n)==="/customers")return n;const nested=findClient(n.children);if(nested)return nested}

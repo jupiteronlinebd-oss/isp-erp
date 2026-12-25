@@ -312,10 +312,16 @@ export function SelectedSync({list,view,ids,disabled=false,onUpdated}:{
     setBusy(true);
     try{
       const response=await fetch("/api/mikrotik/sync-selected-clients",{
-        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})
+        method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({ids})
       });
-      const result=await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;errors?:Array<{router?:string;error?:string}>};
-      if(!response.ok||!result.success)throw Error(result.error||result.message||t("MikroTik status sync failed"));
+      const failure=t("MikroTik status sync failed. Refresh the list before retrying.");
+      if(response.status===401||response.redirected)throw Error(t("Authentication required"));
+      if(!response.headers.get("Content-Type")?.toLowerCase().includes("application/json"))throw Error(failure);
+      const result=await response.json().catch(()=>null) as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;errors?:Array<{router?:string;error?:string}>}|null;
+      if(!result||!response.ok||!result.success){
+        if(typeof result?.synced==="number"&&result.synced>0)onUpdated();
+        throw Error(t(result?.error||result?.message||failure));
+      }
       const messages=[
         result.message||t("{count} client statuses synced").replace("{count}",String(result.synced||0)),
         t("Online")+": "+(result.online||0)+" · "+t("Offline")+": "+(result.offline||0)+" · "+t("Unmapped")+": "+(result.unmapped||0)

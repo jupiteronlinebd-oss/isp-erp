@@ -104,6 +104,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
+    if(specifier==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
     if(specifier==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if (Object.hasOwn(studioImports,specifier)) return studioImports[specifier];
     if (isSmsFixtureImport(specifier)) return smsFixture;
@@ -240,6 +241,7 @@ vm.runInNewContext(transpileFixture('app/lib/ui-navigation.ts'),{
 const shellNavigation={...navigation,navGroups:[]};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if(name==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
     if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if(['./lib/ui-catalog','./lib/sidebar-menu','./lib/master-settings-menu','./components/MasterSettingsWorkspace','./components/SettingsWorkspaceNav'].includes(name))return networkCatalog;
     if (Object.hasOwn(studioImports,name)) return studioImports[name];
@@ -411,7 +413,8 @@ void (async () => {
         },
         hasPermission: () => false,
       };
-      if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
+      if(name==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
+    if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
       if (name === './components/FeatureFlagProvider') return featureProvider;
@@ -518,7 +521,7 @@ void (async () => {
     ['app/lib/btrc-client-detail-csv.server.ts', 'downloadBtrcClientCsv'],
   ]) {
     const isPage = name === 'loader';
-    let fault = 'store', reportReads = 0;
+    let fault = 'store', reportReads = 0, exportAudits = 0;
     const fixture = { permissions: ['btrc.dis.view', 'btrc.dis.export'] };
     const exported = {};
     const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -539,10 +542,15 @@ void (async () => {
           hasPermission: (session, permission) => session.permissions.includes(permission),
         };
         if (specifier.endsWith('/UnifiedSearchBar')) return sharedSearch;
+        if (specifier.endsWith('/btrc-reporting.server')) return {
+          async customerReportScope(){assert.equal(fault,'healthy');return {sql:'1=1',values:[]};},
+          csvReport:()=>new Response('fixture',{headers:{'Content-Type':'text/csv'}}),
+          reportHeaders:{'Cache-Control':'private, no-store'}
+        };
         if (specifier.endsWith('/btrc-client-report-data')) return {
           readFilters: () => { reportReads++; return {}; },
           validDate: () => true, validMonth: () => true,
-          headers: ['fixture'], csvCell: value => value,
+          headers: ['fixture'], csvCell: value => value,toRow: row=>[row],
           whereFor: () => ({sql: '', values: []}), selectSql: 'SELECT fixture', baseSql: ' FROM fixture',
         };
         if (specifier === 'react-router' || specifier.endsWith('/use-ui-language')) return {};
@@ -550,8 +558,9 @@ void (async () => {
         throw new Error('Unexpected BTRC route import: ' + specifier);
       },
     });
-    const env = {DB: {prepare() {
+    const env = {DB: {prepare(sql) {
       assert.equal(fault, 'healthy', 'Never query report data before authorization');
+      if(sql.startsWith('INSERT INTO erp_audit_logs'))return {bind:()=>({run:async()=>{exportAudits++;return {success:true};}})};
       return {bind: () => ({all: async () => ({results: []})})};
     }}};
     const request = new Request('https://erp.jupiterbd.net/reports/btrc-client-detail' + (isPage ? '?format=csv' : '.csv'));
@@ -571,6 +580,7 @@ void (async () => {
     assert.equal(result.status, isPage ? 302 : 200);
     if (isPage) assert.match(result.headers.get('Location'), /btrc-client-detail\.csv/);
     else assert.match(result.headers.get('Content-Type'), /text\/csv/);
+    assert.equal(exportAudits,isPage?0:1);
   }
   console.log('PASS BTRC detail and CSV: retryable auth-store outage, real expiry and permission denial remain distinct.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -604,6 +614,18 @@ void (async () => {
           getAdminSession() { throw new Error('Read loader must use strict session lookup'); },
           hasPermission: (session, p) => session.permissions.includes(p),
         };
+        if (specifier.endsWith('/btrc-reporting.server')) return {
+          async requireTenantReportAccess(){assert.equal(fault,'healthy');return 'fixture';},
+          async readUpstreamDefaults(){return {operator_type:'',operator_name:'',bw_distribution_point:''};},
+          csvReport:()=>new Response('fixture',{headers:{'Content-Type':'text/csv'}}),
+          reportHeaders:{'Cache-Control':'private, no-store'}
+        };
+        if (specifier.endsWith('/btrc-report-period')) return {
+          readReportPeriod:()=>({period:'monthly',month:'2026-10',year:'2026',from:'',to:''}),
+          currentMonth:()=> '2026-10',periodContainsMonth:()=>true,reportName:()=> '2026-10',
+          strictDate:()=>true,strictMonth:()=>true
+        };
+        if (specifier==='react') return {};
         if (specifier.endsWith('/btrc-dis-monthly')) return {
           generateMonthlyBtrcDisReport() { throw new Error('Read loader must not generate a snapshot'); },
         };
@@ -612,9 +634,9 @@ void (async () => {
         throw new Error('Unexpected monthly report import: ' + specifier);
       },
     });
-    const result = {results: []};
+    const result = {results: route==='btrc-dis'?[{report_month:'2026-10',subscriber_count:0,session_count:0,generated_at:'2026-11-01',status:'generated'}]:[]};
     const statement = {bind: () => statement, all: async () => result,
-      first: async () => ({report_json: '{"rows":[]}', total: 0, bandwidth: 0, buying: 0})};
+      first: async () => ({report_json: '{"rows":[]}', generated_at:'2026-11-01',session_count:0,total: 0, bandwidth: 0, buying: 0})};
     const env = {DB: {prepare(sql) {
       assert.equal(fault, 'healthy');
       assert.ok(fixture.permissions.includes(permission + '.view'));
@@ -999,6 +1021,31 @@ void (async () => {
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 
+// The network inventory now authorizes each family and Branch/POP before
+// returning IDs. The real grants and scoped SQL run in test-dashboard-scope.
+// Check that the loaders use exactly these IDs and exclude ineligible rows.
+function scopedOltFixture(session, allowOptical=true) {
+  return {async readHardwareHealth(env,actor,allow){
+    assert.equal(actor,session);
+    assert.equal(actor.staffId,7);
+    assert.ok(actor.role==='admin'||actor.role==='super_admin'||allow('network.olt.view'));
+    return {view:{olt:true,optical:allowOptical},devices:[
+      {kind:'olt',legacyId:41,optical:true,polling:true},
+      {kind:'switch',legacyId:42,optical:true,polling:true},
+      {kind:'olt',legacyId:null,optical:true,polling:false},
+      {kind:'olt',legacyId:43,optical:false,polling:false},
+    ]};
+  },readWeakOptics(){throw Error('Weak report was not requested')}};
+}
+function scopedOltQuery(sql,ids){
+  assert.match(sql,/d\.id IN \(SELECT value FROM json_each\(\?\)\)/);
+  return {bind(value,...extra){
+    assert.deepEqual(extra,[]);
+    assert.deepEqual(JSON.parse(value),ids);
+    return {all:async()=>({results:[]})};
+  }};
+}
+
 // OLT Dashboard reads only after strict session verification. A storage outage
 // must not masquerade as expiry or bypass existing Branch/POP permission checks.
 void (async () => {
@@ -1011,6 +1058,8 @@ void (async () => {
   vm.runInNewContext(js,{
     exports:route,Response,URL,
     require(name){
+      if(name==='./network-olt-switch.css')return {};
+      if(name==='../lib/olt-network-health.server')return scopedOltFixture(session);
       if(name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
       if(name.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
@@ -1030,14 +1079,8 @@ void (async () => {
   });
   const env={DB:{prepare(sql){
     assert.match(sql,/^SELECT /);
-    assert.match(sql,/staff_branch_scopes/);
-    assert.match(sql,/s\.pop_id IS NULL OR s\.pop_id=d\.pop_id/);
     reads++;
-    return {bind(admin,id){
-      assert.equal(admin,session.role==='staff'?0:1);
-      assert.equal(id,7);
-      return {all:async()=>({results:[]})};
-    }};
+    return scopedOltQuery(sql,[41,43]);
   }}};
   const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/network/olt-dashboard'),context:{cloudflare:{env}}});
   let unavailable;
@@ -1054,8 +1097,9 @@ void (async () => {
   for(const [role,permissions,manage,customer] of [
     ['staff',['network.olt.view'],false,false],
     ['staff',['network.olt.view','network.olt.manage','customers.view'],true,true],
-    ['admin',[],true,true],
-    ['super_admin',[],true,true],
+    ['admin',[],true,false],
+    ['admin',['customers.view'],true,true],
+    ['super_admin',['customers.list'],true,true],
   ]){
     session.role=role;session.permissions=permissions;
     const result=await load();
@@ -1063,7 +1107,7 @@ void (async () => {
     assert.equal(result.canManage,manage);
     assert.equal(result.canCustomerDetails,customer);
   }
-  assert.equal(reads,4);
+  assert.equal(reads,5);
   console.log('PASS OLT Dashboard: temporary session outage, actual expiry, permission denial and scoped authorized reads.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
@@ -1126,7 +1170,7 @@ void (async () => {
     ['network-olt-router-discovery','network.switch.view'],
     ['network-olt-snmp-monitoring','network.olt.view'],
   ]) {
-    let state='store', reads=0;
+    let state='store', reads=0, allowOptical=false;
     const session={staffId:7,role:'staff',permissions:[]};
     const route={};
     const js=ts.transpileModule(fs.readFileSync('app/routes/'+path+'.tsx','utf8'),{
@@ -1135,6 +1179,11 @@ void (async () => {
     vm.runInNewContext(js,{
       exports:route,Response,URL,
       require(name){
+        if(name==='./network-olt-switch.css'&&path==='network-olt-snmp-monitoring')return {};
+        if(name==='../lib/olt-network-health.server'&&path==='network-olt-snmp-monitoring')return {
+          readHardwareHealth:(...args)=>scopedOltFixture(session,allowOptical).readHardwareHealth(...args),
+          readWeakOptics:()=>{throw Error('Unexpected weak optics read')}
+        };
         if(name==='react'||name==='react/jsx-runtime')return require(name);
         if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
         if(name==='../../src/core/eventBus'&&path==='network-olt-snmp-monitoring'){
@@ -1163,6 +1212,7 @@ void (async () => {
     const stop=new Error('Authorized discovery inventory query reached');
     const env={DB:{prepare(sql){
       reads++;
+      if(path==='network-olt-snmp-monitoring')return scopedOltQuery(sql,[41]);
       assert.match(sql,/staff_branch_scopes/);
       assert.match(sql,/pop_id IS NULL OR (s|sc)\.pop_id=d\.pop_id/);
       if(path==='network-olt-router-discovery')throw stop;
@@ -1185,7 +1235,7 @@ void (async () => {
     assert.equal(reads,0);
     session.permissions=[allowed];
     if(path==='network-olt-router-discovery')await assert.rejects(load(),error=>error===stop);
-    else {const data=await load();assert.equal(data.olts.length,0);assert.equal(data.viewer,session.staffId);}
+    else {await assert.rejects(load(),error=>error instanceof Response&&error.status===403);assert.equal(reads,0);allowOptical=true;const data=await load();assert.equal(data.olts.length,0);assert.equal(data.viewer,session.staffId);}
     assert.equal(reads,1);
   }
   console.log('PASS OLT discovery and SNMP monitoring: retryable session outage, real expiry, RBAC and scoped inventory entry.');

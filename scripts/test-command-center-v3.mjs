@@ -48,11 +48,11 @@ assert.ok(cardTargets.size > 30, "Inspect literal actions and legacy card-array 
 assert.deepEqual(missingTargets, [], "Dashboard destinations must exist in app/routes.ts, not fall through to404");
 for (const [label, target] of [
   ["Open Tickets", "/support"], ["OLTs online / total", "/network/olt-dashboard"],
-  ["OLT Dashboard →", "/network/olt-dashboard"], ["SMS Balance", "/modules/sms"],
+  ["Weak ONU report →", "/network/olt-snmp-monitoring?filter=weak"], ["SMS Balance", "/modules/sms"],
   ["Pending Approvals", "/payments/approvals"], ["Unmatched Payments", "/billing/payment-matching"],
   ["New Connection Requests", "/customers/requests"], ["Package / Profile Changes", "/customers/change-requests"],
   ["Staff Attendance", "/modules/hrm-attendance-history"], ["Low-stock items", "/modules/inventory"],
-  ["Switches online / total", "/modules/switches"], ["Monthly Expenses", "/modules/expense"],
+  ["Switches online / total", "/network/olt-switch?category=SWITCH"], ["Monthly Expenses", "/modules/expense"],
 ]) {
   const matches = links.filter(link => link.content.includes(label));
   assert.ok(matches.length > 0, "Expected operational link: " + label);
