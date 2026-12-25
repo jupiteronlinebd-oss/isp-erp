@@ -1,0 +1,205 @@
+name: Guarded production version upload (Oracle)
+
+# No automatic release or D1 mutation. This workflow is an orchestrator for an
+# independently installed owner-authorized Oracle publisher handoff; it is not
+# an installer, a second publisher, or permission to bypass the canonical gate.
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact qualified current Main SHA
+        required: true
+        type: string
+      build_run_id:
+        description: Exact Main Fast ERP checks push run
+        required: true
+        type: string
+      preflight_run_id:
+        description: Exact Main ERP Preflight push run (all Full QA)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+
+concurrency:
+  group: erp-production-version-upload
+  cancel-in-progress: false
+
+env:
+  RELEASE_SHA: ${{ inputs.release_sha }}
+  BUILD_RUN_ID: ${{ inputs.build_run_id }}
+  PREFLIGHT_RUN_ID: ${{ inputs.preflight_run_id }}
+
+jobs:
+  qualify:
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact Main dispatch context before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$RUNNER_NAME" == jupiterbd-oracle && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Verify synthetic gate fixtures
+        run: node --test scripts/test-production-upload-ci.mjs
+      - name: Verify exact Main CI and protected environment (read only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/production-upload-ci.mjs
+
+  upload:
+    needs: qualify
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
+    timeout-minutes: 20
+    environment: production-upload-only
+    env:
+      ROOT_GATE_SHA256: ${{ vars.ERP_UPLOAD_GATE_SHA256 }}
+      EXPECTED_WORKER: ${{ vars.ERP_PRODUCTION_WORKER }}
+      EXPECTED_DOMAIN: ${{ vars.ERP_PRODUCTION_DOMAIN }}
+    steps:
+      # The privileged handoff MUST already be installed by the owner through a
+      # trusted provisioning route. Never fetch or install it in Actions. Its
+      # check/upload interface must verify the root authorization, exact CI,
+      # immutable built artifact, exclusive shared host lease, durable intent,
+      # encrypted export/decrypt/isolated restore, and approved schema ledger.
+      # It must invoke only Wrangler versions upload and preserve traffic.
+      - name: Check independently installed publisher (no Cloudflare secrets)
+        id: handoff
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REF" == refs/heads/main && "$RELEASE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$RUNNER_NAME" == jupiterbd-oracle && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          gate=/usr/local/lib/jupiter-oracle-deploy/actions-upload-only
+          python3 -I - "$gate" <<'PY'
+          import hashlib, os, pathlib, re, stat, sys
+          p = pathlib.Path(sys.argv[1])
+          expected = os.environ.get('ROOT_GATE_SHA256', '')
+          try:
+              assert re.fullmatch('[0-9a-f]{64}', expected)
+              for entry in [p, *p.parents]:
+                  s = entry.lstat()
+                  assert s.st_uid == 0 and not s.st_mode & 0o022 and not stat.S_ISLNK(s.st_mode)
+              assert stat.S_ISREG(p.lstat().st_mode) and os.access(p, os.X_OK)
+              assert hashlib.sha256(p.read_bytes()).hexdigest() == expected
+          except (OSError, AssertionError):
+              raise SystemExit('HOLD: independently reviewed root publisher handoff is missing or unverified')
+          PY
+          scratch=$(mktemp -d "$RUNNER_TEMP/erp-upload.XXXXXXXX")
+          echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
+          # Stdout is a compact non-PII receipt, not terminal logs or backup data.
+          "$gate" check > "$scratch/check.json" 2> "$scratch/check.stderr" || { echo 'HOLD: publisher authorization or recovery proof missing'; exit 1; }
+          python3 -I - "$scratch/check.json" <<'PY'
+          import json, os, re, sys, time
+          with open(sys.argv[1]) as f: check = json.load(f)
+          for key, value in {'protocol':'jupiter-oracle-upload-v1','kind':'check','repository':os.environ['GITHUB_REPOSITORY'],'release_sha':os.environ['RELEASE_SHA'], 'build_run_id':os.environ['BUILD_RUN_ID'], 'preflight_run_id':os.environ['PREFLIGHT_RUN_ID'], 'workflow_run_id':os.environ['GITHUB_RUN_ID'], 'workflow_run_attempt':'1', 'worker':os.environ['EXPECTED_WORKER'], 'domain':os.environ['EXPECTED_DOMAIN']}.items():
+              if check.get(key) != value or not value: raise SystemExit('HOLD: publisher receipt identity mismatch')
+          if not re.fullmatch('[0-9a-f]+(-[0-9a-f]+)+',str(check.get('recovery_bookmark',''))) or not isinstance(check.get('expires_epoch'),int) or check['expires_epoch']<=time.time(): raise SystemExit('HOLD: recovery reference or receipt expiration missing')
+          for key in ['root_authorized', 'exclusive_publisher_verified', 'encrypted_backup_verified', 'isolated_restore_verified', 'sms_logs_schema_verified', 'artifact_identity_verified', 'environment_approval_verified', 'environment_secret_scope_verified']:
+              if check.get(key) is not True: raise SystemExit('HOLD: required publisher proof missing')
+          for key in ['artifact_sha256', 'recovery_receipt_sha256', 'schema_receipt_sha256']:
+              if not re.fullmatch('[0-9a-f]{64}', str(check.get(key,''))): raise SystemExit('HOLD: proof digest missing')
+          PY
+      - name: Upload candidate only and independently verify unchanged production traffic
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Unique environment-only secret names (never define at repo/org level)
+          # prevent reuse of the old release workflows' repository credentials.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.ERP_PRODUCTION_UPLOAD_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.ERP_PRODUCTION_UPLOAD_CLOUDFLARE_ACCOUNT_ID }}
+          # Keep the owner-approved recovery reference out of public dispatch inputs.
+          RECOVERY_BOOKMARK: ${{ secrets.ERP_PRODUCTION_UPLOAD_RECOVERY_BOOKMARK }}
+          SCRATCH: ${{ steps.handoff.outputs.scratch }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, subprocess, time, urllib.request, urllib.parse
+          def need(ok):
+              if not ok: raise RuntimeError('verification failed')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs): return None
+          def main():
+              gate = pathlib.Path('/usr/local/lib/jupiter-oracle-deploy/actions-upload-only')
+              for p in [gate,*gate.parents]:
+                  s = p.lstat(); need(s.st_uid == 0 and not s.st_mode & 0o022 and not stat.S_ISLNK(s.st_mode))
+              need(stat.S_ISREG(gate.lstat().st_mode) and hashlib.sha256(gate.read_bytes()).hexdigest() == os.environ['ROOT_GATE_SHA256'])
+              scratch = pathlib.Path(os.environ['SCRATCH'])
+              check = json.loads((scratch/'check.json').read_text())
+              need(check.get('protocol')=='jupiter-oracle-upload-v1' and check.get('kind')=='check' and check.get('repository')==os.environ['GITHUB_REPOSITORY'] and check.get('expires_epoch',0)>time.time())
+              need(check.get('recovery_bookmark')==os.environ.get('RECOVERY_BOOKMARK') and bool(os.environ.get('RECOVERY_BOOKMARK')))
+              account = os.environ['CLOUDFLARE_ACCOUNT_ID']; token = os.environ['CLOUDFLARE_API_TOKEN']
+              worker = os.environ['EXPECTED_WORKER']; domain = os.environ['EXPECTED_DOMAIN']
+              uuid = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+              need(bool(re.fullmatch('[0-9a-f]{32}',account)) and bool(token) and check.get('account_id') == account)
+              need(bool(re.fullmatch('[a-z0-9_][a-z0-9_-]*',worker)) and bool(re.fullmatch('[a-z0-9.-]+',domain)))
+              need(check.get('worker') == worker and check.get('domain') == domain)
+              need(all(re.fullmatch(uuid,str(check.get(k,''))) for k in ['previous_deployment_id','previous_version_id','database_id']))
+              base = f'https://api.cloudflare.com/client/v4/accounts/{account}'
+              opener = urllib.request.build_opener(NoRedirect())
+              def read(path, sql=None):
+                  request = urllib.request.Request(base+path, headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'}, data=None if sql is None else json.dumps({'sql':sql}).encode())
+                  with opener.open(request,timeout=30) as response: data=json.load(response)
+                  need(data.get('success') is True); return data['result']
+              script = '/workers/scripts/'+worker
+              mapped = read('/workers/domains?'+urllib.parse.urlencode({'hostname':domain}))
+              need(len(mapped)==1 and mapped[0].get('service')==worker and mapped[0].get('hostname')==domain and mapped[0].get('environment')=='production')
+              def active():
+                  d = read(script+'/deployments')['deployments'][0]
+                  v = d['versions']; need(len(v)==1 and v[0].get('percentage')==100)
+                  return d['id'],v[0]['version_id']
+              previous = (check['previous_deployment_id'],check['previous_version_id']); need(active()==previous)
+              settings=read(script+'/settings'); bindings={x['name']:x for x in settings['bindings']}
+              need(bindings['DB'].get('id')==check['database_id'])
+              # Only schema/ledger metadata; never read customer rows or execute DDL.
+              db='/d1/database/'+check['database_id']+'/query'
+              def rows(sql):
+                  r=read(db,sql); need(len(r)==1 and r[0].get('success') is True); return r[0]['results']
+              names={('table','sms_logs'),('index','sms_logs_tenant_created_idx'),('index','sms_logs_provider_idx'),('index','sms_logs_recipient_idx'),('index','sms_logs_status_idx')}
+              observed={(x['type'],x['name']) for x in rows("SELECT type,name FROM sqlite_schema WHERE name='sms_logs' OR (tbl_name='sms_logs' AND name NOT LIKE 'sqlite_autoindex_%')")}
+              need(observed==names and rows("SELECT name FROM d1_migrations WHERE name='2026-12-22-sms-logs.sql'")==[{'name':'2026-12-22-sms-logs.sql'}])
+              # Version preview URLs can execute code with production bindings.
+              subdomain=read(script+'/subdomain'); need(subdomain.get('enabled') is False and subdomain.get('previews_enabled') is False)
+              # The root-installed implementation must atomically recheck its
+              # authorization, shared host lock, durable one-shot intent, exact
+              # artifact and all recovery gates, and upload WITHOUT activation.
+              with (scratch/'upload.json').open('x') as out, (scratch/'upload.stderr').open('x') as err:
+                  subprocess.run([str(gate),'upload'],check=True,stdout=out,stderr=err,timeout=600)
+              receipt=json.loads((scratch/'upload.json').read_text()); version=receipt.get('candidate_version_id','')
+              need(bool(re.fullmatch(uuid,version)) and version!=previous[1])
+              need(receipt.get('kind')=='upload')
+              for key in ['protocol','repository','release_sha','artifact_sha256','recovery_receipt_sha256','schema_receipt_sha256','build_run_id','preflight_run_id','workflow_run_id','workflow_run_attempt','recovery_bookmark','account_id','worker','domain','database_id','previous_deployment_id','previous_version_id']:
+                  need(receipt.get(key)==check.get(key) and check.get(key) is not None)
+              need(receipt.get('previous_deployment_unchanged') is True and active()==previous)
+              subdomain=read(script+'/subdomain'); need(subdomain.get('enabled') is False and subdomain.get('previews_enabled') is False)
+              detail=read(script+'/versions/'+version)
+              need(detail['id']==version and detail.get('annotations',{}).get('workers/tag')==os.environ['RELEASE_SHA'])
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+                  summary.write(f'Uploaded candidate {version} for exact Main `{os.environ["RELEASE_SHA"]}`. Existing version {previous[1]} still serves 100% traffic. No activation performed.\n')
+          try: main()
+          except Exception: raise SystemExit('HOLD: upload not verified; reconcile any submission before retrying; no activation authorized')
+          PY
+      - name: Remove private temporary receipts and logs
+        if: always() && steps.handoff.outputs.scratch != ''
+        shell: bash
+        env:
+          SCRATCH: ${{ steps.handoff.outputs.scratch }}
+        run: |
+          set -euo pipefail
+          [[ "$SCRATCH" == "$RUNNER_TEMP"/erp-upload.* && -d "$SCRATCH" && ! -L "$SCRATCH" ]]
+          rm -rf -- "$SCRATCH"
