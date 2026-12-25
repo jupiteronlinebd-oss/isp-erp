@@ -843,7 +843,12 @@ async function checkGeneratedBillsWorkflow(page,label){
     assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length),count+1,'No automatic invoice retry');
     await editor.locator('header button').click();await editor.waitFor({state:'hidden'});
     await panel.getByRole('button',{name:'Refresh List',exact:true}).click();
-    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length>start,before.invoiceReads);await settleLayout(page);
+    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length>start,before.invoiceReads);
+    // The fixture records a request before the async response has been rendered.
+    // Await the actual invoice row, not merely the start of the GET or an animation frame.
+    if(outcome==='unknown')await row.filter({hasText:/825/}).waitFor({state:'visible',timeout:5000});
+    await settleLayout(page);
+    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length),count+1,'Refreshing the invoice must not repeat the write');
   }
   assert.match(await row.innerText(),/825/,'An explicit read resolves an unknown save without repeating the write');
   await assertMenuBounds(page,profile,'Profile with generated bills');await page.screenshot({path:path.join(output,label+'-generated-bills.png'),fullPage:false});
