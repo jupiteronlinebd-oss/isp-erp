@@ -134,6 +134,9 @@ export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing
  const address=remote&&<span data-list-col={bill?"c17":"c18"} data-ledger-live-ip>
   <span data-list-col={bill?"c18":"c19"}><ClientRemoteIpLink ip={remote} state="live"/></span>
  </span>;
+ // Only tone an amount already present in the authorized Due cell.
+ const due=bill?r.period_due:r.due;
+ const balanceTone=value.due==="—"||Number(due)<0?undefined:Number(due)>0?"due":"clear";
  return <>{ledgerColumns.map(([key,label,clientId,billId])=>{
   const index=bill?billId:clientId,field="c"+index,item=view?.items.find(x=>x.place==="column"&&x.id===field);
   if((view&&(!item||item.enabled===false))||fields?.[key]===false)return null;
@@ -147,7 +150,7 @@ export function StaffLedgerCells({list,view,row,fields}:{list:"clients"|"billing
    if(!v.trim()||v==="—")return null;
    return <span key={id} className="ledger-extra-line" data-ledger-extra={id} data-source-field={src.field}>{id==="remoteAddress"?address:v}</span>;
   });
-  return <td {...attr} key={key} title={key==="expire"?text(r.expire_date):text(value[key])}>
+  return <td {...attr} key={key} data-balance-tone={key==="due"?balanceTone:undefined} title={key==="expire"?text(r.expire_date):text(value[key])}>
    {key==="name"&&row.id?<LedgerName id={row.id} name={text(value[key])} photo={Number(row.has_profile_photo)===1} status={list==="monitoring"?r.live_status:r.connection_status} checkedAt={r.last_checked_at}>{extra}</LedgerName>:
     <>{text(value[key])}{key==="username"&&(address||manual)}{extra}</>}
   </td>;
