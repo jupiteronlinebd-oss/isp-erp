@@ -154,7 +154,7 @@ async function run(){
         await load(1440,"dashboard&theme="+theme+"&color_preview=1");
         const cards=page.locator(".jbd-dashboard [data-dash-card]");
         await cards.first().waitFor();
-        const expected={due:"#d08c1b",clients:"#25935a",weak:"",history:"",latency:"#138c91",status:"#25935a",expiry:"#d08c1b",tickets:"#cd507a",expenses:"",sms:"#138c91",zones:"#138c91"};
+        const expected={due:"#d08c1b",clients:"#25935a",weak:"",history:"",latency:"#0499d4",status:"#25935a",expiry:"#d08c1b",tickets:"#cd507a",expenses:"#8c258e",sms:"#138c91",zones:""};
         const colors=await cards.evaluateAll((items,expected)=>Object.fromEntries(items.filter(el=>Object.hasOwn(expected,el.dataset.dashCard)).map(el=>{
           const s=getComputedStyle(el);return [el.dataset.dashCard,[s.getPropertyValue("--dash-card-accent").trim(),s.backgroundImage,s.borderTopColor]];
         })),expected);
@@ -165,6 +165,19 @@ async function run(){
           if(color)assert.equal(colors[id][0],color,id+" semantic accent");
         }
         assert.ok(new Set(Object.values(colors).map(v=>v[2])).size>=5,"Distinct semantic accents");
+        // Read the canonical vector, not a screenshot approximation or old preset.
+        const logo=fs.readFileSync(path.join(__dirname,"../public/jupiter-logo.svg"),"utf8").toLowerCase();
+        const anchors=await page.locator(".j-shell").evaluate(el=>{
+          const st=getComputedStyle(el);return ["--jos-cyan","--jos-plum","--jos-connector"].map(k=>st.getPropertyValue(k).trim().toLowerCase());
+        });
+        assert.deepEqual(anchors,["#0098d2","#8c258e","#0499d4"]);
+        for(const anchor of anchors)assert.ok(logo.includes(anchor),"Brand anchor originates in artwork: "+anchor);
+        const row=await page.locator(".jbd-command-mini").first().evaluate(el=>{
+          const nodes=[...el.children].filter(e=>e.getBoundingClientRect().width>0),rects=nodes.map(e=>e.getBoundingClientRect());
+          return {count:nodes.length,y:rects.map(r=>r.y),tones:nodes.map(e=>getComputedStyle(e).borderTopColor)};
+        });
+        if(row.count===5){assert.ok(row.y.every(y=>Math.abs(y-row.y[0])<1),"Five existing visible indicators share a row");assert.equal(new Set(row.tones).size,5,"All five operational cards have distinct accents");}
+
         await page.evaluate(()=>localStorage.setItem("jupiter-dashboard-layout:1",JSON.stringify({due:{color:"green"}})));
         await page.reload();
         const due=page.locator('[data-dash-card="due"][data-card-color="green"]');
@@ -227,7 +240,7 @@ async function run(){
           const css=getComputedStyle(el);
           return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
         });
-        assert.equal(surface.side,theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)");
+        assert.equal(surface.side,theme==="light"?"rgb(239, 244, 250)":"rgb(18, 24, 39)");
         assert.equal(surface.image,"none");
         assert.equal(surface.color,surface.side);
         assert.equal(await page.locator('[data-dash-card="pending-clients"]').count(),1);

@@ -507,9 +507,9 @@ async function checkRestoredClientColumns(browser,origin){
          if(!visible(th))continue;
          const style=getComputedStyle(th),label=th.textContent.trim();
          const dark=document.querySelector(".j-shell").dataset.theme==="dark";
-         // Explicit sky and sapphire table palette; retain the independent contrast checks below.
-         const paper=dark?"#27364a":"color-mix(in srgb,#0284C7 5%,#ffffff)";
-         const ink=dark?"#e2e8f0":"#0F172A";
+         // Canonical logo-derived heading palette; retain the independent contrast checks below.
+         const paper=dark?"color-mix(in srgb,#0098d2 11%,#151c35)":"color-mix(in srgb,#0098d2 5%,#ffffff)";
+         const ink=dark?"#F8FAFC":"#0F172A";
          if(JSON.stringify(rgba(style.backgroundColor))!==JSON.stringify(rgba(paper))||JSON.stringify(rgba(style.color))!==JSON.stringify(rgba(ink))||style.backgroundImage!=="none")
           failures.push({label,paper:style.backgroundColor,ink:style.color,image:style.backgroundImage});
          if(label&&parseFloat(style.fontSize)>0)inspect(th,style,label,7);

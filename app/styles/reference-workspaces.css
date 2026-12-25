@@ -24,6 +24,18 @@
    --staff-column-rule:#42536a;
    --staff-column-edge:#42536a;
   }
+  .j-shell[data-workspace-surface=default] {
+   --billing-reference-header-paper:color-mix(in srgb,var(--jos-cyan) 5%,var(--ws-card));
+   --billing-reference-header-ink:var(--ws-ink);
+   --staff-column-rule:var(--ws-stroke);
+   --staff-column-edge:var(--ws-stroke);
+  }
+  .j-shell[data-workspace-surface=default][data-theme="dark"] {
+   --billing-reference-header-paper:color-mix(in srgb,var(--jos-cyan) 11%,var(--ws-card));
+   --billing-reference-header-ink:var(--ws-ink);
+   --staff-column-rule:var(--ws-stroke);
+   --staff-column-edge:var(--ws-stroke);
+  }
   :is(.j-shell[data-jupiter-brand],.monitor-shell) table:not(.quick-collect-dialog *, .jos-invoice *, .pg-page *) > thead {
    &, & > tr, & > tr > :is(th,td) {
     background:var(--billing-reference-header-paper)!important;
@@ -1022,6 +1034,13 @@
    gap:var(--staff-gap);
  }
 }
+@media screen and (min-width:1280px) and (min-device-width:761px) {
+ /* Exactly five existing visible operational cards; preserve Studio widths and
+    avoid blank sixth slots when the permission-filtered section has five. */
+ .j-shell[data-jupiter-brand] .j-content .jbd-dashboard .jbd-command-mini:has(>.jbd-client-status):has(>:nth-child(5)):not(:has(>:nth-child(6),>[data-studio-width])) {
+   grid-template-columns:minmax(0,1.35fr) repeat(4,minmax(0,1fr));
+ }
+}
 @media screen and (min-width:360px) {
  .j-shell[data-jupiter-brand] .central-overview .ref-secondary [data-erp-style="item:overview-billing-status"] dl {
    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(12px,2vw,20px);
@@ -1050,26 +1069,26 @@
 @layer subscriber-lists {
  @media screen {
   .j-shell[data-workspace-surface=default] [data-billing-reference-master=billing] {
-   --list-sheet:#fff;
-   --list-stripe:#f7f9ff;
-   --list-rule:#d9e4f6;
-   --list-ink:#0e1935;
+   --list-sheet:var(--ws-card);
+   --list-stripe:color-mix(in srgb,var(--jos-cyan) 3%,var(--list-sheet));
+   --list-rule:var(--ws-stroke);
+   --list-ink:var(--ws-ink);
    --list-copy:#293e61;
-   --list-blue:#0068b8;
+   --list-blue:var(--ws-sky);
    --list-green:#007640;
    --list-red:#bd163e;
    --list-amber:#994500;
-   --list-purple:#7421a3;
-   --list-cta:linear-gradient(115deg,#a430b7,#6c1486);
+   --list-purple:var(--ws-violet);
+   --list-cta:linear-gradient(115deg,var(--jos-plum),var(--jos-brand-action));
    --list-shadow:0 3px 10px rgb(39 69 132 / .055);
-   --billing-reference-header-ink:#173562;
-   --billing-reference-header-paper:#e9f0ff;
-   --staff-column-rule:#d3dff5;
+   --billing-reference-header-ink:var(--ws-ink);
+   --billing-reference-header-paper:color-mix(in srgb,var(--jos-cyan) 5%,var(--list-sheet));
+   --staff-column-rule:var(--ws-stroke);
    --staff-column-edge:var(--list-rule);
 
    & [data-staff-head] h1, & .ref-mobile-list-title {color:var(--list-ink)!important}
    & [data-staff-head] .ref-heading-icon {
-    background:linear-gradient(145deg,var(--ws-sky),#0651a1)!important;
+    background:var(--list-cta)!important;
     color:white!important;border-radius:10px!important;
    }
    & :is(.ref-bill-intro,.roster-title-count,.ocm-live-note,.ref-mobile-list-title small) {
@@ -1101,7 +1120,7 @@
    /* Keep the selected cards and their personal size and color choices. */
    & [data-staff-kpis]>[data-summary-card]:not([data-card-color]) {
     --metric:var(--list-blue);
-    --wash:#209df8;
+    --wash:var(--jos-connector);
     &:is([data-status=online],[data-status=paid],[data-status=collected],[data-connection-card=online],[data-tone=green]) {
      --metric:var(--list-green);--wash:#13cf7c;
     }
@@ -1109,7 +1128,7 @@
      --metric:var(--list-red);--wash:#ff5578;
     }
     &:is([data-status=partial],[data-tone=amber]) {--metric:var(--list-amber);--wash:#ffb225}
-    &:is([data-status=unknown],[data-status=overdue],[data-tone=purple]) {--metric:var(--list-purple);--wash:#9560fd}
+    &:is([data-status=unknown],[data-status=overdue],[data-tone=purple]) {--metric:var(--list-purple);--wash:var(--jos-plum)}
     background:linear-gradient(115deg,color-mix(in srgb,var(--wash) 7%,var(--list-sheet)),color-mix(in srgb,var(--wash) 17%,var(--list-sheet)))!important;
     border:1px solid color-mix(in srgb,var(--wash) 26%,var(--list-sheet))!important;
     color:var(--list-ink)!important;box-shadow:var(--list-shadow)!important;
@@ -1165,21 +1184,21 @@
    }
   }
   .j-shell[data-workspace-surface=default][data-theme=dark] [data-billing-reference-master=billing] {
-   --list-sheet:#142139;
-   --list-stripe:#17263d;
-   --list-rule:#2b3e5d;
-   --list-ink:#f8faff;
+   --list-sheet:var(--ws-card);
+   --list-stripe:color-mix(in srgb,var(--jos-cyan) 4%,var(--list-sheet));
+   --list-rule:var(--ws-stroke);
+   --list-ink:var(--ws-ink);
    --list-copy:#d0def3;
-   --list-blue:#61c3ff;
+   --list-blue:var(--ws-sky);
    --list-green:#5de9a9;
    --list-red:#ff91a5;
    --list-amber:#ffcd70;
-   --list-purple:#cca0ff;
-   --list-cta:linear-gradient(115deg,#7c42ce,#74209b);
+   --list-purple:var(--ws-violet);
+   --list-cta:linear-gradient(115deg,var(--jos-plum),var(--jos-brand-action));
    --list-shadow:0 3px 10px rgb(0 0 0 / .12);
-   --billing-reference-header-paper:#203454;
-   --billing-reference-header-ink:#e5eeff;
-   --staff-column-rule:#395277;
+   --billing-reference-header-paper:color-mix(in srgb,var(--jos-cyan) 11%,var(--list-sheet));
+   --billing-reference-header-ink:var(--ws-ink);
+   --staff-column-rule:var(--ws-stroke);
   }
   .j-shell[data-staff-typography=default] [data-billing-reference-master=billing] {
    & :is([data-staff-head] h1,.ref-mobile-list-title,.roster-name,.ledger-name-text,[data-staff-kpis] strong,.ref-invoice-amount) {

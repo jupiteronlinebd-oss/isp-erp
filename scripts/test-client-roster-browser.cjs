@@ -704,10 +704,11 @@ async function paletteMetrics(page) {
 async function expectedDefaultPalette(page,theme){
  return page.evaluate(theme=>{
   const probe=document.createElement("span");document.body.append(probe);
-  probe.style.backgroundImage="linear-gradient(110deg,color-mix(in srgb,#0284C7 12%,transparent),color-mix(in srgb,#7C3AED 13%,transparent))";
+  const blue=theme==="light"?"#006d97":"#66c1e4",plum=theme==="light"?"#8c258e":"#cc9fcd";
+  probe.style.backgroundImage=`linear-gradient(110deg,color-mix(in srgb,${blue} 12%,transparent),color-mix(in srgb,${plum} 13%,transparent))`;
   const active=getComputedStyle(probe).backgroundImage;
   probe.remove();
-  return {rail:theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)",active,ink:"rgb(124, 58, 237)"};
+  return {rail:theme==="light"?"rgb(239, 244, 250)":"rgb(18, 24, 39)",active,ink:theme==="light"?"rgb(140, 37, 142)":"rgb(204, 159, 205)"};
  },theme);
 }
 // Compare rendered surfaces against the approved layout, including a published tenant sidebar.
