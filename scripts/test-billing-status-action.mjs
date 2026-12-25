@@ -325,7 +325,7 @@ const denied = fixture({ canCreate: false }).mount(); await denied.flush();
 assert.equal(find(denied.tree, node => node.type === "form"), undefined);
 assert.match(text(denied.tree), /Payment collection permission required/);
 const disabled = fixture().mount("BillingStatusAction", { allowed: false });
-assert.equal(find(disabled.tree, node => node.type === "button")?.props.disabled, true);
+assert.equal(find(disabled.tree, node => node.type === "button"), undefined, "Denied collection is absent");
 assert.equal(disabled.loads.length, 0, "collapsed rows perform no payment read");
 const entered = fixture().mount("BillingStatusAction",{pendingCount:2,period:"2026-11",status:"unpaid"});
 const pendingShortcut=()=>find(entered.tree,node=>node.props?.["data-menu-key"]==="pending-bill-entries");
@@ -437,7 +437,7 @@ for (const [status, action] of [["unpaid", "Pay Now"], ["partial", "Pay Remainin
 }
 
 const noInvoiceDenied = fixture().mount("BillingStatusAction", {status:"no-invoice",allowed:false});
-assert.equal(find(noInvoiceDenied.tree,node=>node.props?.["data-menu-key"]==="receive-bill")?.props.disabled,true);
+assert.equal(find(noInvoiceDenied.tree,node=>node.props?.["data-menu-key"]==="receive-bill"),undefined,"No-invoice collection is absent without permission");
 const noInvoices = fixture({collectionData:{invoices:[],canCreateInvoice:true}}).mount("QuickCollectDialog",{status:"no-invoice",period:undefined});await noInvoices.flush();
 assert.match(text(noInvoices.tree),/Fixture client.*C-007/);
 assert.match(text(noInvoices.tree),/No existing invoice is available for this customer/);

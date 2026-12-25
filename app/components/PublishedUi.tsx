@@ -1,3 +1,4 @@
+import {referencePaths} from "./ReferenceDesign";
 import {InventoryMenuIcon} from "./InventoryMenuIcon";
 import {groupSidebar} from "../../src/config/sidebarMenuConfig";
 import {ModuleHealth} from "./ModuleHealth";
@@ -38,6 +39,17 @@ function clientSidebar(items:UiNavItem[]){
  }
  return place(items);
 }
+const glyphs:Record<string,string>={
+ home:"M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9",people:referencePaths.clients,
+ chart:referencePaths.revenue,money:referencePaths.invoice,network:referencePaths.network,
+ support:"M4 16H2v-5a10 10 0 0 1 20 0v5h-4v-6h4M2 10h4v6H4m16 0q0 5-8 5",
+ settings:"M4 6h5m4 0h7M4 12h10m4 0h2M4 18h3m4 0h9M9 4h4v4H9zM14 10h4v4h-4zM7 16h4v4H7z",
+ menu:referencePaths.stack,link:referencePaths.activity
+};
+function MenuGlyph({icon}:{icon:string}){
+ return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+   <path d={glyphs[icon]||referencePaths.stack}/></svg>;
+}
 type StaffDirectory={sections:UiNavItem[];analyzer:boolean;health:boolean;licenses:boolean;payments:boolean};
 export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNavItem[];lang:Lang;activeRouteKey?:string;directory?:StaffDirectory}){
  const location=useLocation();
@@ -49,7 +61,7 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
    if(node.routeKey==="modules-mikrotik"&&["modules-mikrotik-telemetry-setup","modules-mikrotik-telemetry-live"].includes(current))return true;
    return node.routeKey===current || node.children.some(containsCurrent);
  }
- function render(n:UiNavItem):React.ReactElement[] {
+ function render(n:UiNavItem,sub=false):React.ReactElement[] {
  if(!n.visible)return [];
  if(networkSections.some(section=>section.key===n.key)){
    const first=(nodes:UiNavItem[]):UiNavItem|undefined=>{
@@ -58,20 +70,20 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
    const entry=first(n.children),href=entry?.routeKey&&destinations[entry.routeKey]?.path;
    if(!href)return [];
    const active=containsCurrent(n);
-   return [<Link key={n.key} data-menu-key={n.key} data-network-section={n.key} className={active?"active":undefined} aria-current={active?"page":undefined} to={href}><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{n.label[lang]||n.label.en}</Link>];
+   return [<Link key={n.key} data-menu-key={n.key} data-network-section={n.key} className={active?"active":undefined} aria-current={active?"page":undefined} to={href}>{!sub&&<span className="j-nav-icon" aria-hidden="true"><MenuGlyph icon={n.icon}/></span>}{n.label[lang]||n.label.en}</Link>];
  }
  const path=n.routeKey&&destinations[n.routeKey]?.path;
  const lifecycle=clientLifecycleStatus(location.pathname,location.search||"");
  const renderLifecycle=(entry:UiNavItem,status:"pending"|"inactive")=>{
    const item=clientLifecycleLinks[status],active=lifecycle===status;
    return <Link key={entry.key+"."+status} data-menu-key={entry.key} data-client-lifecycle={status} to={item.to}
-     className={active?"active":undefined} aria-current={active?"page":undefined}><span className="j-nav-icon" aria-hidden="true">{iconText[entry.icon]||"◦"}</span>{lang==="bn"?item.bn:item.label}</Link>;
+     className={active?"active":undefined} aria-current={active?"page":undefined}>{lang==="bn"?item.bn:item.label}</Link>;
  };
  // Preserve the old combined destination as a bookmark, not a duplicate menu.
  if(path===inactivePendingClientsLink.to)return [renderLifecycle(n,"pending"),renderLifecycle(n,"inactive")];
  const clientChildren=path==="/customers"?new Map(n.children.filter(child=>child.visible&&child.routeKey).map(child=>[destinations[child.routeKey!]?.path,child])):null;
  const corePaths=["/customers/requests","/customers/new",inactivePendingClientsLink.to,clientMonitoringLink.to,"/customers/left"];
- const children=n.children.filter(child=>!clientChildren||!corePaths.includes(child.routeKey?destinations[child.routeKey]?.path||"":"")).flatMap(render);
+ const children=n.children.filter(child=>!clientChildren||!corePaths.includes(child.routeKey?destinations[child.routeKey]?.path||"":"")).flatMap(node=>render(node,true));
  if(directory&&n.key==="section.billing.settings"&&directory.payments&&includes(items,"payments"))
    children.push(<Link key="payment-gateways" to="/payments?tab=gateways">{lang==="bn"?"পেমেন্ট গেটওয়ে":"Payment Gateways"}</Link>);
  if(directory&&n.key==="section.communication.settings"&&includes(items,"modules-sms"))
@@ -83,7 +95,7 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
  const active=n.routeKey===current;
  const linkProps={className:active?"active":undefined,"aria-current":active?"page" as const:undefined};
  const inventoryRoot=!n.routeKey&&n.children.some(child=>child.key==="inventory.stock-serials"||child.routeKey==="modules-inventory");
- const text=<><span className="j-nav-icon" aria-hidden="true">{inventory||inventoryRoot?<InventoryMenuIcon panel={inventory?.id??"root"}/>:iconText[n.icon]||"◦"}</span>{name}</>;
+ const text=sub?name:<><span className="j-nav-icon" data-icon={n.icon} aria-hidden="true">{inventory||inventoryRoot?<InventoryMenuIcon panel={inventory?.id??"root"}/>:<MenuGlyph icon={n.icon}/>}</span><span className="j-nav-name" title={name}>{name}</span></>;
  if(!children.length&&!clientChildren?.size)return route?[<Link key={n.key} {...linkProps} data-menu-key={n.key} to={route}>{text}</Link>]:[];
  const overview=path==="/customers"?label("Client List")[lang]
    :path==="/billing/list"?label("Billing List")[lang]
@@ -95,10 +107,10 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
  return [<details key={n.key} className="j-nav-parent" open={containsCurrent(n)}>
    <summary data-menu-key={n.key}>{text}</summary>
    <div className="j-subnav">
-     {clientChildren&&(["/customers/requests","/customers/new"] as const).flatMap(path=>{const child=clientChildren.get(path);return child?render(child):[]})}
+     {clientChildren&&(["/customers/requests","/customers/new"] as const).flatMap(path=>{const child=clientChildren.get(path);return child?render(child,true):[]})}
      {clientChildren?.has(inactivePendingClientsLink.to)&&renderLifecycle(clientChildren.get(inactivePendingClientsLink.to)!,"pending")}
      {route && <Link {...linkProps} to={route}>{overview}</Link>}
-     {clientChildren?.has(clientMonitoringLink.to)&&render(clientChildren.get(clientMonitoringLink.to)!)}
+     {clientChildren?.has(clientMonitoringLink.to)&&render(clientChildren.get(clientMonitoringLink.to)!,true)}
      {clientChildren?.has(inactivePendingClientsLink.to)&&renderLifecycle(clientChildren.get(inactivePendingClientsLink.to)!,"inactive")}
      {clientChildren?.has("/customers/left")&&render(clientChildren.get("/customers/left")!)}
      {children}
@@ -106,23 +118,28 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
  </details>];
  }
  const visible=clientSidebar(items);
- if(!directory)return <>{visible.flatMap(render)}</>;
+ if(!directory)return <>{visible.flatMap(node=>render(node))}</>;
  const groups=groupSidebar(visible,directory.sections,destinations);
  function includes(nodes:UiNavItem[],key:string):boolean{
    return nodes.some(n=>n.visible&&(n.routeKey===key||includes(n.children,key)));
  }
  const bn=lang==="bn";
  return <>{groups.map(group=>{
-   const links=group.items.flatMap(render);
+   const system=group.id==="system";
+   const links=group.items.flatMap(node=>render(node,system));
    if(!links.length)return null;
    return <section className="j-nav-group" key={group.id} data-sidebar-section={group.id}>
      <div className="j-nav-label">{group[lang]}</div>
-     {links}
+     {system?<details className="j-nav-parent" open={group.items.some(containsCurrent)}>
+       <summary data-menu-key="section.system.settings"><span className="j-nav-icon" data-icon="settings"><MenuGlyph icon="settings"/></span><span className="j-nav-name">{bn?"সেটিংস":"Settings"}</span></summary>
+       <div className="j-subnav">{links}
      {group.id==="system"&&directory.licenses&&includes(group.items,"settings-software-subscription")&&
        <Link to="/settings/software-subscription#license-manager">{bn?"লাইসেন্স ও মেয়াদ":"License & Expiry Manager"}</Link>}
      {group.id==="system"&&directory.health&&includes(group.items,"settings-master")&&<ModuleHealth bn={bn}/>}
      {group.id==="system"&&directory.analyzer&&includes(visible,"dashboard")&&
        <Link to="/#overview-heading">{bn?"ড্যাশবোর্ডের সারাংশ":"Dashboard overview"}</Link>}
+       </div>
+     </details>:links}
    </section>;
  })}</>;
 }

@@ -25,6 +25,7 @@ export type BillingStatusActionProps = {
   allowed: boolean;
   canViewPayments?: boolean;
   compactActions?: boolean;
+  collectLabel?: string;
   canEditPayment?: boolean;
   pendingCount?: number;
   receiptPaymentId?: number | null;
@@ -88,8 +89,9 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
     ? t("Partial") + amount : props.status === "no-invoice" ? (bn ? "ইনভয়েস নেই" : "No invoice") : t("Due") + amount;
   const ledgerUrl = "/billing/collections?period=custom&filter_customer_id=" + props.customerId;
   const hasReceipt = props.canViewPayments && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0;
-  const actionLabel = props.status === "no-invoice" ? (bn ? "বিল আদায় খুলুন" : "Open Collection")
-    : props.status === "partial" ? (bn ? "বাকি টাকা দিন" : "Pay Remaining") : (bn ? "এখন বিল দিন" : "Pay Now");
+  const actionLabel = props.collectLabel || (props.status === "no-invoice" ? (bn ? "বিল আদায় খুলুন" : "Open Collection")
+    : props.status === "partial" ? (bn ? "বাকি টাকা দিন" : "Pay Remaining") : (bn ? "এখন বিল দিন" : "Pay Now"));
+  if (!props.allowed && (props.status !== "paid" || !props.canViewPayments)) return <>{pendingLink}{!props.collectLabel&&<span>{label}</span>}</>;
   const buttonStyle = { ...props.style, "--billing-status-custom-background": props.style?.background || props.style?.backgroundColor,
     "--billing-status-custom-color": props.style?.color } as CSSProperties;
   const paidSummaryProps = {className:"billing-status-button paid", style:buttonStyle, "data-menu-key":"billing-status-paid", "aria-label":`${label}: ${props.customerName}`};
@@ -106,13 +108,11 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
           : <span className="billing-unavailable">{bn ? "অনুমোদিত রসিদ পাওয়া যায়নি" : "Approved receipt unavailable"}</span>}
         {props.canViewPayments && <a href={ledgerUrl}>{bn ? "আদায়ের ইতিহাস" : "Payment History"}</a>}
         {props.canViewPayments && props.canEditPayment && <a href={ledgerUrl}>{bn ? "আদায়ের মন্তব্য সম্পাদনা" : "Edit Payment Notes"}</a>}
-        <button type="button" disabled>{bn ? "WhatsApp / SMS রসিদ পাঠানো অনুপলব্ধ" : "WhatsApp / SMS receipt unavailable"}</button>
-        <button type="button" disabled>{bn ? "রিফান্ড অনুপলব্ধ" : "Refund unavailable"}</button>
     </ListActionDisclosure> : <button type="button" className={`billing-status-button ${props.status}`} style={buttonStyle}
       data-menu-key="receive-bill" disabled={!props.allowed}
       title={props.allowed ? actionLabel : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
-      onClick={() => setOpenFor(identity)}><span className="staff-ledger-pay-label" hidden aria-hidden="true">{t("Pay Now")}</span><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label}</span>
+      onClick={() => setOpenFor(identity)}><span className="staff-ledger-pay-label" hidden aria-hidden="true">{props.collectLabel||t("Pay Now")}</span><span className="billing-status-label" aria-hidden="true"><span>{props.compactActions?"":props.status === "no-invoice" ? "—" : "▣"}</span>{props.collectLabel|| (props.compactActions?t(props.status==="no-invoice"?"Collect":"Pay Now"):label)}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && !pending && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}

@@ -3,7 +3,7 @@ import {HardwareMatrix,HardwarePermissionForm} from "./HardwarePermissionForm";
 import {popModes,type PopMode} from "../lib/pop-mode";
 import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Form, Link, useActionData, useLocation, useNavigation } from "react-router";
+import { Form, Link, useActionData, useLocation, useNavigation, useFetcher, useRouteLoaderData } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 
@@ -75,6 +75,7 @@ const symbols = {
     "M15 19v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m14-6a4 4 0 0 1 3 4v2M9.5 4a3.3 3.3 0 1 0 .01 0zm6 0a3.3 3.3 0 0 1 0 6",
   search: "M20 20l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
   plus: "M12 5v14M5 12h14",
+  wallet: "M20 8V5H6a3 3 0 0 0 0 6h15v9H6a3 3 0 0 1-3-3V8m14 7h4",
   arrow: "M5 12h14m-6-6 6 6-6 6",
   edit: "m4 16 11-11 4 4L8 20l-5 1zm9-9 4 4",
   close: "m6 6 12 12M18 6 6 18",
@@ -370,6 +371,23 @@ export function BranchWorkspace(data: WorkspaceData) {
   const [profileId,setProfileId]=useState<number|null>(null);
   const [page,setPage]=useState(1),[pageSize,setPageSize]=useState(100),[dateFrom,setDateFrom]=useState(""),[dateTo,setDateTo]=useState("");
   useEffect(()=>{const params=new URLSearchParams(routeSearch);if(params.get("tab")==="pops")setTab("pops");if(params.get("create")==="pop"&&(headOffice||writableBranches.length>0)){setTab("pops");setEditor({intent:"pop-create"});}},[routeSearch,headOffice,writableBranches.length]);
+  const root=useRouteLoaderData<{hiddenMenuPaths?:string[]}>("root");
+  const walletsPath="/finance/reseller-wallets";
+  const canOpenWallets=data.canSeeFunding&&!root?.hiddenMenuPaths?.includes(walletsPath);
+  const canOpenClients=data.canSeePopClients&&!root?.hiddenMenuPaths?.includes("/customers");
+  const {data:funding,load:loadWallets,state:walletState}=useFetcher<typeof import("../routes/reseller-wallets").loader>();
+  useEffect(()=>{
+    if(tab==="pops"&&canOpenWallets&&pops.length)void loadWallets(walletsPath);
+  },[tab,canOpenWallets,pops.length,loadWallets]);
+  // Restrict the authorized wallet view to enabled wallets for this directory.
+  // Never substitute a branch or reseller wallet with the same numeric ID.
+  const walletRows=canOpenWallets&&tab==="pops"&&walletState==="idle"&&funding?.ready?funding.wallets:[];
+  const wallets=new Map(walletRows.filter(w=>w.enabled&&Number.isSafeInteger(w.balance)).map(w=>[w.scope,w]));
+  const walletFor=(id:number)=>wallets.get("pop:"+id);
+  const visibleWallets=pops.flatMap(p=>walletFor(p.id)??[]);
+  const totalMinor=visibleWallets.reduce((n,w)=>n+w.balance,0);
+  const balance=(minor:number)=>Number.isSafeInteger(minor)?"৳ "+(minor/100).toLocaleString(language==="bn"?"bn-BD":"en-BD",{maximumFractionDigits:2}):"—";
+  const copy=(en:string,bn:string)=>language==="bn"?bn:en;
   const profile=pops.find(p=>p.id===profileId);
   const profileRef=useRef<HTMLElement>(null);
   useEffect(()=>{if(profileId!==null)profileRef.current?.scrollIntoView({block:"nearest"});},[profileId]);
@@ -473,7 +491,7 @@ export function BranchWorkspace(data: WorkspaceData) {
     </button>
   );
   return (
-    <main className="bp-workspace" data-erp-style="branch-workspace">
+    <main className="bp-workspace" data-directory={tab} data-erp-style="branch-workspace">
       <style>{workspaceStyles}</style>
       {headOffice&&<HardwarePermissionForm policies={data.policies} scopes={[...data.branches.map(b=>({id:"branch:"+b.id,name:"Branch · "+b.name})),...data.pops.map(p=>({id:"pop:"+p.id,name:"POP · "+p.name}))]}/> }
       <header className="bp-mast" data-erp-style="branch-page-header">
@@ -508,7 +526,21 @@ export function BranchWorkspace(data: WorkspaceData) {
         </div>
       </header>
       <div className="bp-metrics">
-        {stats.map((s, i) => (
+        {tab==="pops"?<>
+          {([
+            ["",t("Total POPs"),"pop"],
+            ["mac_reseller",copy("MAC Resellers","ম্যাক রিসেলার"),"staff"],
+            ["bw_reseller",copy("Bandwidth Resellers","ব্যান্ডউইথ রিসেলার"),"signal"],
+          ] as const).map(([mode,label,icon],i)=><button type="button" className={"bp-metric tone-"+i} key={icon}
+            aria-pressed={modeFilter===mode} onClick={()=>{selectTab("pops");setModeFilter(mode);}}>
+            <span className="bp-tile-icon"><Icon name={icon}/></span>
+            <span>{label}</span><strong>{fmt(mode?pops.filter(p=>p.pop_mode===mode).length:pops.length)}</strong>
+          </button>)}
+          {visibleWallets.length>0&&<Link to={walletsPath} className="bp-metric tone-3">
+            <span className="bp-tile-icon"><Icon name="wallet"/></span>
+            <span>{copy("Total Wallet Balance","মোট ওয়ালেট ব্যালেন্স")}</span><strong>{balance(totalMinor)}</strong>
+          </Link>}
+        </>:stats.map((s, i) => (
           <button
             key={s.icon}
             type="button"
@@ -531,7 +563,7 @@ export function BranchWorkspace(data: WorkspaceData) {
         ))}
       </div>
       {tab==="pops"&&data.canSeePopClients&&<section className="bp-pop-summary bp-panel" data-erp-style="pop-client-summary" aria-label={t("POP client summary")}>
-        <div><small>{t("Total POPs")}</small><strong>{fmt(pops.length)}</strong></div><div><small>{t("Current clients")}</small><strong>{displayCount(sum("clients"))}</strong></div>
+        <div><small>{t("Current clients")}</small><strong>{displayCount(sum("clients"))}</strong></div>
         {data.canSeeNetwork&&<><div><small>{t("Online")} · {t("Verified")}</small><strong>{displayCount(sum("online"))}</strong></div><div><small>{t("Enabled")} / {t("Disabled")}</small><strong>{displayCount(sum("enabled"))} / {displayCount(sum("disabled"))}</strong></div></>}
         {data.popCounts===null&&<p role="status">{t("Client summary unavailable")}</p>}
       </section>}
@@ -613,7 +645,7 @@ export function BranchWorkspace(data: WorkspaceData) {
                   {(tab === "branches"
                     ? ["Branch", "Contact person", "POPs", "Status", "Action"]
                     : tab === "pops"
-                      ? ["POP", "Branch", "Contact person", ...(data.canSeePopClients?["Current clients"]:[]), ...(data.canSeeNetwork?["Online","Enabled","Disabled"]:[]), "Status", "Action"]
+                      ? [copy("POP Name","পপের নাম"), "Type", ...(canOpenClients?["Active Clients"]:[]), ...(visibleWallets.length?[copy("Available Balance","বর্তমান ব্যালেন্স")]:[]), "Status", "Action"]
                       : ["Staff member", "Branch", "POP", "Action"]
                   ).map((l) => (
                     <th key={l} scope="col">
@@ -628,7 +660,7 @@ export function BranchWorkspace(data: WorkspaceData) {
                     <td>
                       <strong>{r.name || r.staff_name}</strong>
                       <small>
-                        {[r.branch_code || r.pop_code, r.address]
+                        {[r.branch_code || r.pop_code, tab==="pops"?r.branch_name:r.address]
                           .filter(Boolean)
                           .join(" · ")}
                       </small>
@@ -658,14 +690,19 @@ export function BranchWorkspace(data: WorkspaceData) {
                       </>
                     ) : tab === "pops" ? (
                       <>
-                        <td>{r.branch_name || t("Main ISP")}<small>{t(popModes[r.pop_mode||"own"])}</small></td>
-                        <td>{r.contact_person||"—"}<small>{r.phone}</small></td>
-                        {data.canSeePopClients&&<td>{displayCount(countValue(r.id,"clients"))}</td>}
-                        {data.canSeeNetwork&&(["online","enabled","disabled"] as const).map(key=><td key={key}>{displayCount(countValue(r.id,key))}</td>)}
-                        <td>
-                          <Status status={r.status} />
-                        </td>
-                        <td><div className="bp-row-actions"><button type="button" className="bp-small" onClick={()=>setProfileId(r.id)}>{t("View")}</button>{headOffice&&iconButton("pop-update-details",r)}{headOffice&&iconButton("pop-assign",r)}</div></td>
+                        <td><span className="pop-type" data-mode={r.pop_mode}>{r.pop_mode==="mac_reseller"?"MAC":r.pop_mode==="bw_reseller"?t("Bandwidth"):t(popModes[r.pop_mode||"own"])}</span></td>
+                        {canOpenClients&&<td><Link className="pop-client-link" to={"/customers?pop="+r.id+"&billing_status=active"}>
+                          {countValue(r.id,"clients")===0?fmt(0):copy("View active","সক্রিয় গ্রাহক দেখুন")}
+                        </Link><small>{t("Current clients")} · {displayCount(countValue(r.id,"clients"))}</small></td>}
+                        {visibleWallets.length>0&&<td className="pop-wallet"><small>{copy("Available Balance","বর্তমান ব্যালেন্স")}</small>
+                          {walletFor(r.id)?balance(walletFor(r.id)!.balance):"—"}</td>}
+                        <td><Status status={r.status}/></td>
+                        <td><div className="bp-row-actions">
+                          {headOffice&&r.status==="active"&&funding?.ready&&funding.manage&&walletFor(r.id)&&
+                            <Link className="bp-small pop-recharge" to={walletsPath+"#fund-pop:"+r.id}>{copy("Recharge","রিচার্জ")}</Link>}
+                          <button type="button" className="bp-small" onClick={()=>setProfileId(r.id)}>{t("Details")}</button>
+                          {headOffice&&iconButton("pop-update-details",r)}{headOffice&&iconButton("pop-assign",r)}
+                        </div></td>
                       </>
                     ) : (
                       <>
@@ -749,7 +786,7 @@ export function BranchWorkspace(data: WorkspaceData) {
         <div className="bp-panel-title"><span className="bp-title-icon"><Icon name="pop"/></span><h2>{profile.name} · {profile.pop_code}</h2><button className="bp-icon-button" type="button" aria-label={t("Close")} onClick={()=>setProfileId(null)}><Icon name="close"/></button></div>
         <dl><div><dt>{t("Branch")}</dt><dd>{profile.branch_name||t("Main ISP")}</dd></div><div><dt>{t("POP mode")}</dt><dd>{t(popModes[profile.pop_mode||"own"])}</dd></div><div><dt>{t("Contact person")}</dt><dd>{profile.contact_person||"—"}</dd></div><div><dt>{t("Phone")}</dt><dd>{profile.phone||"—"}</dd></div><div><dt>{t("Address")}</dt><dd>{profile.address||"—"}</dd></div><div><dt>{t("Status")}</dt><dd><Status status={profile.status}/></dd></div><div><dt>{t("Created on")}</dt><dd>{profile.created_at?.slice(0,10)||"—"}</dd></div>
         {data.canSeePopClients&&<div><dt>{t("Current clients")}</dt><dd>{displayCount(countValue(profile.id,"clients"))}</dd></div>}{data.canSeeNetwork&&<><div><dt>{t("Online")}</dt><dd>{displayCount(countValue(profile.id,"online"))}</dd></div><div><dt>{t("Enabled")} / {t("Disabled")}</dt><dd>{displayCount(countValue(profile.id,"enabled"))} / {displayCount(countValue(profile.id,"disabled"))}</dd></div></>}</dl>
-        <div className="bp-row-actions">{headOffice&&<button className="bp-small" type="button" onClick={()=>setEditor({intent:"pop-update-details",record:profile})}>{t("Edit POP")}</button>}{data.canSeePopClients&&<Link className="bp-small" to={"/customers?pop="+profile.id}>{t("Client List")}</Link>}{data.canSeeNetwork&&<Link className="bp-small" to={"/customers?pop="+profile.id+"&connection_status=online"}>{t("Online clients")}</Link>}{headOffice&&<Link className="bp-small" to={"/pop/tariff-config?scope=pop:"+profile.id}>{t("Package Tariff Matrix")}</Link>}{data.canSeeFunding&&<Link className="bp-small" to="/finance/reseller-wallets">{t("Branch Funding")}</Link>}</div>
+        <div className="bp-row-actions">{headOffice&&<button className="bp-small" type="button" onClick={()=>setEditor({intent:"pop-update-details",record:profile})}>{t("Edit POP")}</button>}{canOpenClients&&<Link className="bp-small" to={"/customers?pop="+profile.id}>{t("Client List")}</Link>}{data.canSeeNetwork&&<Link className="bp-small" to={"/customers?pop="+profile.id+"&connection_status=online"}>{t("Online clients")}</Link>}{headOffice&&<Link className="bp-small" to={"/pop/tariff-config?scope=pop:"+profile.id}>{t("Package Tariff Matrix")}</Link>}{canOpenWallets&&<Link className="bp-small" to="/finance/reseller-wallets">{t("Branch Funding")}</Link>}</div>
       </section>}
       {editor && (
         <BranchEditor
