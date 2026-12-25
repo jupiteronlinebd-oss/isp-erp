@@ -1134,7 +1134,7 @@ export default function DashboardPage() {
     `}</style>
     <style>{workspaceStyles}</style>
     <header className="jbd-compact-title" aria-label={roleDashboard}>
-      <h1>{roleDashboard}</h1>
+      <h1 className="jbd-dashboard-heading-sr">{roleDashboard}</h1>
       <DashboardCardRows order={[]}>
         <CardRow className="jbd-attendance-row">
           {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>

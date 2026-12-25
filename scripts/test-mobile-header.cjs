@@ -84,6 +84,23 @@ async function run(){
     const readActions=()=>bar.locator("a").evaluateAll(list=>list.map(a=>[a.dataset.headerShortcut,a.getAttribute("href")]));
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Page overflow");
     const minimum=[];
+    for(const [width,theme] of [[320,"light"],[390,"dark"]]){
+      await check("Accessible dashboard role and enlarged More "+width+" "+theme,async()=>{
+        await load(width,"dashboard&attendance_title=ready&theme="+theme);
+        const heading=page.getByRole("heading",{name:"Admin Dashboard",level:1});
+        assert.equal(await heading.count(),1);
+        assert.ok(await heading.evaluate(el=>{const b=el.getBoundingClientRect(),s=getComputedStyle(el);return b.width<=1&&b.height<=1&&s.position==="absolute"&&s.clipPath!=="none"}));
+        const more=page.locator(".j-staff-dock>button");
+        assert.ok(await more.evaluate(el=>{const r=el.getBoundingClientRect(),svg=el.querySelector("svg").getBoundingClientRect();return r.width>=44&&r.height>=44&&svg.width>=29&&svg.height>=24&&r.right<=innerWidth+1}));
+        await checkDots(more,theme);
+        await more.tap();
+        await page.locator("#staff-sidebar.j-sidebar-open").waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator("#staff-sidebar.j-sidebar-open").waitFor({state:"detached"});
+        await fits();
+      });
+    }
+
     const punchSelector=".jbd-compact-title .jbd-attendance-strip [data-punch]";
     const attendanceReads=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith("/api/hrm/attendance")));
     for(const [width,theme,lang] of [[320,"light","en"],[390,"dark","bn"],[768,"light","en"],[1440,"light","en"],[1920,"dark","en"]]){
@@ -96,8 +113,8 @@ async function run(){
         assert.deepEqual(await page.locator(punchSelector).evaluateAll(items=>items.map(el=>[el.dataset.punch,el.dataset.state])),[["check_in","done"],["check_out","ready"],["break_start","ready"],["break_end","locked"]]);
         assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.every(el=>{
           const b=el.getBoundingClientRect(),header=el.closest(".jbd-compact-title").getBoundingClientRect(),title=el.closest(".jbd-compact-title").querySelector("h1").getBoundingClientRect();
-          return b.left>=header.left-1&&b.right<=header.right+1&&b.top>=header.top-1&&b.bottom<=header.bottom+1&&b.height>=36&&(innerWidth>850?b.left>=title.right:b.top>=title.bottom-1);
-        })),"Each punch control fits beside or beneath dashboard title");
+          return b.left>=header.left-1&&b.right<=header.right+1&&b.top>=header.top-1&&b.bottom<=header.bottom+1&&b.height>=36&&title.width<=1&&title.height<=1&&el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+        })),"Each punch control fits on the first content row while the title is visually hidden");
         assert.equal((await attendanceReads()).length,1);
         await fits();
       });

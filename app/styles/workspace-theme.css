@@ -672,3 +672,29 @@
  .j-shell[data-workspace-surface=default] .jbd-dashboard .central-overview .ref-secondary>div {--dash-summary-accent:var(--ws-violet)}
 }
 }
+
+/* The role title remains available to assistive technology. Sidebar already
+   identifies Dashboard visually; the first row is reserved for attendance. */
+@layer workspace {
+@media screen {
+ .j-shell .jbd-dashboard>.jbd-compact-title {position:relative}
+ .j-shell .jbd-dashboard>.jbd-compact-title>.jbd-dashboard-heading-sr {
+   position:absolute!important;width:1px!important;height:1px!important;padding:0!important;
+   margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;
+   clip-path:inset(50%)!important;white-space:nowrap!important;border:0!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title:not(:has(>div)) {margin:0!important;height:0!important}
+}
+@media screen and (max-width:850px) {
+ .j-shell .jbd-dashboard>.jbd-compact-title>.jbd-attendance-row {flex:1 1 0;order:0}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-settings-gear {
+   position:static!important;inset:auto!important;flex:0 0 40px!important;width:40px!important;height:40px!important;
+ }
+ .j-shell .j-staff-dock>button {
+   min-width:44px!important;min-height:48px!important;
+ }
+ .j-shell .j-staff-dock>button>svg {
+   width:30px!important;height:25px!important;
+ }
+}
+}
