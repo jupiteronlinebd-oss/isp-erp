@@ -249,7 +249,7 @@
 }
 @media(max-width:349px){
   .j-shell .j-topbar .j-language-tabs :is(button.active,span) {display:none!important}
-  .j-shell .j-topbar:has(.j-next-bill,.appearance-shortcut--pin_top_header) :is(.j-top-actions,.j-header-shortcuts),.j-shell .j-topbar:has(.j-next-bill,.appearance-shortcut--pin_top_header) {gap:1px!important}
+  .j-shell .j-topbar :is(.j-top-actions,.j-header-shortcuts),.j-shell .j-topbar {gap:1px!important}
 }
 }
 }
