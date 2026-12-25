@@ -12,6 +12,7 @@ export const mikrotikDestinations = [
 export const mikrotikMenuItems=mikrotikDestinations.filter(link=>"catalogIndex" in link);
 
 type NetworkLink = {key:string;to:string;label:string;bn:string};
+export const systemHubLink:NetworkLink={key:"system.hub",to:"/system-hub",label:"System Hub",bn:"সিস্টেম হাব"};
 export const inactivePendingClientsLink:NetworkLink={key:"nav0.1.inactive-pending",to:"/customers/inactive-pending",label:"Pending & Inactive List",bn:"অপেক্ষমাণ ও নিষ্ক্রিয় গ্রাহক তালিকা"};
 export const clientLifecycleLinks = {
   pending:{to:inactivePendingClientsLink.to+"?billing_status=pending",label:"Pending Client",bn:"অপেক্ষমাণ গ্রাহক"},
@@ -154,6 +155,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       // Preserve the original menu IDs used by published layouts and role grants.
       {to:"/settings",label:"General Settings"},
       {to:"/settings/master",label:"Master Settings",bn:"মাস্টার সেটিংস",menuKey:"settings.master"},
+      {to:"/settings/ai-constitution",label:"AI & System Rules",bn:"এআই ও সিস্টেম নিয়ম",menuKey:"settings.ai-constitution"},
       {to:"/settings/customizer",catalogIndex:1,label:"Menu Organizer"},
       {to:"/settings/invoice-brand",catalogIndex:2,label:"Invoice settings"},
       {to:"/settings/billing-grace",catalogIndex:3,label:"Default grace period"},
@@ -175,6 +177,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/portal-notices",catalogIndex:10,label:"Customer Portal Notices"},
       {to:"/staff-permissions",catalogIndex:11,label:"Staff & Permissions"},
       {to:"/security-activity",catalogIndex:12,label:"Security Activity"},
+      {to:"/settings/security-audit-monitor",label:"Platform Security Audit Monitor",bn:"প্ল্যাটফর্ম নিরাপত্তা অডিট",menuKey:"settings.security_audit"},
       {to:"/security-geofence",catalogIndex:13,label:"Employee Geo Security"},
       {to:"/settings/list-layout/clients",label:"Client List Settings",catalogIndex:30},
       {to:"/settings/list-layout/billing",label:"Billing List Settings",catalogIndex:31},

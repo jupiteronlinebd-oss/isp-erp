@@ -1,7 +1,7 @@
 import {canonicalMenu,menuAliases} from "./sidebar-menu";
 import defaults from "../../docs/white-label/jupiter-defaults.json";
 import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
-import {navGroups,mikrotikDestinations,networkSections,networkContextualLinks,type NavItem} from "./ui-navigation";
+import {navGroups,mikrotikDestinations,networkSections,networkContextualLinks,systemHubLink,type NavItem} from "./ui-navigation";
 import {translateText} from "../locales";
 
 export const defaultLoginDesign=defaults.branding.loginDesign;
@@ -12,6 +12,7 @@ const allRoutes=new Map<string,{path:string;name:string}>();
 function catalog(items:NavItem[]){for(const item of items){allRoutes.set(routeKey(item.to),{path:item.to,name:item.label});if(item.children)catalog(item.children);}}
 navGroups.forEach(group=>catalog(group.items));
 catalog(networkContextualLinks);
+allRoutes.set(routeKey(systemHubLink.to),{path:systemHubLink.to,name:systemHubLink.label});
 allRoutes.set(routeKey("/settings/payments"),{path:"/settings/payments",name:"Payment Gateways"});
 // Keep the existing direct destinations for bookmarks, widgets and permissions.
 for(const [path,name] of [["/inventory/customers","Customers & Campaigns"],["/settings/enterprise-control","Enterprise Control & Setup"]])

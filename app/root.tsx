@@ -31,7 +31,7 @@ import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} f
 import {referencePaths} from "./components/ReferenceDesign";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
-import {canVisitClientMonitoring,clientMonitoringLink,inactivePendingClientsLink,clientLifecycleLinks,clientLifecycleStatus,dashboardRoleTitle,navGroups,type NavItem,type DashboardHeaderReceipt} from "./lib/ui-navigation";
+import {canVisitClientMonitoring,clientMonitoringLink,inactivePendingClientsLink,clientLifecycleLinks,clientLifecycleStatus,dashboardRoleTitle,navGroups,systemHubLink,type NavItem,type DashboardHeaderReceipt} from "./lib/ui-navigation";
 import { NetworkManagementNav, NetworkWorkspaceNav, networkMenuForStaff, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
@@ -377,6 +377,8 @@ export default function App() {
   const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.flatMap(item=>{
     if(!item.visible)return [];
     const path=item.routeKey&&destinations[item.routeKey]?.path;
+    // Reserved owner-only fixed System Hub is rendered once at the bottom, never from a custom menu.
+    if(path===systemHubLink.to)return [];
     if(path&&(!menuVisible(path)||(!smsEnabled&&path==="/modules/sms")))return [];
     const children=visibleMenu(item.children);
     const routeKey=path&&!hardwareVisible(path)?null:item.routeKey;
@@ -832,6 +834,7 @@ export default function App() {
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
           </section>}
           {!centralized&&<AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>}
+          {rootData&&"platformOwner" in rootData&&rootData.platformOwner&&<section className="j-nav-group"><NavLink data-menu-key={systemHubLink.key} to={systemHubLink.to}><span className="j-nav-icon" aria-hidden="true">▣</span>{uiLanguage==="bn"?systemHubLink.bn:systemHubLink.label}</NavLink></section>}
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></svg>{t("Logout")}</button></form>
 

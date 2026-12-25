@@ -57,8 +57,9 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     .then(tenant=>readInventorySetup(env.DB,tenant)).then(setup=>setup!==undefined).catch(()=>false);
   const [exportSettings,locationRequired]=head?await Promise.all([exportPolicy(env),loginLocationRequired(env)]):[null,null];
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
+  const securityAlerts=platform?(await env.DB.prepare("SELECT count(*) n FROM platform_security_audit WHERE tenant_id=? AND enabled=1 AND last_alert_ms>0").bind("owner_standalone").first<{n:number}>().catch(()=>null))?.n??0:0;
   return {
-    canManageLicenses:showLicenses,showInventorySetup,loginLocationRequired:locationRequired,exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
+    securityAlerts,canManageLicenses:showLicenses,showInventorySetup,loginLocationRequired:locationRequired,exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
     enterprise:head?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked&&(platform||f.enabled)):[],
     canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
     canUseRetention:hasPermission(session,"customers.retention.manage")&&await featureEnabled(context.cloudflare.env,"churn_optical"),
@@ -74,6 +75,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
       {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:tabs.roles&&head},
       {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:studio&&hasPermission(session,"ui.customize")},
       {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:hasPermission(session,invoiceBrandPermission)},
+      {title:"AI & System Rules",description:"Private owner-only constitution",to:"/settings/ai-constitution",show:platform},
+      {title:"Platform Security Audit Monitor",description:"Read-only GitHub and Cloudflare security metadata.",to:"/settings/security-audit-monitor",show:platform},
       {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:platform&&(tabs.roles||hasPermission(session,"backup.view"))},
     ].filter(item=>access.pathAllowed(item.to))
   };
@@ -144,6 +147,7 @@ export default function MasterSettings(){
       {data.canManageLicenses&&menuVisible("/settings/software-subscription")&&<Link to="/settings/software-subscription#license-manager">{bn?"লাইসেন্স ম্যানেজার":"License Manager"}</Link>}
     </nav>}
     {master&&<div className="master-settings-controls">
+    {data.securityAlerts>0&&menuVisible("/settings/security-audit-monitor")&&<p role="alert"><Link to="/settings/security-audit-monitor">{bn?"প্ল্যাটফর্ম নিরাপত্তা সতর্কতা":"Platform security alerts"} ({data.securityAlerts})</Link></p>}
     {data.showInventorySetup&&<Link to="/settings/enterprise-control" className="master-settings-card" data-menu-key="enterprise-control">{t("Enterprise Control & Setup")}</Link>}
     {typeof data.loginLocationRequired==="boolean"&&<LoginLocationSetting required={data.loginLocationRequired}/>}
     {data.exportSettings&&<details id="report-export-controls"><summary>Report export controls</summary><Form method="post" onSubmit={event=>guardSubmit(event,exportPending)}><input type="hidden" name="intent" value="export-policy"/>

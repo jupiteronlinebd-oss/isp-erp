@@ -37,6 +37,8 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Privacy scan before dependencies
+        run: node scripts/source-privacy-scan.mjs
       - name: Locked analysis dependencies
         run: npm ci --ignore-scripts --include=dev --include=optional --no-audit --no-fund
       - name: Fast preflight before path selection

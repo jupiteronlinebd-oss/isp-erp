@@ -260,7 +260,10 @@
     "migrations/enterprise/0006_inv_products.sql": "5866a7de15706a9b9852749b606954ea6eb2cffd27d3124c7380467e259bf26f",
     "migrations/enterprise/0007_inv_standalone_presets.sql": "c7d19e33123e8ebdf550106b85acc780a6ab9dc73aef314f311cbe591e44d77c",
     "migrations/enterprise/0008_inv_vendor_purchase_links.sql": "abfa7d367d1c79b7d95223f10a832a53d44964e4c3472188ca8c02c08b688de5",
-    "scripts/storage-outbox/2026-12-22-dynamic-storage-mirror-targets.sql": "1f38a5ecf4014dcbe18c3a49aaf43150379d6e174a3148e46c7aaaadc67d2f3b"
+    "scripts/storage-outbox/2026-12-22-dynamic-storage-mirror-targets.sql": "1f38a5ecf4014dcbe18c3a49aaf43150379d6e174a3148e46c7aaaadc67d2f3b",
+    "migrations/2026-12-24-system-hub-security.sql": "a84cd723f2f32db409233860ac2e54746acffbf16e8a5842a113f8fbd022189f",
+    "migrations/2026-12-24-platform-security-audit.sql": "bc2ab421b849f9ab465056240712698c173f8b63ebe3435b399826e6e285d6f7",
+    "migrations/2026-12-24-ai-constitution.sql": "d3efcf86908210d88f9d284c951506ee1e8e3672a6bba7453369910f2510135c"
   },
   "edges": [
     "app/lib/auto-suspend.ts -> app/lib/sms.ts",
@@ -397,5 +400,5 @@
     "workers/app.ts runAutoSuspend 2",
     "workers/app.ts sendSms 5"
   ],
-  "tests": "22c74acb7a963fa43809ceda1caa20e2921dba5ae2193d7cd9d90fe81049fc57"
+  "tests": "22451b54ba5fd0c1e08397833f2bf2a533eecd99020f6123303b3acfbe0b0033"
 }

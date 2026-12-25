@@ -710,7 +710,8 @@ class ReviewedMigrationTests(unittest.TestCase):
                "0102_zero_code_master_studio.sql","2026-12-13-zero-code-page-inspector.sql",
                "2026-12-20-bkash-tokenized-v2.sql","2026-12-20-bkash-v2-credential-controls.sql","2026-12-20-payment-suite.sql",
                "2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql",
-               "2026-12-24-portable-forensic-jobs.sql")
+               "2026-12-24-portable-forensic-jobs.sql",
+               "2026-12-24-ai-constitution.sql","2026-12-24-platform-security-audit.sql","2026-12-24-system-hub-security.sql")
     COMPAT="2026-12-24-sms-delivery-projection.sql"
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
@@ -869,6 +870,27 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(name,))
         with self.assertRaisesRegex(sqlite3.OperationalError,"no such table: commercial_licenses"):
             self.invoke()
+
+    def test_security_ledger_requires_exact_definitions_without_row_reads(self):
+        self.apply(self.ADDITIONS)
+        self.invoke()
+        self.assertTrue(any("sqlite_schema WHERE tbl_name IN" in sql and "system_hub_pin_credentials" in sql for sql in self.reads))
+        for sql in self.reads:
+            self.assertNotIn("FROM ai_constitution_revisions",sql)
+            self.assertNotIn("FROM system_hub_pin_credentials",sql)
+        for drift in (
+            "DROP TRIGGER ai_constitution_revisions_no_delete",
+            "DROP INDEX idx_security_webhook_subject",
+            "CREATE TRIGGER unexpected_hub AFTER INSERT ON system_hub_pin_credentials BEGIN SELECT 1; END",
+        ):
+            self.db.execute("SAVEPOINT security_drift")
+            try:
+                self.db.execute(drift)
+                with self.assertRaisesRegex(ValueError,"Security migration schema differs or is missing"):
+                    self.invoke()
+            finally:
+                self.db.execute("ROLLBACK TO security_drift")
+                self.db.execute("RELEASE security_drift")
 
     def test_unreviewed_pending_sql_is_not_admitted(self):
         (self.repo/"migrations/2099-01-01-unreviewed.sql").write_text("CREATE TABLE outside_review(id INTEGER);\n")
