@@ -390,6 +390,27 @@ async function checkRestoredClientColumns(browser,origin){
        const rect=e=>e?.getBoundingClientRect();
        const q=rect(quick),f=rect(filter),r=rect(root);
        const rows=[...root.querySelectorAll(view==="left"?"tbody>tr[data-left-row]":"tbody>tr[data-client-id]")].filter(el=>rect(el)?.height>0).slice(0,4);
+       // Exercise the default list skin through the real Light/Dark cascade.
+       // Custom Appearance colors and saved columns stay outside this check.
+       if(view!=="left"&&rows.length&&root.closest('[data-workspace-surface="default"]')){
+        const style=getComputedStyle(root);
+        const sheet=style.getPropertyValue("--list-sheet").trim();
+        if(!sheet||!style.getPropertyValue("--list-cta").includes("linear-gradient"))
+         throw Error(view+" is missing the shared subscriber palette");
+        const cards=[...root.querySelectorAll("[data-staff-kpis]>[data-summary-card]:not([data-card-color],[data-card-size])")].filter(el=>rect(el).height>0);
+        if(!cards.length||cards.some(el=>!getComputedStyle(el).backgroundImage.includes("linear-gradient")))
+         throw Error(view+" visible default metrics must use the shared tint");
+        if(innerWidth<=412){
+         for(const row of rows){
+          const portrait=rect(row.querySelector(".roster-avatar"));
+          const control=rect(row.querySelector("[data-roster-group=control] .connection-pill"));
+          if(portrait?.width&&control?.width&&portrait.bottom>control.top+1)
+           throw Error(view+" portrait must stay above the connection control");
+          if(parseFloat(getComputedStyle(row).borderTopLeftRadius)<10)
+           throw Error(view+" must keep the phone card surface");
+         }
+        }
+       }
        if(view==="left"&&innerWidth>=1000&&rows.length){
         const color=key=>getComputedStyle(rows[0].querySelector('[data-left-field="'+key+'"]')).backgroundColor;
         if(color("code")===color("username"))throw Error("Left must distinguish its leading data cell");
