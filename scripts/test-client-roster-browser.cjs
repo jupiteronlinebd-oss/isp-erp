@@ -942,9 +942,16 @@ async function verifyClientFormParity(browser) {
         const headings=page.locator('.new-customer-card>.client-section-heading');
         assert.ok(await headings.count()>=3,'Section heading uses reference card style');
         assert.ok(await page.locator('.jos-field-caption .client-field-icon').count()>10,'Reference field icons visible');
-        const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor}));
-        assert.equal(red.color,theme==='dark'?'rgb(254, 205, 211)':'rgb(200, 30, 30)');
-        assert.equal(red.background,theme==='dark'?'rgb(127, 29, 29)':'rgb(255, 227, 227)');
+        const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderTopWidth}));
+        assert.equal(red.color,theme==='dark'?'rgb(255, 133, 133)':'rgb(200, 30, 30)');
+        assert.equal(red.background,'rgba(0, 0, 0, 0)','Plain red star has no box');
+        assert.equal(red.border,'0px');
+        if(width===1440){
+          const group=await page.locator('.registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map)').evaluate(el=>[...el.querySelectorAll(':scope > :is(.client-social-fields,.client-identity-check,.client-location-map)')].map(n=>Math.round(n.getBoundingClientRect().top)));
+          assert.equal(new Set(group).size,1,'Social, KYC and location fill a single desktop row');
+          assert.equal(await page.locator('.client-map-surface').evaluate(el=>Math.round(el.getBoundingClientRect().height)),110);
+          if(mode==='add')await page.locator('.new-customer-card[data-tone=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
+        }
         assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
         assert.equal(await page.locator('.client-upload-row input[name=registration_form_no]').count(),1,'Registration number shares its document row');
         if(width===1440){
