@@ -428,6 +428,14 @@ async function checkRestoredClientColumns(browser,origin){
       assert.ok(result.actions&&result.results&&result.table&&result.rowCount>0&&result.scrollable,view+" real populated list "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.bodyOverflow<=2,view+" horizontal scroll belongs inside list, not document "+width+" "+theme+" "+JSON.stringify(result));
       assert.ok(result.isRealLeft&&!result.badPage,view+" genuine Left route, not Client fallback");
+      if(view==="left"){
+       const totals=page.locator("[data-left-list-results] [role=status]");
+       assert.ok(await totals.isVisible(),"Left page totals must render");
+       const totalsText=await totals.innerText();
+       assert.match(totalsText,/unique customers\): 3/,"The actual Left page displays the fixture customer count");
+       assert.match(totalsText,/৳2,100/,"Left page displays monthly bill from its loader totals");
+       assert.match(totalsText,/৳150/,"Left page displays due from its loader totals");
+      }
       assert.deepEqual(errors,[],view+" runtime errors "+width+" "+theme);
       const shell=await visibleChrome(page,width,view);
       const shellKey=width+"-"+theme;
