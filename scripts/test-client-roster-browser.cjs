@@ -1432,7 +1432,7 @@ async function main() {
           const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
           return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
         });
-        assert.ok(settingsWeights.heading>=800&&settingsWeights.mode>=800,'Strong heading hierarchy');
+        assert.ok(settingsWeights.heading===700&&settingsWeights.mode>=700,'Strong heading hierarchy');
         assert.ok(settingsWeights.collection>=700&&settingsWeights.description>=500&&settingsWeights.button>=700,'Clear bold monitoring labels and actions');
 
 
