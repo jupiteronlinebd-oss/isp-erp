@@ -3,7 +3,7 @@
 @media screen {
 .appearance-shell {
   --workspace-font:"Plus Jakarta Sans",Inter,"Noto Sans Bengali",system-ui,sans-serif;
-  --ws-sky:var(--color-primary,#0284C7);
+  --ws-sky:var(--jos-action,var(--color-primary,#0284C7));
   --ws-violet:var(--color-accent,#7C3AED);
   --ws-ink:var(--color-text-main);
   --ws-glass:var(--bg-sidebar);
