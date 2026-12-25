@@ -37,7 +37,7 @@ db.exec(fs.readFileSync(path.join(root,'migrations/2026-12-22-worker-reliability
 const DB={prepare(sql){return{bind(...p){const s=db.prepare(sql);return {
   first:async(column)=>{const row=s.get(...p);return (column?row?.[column]:row)??null;},all:async()=>({results:s.all(...p)}),run:async()=>({meta:s.run(...p)}),
   statement:()=>s.columns().length?{results:s.all(...p)}:{meta:s.run(...p)},
-}}}},batch(st){db.exec('BEGIN');try{const out=st.map(s=>s.statement());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
+}}}},async batch(st){db.exec('BEGIN');try{const out=st.map(s=>s.statement());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
 // D1's .bind() is optional for statements with no parameters.
 const original=DB.prepare;
 DB.prepare=(sql)=>{const prepared=original(sql);return {...prepared,...prepared.bind()}};
@@ -50,6 +50,8 @@ async function main(){
   const cache=compile('src/core/cacheLayer.ts',{'../../app/lib/installation-identity.server':{installationTenant:async()=> 'bill-receive-fixture'},'./eventBus':compile('src/core/eventBus.ts')});
   const service=compile('app/lib/ui-settings.server.ts',{'../../src/core/cacheLayer':cache,'./sidebar-menu':sidebar,'./sidebar-store.server':store,'./auth.server':auth,'./ui-navigation':{mikrotikMenuItems:[]},'./ui-catalog':catalog,
     './ui-contract':contract,'./bill-receive-design':bill,
+    './studio-dependencies.server':compile('app/lib/studio-dependencies.server.ts'),
+    './customer-entry-storage':compile('app/lib/customer-entry-storage.ts'),
     './inventory-navigation':compile('app/lib/inventory-navigation.ts'),
     // This customizer actor has no customers.view permission; the sidebar's
     // Client Status grant must not be looked up during this unrelated test.

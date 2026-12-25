@@ -21,7 +21,16 @@ async function load(file){
  if(path.basename(file) === 'CustomerBillingSettings.tsx')mock={CustomerBillingSettings(){}};
  if(mock){const mod=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,mod);return mod;}
  let code=readFileSync(file,'utf8');code=file.endsWith('.tsx')?(await transform(code,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(code,{mode:'strip'});
- const mod=new vm.SourceTextModule(code,{context,identifier:file});modules.set(file,mod);
+ const mod=new vm.SourceTextModule(code,{context,identifier:file,async importModuleDynamically(name,owner){
+   assert.equal(name,'./cascade.server');
+   assert.equal(owner.identifier,path.resolve('app/lib/auth.server.ts'));
+   // The real bundled policy imports its JSON catalog and uses this fixture's DB.
+   const {cascade}=await import('./fixtures/cascade-route-fixture.cjs').then(m=>m.default);
+   const access=new vm.SyntheticModule(['cascade'],function(){this.setExport('cascade',cascade)},{context,identifier:name});
+   await access.link(()=>assert.fail('Unexpected import from a bound module'));
+   await access.evaluate();
+   return access;
+ }});modules.set(file,mod);
  await mod.link(async(specifier,owner)=>{if(mocks[specifier])return load(specifier);const base=path.resolve(path.dirname(owner.identifier),specifier);return load([base,base+'.ts',base+'.tsx'].find(existsSync)||base+'.ts');});return mod;
 }
 async function ns(file){const mod=await load(path.resolve(file));if(mod.status!=='evaluated')await mod.evaluate();return mod.namespace;}

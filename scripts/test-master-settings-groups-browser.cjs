@@ -98,7 +98,7 @@ async function checkSettingsRail(browser) {
    page.setDefaultTimeout(5000);
    page.on("pageerror",error=>{console.error("Browser fixture:",error.message);});
    await page.route("https://settings.fixture/**",r=>r.fulfill({contentType:"text/html",body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="app"></div>'}));
-   await page.route("https://settings.fixture/api/bkash-paybill-v14/settings",r=>r.fulfill({json:{success:true,configured:false,ready:true}}));
+   await page.route("https://settings.fixture/api/bkash-paybill-v14/settings",r=>r.fulfill({json:{success:true,configured:false,ready:true,enabled:false,ingress:false}}));
    await page.goto("https://settings.fixture/?"+role+"-"+language);
    await page.addStyleTag({content:css+fixtureFonts});
    await page.addScriptTag({content:js});

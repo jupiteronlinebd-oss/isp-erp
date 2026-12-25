@@ -1,3 +1,5 @@
+import {cascade} from "../lib/cascade.server";
+import {resources} from "../lib/access-levels";
 import {useLocalSettingsControls} from "../components/StudioWorkspace";
 import {useRouteLoaderData} from "react-router";
 import type {Item} from "../services/zeroCodeEngine.server";
@@ -42,17 +44,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Authentication required", {status:401});
   if (!hasPermission(session,"dashboard.view")) throw new Response("Dashboard view permission required", {status:403});
+  const rights=await cascade(env as AuthEnv,session);
+  const widget=(id:string)=>rights.cards("widget."+id);
   const permissions=session.permissions;
   const isAdmin=permissions.includes("*");
   const canRead=(...modules:string[])=>isAdmin||permissions.some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard|report|status)$/.test(key)));
-  const readCustomers=canRead("customers");
-  const readBilling=canRead("billing","payments");
-  const readExpiry=isAdmin||hasPermission(session,"billing.view");
-  const readNetwork=canRead("network");
-  const readSupport=canRead("support","tickets");
-  const readPop=canRead("pop");
-  const readInventory=canRead("inventory");
-  const readPayroll=canRead("hrm","payroll");
+  const readCustomers=rights.pathLevel("/customers")>0&&canRead("customers");
+  const readBilling=rights.pathLevel("/billing/list")>0&&canRead("billing","payments");
+  const readExpiry=readBilling&&(isAdmin||hasPermission(session,"billing.view"));
+  const readNetwork=rights.pathLevel("/network")>0&&canRead("network");
+  const readSupport=rights.pathLevel("/support")>0&&canRead("support","tickets");
+  const readPop=rights.pathLevel("/branches")>0&&canRead("pop");
+  const readInventory=rights.pathLevel("/modules/inventory")>0&&canRead("inventory");
+  const readPayroll=rights.pathLevel("/modules/hr-payroll")>0&&canRead("hrm","payroll");
   // Apply authenticated Branch/POP scope before grouping, ordering or limiting.
   // A card's visibility is separate from authorization to its underlying rows.
   const scopeAdmin=await unrestrictedDashboardScope(db,session);
@@ -269,23 +273,24 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM payments p LEFT JOIN customers c ON c.id=p.customer_id
     WHERE lower(p.payment_status)='completed' AND ${realReceipt} AND date(p.payment_date,'+6 hours')=? AND ${billingScope}
   `).bind(todayDhaka,...billingScopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
-  const pendingCard=await readPendingClientCard(db,session);
+  const pendingCard=widget("pending-clients")&&readCustomers?await readPendingClientCard(db,session):{rows:[],access:{read:false,approve:false,view:false}};
   const pendingClients=pendingCard.rows,pendingClientAccess=pendingCard.access;
   const canPunchAttendance=scopeAdmin || hasPermission(session,"hrm.attendance.self");
   return {
-    centralOverview:scopeAdmin?await readCentralOverview(env,session,hardwareSummary?.view.olt?hardwareSummary.olt:null).catch(()=>null):null,
     hardwareSummary,
-    expiringClients,
-    todayCollection,
-    optical, popExpenses, readPopExpenses,
-    billingHistory,
-    zoneSummary,
-    recentCollections,
+    hiddenResources:Object.keys(resources).filter(k=>!rights.cards(k)),
+    centralOverview:scopeAdmin&&widget("central-overview")?await readCentralOverview(env,session,hardwareSummary?.view.olt?hardwareSummary.olt:null).catch(()=>null):null,
+    expiringClients:widget("expiry")?expiringClients:[],
+    todayCollection:widget("today")?todayCollection:null,
+    optical:widget("weak")?optical:null, popExpenses:widget("expenses")?popExpenses:null, readPopExpenses,
+    billingHistory:widget("history")?billingHistory:[],
+    zoneSummary:widget("zones")?zoneSummary:[],
+    recentCollections:widget("collections")?recentCollections:[],
     pendingClients,pendingClientAccess,
     topUnpaidAccess,
     stats:scopedStats,
-    tickets:readSupport?tickets:[],
-    unpaid:topUnpaidAccess.read?unpaid:[],
+    tickets:readSupport&&widget("support")?tickets:[],
+    unpaid:widget("top-unpaid-clients")&&topUnpaidAccess.read?unpaid:[],
     unpaidClientCount:readBilling?unpaidClientCount:0,
     // Distinguish an actual zero-customer month from an unavailable D1 read.
     monthly:readCustomers?(monthly??[]):[],
@@ -509,7 +514,9 @@ export default function DashboardPage() {
   const canViewModule=(...modules:string[])=>isSuperUser||((cardPermissions as string[]).some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard)$/.test(key))));
   const dashboardKey=(label:unknown)=>"dashboard.cards."+String(label).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")+".view";
   const cardModule:Record<string,string[]>={ "Total Client":["customers"],"Running Clients":["customers"],"Online Clients":["customers"],"Offline Clients":["customers"],"Unknown / Stale Clients":["customers"],"Inactive Clients":["customers"],"Waiver Clients":["customers"],"New Client":["customers"],"Renewed Clients":["billing"],"Deactivated Clients":["customers"],"Left Clients":["customers"],"Billing Clients":["billing"],"Paid Clients":["billing"],"Partially Paid":["billing"],"Unpaid Clients":["billing"],"Online Devices":["network"],"Blocked Clients":["customers"],"Bill Date Expire":["billing"],"Unpaid Extension":["billing"],"Total POP":["pop"],"Total POP Clients":["network.olt"],"Enabled POP Clients":["pop"],"Disabled POP Clients":["pop"]};
-  const visibleCards=isSuperUser?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label))&&canViewModule(...(cardModule[String(label)]||[])));
+  const hidden=new Set<string>(dashboardData?.hiddenResources??[]);
+  const showCard=(label:unknown)=>!hidden.has("card."+dashboardKey(label).slice("dashboard.cards.".length,-5));
+  const visibleCards=cards.filter(([label,,,,,to])=>showCard(label)&&!dashboardAccess?.hiddenMenuPaths?.includes(String(to).split("?")[0])).filter(([label])=>isSuperUser||allowedCards.has(dashboardKey(label))&&canViewModule(...(cardModule[String(label)]||[])));
   const showNetwork=canViewModule("network");
   const showOlt=showNetwork&&dashboardData.hardwareSummary?.view.olt===true;
   const showSwitch=showNetwork&&dashboardData.hardwareSummary?.view.switch===true;
@@ -539,7 +546,7 @@ export default function DashboardPage() {
     ["Purchase Paid Amount","—","Purchase payments","/modules/purchase","purchase"],
     ["Cash On Hand","—","Daily account","/modules/daily-account","daily_account"]
   ] as const;
-  const visibleFinanceCards=financeCards.filter(([, , , , module])=>(module!=="sms"||showSms)&&canViewModule(module));
+  const visibleFinanceCards=financeCards.filter(([label, , ,to,module])=>showCard(label)&&!dashboardAccess?.hiddenMenuPaths?.includes(to.split("?")[0])&&(module!=="sms"||showSms)&&canViewModule(module));
   // User-local presentation preferences; permissions remain enforced by visibleCards.
   const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
   const [customizeDashboard,setCustomizeDashboard]=useState(false);
@@ -601,10 +608,10 @@ export default function DashboardPage() {
   // dashboard to the initial summary subset.
   const primaryCards = [
     ...visibleCards,
-    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
+    ...(showBilling && showCard("Overdue Clients") && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
       ? [["Overdue Clients", countLabel(unpaidClientCount), "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
       : []),
-    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
+    ...(showBilling && showCard("Expiring Clients") && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
       ? [["Expiring Clients", expiringClients===null?"Unavailable":expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
       : [])
   ];
@@ -662,7 +669,7 @@ export default function DashboardPage() {
   const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;pendingStatus?:{count:number|null;menuKey:string}|null;showMenuManager?:boolean;setDashboardHeaderPills?:(receipt:DashboardHeaderReceipt|null)=>void}|null>();
   const masterDashboard=["admin","super_admin"].includes(dashboardData.dashboardRole);
   const roleDashboard=shell?.dashboardTitle??dashboardRoleTitle(dashboardData.dashboardRole,[],lang);
-  const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>defaultTopMenu.includes(id)&&menuAccess[id]);
+  const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>defaultTopMenu.includes(id)&&menuAccess[id]).filter(id=>!dashboardAccess?.hiddenMenuPaths?.includes(topMenuItems.find(t=>t.id===id)?.to.split("?")[0]??""));
   // The shell receives only the already-authorized presentation values from
   // this dashboard's existing observations, not a second API or poll.
   const observedRouters=telemetryIsAvailable&&hasTelemetryRouters?liveOnlineRouters:null;
@@ -727,7 +734,7 @@ export default function DashboardPage() {
     {id:"support",label:"Active Support Tickets",allowed:showSupport},
     {id:"pending-clients",label:"Pending Clients",allowed:showPendingClients},
     {id:"top-unpaid-clients",label:"Top Unpaid Clients",allowed:showTopUnpaidClients},
-  ].filter(card=>card.allowed&&!studioCards.some(i=>i.id===card.id&&(!i.enabled||i.archived))).map(c=>({...c,label:cardTitles.get(c.id)??c.label}));
+  ].filter(card=>card.allowed&&!hidden.has("widget."+card.id)&&!studioCards.some(i=>i.id===card.id&&(!i.enabled||i.archived))).map(c=>({...c,label:cardTitles.get(c.id)??c.label}));
   const extraChoices = primaryCards.map(([label])=>({id:"extra:"+label,label:String(label),extra:true}));
   const shownExtras = primaryCards.filter(([label])=>!cardLayout.cardProps("extra:"+label,true).hidden);
 

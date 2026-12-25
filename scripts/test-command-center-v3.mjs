@@ -77,7 +77,7 @@ assert.match(topLayout,/id:"billingList",label:"Billing List",to:"\/billing\/lis
 assert.match(topLayout,/defaultTopMenu:TopMenuId\[\] = \["routers","newClient","receive","tickets"\]/);
 // The four owner-approved header shortcuts must still pass the permission
 // filter before their presentation receipt reaches the root layout.
-assert.match(dashboard,/const visibleMenu=\(sharedLayout\.topMenu \?\? defaultTopMenu\)\.filter\(id=>defaultTopMenu\.includes\(id\)&&menuAccess\[id\]\);/,"Filter configured shortcuts by approved IDs AND user permissions");
+assert.match(dashboard,/const visibleMenu=\(sharedLayout\.topMenu \?\? defaultTopMenu\)\.filter\(id=>defaultTopMenu\.includes\(id\)&&menuAccess\[id\]\)\.filter\(id=>!dashboardAccess\?\.hiddenMenuPaths\?\.includes\(topMenuItems\.find\(t=>t\.id===id\)\?\.to\.split\("\?"\)\[0\]\?\?""\)\);/,"Filter configured shortcuts by approved IDs AND user permissions");
 assert.match(dashboard,/const headerPills=visibleMenu\.map\(id=>\{/,"Only permission-filtered menu entries reach the header receipt");
 const staffRoot=readFileSync("app/root.tsx","utf8");
 assert.match(staffRoot,/dashboardHeaderReceipt\.staffId===currentStaffId&&\s*dashboardHeaderReceipt\.permissions===JSON\.stringify\(\[\.\.\.sessionPermissions\]\.sort\(\)\)/,"A dashboard receipt is valid only for the same staff member and current permissions");

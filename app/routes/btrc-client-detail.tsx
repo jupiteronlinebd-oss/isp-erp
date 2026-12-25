@@ -1,3 +1,4 @@
+import {cascade} from "../lib/cascade.server";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
@@ -33,7 +34,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT DISTINCT c.connection_type AS name FROM customers c WHERE c.archived_at IS NULL AND c.connection_type IS NOT NULL AND c.connection_type!='' AND "+scope.sql+" ORDER BY c.connection_type").bind(...scope.values).all<any>()
  ]);
 
- return {filters:f,rows:(rows.results||[]).map((r:any)=>({id:r.id,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],netTariff:scope.netTariff,canExport:hasPermission(session,"btrc.dis.export")};
+ return {filters:f,rows:(rows.results||[]).map((r:any)=>({id:r.id,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],netTariff:scope.netTariff,canExport:hasPermission(session,"btrc.dis.export")&&(await cascade(env,session)).allowed.has("btrc_logs.export")};
 }
 export default function BtrcDetailedClientReport(){
  const {t}=useUiLanguage();

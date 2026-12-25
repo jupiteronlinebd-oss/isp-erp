@@ -645,6 +645,8 @@ const routeExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collection.tsx","utf8"),{fileName:"daily-collection.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
  exports:routeExports,URL,Response,Intl,Date,console,
  require(name){
+   if(name==="../lib/transfer-access")return {authorizedExport:()=>{throw Error("No export during loader receipt tests");}};
+   if(name==="../lib/cascade.server")return {cascade:process.getBuiltinModule("node:module").createRequire(import.meta.url)("./fixtures/cascade-route-fixture.cjs").fixtureCascade};
    if(name==="../lib/auth.server")return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
    if(name==="../lib/customer-branch-scope.server")return scopeExports;
    if(name==="../lib/provider-payment-history.server")return providerExports;

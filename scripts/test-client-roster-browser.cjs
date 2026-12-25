@@ -1236,6 +1236,7 @@ async function checkDailyReviewDialogs(page,origin,theme) {
   await dialog.waitFor();
   assert.match(await dialog.locator('#review-summary').innerText(),/1 ·/);
   await assertMenuBounds(page,dialog,'Approve payment');
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url==='/api/payments/approvals'&&r.method==='POST').length),0,'Opening a review never approves a payment');
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Reject payment 90',exact:true}).click();

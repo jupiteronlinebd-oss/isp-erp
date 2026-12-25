@@ -50,6 +50,9 @@ const studioImports = {
   './lib/master-settings-groups': require('../app/lib/master-settings-groups.ts'),
   './lib/inventory-public-path': require('../app/lib/inventory-public-path.ts'),
   './lib/inventory-navigation': require('../app/lib/inventory-navigation.ts'),
+  './lib/access-levels': require('./fixtures/cascade-route-fixture.cjs').accessLevels,
+  './lib/module-access.server': require('./fixtures/cascade-route-fixture.cjs').moduleAccess,
+  './lib/cascade.server': {cascade:require('./fixtures/cascade-route-fixture.cjs').fixtureCascade},
 };
 const isSmsFixtureImport = name => ['./lib/sms','../lib/sms','~/lib/sms'].includes(name);
 const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 'utf8'), {
@@ -105,6 +108,7 @@ vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
     if(specifier==='../src/config/sidebarMenuConfig')return {btrcReportItems:[]};
+    if(specifier==='./lib/module-access.server')return {moduleAccess:unexpected};
     if(specifier==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if (Object.hasOwn(studioImports,specifier)) return studioImports[specifier];
     if (isSmsFixtureImport(specifier)) return smsFixture;
@@ -522,7 +526,7 @@ void (async () => {
   ]) {
     const isPage = name === 'loader';
     let fault = 'store', reportReads = 0, exportAudits = 0;
-    const fixture = { permissions: ['btrc.dis.view', 'btrc.dis.export'] };
+    const fixture = {staffId:7,role:'staff',name:'Synthetic Reader',permissions: ['btrc.dis.view', 'btrc.dis.export'] };
     const exported = {};
     const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
       fileName: filename,
@@ -541,6 +545,8 @@ void (async () => {
           },
           hasPermission: (session, permission) => session.permissions.includes(permission),
         };
+        if(specifier==='../lib/cascade.server')return {cascade: (env,actor)=>require('./fixtures/cascade-route-fixture.cjs').fixtureCascade(env,actor,[],actor.permissions.includes('btrc.dis.export')?['btrc_logs.export']:[])};
+        if(specifier==='../lib/transfer-access')return {authorizedExport:unexpected};
         if (specifier.endsWith('/UnifiedSearchBar')) return sharedSearch;
         if (specifier.endsWith('/btrc-reporting.server')) return {
           async customerReportScope(){assert.equal(fault,'healthy');return {sql:'1=1',values:[]};},
@@ -812,6 +818,7 @@ void (async () => {
         isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
       };
       if(name==='./inventory-navigation')return studioImports['./lib/inventory-navigation'];
+      if(name==='./studio-dependencies.server'||name==='./customer-entry-storage')return new Proxy({},{get:()=>unexpected});
       if(['./sidebar-menu','./sidebar-store.server','./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
       if(name==='./list-layout.server'||name==='./ui-table.server')return new Proxy({},{get:()=>unexpected});
       throw Error('Unexpected import: '+name);

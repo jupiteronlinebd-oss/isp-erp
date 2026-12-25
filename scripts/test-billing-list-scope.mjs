@@ -15,6 +15,8 @@ let authOutage = false;
 let smsReads = 0;
 const { pageColumnsFor } = await import('../app/lib/ui-fields.server.ts');
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console, pageColumnsFor });
+const {fixtureCascade}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
+context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId));
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
 context.getStaffSession = async () => {

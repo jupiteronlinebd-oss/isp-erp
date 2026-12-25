@@ -53,7 +53,7 @@ function ruleDrafts(state:ProviderRoutingState):Record<string,RouteRule>{
  return Object.fromEntries(state.rules.map(r=>[r.family,{...r,providerIds:[...r.providerIds]}]));
 }
 function initialForm(p?:Provider,preset?:{name:string;kind?:string}){
- return {id:p?.id??null,revision:p?.revision??null,label:p?.label??preset?.name??"",kind:p?.kind??preset?.kind??"cloudflare_r2",accountRef:"",resourceRef:"",credentials:{} as Record<string,string>,usageEndpoint:"",usageToken:"",password:"",free:false};
+ return {id:p?.id??null,revision:p?.revision??null,label:p?.label??preset?.name??"",kind:p?.kind??preset?.kind??"cloudflare_r2",accountRef:"",resourceRef:"",credentials:{} as Record<string,string>,usageEndpoint:"",usageToken:""};
 }
 
 export default function StorageProviderRoutingPanel({initial,routingPanel,capacityPanel,backupPanel}:{initial:ProviderRoutingState;routingPanel?:ReactNode;capacityPanel?:ReactNode;backupPanel?:ReactNode}){
@@ -114,16 +114,23 @@ export default function StorageProviderRoutingPanel({initial,routingPanel,capaci
   const profile=form.accountRef||form.resourceRef||!form.id?{accountRef:form.accountRef.trim(),resourceRef:form.resourceRef.trim()}:null;
   const usageProfile=form.usageEndpoint||form.usageToken||!form.id?{endpoint:form.usageEndpoint.trim(),token:form.usageToken}:null;
   const id=form.id;
-  const values={op:"save_provider",id,revision:form.revision,kind:form.kind,label:form.label.trim(),profile,credentials,usageProfile,password:form.password,freeTierConfirmed:form.free};
+  const values={op:"save_provider",id,revision:form.revision,kind:form.kind,label:form.label.trim(),profile,credentials,usageProfile};
   void request(values,()=>{setForm(null);if(id)setProbes(prev=>{const next={...prev};delete next[id];return next;});setNotice({error:false,text:t("Provider settings saved.")});});
-  setForm({...form,accountRef:"",resourceRef:"",credentials:{},usageEndpoint:"",usageToken:"",password:""});
+  setForm({...form,accountRef:"",resourceRef:"",credentials:{},usageEndpoint:"",usageToken:""});
+ }
+ function submitStatus(p:Provider){
+  if(busy)return;
+  void request({op:"set_enabled",id:p.id,revision:p.revision,enabled:!p.enabled},()=>{
+   setProbes(prev=>{const next={...prev};delete next[p.id];return next;});
+   setNotice({error:false,text:t("Provider status saved.")});
+  });
  }
  function submitToggle(e:FormEvent){
-  e.preventDefault();if(!toggle||busy)return;
+  e.preventDefault();if(!toggle?.remove||busy)return;
   const p=toggle.provider;
-  void request(toggle.remove?{op:"delete_provider",id:p.id,revision:p.revision,password:toggle.password}:{op:"set_enabled",id:p.id,revision:p.revision,enabled:!p.enabled,password:toggle.password},()=>{
+  void request({op:"delete_provider",id:p.id,revision:p.revision,password:toggle.password},()=>{
    setToggle(null);setProbes(prev=>{const next={...prev};delete next[p.id];return next;});
-   setNotice({error:false,text:t(toggle.remove?"Unused provider profile removed. Archives are unchanged.":"Provider status saved.")});
+   setNotice({error:false,text:t("Unused provider profile removed. Archives are unchanged.")});
   });
   setToggle({...toggle,password:""});
  }
@@ -141,7 +148,7 @@ export default function StorageProviderRoutingPanel({initial,routingPanel,capaci
    <div style={row}><strong>{p.label}</strong><span>{providerNames[p.kind]??p.kind}</span><span>{p.enabled?t("ON"):t("OFF")}</span>{!p.configured&&<span>{t("Configuration incomplete")}</span>}</div>
    <div style={row}>
     <button disabled={busy} type="button" onClick={()=>edit(p)}>{t("Edit")}</button>
-    <button disabled={busy} type="button" onClick={()=>{setForm(null);setNotice(null);setToggle({provider:p,password:""});}}>{t(p.enabled?"Disable":"Enable")}</button>
+    <button disabled={busy} type="button" onClick={()=>{setForm(null);setNotice(null);setToggle(null);submitStatus(p);}}>{t(p.enabled?"Disable":"Enable")}</button>
     {!p.enabled&&<button disabled={busy} type="button" onClick={()=>{setForm(null);setNotice(null);setToggle({provider:p,password:"",remove:true});}}>{t("Remove unused profile")}</button>}
    </div>
   </article>;
@@ -215,10 +222,8 @@ export default function StorageProviderRoutingPanel({initial,routingPanel,capaci
      {(providerCredentials[form.kind]??[]).map(key=><label key={key} style={labelStyle}>{t(credentialNames[key]??key)}
       {key==="privateKey"?<textarea style={field} rows={3} autoComplete="off" spellCheck={false} maxLength={20000} required={!form.id} value={form.credentials[key]??""} onChange={e=>setForm({...form,credentials:{...form.credentials,[key]:e.target.value}})}/>:<input style={field} type="password" autoComplete="new-password" spellCheck={false} maxLength={8192} required={!form.id} value={form.credentials[key]??""} onChange={e=>setForm({...form,credentials:{...form.credentials,[key]:e.target.value}})}/>}</label>)}
      <label style={labelStyle}>{t("Quota endpoint (HTTPS)")}<input style={field} type="password" autoComplete="new-password" maxLength={1024} required={!form.id} value={form.usageEndpoint} onChange={e=>setForm({...form,usageEndpoint:e.target.value})}/></label>
-     <label style={labelStyle}>{t("Current administrator password")}<input style={field} required type="password" autoComplete="current-password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>
      <label style={labelStyle}>{t("Quota endpoint token")}<input style={field} type="password" autoComplete="new-password" maxLength={8192} required={!form.id} value={form.usageToken} onChange={e=>setForm({...form,usageToken:e.target.value})}/></label>
     </div>
-    <label><input type="checkbox" checked={form.free} required onChange={e=>setForm({...form,free:e.target.checked})}/> {t("I confirm this storage account is approved for free-tier use.")}</label>
     <div style={row}><button disabled={busy}>{t("Save provider")}</button><button type="button" disabled={busy} onClick={()=>setForm(null)}>{t("Cancel")}</button></div>
    </form>:<>
      <div className="storage-provider-identity"><StorageProviderLogo preset={selectedPreset}/><strong>{selectedPreset.name}</strong><span className="storage-provider-badge">{t(selectedPreset.selfHosted?"Self-hosted":"Quota verification required")}</span></div>
