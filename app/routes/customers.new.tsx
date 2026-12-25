@@ -746,7 +746,7 @@ export default function NewCustomerPage() {
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
     const visible=layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
-    const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const family=(id:string)=>["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {
       const f=visible[i], group=family(f.id);

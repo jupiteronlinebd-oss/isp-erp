@@ -44,9 +44,9 @@ assert.ok(add.includes("<CustomerKycOcr"), "Existing Smart KYC was removed from 
 assert.ok(edit.includes("<CustomerKycOcr"), "Existing Smart KYC was removed from Edit Customer");
 assert.ok(add.includes("<CustomerMapPicker"), "Existing New Customer map was removed");
 assert.ok(edit.includes("<CustomerMapPicker"), "Existing Edit Customer map was removed");
-assert.ok(add.includes('className="new-customer-action-bar"'), "New Customer sticky Save area missing");
+assert.ok(add.includes('className="new-customer-action-bar"'), "New Customer Save footer missing");
 // Owner request #826 replaces the former tabbed layout with the configured Add layout.
-assert.ok(edit.includes('className="new-customer-action-bar"'), "Edit uses the Add Customer sticky Save area");
+assert.ok(edit.includes('className="new-customer-action-bar"'), "Edit uses the Add Customer Save footer");
 assert.ok(edit.includes('layout.sections.map(') && edit.includes('layout.fields.filter(f=>f.section===section&&!f.hidden)'), "Edit must follow the same published section order and field visibility");
 assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit must submit the current layout revision");
 assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");

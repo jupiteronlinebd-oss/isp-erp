@@ -943,8 +943,11 @@ async function verifyClientFormParity(browser) {
         assert.ok(await headings.count()>=3,'Section heading uses reference card style');
         assert.ok(await page.locator('.jos-field-caption .client-field-icon').count()>10,'Reference field icons visible');
         const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor}));
-        assert.equal(red.color,theme==='dark'?'rgb(253, 164, 175)':'rgb(185, 28, 28)');
-        assert.notEqual(red.background,'rgba(0, 0, 0, 0)');
+        assert.equal(red.color,theme==='dark'?'rgb(254, 205, 211)':'rgb(200, 30, 30)');
+        assert.equal(red.background,theme==='dark'?'rgb(127, 29, 29)':'rgb(255, 227, 227)');
+        assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
+        assert.equal(await page.locator('.client-upload-row input[name=registration_form_no]').count(),1,'Registration number shares its document row');
+        if(width===1440)assert.equal(await page.locator('.client-upload-row').first().evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),5,'Five document/registration columns fill the PC row');
         const metric=await page.evaluate(()=>{
           const form=document.querySelector('main.new-customer-page form');
           const cards=[...form.querySelectorAll(':scope>.new-customer-card')];

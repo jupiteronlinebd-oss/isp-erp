@@ -5,14 +5,14 @@
   --cf-label:var(--ws-ink,#17344b);
   --cf-icon:var(--ws-sky,#0284c7);
   --cf-edge:var(--ws-stroke,#d8e2ef);
-  --cf-red:#b91c1c;
-  --cf-required-bg:#fef2f2;
+  --cf-red:#c81e1e;
+  --cf-required-bg:#ffe3e3;
   --cf-section-bg:linear-gradient(180deg,#f0f7ff,#dceafe);
   --cf-selected:linear-gradient(120deg,#0284c7,#2563eb);
 }
 .appearance-shell.j-shell[data-theme=dark] .new-customer-page {
   --cf-input:#152238; --cf-label:#e5eefb; --cf-icon:#7dd3fc;
-  --cf-edge:#394b66; --cf-red:#fda4af; --cf-required-bg:#4c2634;
+  --cf-edge:#394b66; --cf-red:#fecdd3; --cf-required-bg:#7f1d1d;
   --cf-section-bg:linear-gradient(180deg,#1e304d,#182b46);
 }
 .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {
@@ -160,3 +160,18 @@ body:has(.j-shell[data-theme=dark]) .client-quick-add-body em {color:#fda4af}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-social-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 .appearance-shell.j-shell[data-theme] .new-customer-page .client-quick-add-button:disabled {opacity:.5;cursor:not-allowed}
+
+/* The owner wants the required mark to be unmistakable and the only Save
+   footer at the actual end of the form, not covering input controls. */
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-required:not(.client-form-key *) {
+  border:1px solid #fda4af; width:18px; height:18px; min-width:18px; min-height:18px;
+  font-size:16px!important; border-radius:5px; box-shadow:0 1px 2px #b91c1c14;
+}
+.appearance-shell.j-shell[data-theme=dark] .new-customer-page .client-required:not(.client-form-key *) {border-color:#fb7185}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-action-bar {
+  position:static!important; inset:auto!important; z-index:auto!important; margin-top:8px!important;
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-action-bar button[type=submit] {background:linear-gradient(120deg,#327bea,#2145ac)!important}
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-upload-row:has(input[name=registration_form_no]) {grid-template-columns:repeat(5,minmax(0,1fr))!important;align-items:start}
+}
