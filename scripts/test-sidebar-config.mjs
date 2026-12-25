@@ -50,6 +50,17 @@ for(const lang of ["en","bn"]){
  assert.doesNotMatch(render(btrcOff,lang,true),/href="\/reports\/btrc-upstream"/)
 
  assert.equal(new Set(hrefs).size,hrefs.length)
+ const bwBuy=["items","categories","providers","bills"].map(tab=>"/modules/bandwidth-buy?tab="+tab)
+ const bwSale=["pops","invoices","collections","recurring"].map(tab=>"/modules/bandwidth-sale?tab="+tab)
+ for(const href of [...bwBuy,...bwSale])assert.ok(hrefs.includes(href),href)
+ const noBuy=structuredClone(initial);find(noBuy,"modules-bandwidth-buy").visible=false
+ assert.doesNotMatch(render(noBuy,lang,true),/href="\/modules\/bandwidth-(buy|sale)\?tab=/)
+ const noSale=structuredClone(initial);find(noSale,"modules-bandwidth-sale").visible=false
+ const noSaleHtml=render(noSale,lang,true)
+ assert.ok(noSaleHtml.includes(bwBuy[0]))
+ assert.doesNotMatch(noSaleHtml,/href="\/modules\/bandwidth-sale\?tab=/)
+ const current=render(initial,lang,true,"/modules/bandwidth-sale?tab=collections")
+ assert.match(current,/<a[^>]*aria-current="page"[^>]*href="\/modules\/bandwidth-sale\?tab=collections"[^>]*>/)
  // All seven authorized lifecycle destinations, unique and ordered. Both
  // status links inherit the same projected policy as the combined bookmark.
  const lifecycle=["/customers/requests","/customers/new","/customers/inactive-pending?billing_status=pending","/customers","/network/online-clients","/customers/inactive-pending?billing_status=inactive","/customers/left"]

@@ -13,6 +13,7 @@ STUDIO=("0102_zero_code_master_studio.sql","2026-12-13-zero-code-page-inspector.
 BKASH_V2=('2026-12-20-bkash-tokenized-v2.sql', '2026-12-20-bkash-v2-credential-controls.sql')
 PAYMENT_SUITE="2026-12-20-payment-suite.sql"
 RELIABILITY="2026-12-22-worker-reliability.sql"
+BANDWIDTH=("2026-12-22-bandwidth-buy.sql","2026-12-22-bandwidth-sale.sql")
 SMS_LOGS="2026-12-22-sms-logs.sql"
 SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
 FORENSIC="2026-12-24-portable-forensic-jobs.sql"
@@ -20,10 +21,12 @@ LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae7
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
          "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
-         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC)
+         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC, *BANDWIDTH)
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
+    BANDWIDTH[0]:"ecbfb81d3e63c514dbd4b1fe68d9eed3f029adf19bd2eb0f3f2ca05a22c88293",
+    BANDWIDTH[1]:"a6299f2a24da1a936a1443e8db3163ca3774c471f53944435854972f5d36f67b",
     FORENSIC:"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     SMS_COMPAT:"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     SMS_LOGS:"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
@@ -43,6 +46,20 @@ REVIEWED_SHA256={
     "2026-12-13-zero-code-page-inspector.sql":"dbbc26c62a0165a5eaabe6e1f7486b2702fc8b1c5e28f1d16830852a262601ff",
 }
 PREREQUISITES={
+    BANDWIDTH[0]:{
+        "staff":("id","name","role","is_active"),"bw_providers":("id","name","company","contact_person","phone","email","status","bandwidth_mbps","cost_per_mbps","monthly_cost"),
+        "finance_accounts":("id","account_name","status","branch_id","pop_id"),
+        "accounting_vouchers":("id","tenant_id","reference","kind","counterparty","net_minor","vat_minor","sd_minor","vendor_invoice"),
+        "accounting_journal_corrections":("id","tenant_id","original_voucher_id","replacement_voucher_id"),
+        "accounting_journal_reversals":("id","tenant_id","original_voucher_id","reference"),
+    },
+    BANDWIDTH[1]:{
+        "staff":("id","name","role","is_active"),"pops":("id","name","branch_id","pop_code","status","archived_at"),"bw_resellers":("id","name","status"),
+        "finance_accounts":("id","account_name","account_type","status","branch_id","pop_id"),
+        "finance_ledger_entries":("id","account_id","direction","amount","currency","entry_type","reference_type","reference_id","description","created_by","created_at","branch_id","pop_id"),
+        "accounting_vouchers":("id","tenant_id","reference","posted_on","kind","counterparty","net_minor","vat_minor","sd_minor","return_note","source_entry","actor_id"),
+        "accounting_journal_reversals":("id","tenant_id","reference","original_voucher_id","posted_on","reason","actor_id"),
+    },
     "2026-12-20-bkash-tokenized-v2.sql":{"customers":("id",),"invoices":("id",),"payment_merchant_accounts":("id",)},
     "2026-12-20-bkash-v2-credential-controls.sql":{"customers":("id",),"invoices":("id",)},
     "2026-12-06-unified-configuration.sql":{"config_options":("id","category","name","code","description","status"),"packages":("id",),"customers":("id","district","upazila")},
@@ -77,13 +94,17 @@ def statements(name):
     for line in source.decode("utf-8").splitlines(keepends=True):
         if line.lstrip().startswith("--"):
             continue
-        buffer.append(line)
-        statement="".join(buffer).strip()
-        if statement.endswith(";") and sqlite3.complete_statement(statement):
-            if len(statement.encode("utf-8"))>100_000:
-                raise ValueError("Reviewed statement exceeds the D1 byte limit: "+name)
-            yield statement
-            buffer.clear()
+        # Reviewed bandwidth SQL contains adjacent complete trigger definitions
+        # on one line. Split only those pinned files at complete SQLite statement
+        # boundaries without altering their reviewed bytes or earlier parsing.
+        for fragment in re.split(r"(?<=;)",line) if name in BANDWIDTH else [line]:
+            buffer.append(fragment)
+            statement="".join(buffer).strip()
+            if statement.endswith(";") and sqlite3.complete_statement(statement):
+                if len(statement.encode("utf-8"))>100_000:
+                    raise ValueError("Reviewed statement exceeds the D1 byte limit: "+name)
+                yield statement
+                buffer.clear()
     if "".join(buffer).strip():
         raise ValueError("Incomplete source migration "+name)
 
@@ -95,6 +116,19 @@ def check_prerequisites(cx,file):
         primary=[column[1] for column in columns if column[5]]
         if not kind or kind[0]!="table" or not set(required)<=present or primary!=["id"]:
             raise ValueError("Missing or incompatible migration prerequisite: "+table)
+    if file in BANDWIDTH:
+        # Canonical journals may include views and composite-key scope tables.
+        required={"accounting_journal_documents":("view",("id","tenant_id","reference","net_minor","vat_minor","source_entry","posting_sign","reversed_by_reference")),
+                  "enterprise_staff_scopes":("view",("staff_id","branch_id","pop_id")),
+                  "staff_branch_scopes":("table",("staff_id","branch_id","pop_id")),
+                  "staff_direct_pop_scopes":("table",("staff_id","pop_id")),
+                  "accounting_journal_seals":("table",("voucher_id",)),
+                  "accounting_postings":("table",("voucher_id","account","amount_minor"))}
+        for name,(expected_kind,columns) in required.items():
+            kind=cx.execute("SELECT type FROM sqlite_schema WHERE name=? COLLATE NOCASE",(name,)).fetchone()
+            present={column[1] for column in cx.execute("PRAGMA table_info("+name+")").fetchall()}
+            if not kind or kind[0]!=expected_kind or not set(columns)<=present:
+                raise ValueError("Missing or incompatible migration prerequisite: "+name)
     if file=="2026-12-02-collector-automation.sql" and not cx.execute(
         "SELECT 1 FROM sqlite_schema WHERE name='nms_collector_host_open_alert' COLLATE NOCASE").fetchone():
         # Match SQLite UNIQUE's null semantics. Never delete or merge prior

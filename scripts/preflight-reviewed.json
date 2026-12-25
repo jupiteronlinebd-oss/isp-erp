@@ -248,6 +248,8 @@
     "migrations/2026-12-20-payment-suite.sql": "bb977952bbe5072c5443bd8684974baebd49cefcaca28f371cd9f780a288173e",
     "migrations/2026-12-21-bkash-v2-preview-history-archive.sql": "6640f3bb4b22b5fbc18b93ef7063e2da06ddbc4cfa5a7d3c2d5a60fa01bb6b5a",
     "migrations/2026-12-21-nagad-api-logs.sql": "cf6dccc744cb66d0d292d7094cc2f9e4c730c01e50d2955e409b886120bda650",
+    "migrations/2026-12-22-bandwidth-buy.sql": "ecbfb81d3e63c514dbd4b1fe68d9eed3f029adf19bd2eb0f3f2ca05a22c88293",
+    "migrations/2026-12-22-bandwidth-sale.sql": "a6299f2a24da1a936a1443e8db3163ca3774c471f53944435854972f5d36f67b",
     "migrations/2026-12-22-sms-logs.sql": "7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
     "migrations/2026-12-22-worker-reliability.sql": "3885174be1d0506119c6e0d164f17aef203ef9a0595dd221a71520d46a86dd7a",
     "migrations/2026-12-24-portable-forensic-jobs.sql": "49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
@@ -397,5 +399,5 @@
     "workers/app.ts runAutoSuspend 2",
     "workers/app.ts sendSms 5"
   ],
-  "tests": "22c74acb7a963fa43809ceda1caa20e2921dba5ae2193d7cd9d90fe81049fc57"
+  "tests": "bd7a59dfe14b996656649f0a96d5bec72e893256dc9b7b4a7adea3a660f7c4d8"
 }

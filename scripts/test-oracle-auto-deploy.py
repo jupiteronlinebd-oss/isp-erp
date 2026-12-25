@@ -710,7 +710,7 @@ class ReviewedMigrationTests(unittest.TestCase):
                "0102_zero_code_master_studio.sql","2026-12-13-zero-code-page-inspector.sql",
                "2026-12-20-bkash-tokenized-v2.sql","2026-12-20-bkash-v2-credential-controls.sql","2026-12-20-payment-suite.sql",
                "2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql",
-               "2026-12-24-portable-forensic-jobs.sql")
+               "2026-12-24-portable-forensic-jobs.sql", "2026-12-22-bandwidth-buy.sql","2026-12-22-bandwidth-sale.sql")
     COMPAT="2026-12-24-sms-delivery-projection.sql"
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
@@ -748,7 +748,16 @@ class ReviewedMigrationTests(unittest.TestCase):
             PRAGMA foreign_keys=ON;
             CREATE TABLE d1_migrations(name TEXT PRIMARY KEY);
             CREATE TABLE staff(id INTEGER PRIMARY KEY);
-            CREATE TABLE pops(id INTEGER PRIMARY KEY);
+            CREATE TABLE branches(id INTEGER PRIMARY KEY,name TEXT);
+            CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,name TEXT,status TEXT,archived_at TEXT);
+            CREATE TABLE bw_resellers(id INTEGER PRIMARY KEY,name TEXT,status TEXT);
+            CREATE TABLE bw_providers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,company TEXT,contact_person TEXT,phone TEXT,email TEXT,bandwidth_mbps REAL NOT NULL,cost_per_mbps REAL NOT NULL,monthly_cost REAL NOT NULL,contract_start TEXT,contract_end TEXT,status TEXT DEFAULT 'active',notes TEXT,created_at TEXT DEFAULT(datetime('now')));
+            CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name TEXT,account_type TEXT,status TEXT,branch_id INTEGER,pop_id INTEGER);
+            CREATE TABLE finance_ledger_entries(id INTEGER PRIMARY KEY,account_id INTEGER,direction TEXT,amount REAL,currency TEXT,entry_type TEXT,reference_type TEXT,reference_id TEXT,description TEXT,created_by INTEGER,branch_id INTEGER,pop_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
+            CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT);
+            CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);
+            CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
             CREATE TABLE customers(id INTEGER PRIMARY KEY,district TEXT,upazila TEXT);
             CREATE TABLE invoices(id INTEGER PRIMARY KEY);
             CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY);
@@ -761,6 +770,10 @@ class ReviewedMigrationTests(unittest.TestCase):
         """)
         for table in ("network_router_ping_samples","network_traffic_samples","network_router_link_events","network_accounting_events"):
             self.db.execute("CREATE TABLE "+table+"(router_id INTEGER,received_at TEXT)")
+        # Import the pre-existing journal schema as fixture prerequisites, not
+        # as additions to the reviewed installer bundle.
+        for name in ("2026-11-30-accounting-journal.sql","2026-12-04-accounting-immutable-corrections.sql"):
+            self.db.executescript((SCRIPTS.parent/"migrations"/name).read_text(encoding="utf-8"))
         self.apply(self.ORIGINAL)
         self.reads=[]
         self.secrets={"MASTER_INSTALLATION":"secret_text","LICENSE_SIGNING_SECRET":"secret_text"}
@@ -807,7 +820,23 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.assertTrue(any("mikrotik_agent_command_metadata" in sql for sql in self.reads))
         self.assertTrue(any("vpn_node_host_reports" in sql for sql in self.reads))
         self.assertTrue(any("commercial_licenses LIMIT 0" in sql for sql in self.reads))
+        self.assertTrue(any("bw_buy_payments" in sql for sql in self.reads))
+        self.assertTrue(any("bw_sale_receipt_events" in sql for sql in self.reads))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
+    def test_bandwidth_postflight_rejects_missing_guards(self):
+        self.apply(self.ADDITIONS)
+        self.invoke()
+        for trigger in ("bw_buy_bill_post_check","bw_buy_payment_link_check","bw_sale_receipt_approve","bw_sale_receipt_reverse","bw_sale_journal_reverse_guard"):
+            with self.subTest(trigger=trigger):
+                self.db.execute("SAVEPOINT bandwidth_drift")
+                self.db.execute("DROP TRIGGER "+trigger)
+                try:
+                    with self.assertRaisesRegex(ValueError,"Bandwidth payable, receipt or journal linkage guard missing"):
+                        self.invoke()
+                finally:
+                    self.db.execute("ROLLBACK TO bandwidth_drift")
+                    self.db.execute("RELEASE bandwidth_drift")
 
     def test_legacy_sms_requires_separate_ledger_and_readback(self):
         self.db.execute("CREATE TABLE sms_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, mobile TEXT NOT NULL, message TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General' CHECK (category IN ('Due Reminder','Money Receipt','Payment Confirmation','General')), status TEXT NOT NULL DEFAULT 'Queued' CHECK (status IN ('Sent','Failed','Skipped','Queued')), provider_response TEXT, sent_at TEXT NOT NULL DEFAULT (datetime('now')) )")
