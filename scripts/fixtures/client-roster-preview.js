@@ -41,7 +41,7 @@ function fixtureRouteData(data,query){
  if(page==='left'){
   const p=new URLSearchParams(query),recovery=p.get('recovery')||'',q=(p.get('q')||'').toLowerCase();
   const rows=data.rows.filter(r=>(!recovery||(recovery==='recovered'?r.recovery_status==='recovered':r.recovery_status!=='recovered'))&&(!q||[r.name,r.phone,r.client_code,r.username].some(v=>String(v||'').toLowerCase().includes(q))));
-  return {...data,rows,total:rows.length,filters:{...data.filters,recovery,q:p.get('q')||''}};
+  return {...data,rows,total:rows.length,pageTotals:fixtureLeftTotals(rows),filters:{...data.filters,recovery,q:p.get('q')||''}};
  }
  if(!['billing','monitoring','customers'].includes(page))return data;
  const ledgerNetwork=readOnlyMonitoring||search.get("ledger_denied")==="1"?[]:["remoteAddress","assignedIp","callerMac","olt","pon","opticalRx","opticalTx","downloadRate","uploadRate"];
@@ -567,7 +567,12 @@ const leftRows=[
  {history_id:null,customer_id:912,client_code:'LEFT-BILLING-912',username:'left-billing',name:'Former Billing Classified',phone:'01700000912',zone_name:'Sadhona',sub_zone_name:'South',box_name:'Box-04',connection_type:'PPPoE',client_type:'VIP',protocol_type:'pppoe',package_name:'30 Mbps',speed_mbps:30,monthly_bill:900,balance:0,server_name:'JOS-R5',billing_status:'Left',customer_status:'active',left_at:null,recovery_status:null,assigned_name:null,recovered_by_name:null},
  {history_id:8103,customer_id:913,client_code:'LEFT-RECOVERED-913',username:'left-recovered',name:'Recovered Former Client',phone:'01700000913',zone_name:'Sadhona',sub_zone_name:'North',box_name:'Box-05',connection_type:'PPPoE',client_type:'Regular',protocol_type:'pppoe',package_name:'10 Mbps',speed_mbps:10,monthly_bill:500,balance:0,server_name:'JOS-R5',billing_status:'Inactive',customer_status:'left',left_at:'2026-10-04T10:00:00Z',recovery_status:'recovered',assigned_name:'Fixture Staff',recovered_by_name:'Fixture Manager'}
 ];
-const left={rows:leftRows,total:leftRows.length,page:1,totalPages:1,filters:{billing:'',q:'',zone:'',connection:'',clientType:'',packageId:'',protocol:'',from:'',to:'',assigned:'',recovery:'',recoveredBy:''},zones:[{id:1,name:'Sadhona'}],billings:[{value:'left',label:'Left'}],connections:[{name:'PPPoE',value:'PPPoE'}],clientTypes:[{name:'Regular',value:'Regular'},{name:'VIP',value:'VIP'}],packages:[{id:1,name:'20 Mbps'}],protocols:[{name:'PPPoE',value:'pppoe'}],staff:[{id:1,name:'Fixture Staff',is_active:1},{id:2,name:'Fixture Manager',is_active:1}],canManage:search.get('permissions')!=='fields-denied',canExport:search.get('permissions')!=='fields-denied'};
+// Match the Left loader's new scoped page-total contract using synthetic rows only.
+function fixtureLeftTotals(rows){
+ const unique=[...new Map(rows.map(row=>[row.customer_id,row])).values()];
+ return {customers:unique.length,monthly:unique.reduce((total,row)=>total+row.monthly_bill,0),due:unique.reduce((total,row)=>total+row.balance,0)};
+}
+const left={rows:leftRows,total:leftRows.length,page:1,pageSize:100,totalPages:1,pageTotals:fixtureLeftTotals(leftRows),canCreateClient:search.get('permissions')!=='fields-denied',filters:{billing:'',q:'',zone:'',connection:'',clientType:'',packageId:'',protocol:'',from:'',to:'',assigned:'',recovery:'',recoveredBy:''},zones:[{id:1,name:'Sadhona'}],billings:[{value:'left',label:'Left'}],connections:[{name:'PPPoE',value:'PPPoE'}],clientTypes:[{name:'Regular',value:'Regular'},{name:'VIP',value:'VIP'}],packages:[{id:1,name:'20 Mbps'}],protocols:[{name:'PPPoE',value:'pppoe'}],staff:[{id:1,name:'Fixture Staff',is_active:1,can_assign:1,department:'Fixture Operations'},{id:2,name:'Fixture Manager',is_active:1,can_assign:1,department:'Fixture Operations'}],canManage:search.get('permissions')!=='fields-denied',canExport:search.get('permissions')!=='fields-denied'};
 const masterSettings={loginLocationRequired:true,canManageLicenses:true,sections:[],enterprise:[],exportAlerts:[]};
 const routeData=page==='master'?masterSettings:page==='left'?left:page==='dashboard'?dashboardPreview:page==='configuration'?configPreview:page==='router-settings'?routerSettings:page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;
 window.__fixtureUpdates=[];
