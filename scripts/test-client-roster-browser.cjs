@@ -968,7 +968,8 @@ async function verifyClientFormParity(browser) {
           await form.locator('[name="username"]').fill('staff-edited-login');
           assert.equal(await form.locator('[name="username"]').inputValue(),'staff-edited-login');
         }
-        assert.equal(await page.locator('main.new-customer-page form details:not(.client-employees details)').count(),0);
+        assert.equal(await page.locator('main.new-customer-page form details:not(.client-employees details,.client-form-stack>details)').count(),0);
+        assert.equal(await page.locator('.client-form-stack input[placeholder^="New "]:visible').count(),3,'Zone, Sub Zone and Box quick additions stay visible');
         assert.equal(await page.locator('[name=source_label]').count(),1);
         assert.equal(await page.locator('main.new-customer-page .client-form-intro h1').evaluate(e=>getComputedStyle(e).color),'rgb(255, 255, 255)');
         snapshots[mode]=metric;

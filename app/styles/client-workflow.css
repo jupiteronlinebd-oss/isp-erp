@@ -86,3 +86,12 @@
 .appearance-shell.j-shell[data-theme] .preset-panel :is(form,section) {min-width:0;max-width:100%}
 .appearance-shell.j-shell[data-theme] .preset-panel :is(label,output,small,h2) {color:var(--ws-ink)!important}
 .appearance-shell.j-shell[data-theme] .preset-panel :is(button,input,select) {font-family:var(--workspace-font)}
+/* Present the original location quick-add controls inline on the edit form. */
+.appearance-shell .customer-edit-form .client-form-stack>details::details-content {
+  content-visibility:visible!important;display:block!important;height:auto!important;
+}
+.appearance-shell .customer-edit-form .client-form-stack>details[open]>summary {
+    display:block!important;cursor:default!important;pointer-events:none;
+    background:transparent!important;color:var(--ws-muted)!important;
+  }
+.appearance-shell .customer-edit-form .client-form-stack>details[open]>summary::marker {content:""}
