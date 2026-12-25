@@ -1,6 +1,6 @@
 import {referencePaths} from "./ReferenceDesign";
 import {InventoryMenuIcon} from "./InventoryMenuIcon";
-import {groupSidebar} from "../../src/config/sidebarMenuConfig";
+import {groupSidebar,sidebarMenuConfig} from "../../src/config/sidebarMenuConfig";
 import {ModuleHealth} from "./ModuleHealth";
 import {Link,NavLink, useLocation} from "react-router";
 import {canonicalRoute,isRetiredSidebarRoute} from "../lib/sidebar-menu";
@@ -119,7 +119,18 @@ export function PublishedMenu({items,lang,activeRouteKey,directory}:{items:UiNav
  }
  const visible=clientSidebar(items);
  if(!directory)return <>{visible.flatMap(node=>render(node))}</>;
- const groups=groupSidebar(visible,directory.sections,destinations);
+ // Keep the published section order, with a single parent for settings.
+ const sections=groupSidebar(visible,directory.sections,destinations);
+ const settings:UiNavItem[]=[];
+ const groups:typeof sections=sections.filter(group=>group.id!=="system").map(group=>({
+   ...group,items:group.items.filter(node=>{
+     if(node.key!=="section."+group.id+".settings")return true;
+     settings.push(node);
+     return false;
+   })
+ }));
+ const systemSection=sidebarMenuConfig.find(group=>group.id==="system")!;
+ groups.push({...systemSection,items:[...settings,...(sections.find(group=>group.id==="system")?.items||[])]});
  function includes(nodes:UiNavItem[],key:string):boolean{
    return nodes.some(n=>n.visible&&(n.routeKey===key||includes(n.children,key)));
  }

@@ -158,7 +158,7 @@
 .j-shell .j-sidebar .j-nav {display:block!important;flex:1 1 auto!important;min-height:0!important;overflow-y:auto!important;overflow-x:hidden!important;
   padding:0 5px 10px!important;scrollbar-width:thin;overscroll-behavior:contain}
 .j-shell .j-sidebar .j-nav :is(.j-nav-group,.j-nav-parent) {display:block!important;padding:0!important}
-.j-shell .j-sidebar .j-nav .j-nav-label,.j-shell .j-sidebar .j-nav [data-menu-filtered] {display:none!important}
+.j-shell .j-sidebar .j-nav .j-nav-label,.j-shell #staff-sidebar .j-nav [data-menu-filtered] {display:none!important}
 .j-shell .j-sidebar .j-nav :is(a,summary) {
   display:flex!important;position:relative!important;align-items:center!important;box-sizing:border-box!important;gap:6px!important;min-width:0!important;
   width:100%!important;max-width:100%!important;height:28px!important;min-height:0!important;line-height:1.2!important;
@@ -390,10 +390,14 @@
 .j-shell .bl-page .bill-figure strong,.bp-workspace[data-directory=pops] .bp-metric strong {
  font-size:clamp(18px,1.5vw,24px)!important;font-weight:700!important;letter-spacing:-.4px!important;
 }
+@media(min-width:1101px) {
+  .j-shell .j-content :is(.bl-page,.customer-workspace,.ocm-page) {padding-inline:0!important}
+  .j-shell .j-content :is(.bl-roster-card,.customer-card,.ocm-results):has(.client-roster-wrap) {padding-inline:5px!important}
+}
 .j-shell .bl-page .bl-quickbar {display:block!important;width:100%!important;margin:0!important;padding:0!important}
 .j-shell .bl-page .bl-quick-pills {display:flex!important;flex-flow:row wrap!important;gap:5px!important;justify-content:flex-start!important;padding:5px 0!important}
 .j-shell .bl-page .bl-quick-pills a {flex:none!important;min-width:0!important;min-height:28px!important;display:flex!important;
-  align-items:center!important;gap:4px!important;padding:4px 10px!important;border-radius:20px!important;font:600 12px/1.2 var(--font-family-base)!important}
+  align-items:center!important;gap:4px!important;padding:4px 10px!important;border-radius:var(--billing-reference-pill-radius,20px)!important;font:600 12px/1.2 var(--font-family-base)!important}
 .j-shell .bl-page .bl-quick-pills a.is-active,.j-shell .bl-page .bl-blue,.j-shell .pop-recharge,.j-shell .bp-actions .bp-primary {
   background:var(--ws-accent)!important;color:white!important;border-color:transparent!important;box-shadow:none!important;
 }
@@ -434,6 +438,28 @@
  .j-shell .bl-page #billing-list-table[data-flat-ledger=true] [data-roster-group=status] {min-width:0!important;text-align:center!important;white-space:normal!important}
  .j-shell .bl-page #billing-list-table[data-flat-ledger=true] [data-roster-group=status] .billing-status-action {display:flex!important;width:auto!important;margin:0!important}
  .j-shell .bl-page #billing-list-table .ref-invoice-state .bill-state {display:none!important}
+}
+@media(max-width:600px) {
+ .j-shell .bl-page[data-reference-invoice=true][data-bill-filters=false] {
+    grid-template-areas:"title title" "stats stats" "search tools" "roster roster"!important
+ }
+ .j-shell .bl-page .bl-head>div:first-child {padding-block:0!important}
+ .j-shell .bl-page .bl-stats[data-staff-kpis] {
+    display:flex!important;flex-flow:row nowrap!important;gap:5px!important;
+    overflow-x:auto!important;margin:0!important;padding:0!important;scrollbar-width:thin
+ }
+ .j-shell .bl-page .bl-stats[data-staff-kpis]>.bl-stat {
+    flex:0 0 calc((100% - 15px)/4)!important;min-width:max-content!important;
+    padding:5px!important;min-height:51px!important;border-radius:10px!important;justify-content:center!important
+ }
+ .j-shell .bl-page .bl-stats[data-staff-kpis] .bl-stat-icon {display:none!important}
+ .j-shell .bl-page .bl-stats .bill-figure :is(strong,small) {font-size:10px!important;white-space:nowrap!important}
+ .j-shell .bl-page .bl-stats .bill-figure strong {font-size:14px!important}
+ .j-shell .bl-page .bl-quick-pills {padding:2px 0!important;gap:3px!important}
+ .j-shell .bl-page .bl-quick-pills>a {padding:3px 5px!important}
+ .j-shell .bl-page .bl-filter>.bl-quickbar {margin:0!important}
+ .j-shell .bl-page .bl-filter .bl-filterbar {margin:3px 0 0!important}
+ .j-shell .bl-page .ref-mobile-list-title {margin:3px 0!important}
 }
 /* Branch and POP funding is always scoped by the existing wallet view. */
 .j-shell .bp-workspace {--work-ink:var(--ws-ink);--work-paper:var(--ws-card);--work-line:var(--ws-stroke);--work-blue:var(--ws-sky);--work-muted:var(--ws-muted);--work-shadow:var(--ws-shadow);--work-soft:color-mix(in srgb,var(--ws-sky) 6%,var(--ws-card))}
@@ -482,17 +508,17 @@
  .j-shell .bl-page #billing-list-table .bill-state {margin-right:4px!important}
  .j-shell [data-staff-list-root] [data-flat-ledger=true] th[data-ledger-key] {font-size:12.5px!important;white-space:normal!important;letter-spacing:-.25px!important}
  .j-shell .bl-page #billing-list-table th[data-ledger-key=phone] {white-space:normal!important}
- .j-shell .j-sidebar .j-nav [data-menu-filtered] {display:none!important}
+ .j-shell #staff-sidebar .j-nav [data-menu-filtered] {display:none!important}
  .j-shell .j-topbar .j-header-shortcuts>a {overflow:visible!important}
 }
 }
 @layer workspace {
 @media screen {
  .j-shell .j-notification-ticker {order:2!important}
- .j-shell[data-nav-placement=topbar]>.j-sidebar:not(.j-sidebar-open) * {visibility:hidden!important;pointer-events:none!important}
+ .j-shell[data-nav-placement=topbar]>.j-sidebar:not(.j-sidebar-open) * {visibility:hidden!important;pointer-events:none!important;transition:none!important;animation:none!important}
 }
 @media screen and (max-width:1100px),screen and (max-device-width:760px){
- .j-shell>.j-sidebar:not(.j-sidebar-open) * {visibility:hidden!important;pointer-events:none!important}
+ .j-shell>.j-sidebar:not(.j-sidebar-open) * {visibility:hidden!important;pointer-events:none!important;transition:none!important;animation:none!important}
 }
 }
 @layer workspace {

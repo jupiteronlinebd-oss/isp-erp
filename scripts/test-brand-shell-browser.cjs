@@ -298,7 +298,7 @@ async function checkLedgerSources(page,table,start,expected,view){
   const packagePanel=page.locator('[data-master-section="/configuration/package"]');
   await packagePanel.locator("table tbody tr").first().waitFor();
   const sidebarToggle=page.locator('.j-topbar .j-menu-toggle[aria-controls="staff-sidebar"]');
-  if(await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
+  if(await sidebarToggle.isVisible() && await sidebarToggle.getAttribute("aria-expanded")==="false")await sidebarToggle.click();
   const selectedMaster=page.locator('.j-sidebar a[aria-current="page"][href="/settings/master"]');
   await selectedMaster.scrollIntoViewIfNeeded();
   assert.ok(await selectedMaster.isVisible());
@@ -566,10 +566,10 @@ async function checkLedgerSources(page,table,start,expected,view){
     const layout=await row.evaluate(el=>{
       const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
       const get=q=>box(el.querySelector(q)),fields=["identity","package","control","status"].map(key=>get('[data-roster-group="'+key+'"]'));
-      return {row:box(el),fields,cells:["state","amount","date","month","received","due"].map(key=>get(".ref-invoice-"+key)),title:box(document.querySelector(".bl-head h1")),search:box(document.querySelector(".bl-main-filters")),tools:box(document.querySelector(".bl-head-actions"))};
+      return {row:box(el),invoice:el.querySelector(".bill-invoice")?.getBoundingClientRect().height||0,fields,cells:["state","amount","date","month","received","due"].map(key=>get(".ref-invoice-"+key)),title:box(document.querySelector(".bl-head h1")),search:box(document.querySelector(".bl-main-filters")),tools:box(document.querySelector(".bl-head-actions"))};
     });
     const [id,plan,control,action]=layout.fields,[state,amount,date,month,received,due]=layout.cells;
-    if(width===360){assert.ok(layout.row.h<=120&&layout.row.y<350,"Compact first invoice on phone");assert.ok(control.x<id.x&&id.x<state.x&&state.y<amount.y&&amount.y<action.y,"Photo/control, client metadata, and payment occupy the reference columns");assert.ok(date.x>=plan.x-1&&month.w===0&&received.w===0&&due.w===0,"Secondary ledger columns are folded on mobile");assert.ok(layout.tools.y>=layout.title.y+layout.title.h-1,"Toolbar clears the Billing title");}
+    if(width===360){assert.ok(layout.invoice>=25&&layout.row.h<=120+layout.invoice&&layout.row.y<350,"Compact first invoice including its direct action on phone "+JSON.stringify(layout));assert.ok(control.x<id.x&&id.x<state.x&&state.y<amount.y&&amount.y<action.y,"Photo/control, client metadata, and payment occupy the reference columns");assert.ok(date.x>=plan.x-1&&month.w===0&&received.w===0&&due.w===0,"Secondary ledger columns are folded on mobile");assert.ok(layout.tools.y>=layout.title.y+layout.title.h-1,"Toolbar clears the Billing title");}
     else{assert.ok(layout.row.h<=55,"Compact reference ledger");assert.ok((await page.locator("#billing-list-table th[data-ledger-key=monthly]").boundingBox()).width>0);}
    }
    if(view==="billing"){const field=page.locator('[name=q][type=search]').last();assert.ok((await field.boundingBox()).width>100,"Readable billing search at "+width)}
