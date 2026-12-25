@@ -1,4 +1,10 @@
 import { createEventBus } from "../../src/core/eventBus";
+import { latestInvoiceLabel } from "./onboarding-data.server";
+import {
+  deviceOverrides,
+  effectiveRouterPolicy,
+} from "./device-visibility.server";
+import { featureEnabled } from "./enterprise-controls.server";
 import { installationTenant } from "./installation-identity.server";
 import {
   getStaffSession,
@@ -40,19 +46,28 @@ export async function syncComment(
       )
       .bind(actor.staffId, String(id), JSON.stringify({ state, revision }))
       .run();
-  const source = () =>
-    db
+  const source = async (template: string) => {
+    const row = await db
       .prepare(
-        `SELECT trim(c.username) username,c.client_code,c.name,coalesce(nullif(c.mobile_number,''),c.phone) mobile,coalesce(nullif(c.present_address,''),c.address) address,c.zone,p.name AS package,c.expire_date expiry_date,c.billing_status FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL AND lower(c.protocol_type)='pppoe' AND length(trim(c.username))>0 AND NOT EXISTS(SELECT 1 FROM customers x WHERE x.id<>c.id AND x.archived_at IS NULL AND lower(trim(x.username))=lower(trim(c.username)))`,
+        `SELECT trim(c.username) username,c.client_code,c.name,coalesce(nullif(c.mobile_number,''),c.phone) mobile,coalesce(nullif(c.present_address,''),c.address) address,c.zone,p.name AS package,c.expire_date expiry_date FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL AND lower(c.protocol_type)='pppoe' AND length(trim(c.username))>0 AND NOT EXISTS(SELECT 1 FROM customers x WHERE x.id<>c.id AND x.archived_at IS NULL AND lower(trim(x.username))=lower(trim(c.username)))`,
       )
       .bind(id)
       .first<{ username: string }>();
+    return (
+      row && {
+        ...row,
+        billing_status: template.includes("{billing_status}")
+          ? await latestInvoiceLabel(db, id)
+          : "",
+      }
+    );
+  };
   try {
     if (!canSync(actor) || !(await presetOwner(db, actor))) return "skipped";
     const config = await readPresets(env);
     if (!config?.sync || config.revision !== revision) return "skipped";
     const response = await withCustomerDispatch(db, id, async (lease) => {
-      const row = await source(),
+      const row = await source(config.template),
         link = await linkedCustomerRouter(db, id);
       if (!row || !link) throw Error("Mapping unavailable");
       const routerId = link.router_id,
@@ -75,6 +90,18 @@ export async function syncComment(
         (await routerMaintenance(db, routerId)).paused
       )
         throw Error("Sync unavailable");
+      const visibility = async (role: string) => {
+        const disabled = await deviceOverrides(db, tenant, role);
+        if (
+          disabled.some((key) =>
+            ["family.mikrotik", "action.sync"].includes(key),
+          ) ||
+          !(await featureEnabled(env, "mikrotik_workspace"))
+        )
+          throw Error("Synchronization disabled");
+        return disabled;
+      };
+      const disabled = await visibility(actor.role);
       const routes = await modesFor(db, routerId, tenant);
       const guard = async () => {
         const fresh = await getStaffSession(env, request, false, {
@@ -84,10 +111,13 @@ export async function syncComment(
           !fresh ||
           fresh.staffId !== actor.staffId ||
           !canSync(fresh) ||
+          JSON.stringify(await visibility(fresh.role)) !==
+            JSON.stringify(disabled) ||
           !(await presetOwner(db, fresh)) ||
           (await readPresets(env))?.revision !== revision ||
           (await linkedCustomerRouter(db, id))?.router_id !== routerId ||
-          JSON.stringify(await source()) !== JSON.stringify(row) ||
+          JSON.stringify(await source(config.template)) !==
+            JSON.stringify(row) ||
           (await rules())?.config_json !== initial?.config_json ||
           (await routerMaintenance(db, routerId)).paused
         )
@@ -103,7 +133,7 @@ export async function syncComment(
           renderComment(config.template, row),
           guard,
         );
-      for (const mode of orderedPaths(policy, [
+      for (const mode of orderedPaths(effectiveRouterPolicy(policy, disabled), [
         "api_ssl",
         "direct_rest",
         "tunnel_rest",

@@ -266,7 +266,7 @@ export function PresetSettings({ data }: { data: Options }) {
                     zone: "North",
                     package: "Home",
                     expiry_date: "2027-01-15",
-                    billing_status: "active",
+                    billing_status: "Due",
                   })}{" "}
                   | [signature]
                 </output>

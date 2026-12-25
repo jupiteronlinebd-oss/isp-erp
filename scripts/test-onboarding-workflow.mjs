@@ -69,7 +69,20 @@ const db = {
   },
 };
 const env = { DB: db, PAYMENT_POLICY_MODE: "owner_standalone" };
-const { traceWrite } = await load("app/lib/onboarding-data.server.ts");
+const { traceWrite, latestInvoiceLabel } = await load(
+  "app/lib/onboarding-data.server.ts",
+);
+sql.exec(`CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT);
+CREATE TABLE payments(customer_id INTEGER,invoice_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT);`);
+assert.equal(await latestInvoiceLabel(db, 99), "Pending");
+sql.exec(`INSERT INTO invoices VALUES(1,99,600,'unpaid',NULL),(2,98,0,'paid',NULL),(3,99,0,'paid','archived');
+INSERT INTO payments VALUES(98,1,600,0,'completed'),(99,1,600,0,'pending');`);
+assert.equal(await latestInvoiceLabel(db, 99), "Due");
+assert.equal(await latestInvoiceLabel(db, 98), "Free");
+sql.exec("INSERT INTO payments VALUES(99,1,200,0,'completed')");
+assert.equal(await latestInvoiceLabel(db, 99), "Partial");
+sql.exec("INSERT INTO payments VALUES(99,1,350,50,'completed')");
+assert.equal(await latestInvoiceLabel(db, 99), "Paid");
 const layout = { fields: [{ id: "fiber_code", hidden: false }] };
 const form = new FormData();
 for (const [k, v] of Object.entries({
