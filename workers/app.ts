@@ -1,3 +1,4 @@
+import {forbidden,denial,checkAction} from "../app/lib/access-levels";
 import {invoiceOutcome,smsFailure} from "../src/core/retryQueue";
 import {installationTenant} from "../app/lib/installation-identity.server";
 import {storeRouterTelemetry,type CollectorTelemetryEnv} from "../app/lib/collector-telemetry.server";
@@ -6,6 +7,7 @@ import {protectedPlatformRequest} from "../app/lib/master-settings-groups";
 import {noteOverviewFailure} from "../app/lib/overview-failures.server";
 import {commercialGate,requireLicensedAction} from "../app/lib/commercial-license.server";
 import {isInventoryVerifyPath} from "../app/lib/inventory-public-path";
+import {moduleGate} from "../app/lib/module-access.server";
 import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
@@ -594,6 +596,14 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
    .bind(pppoe.username).first<{total:number}>();
  if(Number(duplicate?.total)!==1)
   return response({success:false,error:"PPPoE username is not unique. Resolve the duplicate client mapping before ON/OFF."},409);
+ // All authorization, mapping, router and policy checks precede the durable
+ // operation claim. Legacy UI uses its actor/desired/version identity; an
+ // API integration may provide an explicit unique operation key.
+ const guard=async(work:()=>Promise<Response>)=>{
+   const {connectionActionReceipt}=await import("../src/core/idempotency");
+   return connectionActionReceipt(env.DB,tenant,session.staffId,customerId,input.desired_state,input.expected_version,
+     request.headers.get("Idempotency-Key"),work);
+ };
  const agentRouter=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
    .bind(mapping.router_id).first<{connection_mode:string}>();
  const configured=await modesFor(env.DB,mapping.router_id,tenant);
@@ -620,6 +630,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
      const unchanged=previous?.version===input.expected_version&&previous?.desired_state===input.desired_state&&previous?.requested_pppoe_username===pppoe.username;
      if(unchanged&&!await env.DB.prepare("SELECT 1 WHERE "+intentFence).bind(...fenceArgs).first())
        return response({success:false,error:"Client router ownership changed. Refresh before retrying."},409);
+     return guard(async()=>{
      const accepted=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version,
        unchanged?undefined:{condition:intentFence,bindings:fenceArgs,afterAccepted:()=>[]});
      if(!accepted.ok)return accepted;
@@ -694,16 +705,19 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
        return response({success:false,error:"Client connection changed during verification. Refresh its current status before retrying."},409);
      }
      return response({success:true,version:state.version,sync_state:next,error:detail});
+     });
    },leaseSeconds);
  }
  if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
   return response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
+ return guard(async()=>{
  const result=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version);
  if(result.ok && agentRouter?.connection_mode==="router_agent"){
    try{await enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId);}
    catch{return response({success:false,error:"Request saved but agent queue unavailable",sync_state:"pending"},503);}
  }
  return result;
+ });
 }
 /** The router authenticates with its existing hashed telemetry bearer credential. */
 async function handleRouterConnectionControl(request:Request,env:Env,routerId:number):Promise<Response>{
@@ -753,7 +767,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const authorization=request.headers.get("Authorization")||"";
     const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
     if(!match)return unauthorized();
-    const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+    const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1 AND (r.mikrotik_router_id IS NULL OR EXISTS(SELECT 1 FROM erp_mikrotik_routers m WHERE m.id=r.mikrotik_router_id AND m.is_active=1))").bind(routerId).first<{token_hash:string}>();
     if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return unauthorized();
   }
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
@@ -1224,16 +1238,29 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
    for(const client of clients)updates.push({id:client.id,routerId,username:client.username,observation:observed(client.username)});
   }catch(error){errors.push({router:routerName,error:"No enabled API route returned an authorized current PPPoE observation."});}
  }));
- const statements=updates.map(row=>saveApiSessionObservation(env.DB,tenant,row.routerId,row.id,row.username,row.observation));
+ // Status sync records belong to the existing per-customer audit ledger,
+ // not the legacy bulk-edit table whose CHECK admits only four edit actions.
+ // Pair each observed state write with its audit in the same D1 transaction.
+ // A stale/changed mapping writes neither the observation nor its audit.
  const written:typeof updates=[];
- for(let i=0;i<statements.length;i+=100){
-  const results=await env.DB.batch(statements.slice(i,i+100));
-  results.forEach((result,index)=>{if(result.meta.changes)written.push(updates[i+index]);});
+ try{
+  for(let i=0;i<updates.length;i+=50){
+   const batch=updates.slice(i,i+50);
+   const statements=batch.flatMap(row=>[
+    saveApiSessionObservation(env.DB,tenant,row.routerId,row.id,row.username,row.observation),
+    env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,actor_staff_id,action,changes_json) SELECT ?,?,'mikrotik-status-sync',? WHERE changes()=1")
+      .bind(row.id,session.staffId,JSON.stringify({router_id:row.routerId,connection_status:{to:row.observation.online?"online":"offline"},observed_at:row.observation.observedAt,source:"mikrotik-api",billing_changed:false}))
+   ]);
+   const results=await env.DB.batch(statements);
+   batch.forEach((row,index)=>{if(results[index*2].meta.changes)written.push(row);});
+  }
+ }catch{
+  // A failed batch is rolled back; earlier successful batches remain audited.
+  const online=written.filter(row=>row.observation.online).length;
+  console.error("mikrotik_selected_sync_storage_error",{committed:written.length});
+  return Response.json({success:false,error:"MikroTik status sync failed. Refresh the list before retrying.",synced:written.length,online,offline:written.length-online,unmapped},{status:503,headers:{"Cache-Control":"no-store"}});
  }
  const online=written.filter(row=>row.observation.online).length,offline=written.length-online;
- const syncedIds=written.map(row=>row.id);
- const summary="MikroTik PPPoE status sync: "+written.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
- await env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),written.length).run();
  if(!written.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
  return Response.json({success:true,message:written.length+" client status(es) synced from live MikroTik PPP sessions.",synced:written.length,online,offline,unmapped,failed_routers:errors.length,errors},{headers:{"Cache-Control":"no-store"}});
 }
@@ -1311,7 +1338,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
   delegatedEdit=!!target&&hardwareAllowed({head:false,grants:access.grants.filter(g=>g.grants_json!==null)},"mikrotik.edit",target.branch_id,target.pop_id);
   if(!target||!hardwareAllowed(access,"mikrotik.edit",target.branch_id,target.pop_id))return Response.json({error:"Router edit denied"},{status:403});
  }
- if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Use Remove (Archive) instead."},{status:409});
+ if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Set the router Inactive instead."},{status:409});
 
  if(op==="hide-list"||op==="show-list"){
   if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators can change router list visibility."},{status:403});
@@ -1321,7 +1348,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
   const router=await db.prepare("SELECT id,name,is_active,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number;branch_id:number|null;pop_id:number|null}>();
   if(!router)return Response.json({success:false,error:"Router not found."},{status:404});
   if(!await networkBranchPopAllowed(db,session,router.branch_id,router.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
-  if(router.is_active!==1)return Response.json({success:false,error:"Archived routers are already in the Archived tab; restore first."},{status:409});
+  if(router.is_active!==1)return Response.json({success:false,error:"Inactive routers are already in the Inactive tab; activate first."},{status:409});
   try{
    await db.prepare("INSERT INTO erp_mikrotik_router_visibility(router_id,is_hidden,updated_by_staff_id) VALUES(?,?,?) ON CONFLICT(router_id) DO UPDATE SET is_hidden=excluded.is_hidden,updated_at=datetime('now'),updated_by_staff_id=excluded.updated_by_staff_id").bind(id,hide?1:0,session.staffId).run();
   }catch{
@@ -1404,26 +1431,34 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
   }catch{return reply({success:false,error:"Connection settings could not be saved; refresh and check for an endpoint conflict."},409);}
  }
 
- if(op==="archive"||op==="restore"){
-  if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may archive or restore routers."},{status:403});
+ if(op==="archive"||op==="restore"||op==="deactivate"||op==="activate"){
+  if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator MikroTik management permission required."},{status:403});
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
-  const id=Number(form.get("id")),restore=op==="restore";
+  const id=Number(form.get("id")),restore=op==="restore"||op==="activate";
+  const tenant=await tenantForWorkspace(env);
   if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid Router ID."},{status:400});
-  const target=await db.prepare("SELECT id,name,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;name:string;branch_id:number|null;pop_id:number|null;is_active:number}>();
+  const target=await db.prepare("SELECT r.id,r.name,r.branch_id,r.pop_id,r.is_active FROM erp_mikrotik_routers r WHERE r.id=? AND EXISTS(SELECT 1 FROM reseller_wallet_installation i WHERE i.singleton=1 AND i.tenant_id=?) AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?)").bind(id,tenant,tenant).first<{id:number;name:string;branch_id:number|null;pop_id:number|null;is_active:number}>();
   if(!target)return Response.json({success:false,error:"Router not found."},{status:404});
   if(!await networkBranchPopAllowed(db,session,target.branch_id,target.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
-  if(Boolean(target.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Already active.":"Already archived."});
-  if(!restore){
+  if(Boolean(target.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Already active.":"Already inactive."});
+  if(op==="archive"){
    const packageLink=await db.prepare("SELECT 1 FROM packages WHERE mikrotik_router_id=? LIMIT 1").bind(id).first();
    const deviceLink=await db.prepare("SELECT 1 FROM customer_network_devices WHERE router_id=? AND status!='retired' LIMIT 1").bind(id).first();
    const telemetryLink=await db.prepare("SELECT 1 FROM network_ingest_routers WHERE mikrotik_router_id=? LIMIT 1").bind(id).first();
    if(packageLink||deviceLink||telemetryLink)return Response.json({success:false,error:"Connected Router is protected: customer packages, network devices or HTTPS telemetry still reference it. No mappings were changed."},{status:409,headers:{"Cache-Control":"no-store"}});
   }
-  const changed=await db.prepare("UPDATE erp_mikrotik_routers SET is_active=?,updated_at=datetime('now')"+(await routerConfigStamp(db)).update+" WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
+  // Only the existing ERP inventory activity flag changes. Keep all endpoints,
+  // tokens, profiles, grants, telemetry mappings and saved collection policy.
+  const clock=await routerConfigStamp(db);
+  const activityAudit=op==="archive"?"mikrotik.router.archived":op==="restore"?"mikrotik.router.restored":restore?"mikrotik.router.activated":"mikrotik.router.deactivated";
+  const [changed]=await db.batch([
+   db.prepare("UPDATE erp_mikrotik_routers SET is_active=?,updated_at=datetime('now')"+clock.update+" WHERE id=? AND is_active=? AND branch_id IS ? AND pop_id IS ? AND EXISTS(SELECT 1 FROM reseller_wallet_installation i WHERE i.singleton=1 AND i.tenant_id=?) AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=erp_mikrotik_routers.id AND m.tenant_id<>?)"+(op==="archive"?" AND NOT EXISTS(SELECT 1 FROM packages p WHERE p.mikrotik_router_id=erp_mikrotik_routers.id) AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.router_id=erp_mikrotik_routers.id AND d.status!='retired') AND NOT EXISTS(SELECT 1 FROM network_ingest_routers t WHERE t.mikrotik_router_id=erp_mikrotik_routers.id)":""))
+    .bind(restore?1:0,...clock.args,id,restore?0:1,target.branch_id,target.pop_id,tenant,tenant),
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,'network','mikrotik_router',?,? WHERE changes()=1")
+    .bind(session.staffId,activityAudit,String(id),JSON.stringify({name:target.name,is_active:restore?1:0,permanent_delete:false}))
+  ]);
   if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh before retrying."},{status:409});
-  await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','mikrotik_router',?,?)")
-   .bind(session.staffId,restore?"mikrotik.router.restored":"mikrotik.router.archived",String(id),JSON.stringify({name:target.name,is_active:restore?1:0,permanent_delete:false})).run();
-  return Response.json({success:true,message:restore?"Router restored.":"Unused API-SSL Router archived. Package mappings and history remain intact.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,message:restore?"Router activated. Saved collection settings resume.":"Router inactive. ERP polling and auto-sync pause; credentials, profiles and history remain intact.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
  }
  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
@@ -1547,7 +1582,10 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
   if (path === "/api/backup-preflight") return "backup.view";
   if (path === "/" || path === "/api/dashboard" || path === "/api/dashboard-layout") return "dashboard.view";
+  if (path === "/reports/btrc-export") return null; // Existing report loaders enforce their own export permissions.
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
+  if (path === "/reports/btrc-client-detail" || path === "/reports/btrc-client-detail.csv") return "btrc.dis.view";
+  if (path === "/reports/btrc-upstream") return method === "GET" || method === "HEAD" ? "btrc.upstream.view" : "btrc.upstream.manage";
   if (path === "/reports/btrc-traffic-graph") return "btrc.traffic_graph.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/reports/btrc-ip-log" || path === "/reports/btrc-ip-log.data" || path === "/reports/btrc-ip-log.csv" || path === "/reports/btrc-ip-log.xlsx" || path === "/reports/btrc-ip-log.print") return "btrc.accounting.view";
@@ -1610,6 +1648,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/mikrotik/agent/admin") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/sync-selected-clients") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles") return "network.mikrotik.view";
+  if ((path === "/modules/mikrotik/telemetry/setup" || path === "/modules/mikrotik/telemetry/live") && (method === "GET" || method === "HEAD")) return "network.mikrotik.view";
   if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/modules/olts") return "network.devices.view";
   if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
@@ -1756,18 +1795,23 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    let paymentAuthorizationAudit:((staffId:number)=>Promise<void>)|undefined;
     try{
     const licenseResponse=await commercialGate(env,request,ctx);
     if(licenseResponse)return securityHeaders(licenseResponse);
     const gate=await installationGate(env,url.origin);
     if(gate)return securityHeaders(gate);
     const page = documentPath(path);
-    const inventoryVerification=(page.startsWith("/verify/") || page.startsWith("/inventory/verify/"));
-    if(inventoryVerification&&request.method!=="GET"&&request.method!=="HEAD")return securityHeaders(new Response(null,{status:405,headers:{Allow:"GET, HEAD","Referrer-Policy":"no-referrer"}}));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       const productResponse=await monitoringGate(env as MonitoringEnvironment,request,page);
       if(productResponse)return securityHeaders(productResponse);
     }
+    const moduleResponse=await moduleGate(env,path);
+    if(moduleResponse)return securityHeaders(moduleResponse);
+    const transfer=await import("../app/lib/transfer-access.server").then(m=>m.transferRequest(env,request));
+    if(transfer)return securityHeaders(transfer);
+    const inventoryVerification=(page.startsWith("/verify/") || page.startsWith("/inventory/verify/"));
+    if(inventoryVerification&&request.method!=="GET"&&request.method!=="HEAD")return securityHeaders(new Response(null,{status:405,headers:{Allow:"GET, HEAD","Referrer-Policy":"no-referrer"}}));
     if(path==="/bkash-v2-checkout"&&["GET","HEAD"].includes(request.method))return securityHeaders(Response.redirect(new URL("/client/pay/bkash-v2",url.origin),302));
     if(path==="/api/payments/integration/ping") {
       const {integrationPing}=await import("../app/lib/payment-integration-keys.server");
@@ -1943,8 +1987,13 @@ export default {
         !await import("../app/lib/master-settings-access.server").then(m=>m.platformSettingsOwner(env as AuthEnv,session)))
         return securityHeaders(Response.json({error:"Platform settings access required"},{status:403,headers:{"Cache-Control":"private, no-store"}}));
       const permission = requiredPermission(page, request.method);
-      if (permission && !hasPermission(session, permission)) {
-        return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
+      const rights=await import("../app/lib/cascade.server").then(m=>m.cascade(env as AuthEnv,session));
+      const level=rights.pathLevel(page);
+      const mutation=!["GET","HEAD"].includes(request.method);
+      if(!checkAction(level,request.method,permission))return securityHeaders(forbidden(denial[level],permission??undefined));
+      if (permission && (!rights.permission(permission)||!hasPermission(session, permission))) {
+        if(permission==="payments.create"||permission.includes("credit"))return securityHeaders(forbidden("Bill Receive / Credit Permission Required · বিল গ্রহণ বা ক্রেডিটের অনুমতি প্রয়োজন।",permission));
+        return securityHeaders(forbidden(undefined,permission));
       }
       const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
       if (page === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
@@ -1956,9 +2005,21 @@ export default {
       const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
       const staffSearchRead = (page === "/settings/nocode-studio" || page === "/search" || path === "/api/global-search") && ["GET","HEAD"].includes(request.method);
       const staffNoc = page === "/support/noc" && ["GET","HEAD","POST"].includes(request.method);
-      if (!permission && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && page !== "/team-access" && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
+      if(mutation){
+        const action=page==="/api/payments"?"payments.create":page==="/finance/reseller-wallets"?"reseller.credit":
+          page==="/api/customers/bulk"?"customers.bulk":page==="/api/customers"?"customers.change":/^\/customers\/[^/]+\/edit$/.test(page)?"customers.update":null;
+        if(page==="/api/payments"&&action){
+          const auditedActor=session.staffId;
+          paymentAuthorizationAudit=async(staffId)=>{
+            if(staffId!==auditedActor)throw forbidden();
+            try{await rights.auditAction(action);}catch{throw new Response("Audit unavailable",{status:503});}
+          };
+        }else if(action)await rights.auditAction(action);
+      }
+
       // Identity and location endpoints must work before business modules are provisioned.
       if(!sessionLocationRequest && page!=="/api/mobile/session"){
         try{await ensureScopeSchema(env.DB);}
@@ -2000,7 +2061,17 @@ export default {
       return securityHeaders(await handleRouterSnmpInstallSettings(request,env,staffSession,Number(routerSnmpInstallPath[1])));
     }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
-    if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
+    if (path === "/api/mikrotik/sync-selected-clients") {
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      try{return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}
+      catch(error){
+        if(error instanceof Response)throw error;
+        // Keep the response JSON even for an unexpected Worker/backend failure.
+        console.error("mikrotik_selected_sync_failed");
+        return securityHeaders(Response.json({success:false,error:"MikroTik status sync failed. Refresh the list before retrying."},{status:503,headers:{"Cache-Control":"no-store"}}));
+      }
+    }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     const recordPath=/^\/api\/mikrotik\/routers\/([1-9]\d*)(\/installer)?$/.exec(path);
     if(recordPath||(path==="/api/mikrotik/routers"&&request.method==="POST"&&request.headers.get("Content-Type")?.toLowerCase().includes("application/json"))){
@@ -2016,7 +2087,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || (path === "/api/network/devices" && !workspaceDeviceRequest)) { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly}));
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly,paymentAuthorizationAudit}));
     const secured=securityHeaders(response);
     if(inventoryVerification){secured.headers.set("Referrer-Policy","no-referrer");secured.headers.set("X-Robots-Tag","noindex, nofollow, noarchive");}
     if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&!request.headers.has("Authorization")&&request.method==="POST"){

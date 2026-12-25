@@ -51,6 +51,8 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id.endsWith(".css"))return {};
    if(id==="react"||id==="react/jsx-runtime")return require(id);
    if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useNavigation:()=>({state:"idle"}),useRevalidator:()=>({})};
+   if(id==="../lib/transfer-access")return {authorizedExport:()=>{throw Error("No export during SSR");}};
+   if(id==="../lib/cascade.server")return {cascade:require("./fixtures/cascade-route-fixture.cjs").fixtureCascade};
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,word:()=>undefined,language:"en"})};
    if(id==="../components/use-preference-menu")return {usePreferenceMenu:()=>({ref:{current:null},close(){}})};

@@ -79,7 +79,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const device = await env.DB.prepare(
     "SELECT id,COALESCE(NULLIF(vendor,''),NULLIF(brand,''),'unknown') AS vendor," +
     "COALESCE(NULLIF(management_host,''),NULLIF(ip_address,'')) AS host " +
-    "FROM network_devices WHERE id=? AND (device_type='olt' OR (device_type IS NULL AND lower(type)='olt'))"
+    "FROM network_devices WHERE id=? AND lower(trim(coalesce(status,''))) NOT IN ('archived','inactive','disabled','retired') AND (device_type='olt' OR (device_type IS NULL AND lower(type)='olt'))"
   ).bind(deviceId).first<{ id: number; vendor: string; host: string | null }>();
   if (!device || !device.host) return respond({ success: false, error: "Registered OLT with management host required" }, 404);
 
@@ -89,10 +89,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     env.DB.prepare(
       "INSERT INTO olt_connector_configs " +
       "(device_id,vendor_key,management_host,snmp_version,polling_enabled,connection_status,last_attempt_at,last_success_at) " +
-      "VALUES(?,?,?,?,0,'online',datetime('now'),datetime('now')) " +
+      "VALUES(?,?,?,?,0,'online',datetime('now'),?) " +
       "ON CONFLICT(device_id) DO UPDATE SET connection_status='online'," +
-      "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
-    ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
+      "last_attempt_at=datetime('now'),last_success_at=excluded.last_success_at,last_error_code=NULL,updated_at=datetime('now') WHERE olt_connector_configs.last_success_at IS NULL OR julianday(excluded.last_success_at)>=julianday(olt_connector_configs.last_success_at)"
+    ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version,timestamp)
   ];
   async function invalidateOpticalSummary(){
     try{

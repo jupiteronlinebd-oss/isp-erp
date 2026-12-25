@@ -307,6 +307,7 @@
     "app/lib/payments-suite-webhook.server.ts -> app/lib/auth.server.ts",
     "app/lib/pppoe-agent.server.ts -> app/lib/auth.server.ts",
     "app/lib/sms-vault.server.ts -> app/lib/payment-merchant-vault.server.ts",
+    "app/lib/sms-vault.server.ts -> src/core/circuitBreaker.ts",
     "app/lib/support-delivery.server.ts -> app/lib/sms-vault.server.ts",
     "app/root.tsx -> app/lib/sms.ts",
     "app/routes/api.billing-notifications.tsx -> app/lib/auth.server.ts",
@@ -396,5 +397,5 @@
     "workers/app.ts runAutoSuspend 2",
     "workers/app.ts sendSms 5"
   ],
-  "tests": "34e5a7a5508d53c49174a7e910e09dec596f4959a131f6b742e8830ff599f303"
+  "tests": "22c74acb7a963fa43809ceda1caa20e2921dba5ae2193d7cd9d90fe81049fc57"
 }

@@ -10,7 +10,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildSync } from 'esbuild';
 
 let principal=null;
+let cardLevels={};
+const {fixtureCascade,accessLevels,moduleAccess}=createRequire(import.meta.url)('./fixtures/cascade-route-fixture.cjs');
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
+context.cascade=(env,actor)=>fixtureCascade(env,actor,sqlite.prepare("SELECT branch_id,pop_id FROM enterprise_staff_scopes WHERE staff_id=? ORDER BY branch_id,pop_id").all(actor.staffId),[],cardLevels);
+Object.assign(context,accessLevels,moduleAccess);
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
 context.published=async()=>({revision:0,config:{navigation:{items:[]}}});
@@ -43,7 +47,7 @@ for(const [file,names] of [
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],
   ['app/lib/hrm-staff-document-access.server.ts',['permittedStaffDocumentAction']],
-  ['src/core/cacheLayer.ts',['dashboardCounters']],
+  ['src/core/cacheLayer.ts',['dashboardCounters','unrestrictedDashboardScope']],
   ['app/lib/customer-presence-summary.ts',['getCustomerPresenceCounts']],
   ['app/lib/customer-branch-scope.server.ts',['STAFF_CUSTOMER_SCOPE_SQL']],
   ['app/lib/daily-billing-preflight.ts',['dhakaCalendarDate','addUtcCalendarDays']],
@@ -76,6 +80,7 @@ const settingsDependencies=buildSync({
     export {readPendingClientCard,readPendingClientCount} from './app/lib/pending-clients.server';
     export {inactivePendingClientsLink} from './app/lib/ui-navigation';
     export {initialItems} from './app/lib/list-layout';
+    export {readHardwareHealth,readWeakOptics,healthCounts} from './app/lib/olt-network-health.server';
   `},
   bundle:true,platform:'node',format:'cjs',write:false,
 }).outputFiles[0].text;
@@ -85,7 +90,7 @@ Object.assign(context,settingsModule.exports);
 const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context,{
   async importModuleDynamically(specifier){
-    const stubs=specifier==="./lib/enterprise-controls.server"?{featureEnabled:async()=>false}:
+    const stubs=specifier==="./lib/cascade.server"?{cascade:context.cascade}:specifier==="./lib/enterprise-controls.server"?{featureEnabled:async()=>false}:
       specifier==="./lib/collector-profiles.server"?{canManageCollector:async()=>false,canOperateCollector:async()=>false}:null;
     if(!stubs)throw Error("Optional dashboard dependency unavailable: "+specifier);
     const mod=new vm.SyntheticModule(Object.keys(stubs),function(){for(const [name,value] of Object.entries(stubs))this.setExport(name,value);},{context});
@@ -146,13 +151,39 @@ sqlite.exec(`
   ALTER TABLE invoices ADD COLUMN issue_date TEXT;
   ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0;
   ALTER TABLE payments ADD COLUMN discount_amount REAL DEFAULT 0;
-  CREATE TABLE nms_olt_onus(olt_device_id INT,last_seen_at TEXT,rx_power_dbm REAL);
-  INSERT INTO nms_olt_onus VALUES(10,datetime('now'),-29),(10,datetime('now','-1 hour'),-30),(11,datetime('now'),-22);
+  ALTER TABLE network_devices ADD COLUMN device_type TEXT;
+  ALTER TABLE network_devices ADD COLUMN name TEXT;
+  ALTER TABLE network_devices ADD COLUMN last_seen TEXT;
+  UPDATE network_devices SET name='Fixture device '||id;
+  CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+  INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
+  CREATE TABLE network_workspace_visibility(tenant_id,role,disabled_json);
+  CREATE TABLE network_workspace_devices(device_id,tenant_id,config_json);
+  CREATE TABLE network_monitoring(id INTEGER PRIMARY KEY,device_id,status,checked_at);
+  CREATE TABLE olt_connector_configs(device_id,connection_status,last_success_at,last_attempt_at);
+  CREATE TABLE olt_connector_samples(id INTEGER PRIMARY KEY,device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,received_at,payload_json);
+  CREATE TABLE nms_metric_samples(id INTEGER PRIMARY KEY,device_id,agent_id,source_timestamp);
+  CREATE TABLE switch_snmp_ports_latest(device_id,source_timestamp);
+  CREATE TABLE network_olt_switches(tenant_id,id,name,device_category,branch_id,pop_id,last_sample,polling_interval_sec,oper_status,rx_warning_dbm,snmp_ro_enabled,archived_at);
+  CREATE TABLE network_olt_onus(tenant_id,device_id,pon_key,onu_key,serial,mac_address,rx_power_dbm,tx_power_dbm,last_sample,oper_status);
+  ALTER TABLE customers ADD COLUMN username TEXT;
+  ALTER TABLE customers ADD COLUMN branch_id INTEGER;
+  ALTER TABLE customers ADD COLUMN pop_id INTEGER;
+  CREATE TABLE nms_onu_pppoe_mappings(onu_id,customer_id);
+  CREATE TABLE nms_alert_rules(rule_type,is_enabled,branch_id,pop_id,threshold);
+  INSERT INTO nms_alert_rules VALUES('onu_power',1,NULL,NULL,-26);
+  CREATE TABLE nms_olt_onus(id INTEGER PRIMARY KEY,olt_device_id INT,pon_port_key,onu_key,serial_number,learned_mac,last_seen_at TEXT,rx_power_dbm REAL,tx_power_dbm,status);
+  INSERT INTO nms_olt_onus VALUES(1,10,'1','1',NULL,NULL,datetime('now'),-29,NULL,'online'),(2,10,'1','2',NULL,NULL,datetime('now','-1 hour'),-30,NULL,'online'),(3,11,'1','1',NULL,NULL,datetime('now'),-22,NULL,'online'),(4,11,'1','2',NULL,NULL,datetime('now'),-27,NULL,'online');
+  INSERT INTO olt_connector_configs VALUES(11,'online',datetime('now'),datetime('now'));
+  INSERT INTO switch_snmp_ports_latest VALUES(20,datetime('now'));
   CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER);
   CREATE TABLE pop_funding(pop_id INTEGER,entry_type TEXT,amount REAL,entry_date TEXT);
   INSERT INTO pops VALUES(100,1),(200,2);
   INSERT INTO pop_funding VALUES(100,'expense',100,date('now','+6 hours')),(200,'expense',200,date('now','+6 hours'));
 `);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS staff_direct_pop_scopes(id INTEGER PRIMARY KEY,staff_id,pop_id);
+CREATE TABLE IF NOT EXISTS scope_hardware_permissions(scope TEXT PRIMARY KEY,grants_json TEXT);
+CREATE VIEW IF NOT EXISTS enterprise_staff_scopes AS SELECT rowid AS id,staff_id,branch_id,pop_id FROM staff_branch_scopes UNION ALL SELECT -id,staff_id,NULL,pop_id FROM staff_direct_pop_scopes;`);
 let failedQuery='';let queries=0;
 const executedSql=[];
 function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async run(){const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes}};},async first(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
@@ -213,7 +244,24 @@ try{assert.equal((await layoutCall()).smsModuleEnabled,false,'Unavailable switch
 assert.equal(context.validSubscription({...softwarePlan,dueDate:'2026-02-31'}),false);
 assert.equal(context.validSubscription({...softwarePlan,portalUrl:'http://provider.example/login'}),false);
 assert.equal(context.validSubscription({...softwarePlan,portalUrl:'https://account:secret@provider.example/'}),false);
-assert.deepEqual(plain(admin.optical),{sampled:2,weak:1});
+assert.deepEqual(plain(admin.optical),{sampled:2,weak:1,configured:true});
+assert.equal(admin.hardwareSummary.olt.total,1);assert.equal(admin.hardwareSummary.olt.online,1);
+assert.equal(admin.hardwareSummary.switch.total,1);assert.equal(admin.hardwareSummary.switch.online,1);
+principal=actor(3,["*"],"super_admin");
+const scopedHardware=await call();assert.equal(scopedHardware.hardwareSummary.olt.total,0);assert.equal(scopedHardware.hardwareSummary.switch.total,0);
+principal=actor(1,["*"],"admin");
+sqlite.exec("BEGIN");
+try{
+  sqlite.exec(`INSERT INTO network_olt_switches VALUES('owner_standalone','inventory:11','Overlay','OLT',1,101,strftime('%s','now'),60,'online',-28,1,NULL);
+    INSERT INTO network_olt_switches VALUES('foreign','other','Foreign','OLT',1,101,strftime('%s','now'),60,'online',-22,1,NULL);
+    INSERT INTO network_olt_switches VALUES('owner_standalone','inventory:999','Archived overlay','SWITCH',1,101,strftime('%s','now'),60,'online',NULL,1,NULL);`);
+  const overlay=await call();assert.equal(overlay.hardwareSummary.olt.total,1,"No duplicate or cross-tenant overlay");
+  assert.equal(overlay.optical.weak,0,"Per-device saved threshold takes precedence");
+  sqlite.exec("UPDATE network_devices SET status='inactive' WHERE id=11");
+  const paused=await call();assert.equal(paused.hardwareSummary.olt.total,1);assert.equal(paused.hardwareSummary.olt.online,0);assert.equal(paused.optical.weak,null);
+  sqlite.exec("INSERT INTO network_workspace_visibility VALUES('owner_standalone','*','[\"family.olt\"]')");
+  assert.equal((await call()).hardwareSummary.view.olt,false);
+}finally{sqlite.exec("ROLLBACK");}
 assert.equal(admin.popExpenses.total,300);
 assert.equal(admin.stats.customers,6,'Admin retains full unarchived customer visibility');
 assert.equal(admin.operations[3].total,1,'Admin retains existing inventory summary');
@@ -233,6 +281,37 @@ const apiReadStart=queries;const limitedApi=await apiCall();
 assert.equal(limitedApi.status,200);assert.equal(limitedApi.headers.get('Cache-Control'),'no-store');
 assert.ok(Object.values((await limitedApi.json()).data).every(value=>value===0));
 assert.equal(queries,apiReadStart,'Dashboard-only API must not read module totals');
+// These are real persisted-level decisions in the isolated cascade store,
+// not a mocked `cards()` return. Both card ceilings and module read permission
+// must independently redact the actual route's JSON. A scoped grant still
+// returns exactly the assigned POP's two customer counts.
+principal=actor(100,['dashboard.view','customers.view']);
+try {
+  for (const [levels,total,active] of [
+    [{},2,2],
+    [{'card.total_client':0},0,2],
+    [{'card.running_clients':0},2,0],
+    [{'widget.clients':0},2,0],
+    [{'card.total_client':0,'card.running_clients':0},0,0],
+  ]) {
+    cardLevels=levels;
+    const response=await apiCall();
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    const {data}=await response.json();
+    assert.equal(data.customers,total,JSON.stringify(levels));
+    assert.equal(data.activeCustomers,active,JSON.stringify(levels));
+  }
+  cardLevels={'action.customers.view':0};
+  const before=queries;
+  const response=await apiCall();
+  assert.equal(response.status,200);
+  const {data}=await response.json();
+  assert.equal(data.customers,0);
+  assert.equal(data.activeCustomers,0);
+  assert.equal(queries,before,'A revoked customer read must not query customer totals');
+} finally {cardLevels={};}
+
 const domainTables={
   billing:/\b(?:FROM|JOIN) (?:invoices|payments)\b/i,
   support:/\b(?:FROM|JOIN) tickets\b/i,

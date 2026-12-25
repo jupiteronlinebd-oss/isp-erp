@@ -125,8 +125,12 @@ let providerResponse={Status:"0",Text:"ACCEPTD",Message_ID:"7001"},khudeCalls=[]
 const envelopes=load("app/lib/payment-merchant-vault.server.ts",{crypto:globalThis.crypto,btoa,atob,TextEncoder,TextDecoder});
 const mapped=load("app/lib/sms-http-mapping.server.ts",{Headers,crypto:globalThis.crypto});
 const diagnostics=load("app/lib/sms-diagnostics.server.ts",{Headers,URLSearchParams});
-const khudeVault=load("app/lib/sms-vault.server.ts",{Headers,crypto:globalThis.crypto,btoa,
- require:(p)=>p==="./sms"?shared:p==="./payment-merchant-vault.server"?envelopes:p==="./sms-http-mapping.server"?mapped:p==="./sms-diagnostics.server"?diagnostics:assert.fail("Unexpected module: "+p),
+const events=load("src/core/eventBus.ts",{console});
+const circuit=load("src/core/circuitBreaker.ts",{crypto:globalThis.crypto,console,require:p=>{
+  if(p==="./eventBus")return events;throw Error("Unexpected circuit module: "+p);
+}});
+const khudeVault=load("app/lib/sms-vault.server.ts",{Headers,crypto:globalThis.crypto,TextEncoder,btoa,
+ require:(p)=>p==="./sms"?shared:p==="./payment-merchant-vault.server"?envelopes:p==="./sms-http-mapping.server"?mapped:p==="./sms-diagnostics.server"?diagnostics:p==="../../src/core/circuitBreaker"?circuit:assert.fail("Unexpected module: "+p),
  fetch:async(url,init)=>{khudeCalls.push({url,init});return {ok:true,status:200,json:async()=>providerResponse}}
 });
 const khudeCtx={db:khudeDb,tenantId:"owner_standalone",rootSecret:"f".repeat(64),approvedEndpoints:{}};

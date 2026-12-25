@@ -101,6 +101,9 @@ export function collectorEvidenceRows(profiles:CollectorProfile[]):CollectorProf
 }
 export async function confirmCollectorAction(action:{op:string;node:string;target:string;pop:number}){
   const send=<T,>(body:object)=>json<T>(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...action,...body})});
+  if(["ping","traceroute","port-check"].includes(action.op)){
+    return send<{id:string;enrollment?:string;enrollment_expires_at?:number;installer_sha256?:string;windows_installer_sha256?:string;download?:string}>({phase:"diagnostic"});
+  }
   const options=await send<{challenge:string;rpId:string;credentialId:string}>({phase:"challenge"});
   const assertion=await authenticateBrowserPasskey(options);
   return send<{id:string;enrollment?:string;enrollment_expires_at?:number;installer_sha256?:string;windows_installer_sha256?:string;download?:string}>({phase:"confirm",challenge:options.challenge,assertion});
@@ -198,7 +201,7 @@ export default function CollectorHosts({setup,backups,backupUnavailable,contextu
   const maintenance=selected&&!!selected.online&&viewOperations.length>0?<form className="cw-form" data-section-key="collector-maintenance" onSubmit={e=>{e.preventDefault();void perform(op,node,target)}}>
     <label className="cw-field">{t("Operation")}<select required value={viewOperations.includes(op as typeof viewOperations[number])?op:""} onChange={e=>{setOp(e.target.value);setTarget(targets(e.target.value)[0]?.id??"")}}><option value="">{t("Select action")}</option>{viewOperations.map(action=><option key={action} value={action}>{t(action)}</option>)}</select></label>
     <label className="cw-field">{t("Target")}<select required value={target} onChange={e=>setTarget(e.target.value)}><option value="">{t("Select target")}</option>{targets(op).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-    <button className="cw-primary" disabled={busy||!viewOperations.some(a=>a===op)||!validAction(op,target)}>{t("Verify passkey and run")}</button>
+    <button className="cw-primary" disabled={busy||!viewOperations.some(a=>a===op)||!validAction(op,target)}>{t(["ping","traceroute","port-check"].includes(op)?"Run diagnostic":"Verify passkey and run")}</button>
   </form>:selected&&!selected.online?<p className="cw-note">{t("This host has no current heartbeat. Remote controls become available when it reconnects.")}</p>:null;
   const syncTab=language==="bn"?"সিঙ্ক লগ":t("Sync Logs");
   const syncHint=language==="bn"?"নির্বাচিত পরিসরে প্রতিটি ডিভাইসের সর্বশেষ গৃহীত নমুনা":t("Latest accepted sample per device in the selected scope");

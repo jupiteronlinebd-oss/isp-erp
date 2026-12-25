@@ -1,3 +1,5 @@
+import {btrcReportItems} from "../src/config/sidebarMenuConfig";
+import {resources} from "./lib/access-levels";
 import {inventoryPanels,inventoryPanelHref} from "./lib/inventory-navigation";
 import {hasStudioTables} from "./lib/ui-fields.server";
 import {StudioWorkspace} from "./components/StudioWorkspace";
@@ -13,6 +15,7 @@ import {canManageLicenses} from "./lib/commercial-license-registry.server";
 import {openStudio,studioState,dictionary,nativeTools,pageGrid} from "./services/zeroCodeEngine.server";
 import {StudioGridContext} from "./components/StudioTable";
 import {StudioDictionaryContext} from "./lib/ui-language-context";
+import {moduleAccess} from "./lib/module-access.server";
 import {centralControls} from "./lib/enterprise-controls.server";
 import {canonicalRoute,menuNodes} from "./lib/sidebar-menu";
 import type {UiNavItem} from "./lib/ui-types";
@@ -184,8 +187,22 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   if(!inventoryFlags?.inventory){hiddenEnterpriseRoutes.add("/inventory/items");hiddenEnterpriseRoutes.add("/inventory/customers");}
 
+  // Installation-wide historical/upstream records have no per-Branch evidence.
+  // Scoped staff retain the current downstream/IP/graph views permitted by their roles.
+  const canWholeBtrc=isAdmin&&await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first().then(row=>!row).catch(()=>false);
+  if(!canWholeBtrc){hiddenEnterpriseRoutes.add("/reports/btrc-dis");hiddenEnterpriseRoutes.add("/reports/btrc-upstream");}
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
+  const access=await moduleAccess(env);
+  const rights=await import("./lib/cascade.server").then(m=>m.cascade(env,session));
+  if(!rights.allowed.has("clients.import"))hiddenEnterpriseRoutes.add("/customers/bulk-import");
+  for(const to of [...Object.values(destinations).map(d=>d.path),"/payments","/settings/payments","/settings/payments/bkash-v2","/settings/payments/bkash-paybill-v14","/backup-settings","/storage-governance","/settings/attendance-shifts","/modules/sms","/branches","/finance/journal","/finance/reseller-wallets","/field/tasks","/settings/enterprise-control"]){
+    if(!access.pathAllowed(to)||!rights.pathLevel(to))hiddenEnterpriseRoutes.add(to);
+  }
+  for(const r of Object.values(resources)){
+    if(r.path&&!rights.pathLevel(r.path))hiddenEnterpriseRoutes.add(r.path);
+  }
+  if(!isAdmin||!await tenantSettingsAdmin(env,session))hiddenEnterpriseRoutes.add("/staff-permissions");
   const centralMenu=await centralControls(env).catch(()=>null);
   const delegatedStudio=!platformOwner&&await settingsAreaAccess(env,session,"ui_studio",centralMenu);
   const [paymentTabs,paymentPolicy,masterInlineControls,licenseManager]=await Promise.all([
@@ -228,8 +245,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const hiddenMenuPaths = projectedItems ? [...new Set(menuNodes(configuredItems).flatMap(item =>
     item.routeKey && !visibleKeys.has(canonicalRoute(item.routeKey)) && destinations[item.routeKey]
       ? [destinations[item.routeKey].path] : []))] : [];
-  const smsModuleEnabled = await isSmsModuleEnabled(env.DB);
-  const canManageSms = isAdmin && hasPermission(session, "roles.manage");
+  const smsModuleEnabled = access.has("notifications") && await isSmsModuleEnabled(env.DB);
+  const canManageSms = access.has("notifications") && isAdmin && hasPermission(session, "roles.manage");
   if ((!canManageSms || !smsModuleEnabled) && !hiddenMenuPaths.includes("/modules/sms")) hiddenMenuPaths.push("/modules/sms");
   for(const to of hiddenEnterpriseRoutes)if(!hiddenMenuPaths.includes(to))hiddenMenuPaths.push(to);
   // Badge reads share the actual pending scope and projected menu visibility.
@@ -241,7 +258,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const approvedPages=new Set(projectedNodes.flatMap(item=>item.routeKey&&destinations[item.routeKey]?[destinations[item.routeKey].path]:[]));
   const studioPages=studio?(await env.DB.prepare("SELECT id,en,bn FROM studio_default WHERE kind='inspector_page' ORDER BY en,id").all<{id:string;en:string;bn:string}>()).results
     .filter(page=>isAdmin||approvedPages.has(page.id)):[];
-  return { grid,groupedSidebar:!!projectedItems,showSmsVisibilityControl:canManageSms&&visibleKeys.has("modules-sms")&&!hiddenEnterpriseRoutes.has("/modules/sms"),studioPages:platformOwner||delegatedStudio?studioPages:[],studioTools:studio?(await nativeTools(env.DB)).filter(tool=>!hiddenMenuPaths.includes(tool.href)&&!isMobileSettingsLink(tool.href)&&(!tool.permission||hasPermission(session,tool.permission))):undefined,studioWords:studio?dictionary(studio.items):undefined,studioTheme:studio?.items.find(i=>i.kind==="theme"),studioCards:studio?.items.filter(i=>i.kind==="card"),watchLicense,collectorManager,collectorOperator,platformOwner,delegatedStudio,tenantStudioTools,vendorMib,paymentTabs,canSeeNagad,masterInlineControls,licenseManager,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { grid,hiddenWidgets:Object.keys(resources).filter(k=>k.startsWith("widget.")&&!rights.cards(k)).map(k=>k.slice(7)),canManageTeam:rights.canManage,capabilities:[...rights.allowed],groupedSidebar:!!projectedItems,showSmsVisibilityControl:canManageSms&&visibleKeys.has("modules-sms")&&!hiddenEnterpriseRoutes.has("/modules/sms"),studioPages:platformOwner||delegatedStudio?studioPages:[],studioTools:studio?(await nativeTools(env.DB)).filter(tool=>!hiddenMenuPaths.includes(tool.href)&&!isMobileSettingsLink(tool.href)&&(!tool.permission||hasPermission(session,tool.permission))):undefined,studioWords:studio?dictionary(studio.items):undefined,studioTheme:studio?.items.find(i=>i.kind==="theme"),studioCards:studio?.items.filter(i=>i.kind==="card"),watchLicense,collectorManager,collectorOperator,platformOwner,delegatedStudio,tenantStudioTools,vendorMib,paymentTabs,canSeeNagad,masterInlineControls,licenseManager,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:access.has("backup_restore")&&!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:(platformOwner||delegatedStudio)&&!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled,canManageSms,language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null,
     pendingShortcutAllowed:pendingBadge?.allowed===true,pendingClientCount:pendingBadge?.allowed?pendingBadge.count:null},
@@ -493,6 +510,19 @@ export default function App() {
       (item.id!=="tickets"||showSupportShortcut)&&
       (item.id!=="newClient"||sessionPermissions.some(p=>p==="*"||p==="customers.create")));
   }
+  // Reuse scoped loader badges; no additional polling or notification payloads.
+  const [tickerPaused,setTickerPaused]=useState(false);
+  const notificationItems:{id:string;to:string;label:string;count:number}[]=[];
+  const addNotification=(id:string,to:string,label:string,count:number|null|undefined)=>{
+    if(typeof count==="number"&&Number.isSafeInteger(count)&&count>0)notificationItems.push({id,to,label,count});
+  };
+  if(sessionRole&&!monitoring){
+    if(pendingStatus)addNotification("pending",clientLifecycleLinks.pending.to,t("Pending Client"),pendingStatus.count);
+    if(showSupportShortcut)addNotification("tickets","/support",t("Open tickets"),stats?.openTickets);
+    if(menuVisible("/billing/list"))addNotification("billing","/billing/list?payment_status=due",t("Unpaid invoices"),stats?.unpaidInvoices);
+  }
+  const tickerLabel=uiLanguage==="bn"?"নোটিফিকেশন":"Notifications";
+  const tickerPauseLabel=uiLanguage==="bn"?"নোটিফিকেশন স্ক্রল থামান":"Pause notifications";
   const appearanceLabel = uiLanguage === "bn" ? "অ্যাপের চেহারা ও ডিসপ্লে" : "Appearance & Display";
   const appearanceHint = uiLanguage === "bn" ? "ফন্ট, রং ও টেবিলের ঘনত্ব বদলান" : "Customize fonts, colors, and table density";
   useEffect(()=>{
@@ -694,18 +724,10 @@ export default function App() {
                   <summary data-menu-key={item.label}><StaffMenuIcon path={item.to} fallback={item.icon}/>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
-                    {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage") || sessionPermissions.includes("btrc.traffic_graph.view")) && (
-            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-ip-log") || location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/reports/btrc-traffic-graph") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-              <div className="j-subnav">
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC Monthly DIS Report")}</NavLink><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <><NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink><NavLink to="/reports/btrc-ip-log"><span className="j-nav-icon">◦</span>{t("Cloud IP Log Report")}</NavLink></>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.traffic_graph.view")) && <NavLink to="/reports/btrc-traffic-graph"><span className="j-nav-icon">◦</span>{t("BTRC Traffic Graph")}</NavLink>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
-              </div>
-            </details>
-
-                    )}
+            {btrcReportItems.some(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission)))&&<details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc")||location.pathname.startsWith("/btrc/")||location.pathname.startsWith("/network/accounting")}>
+              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <div className="j-subnav">{btrcReportItems.filter(item=>menuVisible(item.path)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes(item.permission))).map(item=><NavLink key={item.path} to={item.path}><span className="j-nav-icon">◦</span>{uiLanguage==="bn"?item.bn:item.en}</NavLink>)}</div>
+            </details>}
                   </div>
                 </details>
               ) : item.label === "Network" ? (
@@ -824,6 +846,14 @@ export default function App() {
           </span>}
           {hasDirectorySearch&&menuVisible("/")&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
+          {notificationItems.length>0&&<div className="j-notification-ticker" role="region" aria-label={tickerLabel} data-paused={tickerPaused}>
+            <button type="button" className="j-ticker-toggle" aria-label={tickerPauseLabel} aria-pressed={tickerPaused} onClick={()=>setTickerPaused(value=>!value)}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">{tickerPaused?<path d="M8 5v14l11-7z"/>:<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>}</svg>
+            </button>
+            <div className="j-ticker-viewport"><div className="j-ticker-track">
+              {notificationItems.map(item=><NavLink key={item.id} to={item.to} data-ticker-notice={item.id}>{item.label}: <b>{item.count}</b></NavLink>)}
+            </div></div>
+          </div>}
           {headerShortcuts.length>0&&<nav className="j-header-shortcuts" aria-label={t("Quick actions")}>
             {headerShortcuts.map(item=>item.id==="tickets"?
               <NavLink key={item.id} data-menu-key={menuToken(item.to)?.key} to={item.to} data-header-shortcut="support"
@@ -850,6 +880,7 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
+            {sessionRole&&rootData&&"canManageTeam" in rootData&&rootData.canManageTeam&&<NavLink to="/team-access">{t("Team access")}</NavLink>}
             <div className="j-language-tabs" role="group" aria-label={t("Select interface language")}><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && menuVisible("/settings/software-subscription") && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
             </a>}</div></div>{menuVisible("/billing/list") && <NavLink className="j-top-icon" data-menu-key={menuToken("/billing/list")?.key} to="/billing/list?payment_status=due" aria-label={t("Unpaid invoices")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu

@@ -180,7 +180,8 @@ try{
     check(!!telemetry.querySelector('a[href$="format='+format+'"]'),"Telemetry export link missing");
    }
    check(all(".cw-stat").length===4,"Four summary cards missing");
-   check(all(".cw-rail nav a").length===7,"Expected seven workspace menus");
+   check(all(".cw-rail nav a").length===8,"Expected eight workspace menus");
+   check(all('.cw-rail nav [data-menu-key="collector-view-sync"]').length===1,"Expected one scoped Sync Logs entry");
    check(all("[data-device-key]").length===1,"Verified duplicate source row was not deduplicated");
    check(one('[data-section-key="collector-summary-isps"] strong').textContent==="1","Cross-ISP count fabricated");
    check(one('[data-section-key="collector-scope-note"]').textContent.includes("Fixture ISP"),"Scope label absent");
@@ -257,7 +258,7 @@ try{
    else{await wait(()=>document.querySelector('[role="alert"]'));if(document.querySelector('[data-device-key]')||document.querySelector('[data-menu-key="collector-master-polling"]'))throw Error("Foreign ISP exposed controls");if(!document.querySelector('[role="alert"]').textContent.includes("outside"))throw Error("Wrong foreign-scope error")}
   },label);reportCollectorCheck("passed",activeCase+"-scenario");cases++;
  }
- console.log(`PASS Collector browser: ${cases} scenarios; desktop/mobile Normal/Dark, 220px rail, seven tabs, scoped totals, identity dedup, CAS master/device toggles, passkey service action, automation OFF defaults/scope, pending enrollment, empty/foreign scope and exports.`);
+ console.log(`PASS Collector browser: ${cases} scenarios; desktop/mobile Normal/Dark, 220px rail, eight tabs, scoped totals, identity dedup, CAS master/device toggles, passkey service action, automation OFF defaults/scope, pending enrollment, empty/foreign scope and exports.`);
  console.log("Synthetic preview: "+origin+"/network/collector/ubuntu");
  }catch(error){
   if(activePhase==="scenario"){

@@ -208,9 +208,13 @@ async function checkLedgerSources(page,table,start,expected,view){
        : strip.top>=rect.top-1 && strip.bottom<=rect.bottom+1;
      const links=Array.from(nav.children,a=>a.getBoundingClientRect());
      const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
-     const gapBefore=links[0].left-search.getBoundingClientRect().right;
+     const ticker=bar.querySelector(":scope > .j-notification-ticker")?.getBoundingClientRect();
+     const searchRight=search.getBoundingClientRect().right;
+     const gapBefore=links[0].left-(ticker?.width?ticker.right:searchRight);
      const gapAfter=bar.querySelector(".erp-theme-tools button").getBoundingClientRect().left-links.at(-1).right;
-     const compact=separate||[gapBefore,gapAfter].every(gap=>gap>=0&&gap<=8);
+     const tickerGap=ticker?.width?ticker.left-searchRight:0;
+     const compact=separate||[tickerGap,gapBefore,gapAfter].every(gap=>gap>=0&&gap<=8);
+     if((innerWidth>=1536)!==!!ticker?.width)throw new Error("Dashboard notification strip visibility");
      const more=document.querySelector(".j-staff-dock button svg");
      return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===48&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
        links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),

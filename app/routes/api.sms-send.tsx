@@ -199,17 +199,19 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
   if(mode==="reveal"||mode==="profile-save"||mode==="profile-toggle"||mode==="profile-delete"||mode==="live-toggle"){
     if(!admin)return json({success:false,error:"Administrator permission required."},403);
     const selected=providerSelection(env,mode==="live-toggle"?"khudebarta_v2":body.provider);
-    const password=body.password;
-    if(typeof password!=="string"||!password.length||password.length>1024)return json({success:false,error:"Current password required."},400);
-    // Atomic admission prevents parallel password attempts bypassing the limit.
-    const claim=await env.DB.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-reauth',?,? WHERE (SELECT COUNT(*) FROM system_logs WHERE category='sms-reauth' AND staff_id=? AND created_at>=datetime('now','-10 minutes'))<5")
-      .bind(JSON.stringify({action:mode+"_attempt",...(mode==="live-toggle"?{tenant:selected.ctx.tenantId}:{provider:selected.provider})}),actor.staffId,actor.staffId).run();
-    if(Number(claim.meta.changes)!==1)return json({success:false,error:"Too many re-authentication attempts."},429);
-    const row=await env.DB.prepare("SELECT a.* FROM staff_auth a JOIN staff s ON s.id=a.staff_id WHERE a.staff_id=? AND s.is_active=1").bind(actor.staffId).first<Record<string,unknown>>();
-    const iterations=row?.password_iterations??row?.iterations;
-    if(!row||typeof row.password_hash!=="string"||typeof row.password_salt!=="string"||typeof iterations!=="number"||
-      !await verifyPassword(password,row.password_hash,row.password_salt,iterations))
-      return json({success:false,error:"Re-authentication failed."},403);
+    if(mode==="reveal"||mode==="profile-delete"){
+      const password=body.password;
+      if(typeof password!=="string"||!password.length||password.length>1024)return json({success:false,error:"Current password required."},400);
+      // Atomic admission prevents parallel password attempts bypassing the limit.
+      const claim=await env.DB.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-reauth',?,? WHERE (SELECT COUNT(*) FROM system_logs WHERE category='sms-reauth' AND staff_id=? AND created_at>=datetime('now','-10 minutes'))<5")
+        .bind(JSON.stringify({action:mode+"_attempt",provider:selected.provider}),actor.staffId,actor.staffId).run();
+      if(Number(claim.meta.changes)!==1)return json({success:false,error:"Too many re-authentication attempts."},429);
+      const row=await env.DB.prepare("SELECT a.* FROM staff_auth a JOIN staff s ON s.id=a.staff_id WHERE a.staff_id=? AND s.is_active=1").bind(actor.staffId).first<Record<string,unknown>>();
+      const iterations=row?.password_iterations??row?.iterations;
+      if(!row||typeof row.password_hash!=="string"||typeof row.password_salt!=="string"||typeof iterations!=="number"||
+        !await verifyPassword(password,row.password_hash,row.password_salt,iterations))
+        return json({success:false,error:"Re-authentication failed."},403);
+    }
     const current=await getStaffSession(env,input.request);
     if(!current||current.staffId!==actor.staffId||!(current.role==="admin"||current.role==="super_admin")||!hasPermission(current,"roles.manage"))
       return json({success:false,error:"Authorization changed."},403);

@@ -36,7 +36,7 @@ export const allowed=(off:string[],key:string)=>!off.includes(key);
 export function modeOrder(modes:Pick<Mode,"enabled"|"key">[],supported:string[],disabled:string[]=[]){
  return modes.filter(m=>m.enabled&&supported.includes(m.key)&&deviceModeAllowed(disabled,m.key)).map(m=>m.key);
 }
-export type Device={card?:import("./router-card").RouterCardData;id:number;family:Family;name:string;vendor:string;vendorKey:string|null;role:string;branch_id:number|null;pop_id:number|null;location:string;
+export type Device={inactive?:boolean;card?:import("./router-card").RouterCardData;id:number;family:Family;name:string;vendor:string;vendorKey:string|null;role:string;branch_id:number|null;pop_id:number|null;location:string;
  modes:Mode[];collection?:CollectionPolicy;timeout?:number|null;interval:number|null;retries:number|null;direction:string;revision:number;seen:string|null;online:boolean|null;canEdit:boolean;metrics:Record<string,string|number|null>};
 export type Inventory={inventoryView?:InventoryView;devices:Device[];vendors:Vendor[];disabled:string[];canAdmin:boolean;canClients:boolean;canUpdateClients:boolean;canAdd:Family[];roles:string[];
  branches:{id:number;name:string}[];pops:{id:number;branch_id:number|null;name:string}[]};
