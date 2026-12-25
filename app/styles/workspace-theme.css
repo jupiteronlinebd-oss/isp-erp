@@ -424,6 +424,10 @@
  border:1px solid var(--ws-stroke)!important;background:var(--ws-card)!important;box-shadow:none!important;
  color:var(--ws-ink)!important;white-space:nowrap!important;max-width:none!important;width:auto!important;
 }
+.j-shell .bl-page #billing-list-table .billing-status-button.paid {
+  background:var(--billing-status-custom-background,#047857)!important;
+  color:var(--billing-status-custom-color,#fff)!important;border-color:transparent!important;
+}
 .j-shell .bl-page #billing-list-table button[data-menu-key=receive-bill] {
  background:var(--billing-status-custom-background,var(--ws-accent))!important;color:var(--billing-status-custom-color,white)!important;
  border:0!important;
