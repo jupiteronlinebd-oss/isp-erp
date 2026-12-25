@@ -327,6 +327,7 @@ const dashboardBn: Record<string,string> = {
   "Digital": "ডিজিটাল",
   "Other": "অন্যান্য",
   "Attendance / My History": "হাজিরা / আমার ইতিহাস",
+  "My History": "আমার ইতিহাস",
   "All connections": "সব সংযোগ",
   "Unverified": "যাচাই হয়নি",
   "unpaid client": "জন গ্রাহকের বকেয়া",
@@ -1138,7 +1139,7 @@ export default function DashboardPage() {
       <DashboardCardRows order={[]}>
         <CardRow className="jbd-attendance-row">
           {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>
-            <h2 id="dashboard-attendance-heading" data-position={sharedLayout.attendanceTitlePosition ?? "left"}><Link to="/modules/hrm-my-attendance" className="jbd-attendance-history" data-erp-style="attendance-history"><DashboardIcon name="approval"/>{(cardTitles.get("attendance")??tr("Attendance / My History"))}</Link></h2>
+            <h2 id="dashboard-attendance-heading" data-position={sharedLayout.attendanceTitlePosition ?? "left"}><Link to="/modules/hrm-my-attendance" className="jbd-attendance-history" data-erp-style="attendance-history" aria-label={cardTitles.get("attendance")??tr("Attendance / My History")}><DashboardIcon name="approval"/><span className="jbd-attendance-history-label"><strong>{cardTitles.get("attendance")??tr("My Attendance")}</strong>{!cardTitles.get("attendance")&&<small>{tr("My History")}</small>}</span></Link></h2>
             <StaffAttendancePunch compact/>
           </section>}
         </CardRow>

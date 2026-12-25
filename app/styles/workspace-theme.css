@@ -698,3 +698,27 @@
  }
 }
 }
+
+/* Make the existing My History link a matching action tile; keep the
+   permission-gated compact icon and accessible label on phones. */
+@layer workspace {
+@media screen and (min-width:541px) {
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history {
+   min-width:124px;display:inline-flex!important;align-items:center;justify-content:flex-start;
+   gap:6px!important;padding:3px 8px!important;
+   background:color-mix(in srgb,var(--ws-sky) 12%,var(--ws-card))!important;
+   color:var(--ws-ink)!important;border-color:color-mix(in srgb,var(--ws-sky) 65%,var(--ws-stroke))!important;
+   border-radius:8px!important;text-decoration:none;
+ }
+ .j-shell[data-theme=dark] .jbd-dashboard>.jbd-compact-title .jbd-attendance-history {
+   background:color-mix(in srgb,var(--ws-sky) 24%,var(--ws-card))!important;
+ }
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history svg {width:16px;height:16px;flex:none}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history-label {display:grid;gap:1px;line-height:1.15}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history-label strong {font-size:11px;font-weight:750;color:inherit}
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history-label small {font-size:9px;font-weight:600;color:inherit}
+}
+@media screen and (max-width:540px) {
+ .j-shell .jbd-dashboard>.jbd-compact-title .jbd-attendance-history-label {display:none}
+}
+}

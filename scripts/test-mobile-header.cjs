@@ -110,6 +110,16 @@ async function run(){
         assert.equal(await page.locator(".jbd-punch-controls").count(),1);
         assert.equal(await page.locator(".j-topbar [data-punch], .jbd-dashboard > .jbd-attendance-row").count(),0);
         assert.equal(await page.locator(".jbd-compact-title .jbd-attendance-history").getAttribute("href"),"/modules/hrm-my-attendance");
+        const history=page.locator(".jbd-compact-title .jbd-attendance-history");
+        assert.equal(await history.getAttribute("aria-label"),lang==="bn"?"হাজিরা / আমার ইতিহাস":"Attendance / My History");
+        assert.ok(await history.evaluate((el)=>{
+          const r=el.getBoundingClientRect(),button=el.closest(".jbd-compact-title").querySelector("[data-punch=check_in]").getBoundingClientRect(),label=el.querySelector(".jbd-attendance-history-label");
+          const css=getComputedStyle(el);
+          return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&r.height>=38&&
+            (innerWidth<=540?(r.width>=30&&getComputedStyle(label).display==="none"):
+             (r.width>=124&&Math.abs(r.height-button.height)<=2&&getComputedStyle(label).display==="grid"&&css.borderRadius==="8px"&&label.querySelector("strong").innerText.length>0&&label.querySelector("small").innerText.length>0));
+        }),"History tile is accessible and fits alongside punches");
+
         assert.deepEqual(await page.locator(punchSelector).evaluateAll(items=>items.map(el=>[el.dataset.punch,el.dataset.state])),[["check_in","done"],["check_out","ready"],["break_start","ready"],["break_end","locked"]]);
         assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.every(el=>{
           const b=el.getBoundingClientRect(),header=el.closest(".jbd-compact-title").getBoundingClientRect(),title=el.closest(".jbd-compact-title").querySelector("h1").getBoundingClientRect();
