@@ -62,8 +62,13 @@ export function referenceServiceNote(visible: EntryField[], fields: readonly Ent
 
 /** Two main cards for the standard client layout. Separately configured or
  * reordered sections retain their titles, position and visibility. */
-export function ClientGroupedSections({parts,extra}:{parts:Array<{id:EntrySection;title:string;referenceContact?:boolean;content:ReactNode}>;extra?:ReactNode}) {
+export function ClientGroupedSections({sections,children,extra}:{
+  sections:readonly {id:EntrySection;label:string}[];
+  children:ReactNode[];
+  extra?:ReactNode;
+}) {
   const {t}=useUiLanguage();
+  const parts=sections.map(({id,label},i)=>({id,title:t(label),content:children[i]}));
   const groups:Array<{id:EntrySection;title:string;parts:typeof parts}>=[];
   for(let i=0;i<parts.length;i++){
     const first=parts[i],next=parts[i+1];
@@ -79,7 +84,7 @@ export function ClientGroupedSections({parts,extra}:{parts:Array<{id:EntrySectio
   }
   return <>{groups.map((group,index)=><section key={group.id} className="new-customer-card client-grouped-card" data-help-section="" data-tone={group.id} data-form-group={group.parts.map(part=>part.id).join(" ")}>
     <ClientSectionHeader title={group.title} tone={group.id}/>
-    {group.parts.map(part=><div key={part.id} data-form-part={part.id} className={"registration-grid"+(part.referenceContact?" client-reference-contact":"")}>{part.content}</div>)}
+    {group.parts.map(part=>part.content)}
     {index===groups.length-1&&extra&&<div className="client-form-extras">{extra}</div>}
   </section>)}{groups.length===0&&extra}</>;
 }
@@ -94,4 +99,31 @@ export function referenceServiceConnectionFields(visible: EntryField[], fields: 
   if(section==="network")return visible.filter(f=>f.id!=="package_server"&&f.id!=="protocol_type");
   if(section!=="service"||!start.every((id,i)=>visible[i]?.id===id))return visible;
   return [network[0],network[1],visible[1],visible[3],visible[0],visible[2],...visible.slice(4)];
+}
+
+// Only group adjacent controls. This preserves each tenant's visible field order
+// and keeps the supplemental trace outside the normal four-column rows.
+export function renderClientRows(
+  fields: EntryField[], section: EntrySection, render: (field: EntryField) => ReactNode,
+  addressLabel: string,
+) {
+  const groupFor = (id: string) => {
+    if (section==="service" && ["reference_by","connected_by","assigned_to","affiliate_id","special_note"].includes(id)) return "client-service-staff-row";
+    if (["present_address","permanent_address"].includes(id)) return "client-address-row";
+    if (["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)) return "client-upload-row";
+    if (["facebook_url","linkedin_url","twitter_url"].includes(id)) return "client-social-fields";
+    if (id==="is_vip") return "client-form-flags";
+    return "";
+  };
+  const nodes: ReactNode[] = [];
+  for (let i=0; i<fields.length; i++) {
+    const field=fields[i], group=groupFor(field.id);
+    if (!group) { nodes.push(render(field)); continue; }
+    const children=[render(field)];
+    while (i+1<fields.length && groupFor(fields[i+1].id)===group) children.push(render(fields[++i]));
+    const address=group==="client-address-row";
+    nodes.push(<div key={field.id} className={group} role={address?"group":undefined} aria-label={address?addressLabel:undefined}>{children}</div>);
+  }
+
+  return nodes;
 }

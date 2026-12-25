@@ -1,5 +1,5 @@
 import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
-import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields } from "../components/ClientFormPresentation";
+import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields, renderClientRows } from "../components/ClientFormPresentation";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips} from "../components/ClientWorkflow";
 import {committedSummaryChange} from "../../src/core/cacheLayer";
@@ -859,8 +859,8 @@ export default function EditCustomerPage() {
     const options=choices(category),saved=String(current??"");
     return <>{saved&&!options.some(o=>o.value===saved)&&<option value={saved} hidden>{t("Keep saved value")}</option>}{options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</>;
   };
-  const configuredSelect=(id:string,category:string)=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}<ClientQuickAddButton field={id}/></span><select name={id} required={required(id)} id={"edit-"+id} defaultValue={id==="billing_status"&&choices(category).some(o=>o.value===proposedBilling)?String(proposedBilling):String(c[id]??"")} style={control}><option value="">{t("Select")}</option>{configuredOptions(category,c[id])}</select></label>;
-  const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
+  const configuredSelect=(id:string,category:string)=><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field={id}/>{label(id)}{required(id)&&<em className="client-required"> *</em>}<ClientQuickAddButton field={id}/></span><select name={id} required={required(id)} id={"edit-"+id} defaultValue={id==="billing_status"&&choices(category).some(o=>o.value===proposedBilling)?String(proposedBilling):String(c[id]??"")} style={control}><option value="">{t("Select")}</option>{configuredOptions(category,c[id])}</select></label>;
+  const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field={id}/>{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
   const inputs:Record<string,React.ReactNode>={
     name:fieldNode("name"),
     name_bn:<Input label={label("name_bn")} name="name_bn" value={c.name_bn} required={required("name_bn")}/>,
@@ -883,14 +883,14 @@ export default function EditCustomerPage() {
     upazila:configuredSelect("upazila","upazila"),
     road_number:fieldNode("road_number"),
     house_number:fieldNode("house_number"),
-    present_address:<div className="client-span-two"><label className="client-form-field"><span className="jos-field-caption">{label("present_address")}</span><textarea name="present_address" rows={3} style={control} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></label></div>,
-    permanent_address:<div className="client-span-two client-form-stack"><label className="client-form-field"><span className="jos-field-caption">{label("permanent_address")}</span><textarea name="permanent_address" rows={3} style={control} readOnly={sameAddress} value={sameAddress?presentAddress:permanentAddress} onChange={e=>setPermanentAddress(e.target.value)}/></label><label><input type="checkbox" name="same_as_present" value="1" checked={sameAddress} onChange={e=>setSameAddress(e.target.checked)}/> {t("Same as Present Address (copy it when saved)")}</label></div>,
+    present_address:<div className="client-span-two"><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="present_address"/>{label("present_address")}{required("present_address")&&<em className="client-required" aria-hidden="true">*</em>}</span><textarea name="present_address" rows={3} style={control} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></label></div>,
+    permanent_address:<div className="client-span-two client-form-stack"><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="permanent_address"/>{label("permanent_address")}{required("permanent_address")&&<em className="client-required" aria-hidden="true">*</em>}</span><textarea name="permanent_address" rows={3} style={control} readOnly={sameAddress} value={sameAddress?presentAddress:permanentAddress} onChange={e=>setPermanentAddress(e.target.value)}/></label><label><input type="checkbox" name="same_as_present" value="1" checked={sameAddress} onChange={e=>setSameAddress(e.target.checked)}/> {t("Same as Present Address (copy it when saved)")}</label></div>,
     facebook_url:fieldNode("facebook_url"),
     linkedin_url:fieldNode("linkedin_url"),
     twitter_url:fieldNode("twitter_url"),
     location:<CustomerMapPicker label={label("location")} initialLatitude={c.latitude} initialLongitude={c.longitude}/>,
-    package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
-    protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{configuredOptions("protocol-type",c.protocol_type)}</select></label>,
+    package_server:<label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="package_server"/>{label("package_server")}{required("package_server")&&<em className="client-required" aria-hidden="true">*</em>}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
+    protocol_type:<label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="protocol_type"/>{label("protocol_type")}{required("protocol_type")&&<em className="client-required" aria-hidden="true">*</em>}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{configuredOptions("protocol-type",c.protocol_type)}</select></label>,
 // BEGIN owner-freeze: customer-zone-fields
     zone:<div className="client-form-stack">
           <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>changeLocation(e.target.value,"","")} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
@@ -911,17 +911,17 @@ export default function EditCustomerPage() {
     core_number:fieldNode("core_number"),
     core_color:<CoreColor label={label("core_color")} required={required("core_color")} value={c.core_color}/>,
     device_type:fieldNode("device_type"),
-    device_serial:<div className="client-form-stack">{fieldNode("device_serial")}<CustomerMacScanner targetName="device_serial"/></div>,
+    device_serial:<div className="client-form-stack client-mac-field">{fieldNode("device_serial")}<CustomerMacScanner targetName="device_serial" compactLabel={t("Scan")}/></div>,
     vendor:fieldNode("vendor"),
     purchase_date:fieldNode("purchase_date","date"),
     client_code:fieldNode("client_code"),
     package_id:<div className="workflow-wide"><label className="client-form-field"><span className="jos-field-caption"><ClientFieldIcon field="package_id"/>{label("package_id")}<em className="client-required"> *</em><ClientQuickAddButton field="package_id"/></span><select name="package_id" value={selectedPackageId} required onChange={e=>{setSelectedPackageId(e.currentTarget.value);const next=(packages as any[]).find(p=>String(p.id)===e.currentTarget.value);if(next)setMonthlyBill(String(next.price));}} style={control}><option value="">{t("Select Package")}</option>{(packages as any[]).map(p=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}{selectedPackageId&&!selectedPackage&&<option value={selectedPackageId}>{selectedPackageId}</option>}</select></label><Chips items={(packages as {id:number;name:string}[]).map(p=>({value:String(p.id),label:p.name}))} active={selectedPackageId} onPick={v=>{setSelectedPackageId(v);const next=packages.find(p=>String(p.id)===v);if(next)setMonthlyBill(String(next.price));}}/></div>,
-    monthly_bill_override:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-monthly-bill">{label("monthly_bill_override")} <em className="client-required">*</em></label><input id="edit-client-monthly-bill" name="monthly_bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={monthlyBill} required onChange={e=>setMonthlyBill(e.target.value)} style={control}/>{selectedPackage&&Number(monthlyBill)!==Number(selectedPackage.price)&&<button type="button" className="client-reset-price" onClick={()=>setMonthlyBill(String(selectedPackage.price))}>{t("Use package rate")} · ৳{selectedPackage.price}</button>}</div>,
+    monthly_bill_override:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-monthly-bill"><ClientFieldIcon field="monthly_bill"/>{label("monthly_bill_override")} <em className="client-required">*</em></label><input id="edit-client-monthly-bill" name="monthly_bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={monthlyBill} required onChange={e=>setMonthlyBill(e.target.value)} style={control}/>{selectedPackage&&Number(monthlyBill)!==Number(selectedPackage.price)&&<button type="button" className="client-reset-price" onClick={()=>setMonthlyBill(String(selectedPackage.price))}>{t("Use package rate")} · ৳{selectedPackage.price}</button>}</div>,
     mikrotik_profile:fieldNode("mikrotik_profile"),
     client_type:configuredSelect("client_type","client-type"),
     billing_status:<ClientStatus name="billing_status" items={choices("billing-status")} initial={conditionValues.billing_status} required={required("billing_status")} invoice={tools?.invoice??null} onPick={v=>setConditionValues(old=>({...old,billing_status:v}))}/>,
     username:fieldNode("username"),
-    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-password">{label("pppoe_secret")}</label><div className="client-password"><input id="edit-client-password" name="pppoe_secret" required={required("pppoe_secret")&&!hasPppoeSecret} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t(hasPppoeSecret?"Leave blank to keep existing PPPoE password":"Enter PPPoE password")} style={control}/><button type="button" aria-controls="edit-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)}>{t(showPppoeSecret?"Hide":"Show")}</button></div></div>,
+    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-password"><ClientFieldIcon field="pppoe_secret"/>{label("pppoe_secret")}{required("pppoe_secret")&&!hasPppoeSecret&&<em className="client-required" aria-hidden="true">*</em>}</label><div className="client-password"><input id="edit-client-password" name="pppoe_secret" required={required("pppoe_secret")&&!hasPppoeSecret} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t(hasPppoeSecret?"Leave blank to keep existing PPPoE password":"Enter PPPoE password")} style={control}/><button type="button" aria-controls="edit-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)}>{t(showPppoeSecret?"Hide":"Show")}</button></div></div>,
     connection_date:fieldNode("connection_date","date"),
     billing_start_month:fieldNode("billing_start_month","month"),
     expire_date:fieldNode("expire_date","date"),
@@ -948,18 +948,17 @@ export default function EditCustomerPage() {
         </div>:null}</div></div>
   };
   function renderFields(section:EntrySection){
-    const nodes:React.ReactNode[]=[];
-    const visible=referenceServiceConnectionFields(referenceServiceNote(layout.fields.filter(f=>f.section===section&&!f.hidden).filter(f=>f.id!=="greeting").filter(f=>!policy||!replacedNetworkFields.includes(f.id)),layout.fields,section),layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section);
-    const family=(id:string)=>section==="service"&&["reference_by","connected_by","assigned_to","affiliate_id","special_note"].includes(id)?"client-service-staff-row":["present_address","permanent_address"].includes(id)?"client-address-row":["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const fields=layout.fields.filter(f=>f.section===section&&!f.hidden).filter(f=>f.id!=="greeting").filter(f=>!policy||!replacedNetworkFields.includes(f.id));
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
-    for(let i=0;i<visible.length;i++){
-      const f=visible[i],group=family(f.id);
-      if(!group){nodes.push(render(f));if(f.id==="fiber_code"&&tools?.trace)nodes.push(<FiberTrace key={"trace-"+c.id} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);continue;}
-      const items=[render(f)];
-      while(i+1<visible.length&&family(visible[i+1].id)===group)items.push(render(visible[++i]));
-      nodes.push(<div className={group} key={f.id} role={group==="client-address-row"?"group":undefined} aria-label={group==="client-address-row"?t("Address"):undefined}>{items}</div>);
-    }
-    return nodes;
+    // Tenant-defined sections use exactly the published order, without the standard row groups.
+    const standard=["identity","contact","network","service"].includes(section);
+    const rows=standard
+      ? renderClientRows(referenceServiceConnectionFields(referenceServiceNote(fields,layout.fields,section),
+          layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section),section,render,t("Address"))
+      : fields.map(render);
+    if(tools?.trace&&fields.some(f=>f.id==="fiber_code"))
+      rows.push(<FiberTrace key={"trace-"+c.id} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);
+    return rows;
   }
   return <main className="new-customer-page">
     <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions">{canManageFields&&<CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
@@ -972,7 +971,7 @@ export default function EditCustomerPage() {
       {!layout.sections.some(part=>part.id==="service")&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}
       <input type="hidden" name="client_profile" value={c.client_profile??""}/>
       <input type="hidden" name="server_name" value={c.server_name??""}/>
-      <ClientGroupedSections parts={layout.sections.map(({id:section,label:title})=>({id:section,title:t(title),referenceContact:section==="contact"&&isReferenceContactLayout(layout.fields),content:<>{section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}</>}))} extra={<>
+      <ClientGroupedSections sections={layout.sections} extra={<>
       <PublishedFields sections={publishedSections} values={publishedValues}/>{studio&&<DynamicCustomFields key={String(c.id)+"."+studio.version} view={studio}/>}
       <div className="client-consent-details client-existing-controls"><strong>{t("Existing client controls")}</strong><div className="registration-grid" data-form-part="existing-controls">
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
@@ -985,7 +984,12 @@ export default function EditCustomerPage() {
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-      </div></div></>}/>
+      </div></div></>}>
+        {layout.sections.map(({id:section})=><div key={section} data-form-part={section}
+          className={"registration-grid"+(section==="contact"&&isReferenceContactLayout(layout.fields)?" client-reference-contact":"")}>
+          {section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}
+        </div>)}
+      </ClientGroupedSections>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>

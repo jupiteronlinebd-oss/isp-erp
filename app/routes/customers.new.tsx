@@ -1,5 +1,5 @@
 import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
-import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields } from "../components/ClientFormPresentation";
+import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields, renderClientRows } from "../components/ClientFormPresentation";
 import {entryPresets,fixedPassword} from "../lib/onboarding-settings.server";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips,useEntryDefaults} from "../components/ClientWorkflow";
@@ -441,7 +441,7 @@ function MonthlyBillField({price,editable,label}:{label:string;price:number|null
   const [amount,setAmount]=useState<string|null>(null);
   const auto=price===null?"":Number(price).toFixed(2);
   return <div className="client-form-field">
-    <label className="jos-field-caption" htmlFor="new-client-monthly-bill">{label} <em className="client-required" aria-hidden="true">*</em></label>
+    <label className="jos-field-caption" htmlFor="new-client-monthly-bill"><ClientFieldIcon field="monthly_bill"/>{label} <em className="client-required" aria-hidden="true">*</em></label>
     <input id="new-client-monthly-bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01"
       name={amount===null?undefined:"monthly_bill_override"} data-validation-field="monthly_bill_override"
       required={editable && price!==null} readOnly={!editable || price===null} value={amount??auto} placeholder={t("Select Package")}
@@ -710,7 +710,7 @@ export default function NewCustomerPage() {
     core_number:<Field required={required("core_number")} label={fieldLabel("core_number")} name="core_number"/>,
     core_color:<CoreColor label={fieldLabel("core_color")} required={required("core_color")} />,
     device_type:<Field required={required("device_type")} label={fieldLabel("device_type")} name="device_type"/>,
-    device_serial:<div className="client-form-stack"><Field required={required("device_serial")} label={fieldLabel("device_serial")} name="device_serial" placeholder="ONU MAC / serial number"/><CustomerMacScanner targetName="device_serial"/></div>,
+    device_serial:<div className="client-form-stack client-mac-field"><Field required={required("device_serial")} label={fieldLabel("device_serial")} name="device_serial" placeholder="ONU MAC / serial number"/><CustomerMacScanner targetName="device_serial" compactLabel={t("Scan")}/></div>,
     vendor:<Field required={required("vendor")} label={fieldLabel("vendor")} name="vendor"/>,
     purchase_date:<Field required={required("purchase_date")} label={fieldLabel("purchase_date")} name="purchase_date" type="date"/>,
     client_code:<div><Field name="client_code" label={fieldLabel("client_code")} required={required("client_code")}><input type="text" {...auto.code} required={required("client_code")} style={inputStyle}/></Field>{auto.codeHint}</div>,
@@ -720,7 +720,7 @@ export default function NewCustomerPage() {
     client_type:<Field required={required("client_type")} label={fieldLabel("client_type")} name="client_type"><select required={required("client_type")} name="client_type" defaultValue={choices("client-type").length===1?choices("client-type")[0].value:""} style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type").map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></Field>,
     billing_status:<ClientStatus name="billing_status" items={choices("billing-status")} initial={conditionValues.billing_status} required={required("billing_status")} invoice={tools?.invoice??null} onPick={v=>setConditionValues(old=>({...old,billing_status:v}))}/>,
     username:<div><Field name="username" label={fieldLabel("username")} required={required("username")}><input type="text" {...auto.login} required={required("username")} style={inputStyle}/></Field>{auto.userHint}</div>,
-    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="new-client-password">{fieldLabel("pppoe_secret")}{required("pppoe_secret") && <em className="client-required" aria-hidden="true"> *</em>}</label>
+    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="new-client-password"><ClientFieldIcon field="pppoe_secret"/>{fieldLabel("pppoe_secret")}{required("pppoe_secret") && <em className="client-required" aria-hidden="true"> *</em>}</label>
           <div className="client-password"><input id="new-client-password" {...auto.password} name="pppoe_secret" required={required("pppoe_secret")&&!auto.fixed} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={auto.fixed?"Default ••••••":t("Enter PPPoE password")} style={inputStyle}/>
           {auto.fixed&&<><input type="hidden" name="use_fixed" value="yes"/><input type="hidden" name="preset_revision" value={presets?.revision}/></>}
           <button type="button" aria-label="Generate a new random password" onClick={auto.generate}>↻</button><button type="button" aria-controls="new-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"}>{t(showPppoeSecret?"Hide":"Show")}</button></div>{auto.passHint}<CustomerFieldMessage name="pppoe_secret" value={required("pppoe_secret")}/>
@@ -738,18 +738,17 @@ export default function NewCustomerPage() {
     ekyc:<div className="client-identity-check"><CustomerKycOcr heading={fieldLabel("ekyc")} compact onBusyChange={setKycBusy}/><div className="client-consent-details"><strong>{t("Signed consent and onboarding")}</strong><CustomerOnboardingExtras phoneField="mobile_number" compact/></div></div>
   };
   function renderFields(section:EntrySection) {
-    const nodes:React.ReactNode[]=[];
-    const visible=referenceServiceConnectionFields(referenceServiceNote(layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id))),layout.fields,section),layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section);
-    const family=(id:string)=>section==="service"&&["reference_by","connected_by","assigned_to","affiliate_id","special_note"].includes(id)?"client-service-staff-row":["present_address","permanent_address"].includes(id)?"client-address-row":["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const fields=layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
-    for(let i=0;i<visible.length;i++) {
-      const f=visible[i], group=family(f.id);
-      if(!group){nodes.push(render(f));if(f.id==="fiber_code"&&tools?.trace)nodes.push(<FiberTrace key={"trace-"+"new"} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);continue;}
-      const items=[render(f)];
-      while(i+1<visible.length && family(visible[i+1].id)===group) items.push(render(visible[++i]));
-      nodes.push(<div className={group} key={f.id} role={group==="client-address-row"?"group":undefined} aria-label={group==="client-address-row"?t("Address"):undefined}>{items}</div>);
-    }
-    return nodes;
+    // Tenant-defined sections use exactly the published order, without the standard row groups.
+    const standard=["identity","contact","network","service"].includes(section);
+    const rows=standard
+      ? renderClientRows(referenceServiceConnectionFields(referenceServiceNote(fields,layout.fields,section),
+          layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section),section,render,t("Address"))
+      : fields.map(render);
+    if(tools?.trace&&fields.some(f=>f.id==="fiber_code"))
+      rows.push(<FiberTrace key={"trace-new"} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);
+    return rows;
   }
   return <main className="new-customer-page">
     <header className="client-form-intro">
@@ -768,7 +767,12 @@ export default function NewCustomerPage() {
       <input type="hidden" name="request_id" value={createRequestId.current}/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="client_profile" value="Home"/>
-      <ClientGroupedSections parts={layout.sections.map(({id:section,label:title})=>({id:section,title:t(title),referenceContact:section==="contact"&&isReferenceContactLayout(layout.fields),content:<>{section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}</>}))} extra={<><PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}</>}/>
+      <ClientGroupedSections sections={layout.sections} extra={<><PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}</>}>
+        {layout.sections.map(({id:section})=><div key={section} data-form-part={section}
+          className={"registration-grid"+(section==="contact"&&isReferenceContactLayout(layout.fields)?" client-reference-contact":"")}>
+          {section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}
+        </div>)}
+      </ClientGroupedSections>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <LoadingSubmitButton type="submit" pending={submitting} disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</LoadingSubmitButton>

@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { ClientFieldIcon } from "./ClientFormPresentation";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
@@ -43,18 +44,19 @@ export function FiberTrace({
   sources: string[];
   splitters: string[];
 }) {
+  const { t:translate } = useUiLanguage();
   const [core, setCore] = useState(String(t.upstream_cores ?? "")),
     [ratio, setRatio] = useState(String(t.splitter_ratio ?? ""));
   return (
     <fieldset className="workflow-block" data-field="fiber-trace">
-      <legend>Optical fiber trace</legend>
+      <legend>{translate("Optical fiber trace")}</legend>
       <input type="hidden" name="trace_revision" value={t.revision} />
       <label className="client-form-field">
-        Fiber Source / Previous Link
+        <span className="jos-field-caption"><ClientFieldIcon field="fiber_code"/>{translate("Fiber Source / Previous Link")}</span>
         <input
           name="source_label"
           list="fiber-sources"
-          placeholder="OLT / PON, TJ box or parent link"
+          placeholder={translate("OLT / PON, TJ box or parent link")}
           maxLength={180}
           defaultValue={t.source_label}
         />
@@ -65,16 +67,16 @@ export function FiberTrace({
         </datalist>
       </label>
       <div className="client-form-field">
-        Upstream Link Core Count
+        <span className="jos-field-caption"><ClientFieldIcon field="fiber_code"/>{translate("Upstream Link Core Count")}</span>
         <input name="upstream_cores" type="hidden" value={core} />
         <Chips
-          items={cores.map((n) => ({ value: String(n), label: n + " Core" }))}
+          items={cores.map((n) => ({ value: String(n), label: n + " " + translate("Core") }))}
           active={core}
           onPick={(v) => setCore(v === core ? "" : v)}
         />
       </div>
       <div className="client-form-field">
-        Splitter ratio
+        <span className="jos-field-caption"><ClientFieldIcon field="network"/>{translate("Splitter ratio")}</span>
         <input name="splitter_ratio" type="hidden" value={ratio} />
         <Chips
           items={ratios.map((n) => ({ value: String(n), label: "1:" + n }))}
@@ -83,7 +85,7 @@ export function FiberTrace({
         />
       </div>
       <label className="client-form-field">
-        Splitter Name / ID
+        <span className="jos-field-caption"><ClientFieldIcon field="network"/>{translate("Splitter Name / ID")}</span>
         <input
           name="splitter_name"
           list="splitter-names"
@@ -97,7 +99,7 @@ export function FiberTrace({
         </datalist>
       </label>
       <label className="client-form-field">
-        Splitter Port
+        <span className="jos-field-caption"><ClientFieldIcon field="network"/>{translate("Splitter Port")}</span>
         <input
           name="splitter_port"
           type="number"
@@ -154,14 +156,15 @@ export function ClientStatus({
   invoice: string | null;
   onPick: (s: string) => void;
 }) {
+  const { t } = useUiLanguage();
   const [value, set] = useState(initial);
   return (
     <div className="client-form-field workflow-wide">
       <span className="jos-field-caption">
-        <ClientFieldIcon field="client_type"/>Client Status{required && <em className="client-required" aria-hidden="true">*</em>}
+        <ClientFieldIcon field="client_type"/>{t("Client Status")}{required && <em className="client-required" aria-hidden="true">*</em>}
       </span>
       <Chips
-        items={items}
+        items={items.map(item=>({...item,label:t(item.label)}))}
         active={value}
         onPick={(v) => {
           set(v);
@@ -170,7 +173,7 @@ export function ClientStatus({
       />
       <select
         className="workflow-native"
-        aria-label="Client Status"
+        aria-label={t("Client Status")}
         name={name}
         required={required}
         value={value}
@@ -193,7 +196,7 @@ export function ClientStatus({
       </select>
       {invoice && (
         <span className="workflow-invoice">
-          Billing Status · Latest invoice <strong>{invoice}</strong>
+          {t("Billing Status")} · {t("Latest invoice")} <strong>{t(invoice)}</strong>
         </span>
       )}
     </div>
@@ -212,6 +215,7 @@ export function Cycle({
   rate: string;
   joining: string;
 }) {
+  const { t } = useUiLanguage();
   const root = useRef<HTMLDivElement>(null);
   const [start, setStart] = useState(joining),
     [price, setPrice] = useState(rate),
@@ -250,25 +254,27 @@ export function Cycle({
   const estimate = firstBill(start, effective, price, tools.prorate);
   return (
     <div ref={root} className="workflow-wide client-form-field">
-      <label>
-        Expire Billing Day
+      <label className="client-form-field">
+        <span className="jos-field-caption"><ClientFieldIcon field="billing_day"/>{t("Billing Day")}{required && <em className="client-required" aria-hidden="true">*</em>}</span>
         <select
           name="billing_day"
           required={required}
           value={day}
           onChange={(e) => setDay(e.target.value)}
         >
-          <option value="">Use day from Expire Date</option>
+          <option value="">{t("Use day from Expire Date")}</option>
           {Array.from({ length: 31 }, (_, i) => (
             <option key={i + 1}>{i + 1}</option>
           ))}
         </select>
       </label>
+      <div className="client-form-field client-cycle" role="group" aria-label={t("Billing Cycle")}>
+        <span className="jos-field-caption"><ClientFieldIcon field="billing_day"/>{t("Billing Cycle")}</span>
       <Chips
         active={mode}
         items={[
-          { value: "month", label: "Month to Month" },
-          { value: "client", label: "Day to Day" },
+          { value: "month", label: t("Month to Month") },
+          { value: "client", label: t("Day to Day") },
         ]}
         onPick={(v) => {
           setMode(v);
@@ -279,18 +285,18 @@ export function Cycle({
           );
         }}
       />
-      {!tools.individual && chosen !== tools.day && (
-        <small>
-          Fixed schedule bills all clients on day {tools.day}. The selected day
-          applies in Day to Day mode.
-        </small>
-      )}
-      {estimate && (
+      </div>
+      <div className="client-form-field client-first-bill">
+        <span className="jos-field-caption"><ClientFieldIcon field="bill"/>{t("First Bill Estimate")}</span>
         <output aria-live="polite">
-          {start} → {estimate.end} · {estimate.days} days · First bill estimate{" "}
-          <b>৳{estimate.amount.toFixed(2)}</b>
-          {!tools.prorate ? " · Full month" : ""}
+          {estimate ? <>
+            <span>{start} → {estimate.end}</span>
+            <b>{estimate.days} {t("days")} · ৳{estimate.amount.toFixed(2)}{!tools.prorate && " · "+t("Full month")}</b>
+          </> : "—"}
         </output>
+      </div>
+      {!tools.individual && chosen !== tools.day && (
+        <small>{t("Fixed schedule bills all clients on day")} {tools.day}. {t("The selected day applies in Day to Day mode.")}</small>
       )}
     </div>
   );

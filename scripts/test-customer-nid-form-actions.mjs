@@ -56,6 +56,13 @@ async function load(filename,{real=false}={}) {
   const key=real?absolute+"#real":absolute;
   if (modules.has(key)) return modules.get(key);
   const mock = !real && mocks[path.basename(absolute)];
+  if (absolute.endsWith('.json')) {
+    // The form imports the enterprise visibility catalog as data.
+    const value = JSON.parse(fs.readFileSync(absolute,'utf8'));
+    const module = new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:absolute});
+    modules.set(key,module);
+    return module;
+  }
   if (mock) {
     const module = new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:absolute});
     modules.set(key,module);return module;

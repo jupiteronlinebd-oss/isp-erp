@@ -989,6 +989,30 @@ async function verifyClientFormParity(browser) {
           const contact=await page.locator('.client-reference-contact').evaluate(grid=>{const address=grid.querySelector('[name=permanent_address]').getBoundingClientRect(),kyc=grid.querySelector('.client-identity-check').getBoundingClientRect(),map=grid.querySelector('.client-location-map').getBoundingClientRect(),social=grid.querySelector('.client-social-fields').getBoundingClientRect();return {addressRight:address.right,kycLeft:kyc.left,kycRight:kyc.right,mapLeft:map.left,socialRight:social.right,socialTop:social.top,kycTop:kyc.top,kycBottom:kyc.bottom,mapBottom:map.bottom,mapTop:map.top}});
           assert.ok(contact.addressRight<=contact.kycLeft&&contact.kycRight<=contact.mapLeft&&contact.socialRight<=contact.kycLeft&&contact.socialTop>=contact.kycTop&&contact.socialTop<Math.max(contact.kycBottom,contact.mapBottom)&&Math.abs(contact.kycTop-contact.mapTop)<3,'Left address/social and right KYC/map share the reference panel: '+JSON.stringify(contact));
           assert.equal(await page.locator('.client-map-surface').evaluate(el=>Math.round(el.getBoundingClientRect().height)),110);
+          const aligned=await page.evaluate(()=>{
+            const network=document.querySelector('[data-form-part=network]');
+            const service=document.querySelector('[data-form-part=service]');
+            const measure=(grid,selectors)=>selectors.map(selector=>{
+              const node=grid.querySelector(selector);
+              const cell=[...grid.children].find(el=>el.contains(node));
+              const {top,left,width}=cell.getBoundingClientRect();
+              return {top,left,width};
+            });
+            const rows=[
+              ...[["zone","sub_zone","box_id","connection_type"],["cable_requirement_m","fiber_code","core_number","core_color"],["device_type","device_serial","vendor","purchase_date"]]
+                .map(ids=>measure(network,ids.map(id=>'[name="'+id+'"]'))),
+              measure(service,['[name=client_code]','[id$="-client-monthly-bill"]','[name=client_type]','[name=billing_status]']),
+              measure(service,['[name=username]','[name=pppoe_secret]','[name=connection_date]','[name=billing_start_month]'])
+            ];
+            const trace=network.querySelector('[data-field=fiber-trace]').getBoundingClientRect();
+            const expiry=['[name=expire_date]','[name=billing_day]','.client-cycle','.client-first-bill'].map(selector=>service.querySelector(selector).getBoundingClientRect().left);
+            return {rows,traceTop:trace.top,expiry};
+          });
+          for(const row of aligned.rows) row.forEach((cell,i)=>{
+            assert.ok(Math.abs(cell.top-row[0].top)<2 && Math.abs(cell.left-aligned.rows[0][i].left)<2 && Math.abs(cell.width-row[0].width)<2, 'Four aligned desktop columns '+JSON.stringify(row));
+          });
+          assert.ok(aligned.traceTop>aligned.rows[2][0].top,'Trace follows the device row');
+          assert.ok(aligned.expiry.every((left,i)=>Math.abs(left-aligned.rows[0][i].left)<4),'Expiry, day, cycle and estimate align with the same tracks');
           const rows=await page.locator('.registration-grid:not(.client-reference-contact)').evaluateAll(grids=>grids.map(grid=>{
             const box=grid.getBoundingClientRect(),cs=getComputedStyle(grid),left=box.left+parseFloat(cs.paddingLeft),right=box.right-parseFloat(cs.paddingRight),rows=[];
             for(const child of grid.children){const r=child.getBoundingClientRect();if(!r.width||!r.height)continue;let row=rows.find(x=>Math.abs(x.top-r.top)<2);if(!row){row={top:r.top,left:r.left,right:r.right};rows.push(row)}else{row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right)}}
