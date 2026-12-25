@@ -194,3 +194,27 @@ body:has(.j-shell[data-theme=dark]) .client-quick-add-body em {color:#fda4af}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-location-map .client-map-surface {height:128px!important}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-location-map > div:first-child button {width:40px!important;height:40px!important;min-height:40px!important}
 }
+/* Balanced desktop rows: four normal fields fit each row; incomplete rows
+   grow evenly instead of leaving empty grid cells. Never reorder DOM fields. */
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid {display:flex!important;flex-flow:row wrap;align-items:flex-start;align-content:start;gap:8px 12px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > * {flex:1 1 calc((100% - 36px)/4);min-width:0;max-width:100%}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > :is(.full,.client-upload-row,.client-social-fields,.client-form-flags,.workflow-block,.client-note,.client-identity-check,.client-location-map) {flex:1 1 100%}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > :is(.client-span-two,.workflow-wide) {flex:1 1 calc((100% - 12px)/2)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .workflow-wide:has(:is([name=package_id],[name=billing_status])) {flex:1 1 calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid:has(> .client-identity-check + .client-location-map) > :is(.client-identity-check,.client-location-map) {flex:1 1 calc((100% - 12px)/2)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map) > :is(.client-social-fields,.client-identity-check) {flex:1 1 calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-social-fields {align-self:stretch;align-content:space-between}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-location-map {flex:1 1 calc((100% - 12px)/2)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page :is(.jos-field-caption,.client-employees legend) {font-size:14px!important;font-weight:650!important;line-height:1.4!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading h2 {font-size:15px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-section-heading small {font-size:12px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),select,textarea,summary) {font-size:14px!important;line-height:1.35!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),select) {height:33px!important;min-height:33px!important;padding-block:4px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid .client-social-fields .client-form-field > input {height:30px!important;min-height:30px!important;padding-block:3px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-upload-row :is(input[type=file],input[name=registration_form_no]) {height:32px!important;min-height:32px!important;font-size:12.5px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .ui-fields:has(> label:only-of-type) {display:grid!important;grid-template-columns:minmax(0,1fr)!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .ui-fields:has(> label:only-of-type) > label {grid-column:1/-1!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .ui-fields:has(> label:only-of-type) > label :is(input,select,textarea) {width:100%!important;max-width:100%}
+}
+.appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-action-bar > div {width:100%;justify-content:space-between!important}

@@ -950,6 +950,14 @@ async function verifyClientFormParity(browser) {
           const group=await page.locator('.registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map)').evaluate(el=>[...el.querySelectorAll(':scope > :is(.client-social-fields,.client-identity-check,.client-location-map)')].map(n=>Math.round(n.getBoundingClientRect().top)));
           assert.equal(new Set(group).size,1,'Social, KYC and location fill a single desktop row');
           assert.equal(await page.locator('.client-map-surface').evaluate(el=>Math.round(el.getBoundingClientRect().height)),110);
+          const rows=await page.locator('.registration-grid').evaluateAll(grids=>grids.map(grid=>{
+            const box=grid.getBoundingClientRect(),cs=getComputedStyle(grid),left=box.left+parseFloat(cs.paddingLeft),right=box.right-parseFloat(cs.paddingRight),rows=[];
+            for(const child of grid.children){const r=child.getBoundingClientRect();if(!r.width||!r.height)continue;let row=rows.find(x=>Math.abs(x.top-r.top)<2);if(!row){row={top:r.top,left:r.left,right:r.right};rows.push(row)}else{row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right)}}
+            return rows.map(row=>({start:Math.round(Math.abs(row.left-left)),end:Math.round(Math.abs(right-row.right))}));
+          }).flat());
+          assert.ok(rows.every(row=>row.start<=2&&row.end<=2),'All PC rows occupy the available width without trailing empty cells: '+JSON.stringify(rows));
+          assert.equal(await page.locator('.jos-field-caption').first().evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop labels');
+          assert.equal(await page.locator('input[name=name]').evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop control text');
           if(mode==='add')await page.locator('.new-customer-card[data-tone=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
         }
         assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
