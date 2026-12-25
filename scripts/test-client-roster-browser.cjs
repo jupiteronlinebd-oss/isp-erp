@@ -947,7 +947,11 @@ async function verifyClientFormParity(browser) {
         assert.equal(red.background,theme==='dark'?'rgb(127, 29, 29)':'rgb(255, 227, 227)');
         assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
         assert.equal(await page.locator('.client-upload-row input[name=registration_form_no]').count(),1,'Registration number shares its document row');
-        if(width===1440)assert.equal(await page.locator('.client-upload-row').first().evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),5,'Five document/registration columns fill the PC row');
+        if(width===1440){
+          assert.equal(await page.locator('.client-upload-row').first().evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),5,'Five document/registration columns fill the PC row');
+          assert.equal(await page.locator('.client-upload-row input[type=file]').first().evaluate(el=>Math.round(el.getBoundingClientRect().height)),32,'Compact PC upload height');
+          if(mode==='add')await page.locator('.client-upload-row').first().screenshot({path:path.join(output,'client-registration-uploads-'+theme+'.png')});
+        }
         const metric=await page.evaluate(()=>{
           const form=document.querySelector('main.new-customer-page form');
           const cards=[...form.querySelectorAll(':scope>.new-customer-card')];
