@@ -187,13 +187,14 @@ async function checkLedgerSources(page,table,start,expected,view){
    assert.equal(await page.locator(".j-main>.j-header-shortcuts").count(),0);
    assert.equal(await pending.getAttribute("href"),"/customers/inactive-pending?billing_status=pending");
    assert.equal(await pending.locator("b").innerText(),language==="bn"?"৪":"4");
-   for(const width of [360,390,412,768,980,1101,1280,1440,1536]){
+   for(const width of [320,360,390,412,768,980,1101,1280,1440,1536]){
     await page.setViewportSize({width,height:860});
     const metrics=await topbar.evaluate(async bar=>{
      await document.fonts.ready;
      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
      const nav=bar.querySelector(".j-header-shortcuts"),rect=bar.getBoundingClientRect(),strip=nav.getBoundingClientRect();
-     const aligned=strip.top>=rect.top-1&&strip.bottom<=rect.bottom+1;
+     const avatar=bar.querySelector(".j-account-button").getBoundingClientRect();
+     const aligned=strip.top>=rect.top-1&&strip.bottom<=rect.bottom+1&&avatar.width>0&&avatar.right<=rect.right;
      const links=Array.from(nav.children,a=>a.getBoundingClientRect());
      const toggle=bar.querySelector(".j-menu-toggle svg"),search=bar.querySelector(".j-top-search-wrap");
      const ticker=bar.querySelector(":scope > .j-notification-ticker")?.getBoundingClientRect();
