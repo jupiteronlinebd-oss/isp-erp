@@ -218,3 +218,14 @@ body:has(.j-shell[data-theme=dark]) .client-quick-add-body em {color:#fda4af}
  .appearance-shell.j-shell[data-theme] .new-customer-page .ui-fields:has(> label:only-of-type) > label :is(input,select,textarea) {width:100%!important;max-width:100%}
 }
 .appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-action-bar > div {width:100%;justify-content:space-between!important}
+/* Keep short-value fields short; use the existing document and service rows
+   instead of stretching a note or affiliate input across a half/whole screen. */
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .client-upload-row:has(+ .client-note,+ label [name^="custom_"],+ div [name^="custom_"]) {flex:0 1 calc((100% - 12px)*.75)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .client-upload-row + :is(.client-note,:has([name^="custom_"])) {flex:0 1 calc((100% - 12px)*.25);max-width:calc((100% - 12px)*.25)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .client-note {flex:0 1 calc((100% - 36px)/4);max-width:calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .client-note textarea {height:33px!important;min-height:33px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .workflow-wide:has([name=billing_day]) {flex:0 1 calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > :has(:is([name=reference_by],[name=connected_by],[name=assigned_to],[name=affiliate_id])) {flex:0 1 calc((100% - 36px)/4);max-width:calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .ui-fields:has(> label:only-of-type) > label :is(input,select,textarea) {width:min(100%,340px)!important;max-width:100%}
+}

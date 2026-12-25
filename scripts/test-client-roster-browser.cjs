@@ -958,6 +958,15 @@ async function verifyClientFormParity(browser) {
           assert.ok(rows.every(row=>row.start<=2&&row.end<=2),'All PC rows occupy the available width without trailing empty cells: '+JSON.stringify(rows));
           assert.equal(await page.locator('.jos-field-caption').first().evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop labels');
           assert.equal(await page.locator('input[name=name]').evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop control text');
+          const narrow=await page.locator('.new-customer-card[data-tone=service] .registration-grid:has([name=affiliate_id])').evaluate(grid=>{
+            const fields=['billing_day','reference_by','connected_by','assigned_to','affiliate_id'];
+            return fields.map(name=>{const item=[...grid.children].find(child=>child.querySelector('[name="'+name+'"]'));return {name,width:item?.getBoundingClientRect().width,top:item?.getBoundingClientRect().top}});
+          });
+          assert.ok(narrow.every(f=>f.width>0&&f.width<370),'Short service fields stay one-quarter width '+JSON.stringify(narrow));
+          const noteWidth=await page.locator('input[name^="custom_"]').first().evaluate(el=>el.getBoundingClientRect().width);
+          assert.ok(noteWidth>0&&noteWidth<380,'Custom note remains compact');
+          const publishedNoteWidth=await page.locator('input[name="ui_field.fixture_note"]').evaluate(el=>el.getBoundingClientRect().width);
+          assert.ok(publishedNoteWidth<=341,'Single published note never stretches full width');
           if(mode==='add')await page.locator('.new-customer-card[data-tone=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
         }
         assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
