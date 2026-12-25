@@ -925,12 +925,34 @@ async function verifyClientFormParity(browser) {
   const tools={day:15,individual:true,prorate:true,invoice:"Pending",sources:["OLT / 1"],splitters:["Cabinet 1"],trace:{revision:0,source_label:"",splitter_name:""}};
   const shared={tools,layout,used:[],canManageFields:true,canManageLocations:true,canQuickConfigure:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
   loaderData={...shared,billingMonth:'2026-11',joiningDate:'2026-11-20',suggestedCode:'JBD-12345678',suggestedUsername:'pppoe-12345678',canEditMonthlyBill:true,staff:['Fixture employee']};
+  const addFixture=loaderData;
   const addHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
+  const editFixture=loaderData;
   const editHtml=renderToStaticMarkup(React.createElement(edit));
+  const noteLayout={...layout,fields:layout.fields.map(f=>f.id==='special_note'?{...f,hidden:false}:f)};
+  loaderData={...addFixture,layout:noteLayout};
+  const addNoteHtml=renderToStaticMarkup(React.createElement(add));
+  loaderData={...editFixture,entryLayout:noteLayout,customer:{...editFixture.customer,special_note:'Saved note'}};
+  const editNoteHtml=renderToStaticMarkup(React.createElement(edit));
   const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css','workspace-theme.css','client-workflow.css','client-form-reference.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
+  // The existing standard note is rendered once on the reference staff row
+  // only if visible; the hidden-note fixture below still proves OFF is hidden.
+  for(const [mode,html] of [['add',addNoteHtml],['edit',editNoteHtml]]){
+    const page=await browser.newPage({viewport:{width:1440,height:960}});
+    try{
+      await page.route('**/*',route=>route.abort());
+      await page.setContent('<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell appearance-shell" data-theme="light">'+html+'</div></body></html>');
+      const note=page.locator('[name=special_note]');
+      assert.equal(await note.count(),1,'Visible note is not duplicated');
+      assert.equal(await note.evaluate(el=>el.closest('.new-customer-card').dataset.tone),'service');
+      const row=await page.locator('.registration-grid:has([name=special_note])').evaluate(grid=>['reference_by','connected_by','assigned_to','affiliate_id','special_note'].map(name=>Math.round([...grid.children].find(child=>child.querySelector('[name="'+name+'"]')).getBoundingClientRect().top)));
+      assert.equal(new Set(row).size,1,'Five small staff/note fields share one row');
+      if(mode==='edit')assert.equal(await note.inputValue(),'Saved note');
+    }finally{await page.close();}
+  }
   for(const width of [1440,412,390,360])for(const theme of ['light','dark']){
     const snapshots={};
     for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
@@ -940,6 +962,8 @@ async function verifyClientFormParity(browser) {
         await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell appearance-shell" data-workspace-surface="default" data-theme="'+theme+'">'+html+'</div></body></html>');
         await settleLayout(page);
         const headings=page.locator('.new-customer-card>.client-section-heading');
+        assert.equal(await page.getByRole('button',{name:'Download safe JSON summary'}).count(),0,'No JSON export action in compact client entry');
+        if(mode==='add')assert.equal(await page.getByRole('button',{name:'Print / Save Summary as PDF'}).count(),1,'PDF summary stays available');
         assert.ok(await headings.count()>=3,'Section heading uses reference card style');
         assert.ok(await page.locator('.jos-field-caption .client-field-icon').count()>10,'Reference field icons visible');
         const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderTopWidth}));
@@ -948,9 +972,12 @@ async function verifyClientFormParity(browser) {
         assert.equal(red.border,'0px');
         if(width===1440){
           const group=await page.locator('.registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map)').evaluate(el=>[...el.querySelectorAll(':scope > :is(.client-social-fields,.client-identity-check,.client-location-map)')].map(n=>Math.round(n.getBoundingClientRect().top)));
-          assert.equal(new Set(group).size,1,'Social, KYC and location fill a single desktop row');
+          assert.equal(new Set(group.slice(1)).size,1,'KYC and location align in a compact right-hand panel');
+          assert.equal(await page.locator('.client-reference-contact').evaluate(el=>getComputedStyle(el).display),'grid');
+          const contact=await page.locator('.client-reference-contact').evaluate(grid=>{const address=grid.querySelector('[name=permanent_address]').getBoundingClientRect(),kyc=grid.querySelector('.client-identity-check').getBoundingClientRect(),map=grid.querySelector('.client-location-map').getBoundingClientRect(),social=grid.querySelector('.client-social-fields').getBoundingClientRect();return {addressRight:address.right,kycLeft:kyc.left,kycRight:kyc.right,mapLeft:map.left,socialRight:social.right,socialTop:social.top,kycTop:kyc.top,kycBottom:kyc.bottom,mapBottom:map.bottom,mapTop:map.top}});
+          assert.ok(contact.addressRight<=contact.kycLeft&&contact.kycRight<=contact.mapLeft&&contact.socialRight<=contact.kycLeft&&contact.socialTop>=contact.kycTop&&contact.socialTop<Math.max(contact.kycBottom,contact.mapBottom)&&Math.abs(contact.kycTop-contact.mapTop)<3,'Left address/social and right KYC/map share the reference panel: '+JSON.stringify(contact));
           assert.equal(await page.locator('.client-map-surface').evaluate(el=>Math.round(el.getBoundingClientRect().height)),110);
-          const rows=await page.locator('.registration-grid').evaluateAll(grids=>grids.map(grid=>{
+          const rows=await page.locator('.registration-grid:not(.client-reference-contact)').evaluateAll(grids=>grids.map(grid=>{
             const box=grid.getBoundingClientRect(),cs=getComputedStyle(grid),left=box.left+parseFloat(cs.paddingLeft),right=box.right-parseFloat(cs.paddingRight),rows=[];
             for(const child of grid.children){const r=child.getBoundingClientRect();if(!r.width||!r.height)continue;let row=rows.find(x=>Math.abs(x.top-r.top)<2);if(!row){row={top:r.top,left:r.left,right:r.right};rows.push(row)}else{row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right)}}
             return rows.map(row=>({start:Math.round(Math.abs(row.left-left)),end:Math.round(Math.abs(right-row.right))}));

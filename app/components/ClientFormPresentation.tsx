@@ -1,3 +1,4 @@
+import type { EntryField, EntrySection } from "../lib/customer-entry";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 // Decorative line icons are keyed by field identity, never by translated labels.
@@ -31,4 +32,29 @@ export function ClientFieldIcon({field}: {field: string}) {
 export function ClientSectionHeader({title, tone}: {title: string; tone: string}) {
   const {t} = useUiLanguage();
   return <header className="client-section-heading"><span className="client-section-icon"><ClientFieldIcon field={tone === "contact" ? "location" : tone === "network" ? "network" : tone === "service" ? "service" : "personal"}/></span><div><h2>{title}</h2><small>{t("Required fields")} <em className="client-required" aria-hidden="true">*</em></small></div></header>;
+}
+
+// Apply the reference arrangement only to the complete, canonical contact
+// group; a tenant's custom/hidden/reordered fields retain the normal layout.
+export function isReferenceContactLayout(fields: readonly EntryField[]): boolean {
+  const expected = ["mobile_number","phone","email","district","upazila","road_number","house_number","present_address","permanent_address","facebook_url","linkedin_url","twitter_url","ekyc","location"];
+  const visible = fields.filter(f=>f.section==="contact"&&!f.hidden);
+  return visible.length===expected.length && visible.every((f,i)=>f.kind==="standard"&&f.id===expected[i]);
+}
+// The existing standard note stays hidden whenever the tenant disables it.
+// In the standard staff/affiliate sequence, show it once on that same row;
+// deliberately customized note sections and staff ordering are left alone.
+export function referenceServiceNote(visible: EntryField[], fields: readonly EntryField[], section: EntrySection): EntryField[] {
+  const note=fields.find(f=>f.id==="special_note"&&f.kind==="standard"&&!f.hidden&&f.section==="identity");
+  if(!note)return visible;
+  const identity=fields.filter(f=>f.section==="identity"&&f.kind==="standard"&&!f.hidden);
+  if(identity.at(-1)?.id!==note.id)return visible;
+  const service=fields.filter(f=>f.section==="service"&&!f.hidden);
+  const tail=["reference_by","connected_by","assigned_to","affiliate_id"];
+  const start=service.findIndex(f=>f.id===tail[0]);
+  if(start<0||!tail.every((id,i)=>service[start+i]?.id===id))return visible;
+  if(section==="identity")return visible.filter(f=>f.id!==note.id);
+  if(section!=="service")return visible;
+  const at=visible.findIndex(f=>f.id==="affiliate_id");
+  return at<0?visible:[...visible.slice(0,at+1),note,...visible.slice(at+1)];
 }

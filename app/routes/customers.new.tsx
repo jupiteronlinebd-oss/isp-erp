@@ -1,5 +1,5 @@
 import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
-import { ClientFieldIcon, ClientSectionHeader } from "../components/ClientFormPresentation";
+import { ClientFieldIcon, ClientSectionHeader, isReferenceContactLayout, referenceServiceNote } from "../components/ClientFormPresentation";
 import {entryPresets,fixedPassword} from "../lib/onboarding-settings.server";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips,useEntryDefaults} from "../components/ClientWorkflow";
@@ -451,10 +451,10 @@ function MonthlyBillField({price,editable,label}:{label:string;price:number|null
   </div>;
 }
 
-function Section({title,tone,children}:{title:string;tone:string;children:React.ReactNode}) {
+function Section({title,tone,children,referenceContact=false}:{title:string;tone:string;children:React.ReactNode;referenceContact?:boolean}) {
   return <section className="new-customer-card" data-help-section="" data-tone={tone}>
     <ClientSectionHeader title={title} tone={tone}/>
-    <div className="registration-grid">{children}</div>
+    <div className={"registration-grid"+(referenceContact?" client-reference-contact":"")}>{children}</div>
   </section>;
 }
 
@@ -745,7 +745,7 @@ export default function NewCustomerPage() {
   };
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
+    const visible=referenceServiceNote(layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id))),layout.fields,section);
     const family=(id:string)=>["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {
@@ -775,7 +775,7 @@ export default function NewCustomerPage() {
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="client_profile" value="Home"/>
       {layout.sections.map(({id:section,label:title})=>
-        <Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
+        <Section key={section} title={t(title)} tone={section} referenceContact={section==="contact"&&isReferenceContactLayout(layout.fields)}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
