@@ -4809,6 +4809,8 @@ export const en = {
   "Connected By (select up to 10)": "Connected By (select up to 10)",
   "Select multiple employees with Ctrl or Cmd.": "Select multiple employees with Ctrl or Cmd.",
   "Assign To * (select up to 10)": "Assign To * (select up to 10)",
+  "Personal & Contact Information": "Personal & Contact Information",
+  "Network, Product & Service Information": "Network, Product & Service Information",
   "Personal Information": "Personal Information",
   "Occupation": "Occupation",
   "Remarks / Special Note": "Remarks / Special Note",

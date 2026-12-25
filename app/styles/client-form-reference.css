@@ -233,16 +233,63 @@ body:has(.j-shell[data-theme=dark]) .client-quick-add-body em {color:#fda4af}
    and the existing live map together at right. Custom field layouts fall back
    to their configured order without forced column placement. */
 @container client-form (min-width:941px) {
- .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid.client-reference-contact {display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-template-rows:auto auto min-content auto;grid-auto-flow:row;align-content:start;align-items:start;gap:8px 12px!important}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact > :nth-child(-n+8) {grid-column:auto!important;min-width:0}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact > :nth-child(9) {grid-column:1/3!important;grid-row:3;min-width:0}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-social-fields {grid-area:4 / 1 / 5 / 3!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;align-self:start;align-content:start!important;gap:6px 10px!important}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-identity-check {grid-area:3 / 3 / 5 / 4!important;z-index:1;min-width:0;padding:9px 3px 6px 9px;position:relative}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-location-map {grid-area:3 / 4 / 5 / 5!important;z-index:1;min-width:0;padding:9px 9px 6px 3px;position:relative}
- .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact::after {content:"";grid-column:3/5;grid-row:3/5;align-self:stretch;min-height:0;pointer-events:none;border:1px solid var(--cf-edge);border-radius:9px;background:var(--cf-input);z-index:0}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid.client-reference-contact {display:grid!important;grid-template-columns:repeat(12,minmax(0,1fr))!important;grid-template-rows:auto auto min-content auto;grid-auto-flow:row;align-content:start;align-items:start;gap:8px 12px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact > :nth-child(-n+4) {grid-column:span 3!important;min-width:0}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact > :nth-child(n+5):nth-child(-n+7) {grid-column:span 4!important;min-width:0}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact > .client-address-row {grid-area:3 / 1 / 4 / 7!important;min-width:0}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-social-fields {grid-area:4 / 1 / 5 / 7!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;align-self:start;align-content:start!important;gap:6px 10px!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-identity-check {grid-area:3 / 7 / 5 / 10!important;z-index:1;min-width:0;padding:9px 3px 6px 9px;position:relative}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact:has(> .client-social-fields + .client-identity-check + .client-location-map) > .client-location-map {grid-area:3 / 10 / 5 / 13!important;z-index:1;min-width:0;padding:9px 9px 6px 3px;position:relative}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact::after {content:"";grid-column:7/13;grid-row:3/5;align-self:stretch;min-height:0;pointer-events:none;border:1px solid var(--cf-edge);border-radius:9px;background:var(--cf-input);z-index:0}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact textarea[name=present_address],.appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact textarea[name=permanent_address] {height:33px!important;min-height:33px!important;resize:vertical}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact .client-identity-check .client-onboarding-panel {background:transparent!important;border:0!important;box-shadow:none!important}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact .client-identity-check button {font-size:12px!important;min-height:29px;padding:4px 7px!important}
  .appearance-shell.j-shell[data-theme] .new-customer-page .client-reference-contact .client-location-map .client-map-surface {height:110px!important}
- .appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card[data-tone=service] .registration-grid:has(> .client-note) > :is(.client-note,:has(:is([name=reference_by],[name=connected_by],[name=assigned_to],[name=affiliate_id]))) {flex:0 1 calc((100% - 48px)/5);max-width:calc((100% - 48px)/5)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .new-customer-card .registration-grid[data-form-part=service]:has(> .client-note) > :is(.client-note,:has(:is([name=reference_by],[name=connected_by],[name=assigned_to],[name=affiliate_id]))) {flex:0 1 calc((100% - 48px)/5);max-width:calc((100% - 48px)/5)}
 }
+
+/* Two numbered main cards, without a second title bar between their parts. */
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-grouped-card > .registration-grid + .registration-grid {border-top:1px solid var(--cf-edge);padding-top:9px!important;margin-top:0}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-extras {padding:4px 12px 10px;min-width:0}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-extras > .ui-fields {margin:4px 0!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-existing-controls {border-top:1px solid var(--cf-edge);margin-top:5px;padding-top:8px;min-width:0}
+
+/* Personnel and optional note use a dedicated compact row in the existing
+   service order, even when the Server/Protocol fields precede Package. */
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px;min-width:0;grid-column:1/-1!important;align-items:start}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row > * {min-width:0;max-width:100%;grid-column:auto!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row .client-note textarea {min-height:33px!important;height:33px!important}
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid > .client-service-staff-row {flex:1 1 100%!important;max-width:100%!important}
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row:has(> .client-note) {grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@container client-form (max-width:940px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container client-form (max-width:329px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page .client-service-staff-row {grid-template-columns:minmax(0,1fr)}
+}
+/* Expiry date and billing-day controls remain quarter-width; put the two
+   schedule choices and the existing first-bill estimate in the remaining columns. */
+@container client-form (min-width:941px) {
+ .appearance-shell.j-shell[data-theme] .new-customer-page [data-form-part=service] > .client-form-field:has([name=expire_date]):has(+ .workflow-wide [name=billing_day]) {flex:0 1 calc((100% - 36px)/4);max-width:calc((100% - 36px)/4)}
+ .appearance-shell.j-shell[data-theme] .new-customer-page [data-form-part=service] > .client-form-field:has([name=expire_date]) + .workflow-wide:has([name=billing_day]) {flex:1 1 calc((100% - 12px)*.75);display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 12px!important;align-items:end}
+ .appearance-shell.j-shell[data-theme] .new-customer-page [data-form-part=service] > .workflow-wide:has([name=billing_day]) > label {min-width:0;align-self:start}
+ .appearance-shell.j-shell[data-theme] .new-customer-page [data-form-part=service] > .workflow-wide:has([name=billing_day]) > small {grid-column:2/-1}
+ .appearance-shell.j-shell[data-theme] .new-customer-page [data-form-part=service] > .workflow-wide:has([name=billing_day]) > output {padding:4px 7px;font-size:12px;align-self:end}
+}
+/* Reference-style VIP choice and visible staff picker indicator, without
+   changing the checkbox, selected employee values, or submission behavior. */
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-flags label.client-flag:has(input[name=is_vip]) {display:grid;align-content:center;min-height:35px;min-width:min(100%,210px);padding:6px 10px;border:1px solid #f2d583;border-radius:8px;background:#fffbeb;color:#92400e;font-size:13.5px;font-weight:650;cursor:pointer}
+.appearance-shell.j-shell[data-theme=dark] .new-customer-page .client-form-flags label.client-flag:has(input[name=is_vip]) {background:#382b17!important;border-color:#896529!important;color:#fcd88b!important}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-form-flags label.client-flag:has(input[name=is_vip]) input {accent-color:#b7791f}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employees summary::after {content:"";display:inline-block;flex:0 0 6px;width:6px;height:6px;border-inline-end:1.5px solid currentColor;border-block-end:1.5px solid currentColor;transform:rotate(45deg);margin-inline-start:auto;margin-inline-end:4px;opacity:.7}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-employees details[open] summary::after {transform:rotate(225deg)}
+
+/* Compact paired addresses stay independently editable in a single card. */
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 10px;min-width:0;grid-column:1/-1;align-items:start;padding:8px;border:1px solid var(--cf-edge);border-radius:9px;background:var(--cf-input)}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row > * {grid-column:auto!important;min-width:0}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row:has(> :only-child) {grid-template-columns:minmax(0,1fr)}
+.appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row textarea {height:42px!important;min-height:42px!important;resize:vertical}
+@container client-form (min-width:941px){.appearance-shell.j-shell[data-theme] .new-customer-page .registration-grid>.client-address-row {flex:1 1 100%;max-width:100%}}
+@container client-form (max-width:570px){.appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row {grid-template-columns:minmax(0,1fr)} .appearance-shell.j-shell[data-theme] .new-customer-page .client-address-row textarea{min-height:52px!important;height:52px!important}}

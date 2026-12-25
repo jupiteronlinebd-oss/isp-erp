@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { EntryField, EntrySection } from "../lib/customer-entry";
 import { useUiLanguage } from "../lib/use-ui-language";
 
@@ -57,4 +58,40 @@ export function referenceServiceNote(visible: EntryField[], fields: readonly Ent
   if(section!=="service")return visible;
   const at=visible.findIndex(f=>f.id==="affiliate_id");
   return at<0?visible:[...visible.slice(0,at+1),note,...visible.slice(at+1)];
+}
+
+/** Two main cards for the standard client layout. Separately configured or
+ * reordered sections retain their titles, position and visibility. */
+export function ClientGroupedSections({parts,extra}:{parts:Array<{id:EntrySection;title:string;referenceContact?:boolean;content:ReactNode}>;extra?:ReactNode}) {
+  const {t}=useUiLanguage();
+  const groups:Array<{id:EntrySection;title:string;parts:typeof parts}>=[];
+  for(let i=0;i<parts.length;i++){
+    const first=parts[i],next=parts[i+1];
+    const personal=first.id==="identity"&&next?.id==="contact";
+    const service=first.id==="network"&&next?.id==="service";
+    if(personal||service){
+      const defaults=personal?[t("Personal Information"),t("Contact Information")]:[t("Network & Product Information"),t("Service Information")];
+      const title=first.title===defaults[0]&&next.title===defaults[1]
+        ?t(personal?"Personal & Contact Information":"Network, Product & Service Information")
+        :first.title+" / "+next.title;
+      groups.push({id:first.id,title,parts:[first,next]});i++;
+    }else groups.push({id:first.id,title:first.title,parts:[first]});
+  }
+  return <>{groups.map((group,index)=><section key={group.id} className="new-customer-card client-grouped-card" data-help-section="" data-tone={group.id} data-form-group={group.parts.map(part=>part.id).join(" ")}>
+    <ClientSectionHeader title={group.title} tone={group.id}/>
+    {group.parts.map(part=><div key={part.id} data-form-part={part.id} className={"registration-grid"+(part.referenceContact?" client-reference-contact":"")}>{part.content}</div>)}
+    {index===groups.length-1&&extra&&<div className="client-form-extras">{extra}</div>}
+  </section>)}{groups.length===0&&extra}</>;
+}
+
+// Keep server/protocol with the actual package/profile selection in the default
+// entry arrangement. Custom section/order overrides remain authoritative.
+export function referenceServiceConnectionFields(visible: EntryField[], fields: readonly EntryField[], section: EntrySection): EntryField[] {
+  const network=fields.filter(f=>f.section==="network"&&!f.hidden);
+  const service=fields.filter(f=>f.section==="service"&&!f.hidden);
+  const start=["client_code","package_id","monthly_bill_override","mikrotik_profile"];
+  if(network[0]?.id!=="package_server"||network[1]?.id!=="protocol_type"||!network.slice(0,2).every(f=>f.kind==="standard")||!start.every((id,i)=>service[i]?.id===id&&service[i].kind==="standard"))return visible;
+  if(section==="network")return visible.filter(f=>f.id!=="package_server"&&f.id!=="protocol_type");
+  if(section!=="service"||!start.every((id,i)=>visible[i]?.id===id))return visible;
+  return [network[0],network[1],visible[1],visible[3],visible[0],visible[2],...visible.slice(4)];
 }

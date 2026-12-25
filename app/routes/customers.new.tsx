@@ -1,5 +1,5 @@
 import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
-import { ClientFieldIcon, ClientSectionHeader, isReferenceContactLayout, referenceServiceNote } from "../components/ClientFormPresentation";
+import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields } from "../components/ClientFormPresentation";
 import {entryPresets,fixedPassword} from "../lib/onboarding-settings.server";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips,useEntryDefaults} from "../components/ClientWorkflow";
@@ -451,12 +451,6 @@ function MonthlyBillField({price,editable,label}:{label:string;price:number|null
   </div>;
 }
 
-function Section({title,tone,children,referenceContact=false}:{title:string;tone:string;children:React.ReactNode;referenceContact?:boolean}) {
-  return <section className="new-customer-card" data-help-section="" data-tone={tone}>
-    <ClientSectionHeader title={title} tone={tone}/>
-    <div className={"registration-grid"+(referenceContact?" client-reference-contact":"")}>{children}</div>
-  </section>;
-}
 
 function CustomerMapPicker({label}:{label:string}) {
   const { t } = useUiLanguage();
@@ -745,15 +739,15 @@ export default function NewCustomerPage() {
   };
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
-    const visible=referenceServiceNote(layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id))),layout.fields,section);
-    const family=(id:string)=>["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const visible=referenceServiceConnectionFields(referenceServiceNote(layout.fields.filter(f=>f.id!=="greeting"&&f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id))),layout.fields,section),layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section);
+    const family=(id:string)=>section==="service"&&["reference_by","connected_by","assigned_to","affiliate_id","special_note"].includes(id)?"client-service-staff-row":["present_address","permanent_address"].includes(id)?"client-address-row":["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {
       const f=visible[i], group=family(f.id);
       if(!group){nodes.push(render(f));if(f.id==="fiber_code"&&tools?.trace)nodes.push(<FiberTrace key={"trace-"+"new"} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);continue;}
       const items=[render(f)];
       while(i+1<visible.length && family(visible[i+1].id)===group) items.push(render(visible[++i]));
-      nodes.push(<div className={group} key={f.id}>{items}</div>);
+      nodes.push(<div className={group} key={f.id} role={group==="client-address-row"?"group":undefined} aria-label={group==="client-address-row"?t("Address"):undefined}>{items}</div>);
     }
     return nodes;
   }
@@ -770,13 +764,11 @@ export default function NewCustomerPage() {
     }} onSubmit={e=>{if(kycBusy)e.preventDefault();else guardSubmit(e,submitting);}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
-      {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}
+      {!layout.sections.some(part=>part.id==="service")&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}
       <input type="hidden" name="request_id" value={createRequestId.current}/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="client_profile" value="Home"/>
-      {layout.sections.map(({id:section,label:title})=>
-        <Section key={section} title={t(title)} tone={section} referenceContact={section==="contact"&&isReferenceContactLayout(layout.fields)}>{renderFields(section)}</Section>)}
-      <PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}
+      <ClientGroupedSections parts={layout.sections.map(({id:section,label:title})=>({id:section,title:t(title),referenceContact:section==="contact"&&isReferenceContactLayout(layout.fields),content:<>{section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}</>}))} extra={<><PublishedFields sections={publishedSections}/>{studio&&<DynamicCustomFields view={studio}/>}</>}/>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <LoadingSubmitButton type="submit" pending={submitting} disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</LoadingSubmitButton>

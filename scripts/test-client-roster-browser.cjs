@@ -947,9 +947,9 @@ async function verifyClientFormParity(browser) {
       await page.setContent('<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell appearance-shell" data-theme="light">'+html+'</div></body></html>');
       const note=page.locator('[name=special_note]');
       assert.equal(await note.count(),1,'Visible note is not duplicated');
-      assert.equal(await note.evaluate(el=>el.closest('.new-customer-card').dataset.tone),'service');
-      const row=await page.locator('.registration-grid:has([name=special_note])').evaluate(grid=>['reference_by','connected_by','assigned_to','affiliate_id','special_note'].map(name=>Math.round([...grid.children].find(child=>child.querySelector('[name="'+name+'"]')).getBoundingClientRect().top)));
-      assert.equal(new Set(row).size,1,'Five small staff/note fields share one row');
+      assert.equal(await note.evaluate(el=>el.closest('[data-form-part]').dataset.formPart),'service');
+      const row=await page.locator('.client-service-staff-row:has([name=special_note])').evaluate(grid=>['reference_by','connected_by','assigned_to','affiliate_id','special_note'].map(name=>Math.round([...grid.children].find(child=>child.querySelector('[name="'+name+'"]')).getBoundingClientRect().top)));
+      assert.ok(Math.max(...row)-Math.min(...row)<=3,'Five small staff/note fields share one row: '+JSON.stringify(row));
       if(mode==='edit')assert.equal(await note.inputValue(),'Saved note');
     }finally{await page.close();}
   }
@@ -964,7 +964,19 @@ async function verifyClientFormParity(browser) {
         const headings=page.locator('.new-customer-card>.client-section-heading');
         assert.equal(await page.getByRole('button',{name:'Download safe JSON summary'}).count(),0,'No JSON export action in compact client entry');
         if(mode==='add')assert.equal(await page.getByRole('button',{name:'Print / Save Summary as PDF'}).count(),1,'PDF summary stays available');
-        assert.ok(await headings.count()>=3,'Section heading uses reference card style');
+        assert.equal(await headings.count(),2,'Exactly two numbered standard sections');
+        const addresses=page.locator('.client-address-row');
+        assert.equal(await addresses.locator('textarea[name=present_address]').count(),1);
+        assert.equal(await addresses.locator('textarea[name=permanent_address]').count(),1);
+        assert.equal(await addresses.locator('input[name=same_as_present]').count(),1,'Both addresses and Same as Present stay in one group');
+        if(width===1440){const alignment=await addresses.evaluate(el=>[...el.querySelectorAll('textarea')].map(n=>Math.round(n.getBoundingClientRect().top)));assert.equal(new Set(alignment).size,1,'Two address inputs on one PC row');}
+        assert.equal(await page.locator('.client-form-flags .client-flag:has(input[name=is_vip])').evaluate(el=>getComputedStyle(el).backgroundColor),theme==='dark'?'rgb(56, 43, 23)':'rgb(255, 251, 235)','Highlighted VIP checkbox stays available');
+        const service=page.locator('[data-form-part=service]');
+        assert.equal(await service.locator('[name=protocol_type]').count(),1,'Protocol is in Service, not network product information');
+        assert.equal(await page.locator('[data-form-part=network] [name=protocol_type]').count(),0);
+        const serviceFields=await service.evaluate(grid=>[...grid.children].slice(0,4).map(child=>child.querySelector('[name]')?.name??child.textContent.trim()));
+        assert.deepEqual(serviceFields.slice(1),['protocol_type','package_id','mikrotik_profile'],'Server / Protocol / Package / Profile share Service line');
+        assert.deepEqual(await headings.locator('h2').allTextContents(),['Personal & Contact Information','Network, Product & Service Information']);
         assert.ok(await page.locator('.jos-field-caption .client-field-icon').count()>10,'Reference field icons visible');
         const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderTopWidth}));
         assert.equal(red.color,theme==='dark'?'rgb(255, 133, 133)':'rgb(200, 30, 30)');
@@ -985,16 +997,16 @@ async function verifyClientFormParity(browser) {
           assert.ok(rows.every(row=>row.start<=2&&row.end<=2),'All PC rows occupy the available width without trailing empty cells: '+JSON.stringify(rows));
           assert.equal(await page.locator('.jos-field-caption').first().evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop labels');
           assert.equal(await page.locator('input[name=name]').evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop control text');
-          const narrow=await page.locator('.new-customer-card[data-tone=service] .registration-grid:has([name=affiliate_id])').evaluate(grid=>{
-            const fields=['billing_day','reference_by','connected_by','assigned_to','affiliate_id'];
-            return fields.map(name=>{const item=[...grid.children].find(child=>child.querySelector('[name="'+name+'"]'));return {name,width:item?.getBoundingClientRect().width,top:item?.getBoundingClientRect().top}});
+          const narrow=await page.locator('[data-form-part=service]:has([name=affiliate_id])').evaluate(grid=>{
+            const fields=['billing_day','expire_date','reference_by','connected_by','assigned_to','affiliate_id'];
+            return fields.map(name=>{const parent=['billing_day','expire_date'].includes(name)?grid:grid.querySelector('.client-service-staff-row');const item=[...parent.children].find(child=>child.querySelector('[name="'+name+'"]'));const measured=name==='billing_day'?item?.querySelector('[name=billing_day]'):item;return {name,width:measured?.getBoundingClientRect().width,top:item?.getBoundingClientRect().top}});
           });
           assert.ok(narrow.every(f=>f.width>0&&f.width<370),'Short service fields stay one-quarter width '+JSON.stringify(narrow));
           const noteWidth=await page.locator('input[name^="custom_"]').first().evaluate(el=>el.getBoundingClientRect().width);
           assert.ok(noteWidth>0&&noteWidth<380,'Custom note remains compact');
           const publishedNoteWidth=await page.locator('input[name="ui_field.fixture_note"]').evaluate(el=>el.getBoundingClientRect().width);
           assert.ok(publishedNoteWidth<=341,'Single published note never stretches full width');
-          if(mode==='add')await page.locator('.new-customer-card[data-tone=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
+          if(mode==='add')await page.locator('[data-form-part=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
         }
         assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
         assert.equal(await page.locator('.client-upload-row input[name=registration_form_no]').count(),1,'Registration number shares its document row');
@@ -1016,7 +1028,7 @@ async function verifyClientFormParity(browser) {
             const line=px('lineHeight')||px('fontSize')*1.2;
             return {name:el.name,content,line};
           });
-          return {selectMetrics,sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,columns:getComputedStyle(card.querySelector('.registration-grid')).gridTemplateColumns.split(' ').length})),
+          return {selectMetrics,sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,parts:[...card.querySelectorAll(':scope > [data-form-part]')].map(el=>({id:el.dataset.formPart,columns:getComputedStyle(el).gridTemplateColumns.split(' ').length}))})),
             controls,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,
             save:form.querySelector('button[type="submit"]').textContent.trim(),forms:document.querySelectorAll('main.new-customer-page form').length,
             name:form.querySelector('[name="name"]').value,packageId:form.querySelector('[name="package_id"]').value,
@@ -1040,7 +1052,7 @@ async function verifyClientFormParity(browser) {
         assert.equal(await page.locator('main.new-customer-page .client-form-intro h1').evaluate(e=>getComputedStyle(e).color),'rgb(255, 255, 255)');
         snapshots[mode]=metric;
         await page.screenshot({path:path.join(output,'client-form-'+mode+'-'+width+'-'+theme+'.png'),fullPage:true});
-        if(mode==='add'&&[1440,390].includes(width)) {const section=page.locator('.new-customer-card[data-tone=service]');await section.screenshot({path:path.join(output,'client-service-'+width+'-'+theme+'.png')});}
+        if(mode==='add'&&[1440,390].includes(width)) {const section=page.locator('[data-form-part=service]');await section.screenshot({path:path.join(output,'client-service-'+width+'-'+theme+'.png')});}
         assert.equal(metric.forms,1,'One multipart form per route');
         assert.equal(metric.hiddenNote,false,'Both forms honor hidden fields');
         assert.equal(metric.secret,'','Existing secret must never be prefilled in plaintext');

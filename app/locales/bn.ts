@@ -4847,6 +4847,8 @@ export const bn = {
   "Connected By (select up to 10)": "সংযোগ স্থাপনকারী (সর্বোচ্চ ১০ জন)",
   "Select multiple employees with Ctrl or Cmd.": "Ctrl বা Cmd চেপে একাধিক কর্মী নির্বাচন করুন।",
   "Assign To * (select up to 10)": "দায়িত্বপ্রাপ্ত * (সর্বোচ্চ ১০ জন)",
+  "Personal & Contact Information": "ব্যক্তিগত ও যোগাযোগের তথ্য",
+  "Network, Product & Service Information": "নেটওয়ার্ক, পণ্য ও সেবার তথ্য",
   "Personal Information": "ব্যক্তিগত তথ্য",
   "Occupation": "পেশা",
   "Remarks / Special Note": "মন্তব্য / বিশেষ নোট",

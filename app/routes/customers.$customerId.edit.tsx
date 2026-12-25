@@ -1,5 +1,5 @@
 import { ClientQuickAddProvider, ClientQuickAddButton } from "../components/ClientQuickAdd";
-import { ClientFieldIcon, ClientSectionHeader, isReferenceContactLayout, referenceServiceNote } from "../components/ClientFormPresentation";
+import { ClientFieldIcon, ClientGroupedSections, isReferenceContactLayout, referenceServiceNote, referenceServiceConnectionFields } from "../components/ClientFormPresentation";
 import {entryTools,traceWrite} from "../lib/onboarding-data.server";
 import {FiberTrace,CoreColor,Cycle,ClientStatus,Chips} from "../components/ClientWorkflow";
 import {committedSummaryChange} from "../../src/core/cacheLayer";
@@ -796,12 +796,7 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
     <CustomerFieldMessage name={name} value={required}/>
   </label>;
 }
-function Section({title,children,tone,id,referenceContact=false}:any) {
-  return <section id={id} className="new-customer-card" data-help-section="" data-tone={tone}>
-    <ClientSectionHeader title={title} tone={tone}/>
-    <div className={"registration-grid"+(referenceContact?" client-reference-contact":"")}>{children}</div>
-  </section>;
-}
+
 function SelectField({label,name,value,children}:any) {
   return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
@@ -954,15 +949,15 @@ export default function EditCustomerPage() {
   };
   function renderFields(section:EntrySection){
     const nodes:React.ReactNode[]=[];
-    const visible=referenceServiceNote(layout.fields.filter(f=>f.section===section&&!f.hidden).filter(f=>f.id!=="greeting").filter(f=>!policy||!replacedNetworkFields.includes(f.id)),layout.fields,section);
-    const family=(id:string)=>["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const visible=referenceServiceConnectionFields(referenceServiceNote(layout.fields.filter(f=>f.section===section&&!f.hidden).filter(f=>f.id!=="greeting").filter(f=>!policy||!replacedNetworkFields.includes(f.id)),layout.fields,section),layout.fields.filter(f=>!policy||!replacedNetworkFields.includes(f.id)),section);
+    const family=(id:string)=>section==="service"&&["reference_by","connected_by","assigned_to","affiliate_id","special_note"].includes(id)?"client-service-staff-row":["present_address","permanent_address"].includes(id)?"client-address-row":["registration_form_no","customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++){
       const f=visible[i],group=family(f.id);
       if(!group){nodes.push(render(f));if(f.id==="fiber_code"&&tools?.trace)nodes.push(<FiberTrace key={"trace-"+c.id} value={tools.trace} sources={tools.sources} splitters={tools.splitters}/>);continue;}
       const items=[render(f)];
       while(i+1<visible.length&&family(visible[i+1].id)===group)items.push(render(visible[++i]));
-      nodes.push(<div className={group} key={f.id}>{items}</div>);
+      nodes.push(<div className={group} key={f.id} role={group==="client-address-row"?"group":undefined} aria-label={group==="client-address-row"?t("Address"):undefined}>{items}</div>);
     }
     return nodes;
   }
@@ -974,12 +969,12 @@ export default function EditCustomerPage() {
       <input type="hidden" name="intent" value="entry-parity"/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="published_revision" value={publishedRevision}/>
-      {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}
+      {!layout.sections.some(part=>part.id==="service")&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}
       <input type="hidden" name="client_profile" value={c.client_profile??""}/>
       <input type="hidden" name="server_name" value={c.server_name??""}/>
-      {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section} referenceContact={section==="contact"&&isReferenceContactLayout(layout.fields)}>{renderFields(section)}</Section>)}
+      <ClientGroupedSections parts={layout.sections.map(({id:section,label:title})=>({id:section,title:t(title),referenceContact:section==="contact"&&isReferenceContactLayout(layout.fields),content:<>{section==="service"&&policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}{renderFields(section)}</>}))} extra={<>
       <PublishedFields sections={publishedSections} values={publishedValues}/>{studio&&<DynamicCustomFields key={String(c.id)+"."+studio.version} view={studio}/>}
-      <div className="client-consent-details"><strong>{t("Existing client controls")}</strong><Section title={t("Existing client controls")} tone="service">
+      <div className="client-consent-details client-existing-controls"><strong>{t("Existing client controls")}</strong><div className="registration-grid" data-form-part="existing-controls">
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
         <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
@@ -990,7 +985,7 @@ export default function EditCustomerPage() {
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-      </Section></div>
+      </div></div></>}/>
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
