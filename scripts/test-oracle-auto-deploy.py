@@ -710,7 +710,8 @@ class ReviewedMigrationTests(unittest.TestCase):
                "0102_zero_code_master_studio.sql","2026-12-13-zero-code-page-inspector.sql",
                "2026-12-20-bkash-tokenized-v2.sql","2026-12-20-bkash-v2-credential-controls.sql","2026-12-20-payment-suite.sql",
                "2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql",
-               "2026-12-24-portable-forensic-jobs.sql")
+               "2026-12-24-portable-forensic-jobs.sql",
+               "2026-12-25-customer-fiber-traces.sql")
     COMPAT="2026-12-24-sms-delivery-projection.sql"
     TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
            "scripts/oracle-deploy/migrate.py")
@@ -807,6 +808,8 @@ class ReviewedMigrationTests(unittest.TestCase):
         self.assertTrue(any("mikrotik_agent_command_metadata" in sql for sql in self.reads))
         self.assertTrue(any("vpn_node_host_reports" in sql for sql in self.reads))
         self.assertTrue(any("commercial_licenses LIMIT 0" in sql for sql in self.reads))
+        self.assertTrue(any("FROM customer_fiber_traces LIMIT 0" in sql for sql in self.reads))
+        self.assertTrue(any("FROM client_form_presets LIMIT 0" in sql for sql in self.reads))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
 
     def test_legacy_sms_requires_separate_ledger_and_readback(self):

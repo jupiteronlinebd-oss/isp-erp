@@ -1,3 +1,4 @@
+import {managedPatch} from "./managed-pppoe-comment.server";
 import {neighborFields} from "./mikrotik-neighbors";
 import {routerCommand,RouterSentenceReader} from "./mikrotik-wire.server";
 import {decryptRouterPassword,routerEndpointCredentialScope,routerEndpointHostValid} from "./mikrotik-credentials.server";
@@ -149,6 +150,8 @@ export async function withNativeApi<T>(env:CascadeEnv,id:number,work:(call:Rest)
     let words:string[];
     if(record&&method==="PATCH"&&["/ppp/secret","/ip/hotspot/user"].includes(base)&&attrs.length===1&&["true","false"].includes(body.disabled))
       words=[base+"/set","=.id="+record,"=disabled="+body.disabled];
+    else if(record&&method==="PATCH"&&base==="/ppp/secret"&&managedPatch(body))
+      words=[base+"/set","=.id="+record,"=comment="+body.comment];
     else if(record&&method==="DELETE"&&["/ppp/secret","/ip/hotspot/user","/ppp/active"].includes(base)&&attrs.length===0)
       words=[base+"/remove","=.id="+record];
     else if(!record&&base==="/ppp/secret"&&method==="PUT"&&body.service==="pppoe"&&clean(body.name,255)&&clean(body.password,512)&&clean(body.profile,128)&&

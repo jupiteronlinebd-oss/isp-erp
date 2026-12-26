@@ -16,14 +16,16 @@ RELIABILITY="2026-12-22-worker-reliability.sql"
 SMS_LOGS="2026-12-22-sms-logs.sql"
 SMS_COMPAT="2026-12-24-sms-delivery-projection.sql"
 FORENSIC="2026-12-24-portable-forensic-jobs.sql"
+CLIENT_FORMS="2026-12-25-customer-fiber-traces.sql"
 LEGACY_SMS_SCHEMA="7b796ec1e087dd79f5eea3b5766f2b1d76f0ad0a89959c906c1a7cb469ae723f"
 RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
          "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql",
          "2026-12-03-vpn-node-registry.sql","2026-12-03-vpn-node-authorities.sql","2026-12-10-router-verification-clock.sql","2026-12-06-unified-configuration.sql",
-         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC)
+         "2026-12-12-commercial-licenses.sql", *STUDIO, *BKASH_V2, PAYMENT_SUITE, RELIABILITY, SMS_LOGS, FORENSIC, CLIENT_FORMS)
 # These are the explicitly reviewed additions to the installed release bundle.
 # No glob, pending-directory scan or arbitrary migration input expands this set.
 REVIEWED_SHA256={
+    CLIENT_FORMS:"1f2f1f90f77cf4a8268373d8c5b9e65ab88ef4b68550104d518a89d650e22662",
     FORENSIC:"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
     SMS_COMPAT:"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
     SMS_LOGS:"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
@@ -43,6 +45,7 @@ REVIEWED_SHA256={
     "2026-12-13-zero-code-page-inspector.sql":"dbbc26c62a0165a5eaabe6e1f7486b2702fc8b1c5e28f1d16830852a262601ff",
 }
 PREREQUISITES={
+    CLIENT_FORMS:{"customers":("id",)},
     "2026-12-20-bkash-tokenized-v2.sql":{"customers":("id",),"invoices":("id",),"payment_merchant_accounts":("id",)},
     "2026-12-20-bkash-v2-credential-controls.sql":{"customers":("id",),"invoices":("id",)},
     "2026-12-06-unified-configuration.sql":{"config_options":("id","category","name","code","description","status"),"packages":("id",),"customers":("id","district","upazila")},

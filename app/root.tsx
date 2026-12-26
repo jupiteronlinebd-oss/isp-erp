@@ -62,6 +62,8 @@ import "./styles/unified-search.css";
 import "./styles/support-assistant.css";
 import "./styles/monitoring-product.css";
 import "./styles/workspace-theme.css";
+import "./styles/client-workflow.css";
+import "./styles/client-form-reference.css";
 import { SidebarSearch } from "./components/SidebarSearch";
 import {defaultTopMenu,topMenuItems} from "./lib/dashboard-layout";
 import { SupportLauncher } from "./components/SupportLauncher";

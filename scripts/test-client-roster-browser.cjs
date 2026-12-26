@@ -902,7 +902,7 @@ async function verifyClientFormParity(browser) {
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
     vm.runInNewContext(code,{exports,console,Date,URL,Response,crypto:globalThis.crypto,require(specifier){
-      if(specifier==='react'||specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react'||specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return router;
       if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
       // Server-only imports are unused in this render. A submit is impossible.
@@ -923,22 +923,123 @@ async function verifyClientFormParity(browser) {
   const packages=[{id:1,name:'Fixture 20 Mbps',speed_mbps:20,price:1000,profile_name:'fixture',server_name:'Fixture router'}];
   const zones=[{id:10,name:'Fixture zone'}],subZones=[{id:20,parent_id:10,name:'Fixture sub-zone'}],boxes=[{id:30,parent_id:20,sub_zone_id:20,zone_id:10,name:'Fixture box'}];
   const publishedSections=[{key:'fixture',label:{en:'Fixture details',bn:'Fixture details'},visible:true,fields:[{key:'fixture_note',label:{en:'Fixture note',bn:'Fixture note'},source:'custom',type:'text',visible:true,required:false,width:1}]}];
-  const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
+  const tools={day:15,individual:true,prorate:true,invoice:"Pending",sources:["OLT / 1"],splitters:["Cabinet 1"],trace:{revision:0,source_label:"",splitter_name:""}};
+  const shared={tools,layout,used:[],canManageFields:true,canManageLocations:true,canQuickConfigure:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
   loaderData={...shared,billingMonth:'2026-11',joiningDate:'2026-11-20',suggestedCode:'JBD-12345678',suggestedUsername:'pppoe-12345678',canEditMonthlyBill:true,staff:['Fixture employee']};
+  const addFixture=loaderData;
   const addHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
+  const editFixture=loaderData;
   const editHtml=renderToStaticMarkup(React.createElement(edit));
-  const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
+  const noteLayout={...layout,fields:layout.fields.map(f=>f.id==='special_note'?{...f,hidden:false}:f)};
+  loaderData={...addFixture,layout:noteLayout};
+  const addNoteHtml=renderToStaticMarkup(React.createElement(add));
+  loaderData={...editFixture,entryLayout:noteLayout,customer:{...editFixture.customer,special_note:'Saved note'}};
+  const editNoteHtml=renderToStaticMarkup(React.createElement(edit));
+  const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css','workspace-theme.css','client-workflow.css','client-form-reference.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
+  // The existing standard note is rendered once on the reference staff row
+  // only if visible; the hidden-note fixture below still proves OFF is hidden.
+  for(const [mode,html] of [['add',addNoteHtml],['edit',editNoteHtml]]){
+    const page=await browser.newPage({viewport:{width:1440,height:960}});
+    try{
+      await page.route('**/*',route=>route.abort());
+      await page.setContent('<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell appearance-shell" data-theme="light">'+html+'</div></body></html>');
+      const note=page.locator('[name=special_note]');
+      assert.equal(await note.count(),1,'Visible note is not duplicated');
+      assert.equal(await note.evaluate(el=>el.closest('[data-form-part]').dataset.formPart),'service');
+      const row=await page.locator('.client-service-staff-row:has([name=special_note])').evaluate(grid=>['reference_by','connected_by','assigned_to','affiliate_id','special_note'].map(name=>Math.round([...grid.children].find(child=>child.querySelector('[name="'+name+'"]')).getBoundingClientRect().top)));
+      assert.ok(Math.max(...row)-Math.min(...row)<=3,'Five small staff/note fields share one row: '+JSON.stringify(row));
+      if(mode==='edit')assert.equal(await note.inputValue(),'Saved note');
+    }finally{await page.close();}
+  }
   for(const width of [1440,412,390,360])for(const theme of ['light','dark']){
     const snapshots={};
     for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
       const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1});
       try{
         await page.route('**/*',route=>route.abort());
-        await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell" data-theme="'+theme+'">'+html+'</div></body></html>');
+        await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell appearance-shell" data-workspace-surface="default" data-theme="'+theme+'">'+html+'</div></body></html>');
         await settleLayout(page);
+        const headings=page.locator('.new-customer-card>.client-section-heading');
+        assert.equal(await page.getByRole('button',{name:'Download safe JSON summary'}).count(),0,'No JSON export action in compact client entry');
+        if(mode==='add')assert.equal(await page.getByRole('button',{name:'Print / Save Summary as PDF'}).count(),1,'PDF summary stays available');
+        assert.equal(await headings.count(),2,'Exactly two numbered standard sections');
+        const addresses=page.locator('.client-address-row');
+        assert.equal(await addresses.locator('textarea[name=present_address]').count(),1);
+        assert.equal(await addresses.locator('textarea[name=permanent_address]').count(),1);
+        assert.equal(await addresses.locator('input[name=same_as_present]').count(),1,'Both addresses and Same as Present stay in one group');
+        if(width===1440){const alignment=await addresses.evaluate(el=>[...el.querySelectorAll('textarea')].map(n=>Math.round(n.getBoundingClientRect().top)));assert.equal(new Set(alignment).size,1,'Two address inputs on one PC row');}
+        assert.equal(await page.locator('.client-form-flags .client-flag:has(input[name=is_vip])').evaluate(el=>getComputedStyle(el).backgroundColor),theme==='dark'?'rgb(56, 43, 23)':'rgb(255, 251, 235)','Highlighted VIP checkbox stays available');
+        const service=page.locator('[data-form-part=service]');
+        assert.equal(await service.locator('[name=protocol_type]').count(),1,'Protocol is in Service, not network product information');
+        assert.equal(await page.locator('[data-form-part=network] [name=protocol_type]').count(),0);
+        const serviceFields=await service.evaluate(grid=>[...grid.children].slice(0,4).map(child=>child.querySelector('[name]')?.name??child.textContent.trim()));
+        assert.deepEqual(serviceFields.slice(1),['protocol_type','package_id','mikrotik_profile'],'Server / Protocol / Package / Profile share Service line');
+        assert.deepEqual(await headings.locator('h2').allTextContents(),['Personal & Contact Information','Network, Product & Service Information']);
+        assert.ok(await page.locator('.jos-field-caption .client-field-icon').count()>10,'Reference field icons visible');
+        const red=await page.locator('.jos-field-caption .client-required').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderTopWidth}));
+        assert.equal(red.color,theme==='dark'?'rgb(255, 133, 133)':'rgb(200, 30, 30)');
+        assert.equal(red.background,'rgba(0, 0, 0, 0)','Plain red star has no box');
+        assert.equal(red.border,'0px');
+        if(width===1440){
+          const group=await page.locator('.registration-grid:has(> .client-social-fields + .client-identity-check + .client-location-map)').evaluate(el=>[...el.querySelectorAll(':scope > :is(.client-social-fields,.client-identity-check,.client-location-map)')].map(n=>Math.round(n.getBoundingClientRect().top)));
+          assert.equal(new Set(group.slice(1)).size,1,'KYC and location align in a compact right-hand panel');
+          assert.equal(await page.locator('.client-reference-contact').evaluate(el=>getComputedStyle(el).display),'grid');
+          const contact=await page.locator('.client-reference-contact').evaluate(grid=>{const address=grid.querySelector('[name=permanent_address]').getBoundingClientRect(),kyc=grid.querySelector('.client-identity-check').getBoundingClientRect(),map=grid.querySelector('.client-location-map').getBoundingClientRect(),social=grid.querySelector('.client-social-fields').getBoundingClientRect();return {addressRight:address.right,kycLeft:kyc.left,kycRight:kyc.right,mapLeft:map.left,socialRight:social.right,socialTop:social.top,kycTop:kyc.top,kycBottom:kyc.bottom,mapBottom:map.bottom,mapTop:map.top}});
+          assert.ok(contact.addressRight<=contact.kycLeft&&contact.kycRight<=contact.mapLeft&&contact.socialRight<=contact.kycLeft&&contact.socialTop>=contact.kycTop&&contact.socialTop<Math.max(contact.kycBottom,contact.mapBottom)&&Math.abs(contact.kycTop-contact.mapTop)<3,'Left address/social and right KYC/map share the reference panel: '+JSON.stringify(contact));
+          assert.equal(await page.locator('.client-map-surface').evaluate(el=>Math.round(el.getBoundingClientRect().height)),110);
+          const aligned=await page.evaluate(()=>{
+            const network=document.querySelector('[data-form-part=network]');
+            const service=document.querySelector('[data-form-part=service]');
+            const measure=(grid,selectors)=>selectors.map(selector=>{
+              const node=grid.querySelector(selector);
+              const cell=[...grid.children].find(el=>el.contains(node));
+              const {top,left,width}=cell.getBoundingClientRect();
+              return {top,left,width};
+            });
+            const rows=[
+              ...[["zone","sub_zone","box_id","connection_type"],["cable_requirement_m","fiber_code","core_number","core_color"],["device_type","device_serial","vendor","purchase_date"]]
+                .map(ids=>measure(network,ids.map(id=>'[name="'+id+'"]'))),
+              measure(service,['[name=client_code]','[id$="-client-monthly-bill"]','[name=client_type]','[name=billing_status]']),
+              measure(service,['[name=username]','[name=pppoe_secret]','[name=connection_date]','[name=billing_start_month]'])
+            ];
+            const trace=network.querySelector('[data-field=fiber-trace]').getBoundingClientRect();
+            const expiry=['[name=expire_date]','[name=billing_day]','.client-cycle','.client-first-bill'].map(selector=>service.querySelector(selector).getBoundingClientRect().left);
+            return {rows,traceTop:trace.top,expiry};
+          });
+          for(const row of aligned.rows) row.forEach((cell,i)=>{
+            assert.ok(Math.abs(cell.top-row[0].top)<2 && Math.abs(cell.left-aligned.rows[0][i].left)<2 && Math.abs(cell.width-row[0].width)<2, 'Four aligned desktop columns '+JSON.stringify(row));
+          });
+          assert.ok(aligned.traceTop>aligned.rows[2][0].top,'Trace follows the device row');
+          assert.ok(aligned.expiry.every((left,i)=>Math.abs(left-aligned.rows[0][i].left)<4),'Expiry, day, cycle and estimate align with the same tracks');
+          const rows=await page.locator('.registration-grid:not(.client-reference-contact)').evaluateAll(grids=>grids.map(grid=>{
+            const box=grid.getBoundingClientRect(),cs=getComputedStyle(grid),left=box.left+parseFloat(cs.paddingLeft),right=box.right-parseFloat(cs.paddingRight),rows=[];
+            for(const child of grid.children){const r=child.getBoundingClientRect();if(!r.width||!r.height)continue;let row=rows.find(x=>Math.abs(x.top-r.top)<2);if(!row){row={top:r.top,left:r.left,right:r.right};rows.push(row)}else{row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right)}}
+            return rows.map(row=>({start:Math.round(Math.abs(row.left-left)),end:Math.round(Math.abs(right-row.right))}));
+          }).flat());
+          assert.ok(rows.every(row=>row.start<=2&&row.end<=2),'All PC rows occupy the available width without trailing empty cells: '+JSON.stringify(rows));
+          assert.equal(await page.locator('.jos-field-caption').first().evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop labels');
+          assert.equal(await page.locator('input[name=name]').evaluate(el=>getComputedStyle(el).fontSize),'14px','Clearer desktop control text');
+          const narrow=await page.locator('[data-form-part=service]:has([name=affiliate_id])').evaluate(grid=>{
+            const fields=['billing_day','expire_date','reference_by','connected_by','assigned_to','affiliate_id'];
+            return fields.map(name=>{const parent=['billing_day','expire_date'].includes(name)?grid:grid.querySelector('.client-service-staff-row');const item=[...parent.children].find(child=>child.querySelector('[name="'+name+'"]'));const measured=name==='billing_day'?item?.querySelector('[name=billing_day]'):item;return {name,width:measured?.getBoundingClientRect().width,top:item?.getBoundingClientRect().top}});
+          });
+          assert.ok(narrow.every(f=>f.width>0&&f.width<370),'Short service fields stay one-quarter width '+JSON.stringify(narrow));
+          const noteWidth=await page.locator('input[name^="custom_"]').first().evaluate(el=>el.getBoundingClientRect().width);
+          assert.ok(noteWidth>0&&noteWidth<380,'Custom note remains compact');
+          const publishedNoteWidth=await page.locator('input[name="ui_field.fixture_note"]').evaluate(el=>el.getBoundingClientRect().width);
+          assert.ok(publishedNoteWidth<=341,'Single published note never stretches full width');
+          if(mode==='add')await page.locator('[data-form-part=contact]').screenshot({path:path.join(output,'client-contact-compact-'+theme+'.png')});
+        }
+        assert.equal(await page.locator('.new-customer-action-bar').evaluate(el=>getComputedStyle(el).position),'static','Save footer never overlays fields');
+        assert.equal(await page.locator('.client-upload-row input[name=registration_form_no]').count(),1,'Registration number shares its document row');
+        if(width===1440){
+          assert.equal(await page.locator('.client-upload-row').first().evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),5,'Five document/registration columns fill the PC row');
+          assert.equal(await page.locator('.client-upload-row input[type=file]').first().evaluate(el=>Math.round(el.getBoundingClientRect().height)),32,'Compact PC upload height');
+          if(mode==='add')await page.locator('.client-upload-row').first().screenshot({path:path.join(output,'client-registration-uploads-'+theme+'.png')});
+        }
         const metric=await page.evaluate(()=>{
           const form=document.querySelector('main.new-customer-page form');
           const cards=[...form.querySelectorAll(':scope>.new-customer-card')];
@@ -952,7 +1053,7 @@ async function verifyClientFormParity(browser) {
             const line=px('lineHeight')||px('fontSize')*1.2;
             return {name:el.name,content,line};
           });
-          return {selectMetrics,sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,columns:getComputedStyle(card.querySelector('.registration-grid')).gridTemplateColumns.split(' ').length})),
+          return {selectMetrics,sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,parts:[...card.querySelectorAll(':scope > [data-form-part]')].map(el=>({id:el.dataset.formPart,columns:getComputedStyle(el).gridTemplateColumns.split(' ').length}))})),
             controls,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,
             save:form.querySelector('button[type="submit"]').textContent.trim(),forms:document.querySelectorAll('main.new-customer-page form').length,
             name:form.querySelector('[name="name"]').value,packageId:form.querySelector('[name="package_id"]').value,
@@ -968,8 +1069,15 @@ async function verifyClientFormParity(browser) {
           await form.locator('[name="username"]').fill('staff-edited-login');
           assert.equal(await form.locator('[name="username"]').inputValue(),'staff-edited-login');
         }
+        assert.equal(await page.locator('main.new-customer-page form details:not(.client-employees details,.client-form-stack>details)').count(),0);
+        assert.equal(await page.locator('.client-quick-add-button').count(),5,'Zone, Sub Zone, Box, Package and Client Type have quick add dialogs');
+        assert.equal(await page.locator('.client-form-stack input[placeholder="New Zone name"]:visible').count(),0,'Inline Zone editor is replaced by the existing configuration dialog');
+        assert.equal(await page.locator('.client-form-stack input[placeholder="New Sub Zone"],.client-form-stack input[placeholder="New Box name"]').count(),2,'Sub Zone and Box legacy controls remain mounted');
+        assert.equal(await page.locator('[name=source_label]').count(),1);
+        assert.equal(await page.locator('main.new-customer-page .client-form-intro h1').evaluate(e=>getComputedStyle(e).color),'rgb(255, 255, 255)');
         snapshots[mode]=metric;
         await page.screenshot({path:path.join(output,'client-form-'+mode+'-'+width+'-'+theme+'.png'),fullPage:true});
+        if(mode==='add'&&[1440,390].includes(width)) {const section=page.locator('[data-form-part=service]');await section.screenshot({path:path.join(output,'client-service-'+width+'-'+theme+'.png')});}
         assert.equal(metric.forms,1,'One multipart form per route');
         assert.equal(metric.hiddenNote,false,'Both forms honor hidden fields');
         assert.equal(metric.secret,'','Existing secret must never be prefilled in plaintext');
@@ -1506,6 +1614,7 @@ async function main() {
     await require('./test-settings-sidebar-resize.cjs')(browser,origin);
     startPhase('client-form-parity');
     await verifyClientFormParity(browser);
+    await require('./test-client-quick-add-browser.cjs')();
     startPhase('roster');
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
@@ -2267,6 +2376,10 @@ async function providerCollectionOnly(staffOnly=false){
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 }
 async function run(){
+  if(process.argv.includes('--client-form-reference-only')){
+    const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
+    try{return await verifyClientFormParity(browser);}finally{await browser.close();}
+  }
   if(process.argv.includes('--selected-sync-only')){
     await buildPreview(output);
     const {server,origin}=await serve();

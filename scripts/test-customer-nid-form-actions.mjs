@@ -19,6 +19,7 @@ const modules = new Map();
 const context = vm.createContext({Response, Request, URL, Headers, FormData, File, Blob, crypto, Error, Date, Uint8Array, TextEncoder, TextDecoder, atob, console:{...console,error(){}}});
 const mocks = {
   'react-router': {redirect: location => new Response(null,{status:302,headers:{Location:location}})},
+  'installation-identity.server.ts': {installationTenant:async()=>'fixture'},
   'auth.server.ts': {
     getStaffSession: async () => principal,
     hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
@@ -55,6 +56,13 @@ async function load(filename,{real=false}={}) {
   const key=real?absolute+"#real":absolute;
   if (modules.has(key)) return modules.get(key);
   const mock = !real && mocks[path.basename(absolute)];
+  if (absolute.endsWith('.json')) {
+    // The form imports the enterprise visibility catalog as data.
+    const value = JSON.parse(fs.readFileSync(absolute,'utf8'));
+    const module = new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:absolute});
+    modules.set(key,module);
+    return module;
+  }
   if (mock) {
     const module = new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:absolute});
     modules.set(key,module);return module;
@@ -94,6 +102,9 @@ function fixture({history=true}={}) {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
+    CREATE TABLE monthly_billing_settings(id INTEGER PRIMARY KEY,fixed_billing_day INTEGER,generation_mode TEXT);
+    CREATE TABLE invoices(id INTEGER PRIMARY KEY,amount REAL,status TEXT,customer_id INTEGER,archived_at TEXT);
+    CREATE TABLE payments(id INTEGER PRIMARY KEY,amount REAL,discount_amount REAL,customer_id INTEGER,invoice_id INTEGER,payment_status TEXT);
     CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT NOT NULL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
     CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER,speed_mbps INTEGER,mikrotik_profile_name TEXT);
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);

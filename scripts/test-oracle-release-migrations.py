@@ -208,7 +208,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
         self.assertEqual(self.db.execute("SELECT count(*) FROM bkash_v2_erp_test_control").fetchone(),(0,))
         self.assertEqual(self.db.execute("SELECT count(*) FROM sqlite_schema WHERE name='bkash_v2_stage_control'").fetchone(),(0,))
-        self.assertEqual(release.planner.RELEASE[-6:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql"))
+        self.assertEqual(release.planner.RELEASE[-7:],(*release.planner.BKASH_V2,release.planner.PAYMENT_SUITE,"2026-12-22-worker-reliability.sql","2026-12-22-sms-logs.sql","2026-12-24-portable-forensic-jobs.sql","2026-12-25-customer-fiber-traces.sql"))
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_reliability_upgrade_is_additive_and_keeps_receipts(self):
@@ -222,6 +222,36 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT revision FROM erp_reliability_state WHERE event_key='tx1'").fetchone(),("once",))
         self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(),before)
         self.assertEqual(self.db.batches,2)
+
+    def test_client_form_upgrade_is_scoped_backed_up_and_replayable(self):
+        with patch.object(release.planner, "RELEASE", release.planner.RELEASE[:-1]):
+            self.run_release()
+        self.backup.reset_mock()
+        before = self.db.execute("SELECT * FROM customers").fetchall()
+        plan = release.planner.plan_statements(self.db)
+        self.assertEqual(len(plan), 3)
+        self.assertTrue(plan[0].startswith("CREATE TABLE IF NOT EXISTS customer_fiber_traces ("))
+        self.assertTrue(plan[1].startswith("CREATE TABLE IF NOT EXISTS client_form_presets ("))
+        self.assertTrue(plan[2].startswith("INSERT INTO d1_migrations(name)"))
+        self.assertIn(release.planner.CLIENT_FORMS, plan[2])
+        self.run_release()
+        self.backup.assert_called_once_with(self.db, self.state, self.state, sha, plan)
+        self.assertEqual(self.db.execute("SELECT * FROM customers").fetchall(), before)
+        for table in ("customer_fiber_traces", "client_form_presets"):
+            self.assertEqual(self.db.execute("SELECT count(*) FROM " + table).fetchone(), (0,))
+        self.run_release()
+        self.assertEqual(self.db.batches, 2)
+        self.assertEqual(self.backup.call_count, 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM d1_migrations WHERE name=?",
+                                         (release.planner.CLIENT_FORMS,)).fetchone(), (1,))
+        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_client_form_schema_conflict_blocks_writes(self):
+        self.db.execute("CREATE TABLE client_form_presets(tenant_id TEXT PRIMARY KEY)")
+        with self.assertRaisesRegex(ValueError, "Existing object differs: client_form_presets"):
+            self.run_release()
+        self.assertEqual(self.db.batches, 0)
+        self.backup.assert_not_called()
 
     def test_history_and_forensics_are_isolated_and_replayable(self):
         self.db.execute("CREATE TABLE sms_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, mobile TEXT NOT NULL, message TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General' CHECK (category IN ('Due Reminder','Money Receipt','Payment Confirmation','General')), status TEXT NOT NULL DEFAULT 'Queued' CHECK (status IN ('Sent','Failed','Skipped','Queued')), provider_response TEXT, sent_at TEXT NOT NULL DEFAULT (datetime('now')) )")
@@ -502,6 +532,7 @@ class MigrationTest(unittest.TestCase):
         expected={
             "2026-12-20-bkash-tokenized-v2.sql":"e3e8b55bf70b8230c56785a93b8c66988e8f4d4e94f6667cf151f68dd3147276",
             "2026-12-20-bkash-v2-credential-controls.sql":"4003806b7ec7336e624be3fb0c1008bd146f5152ceec6b6177ca433ab7000b29",
+            "2026-12-25-customer-fiber-traces.sql":"1f2f1f90f77cf4a8268373d8c5b9e65ab88ef4b68550104d518a89d650e22662",
             "2026-12-24-portable-forensic-jobs.sql":"49ccb83250e61e5bc33d9300f8d935809c3d5564dc14b191ea7c0833ed16919f",
             "2026-12-24-sms-delivery-projection.sql":"387be29f7756707a43c3a165d016990720ebae6366c36d9e57d15728c10bad66",
             "2026-12-22-sms-logs.sql":"7582b5d0a324ed16745394f1eddfe6352f06ff726dd2b64618a35b7c3eea61d6",
