@@ -5,8 +5,8 @@ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http
 // can hide different fills on the logo strip, scrollable menu or footer.
 // Expected colours are calculated from the approved base palette and weights, not read from the shell CSS.
 function expectedChrome(theme){
- return theme==="dark"?{paper:"rgb(10, 15, 30)",ink:"rgb(248, 250, 252)"}:
-  {paper:"rgba(255, 255, 255, 0.9)",ink:"rgb(15, 23, 42)"};
+ return theme==="dark"?{paper:"rgb(18, 24, 39)",ink:"rgb(248, 250, 252)"}:
+  {paper:"rgb(239, 244, 250)",ink:"rgb(15, 23, 42)"};
 }
 async function checkShellShade(page,theme,label){
  const {paper,ink}=expectedChrome(theme);
@@ -14,7 +14,7 @@ async function checkShellShade(page,theme,label){
   const header=shell.querySelector(".j-topbar").getBoundingClientRect(),sidebar=shell.querySelector(".j-sidebar").getBoundingClientRect();
   const parts=[".j-topbar",".j-sidebar",".j-topbar>.j-brand",".j-sidebar>.j-nav",".j-sidebar>.j-mobile-logout"];
   return {theme:shell.dataset.theme,bar:header.height,top:sidebar.top,rail:sidebar.width,
-   phone:matchMedia("(max-width:767px),(max-device-width:760px)").matches,
+   phone:matchMedia("(max-width:767px),(max-device-width:760px)").matches,viewport:innerWidth,
    search:shell.querySelector(".j-menu-search").getBoundingClientRect().height,
    colors:parts.map(selector=>{
     const style=getComputedStyle(shell.querySelector(selector));
@@ -22,8 +22,8 @@ async function checkShellShade(page,theme,label){
    })};
  });
  assert.equal(surfaces.theme,theme,label+" selected theme");
- assert.equal(surfaces.bar,surfaces.phone?46:48,label+" exact header height");
- assert.equal(surfaces.rail,surfaces.phone?155:185,label+" exact sidebar width");
+ assert.equal(surfaces.bar,surfaces.phone?46:64,label+" exact header height");
+ assert.equal(surfaces.rail,surfaces.phone?155:Math.min(210,Math.max(185,surfaces.viewport-1255)),label+" exact sidebar width");
  assert.equal(surfaces.top,surfaces.bar,label+" no seam");
  assert.equal(surfaces.search,28,label+" sidebar search");
  for(const {selector,color,image,ink:actualInk} of surfaces.colors){
@@ -205,7 +205,7 @@ async function checkLedgerSources(page,table,start,expected,view){
      const compact=[tickerGap,gapBefore].every(gap=>gap>=0&&gap<=8)&&gapAfter>=0;
      if((innerWidth>=1536)!==!!ticker?.width)throw new Error("Dashboard notification strip visibility");
      const more=document.querySelector(".j-staff-dock button svg");
-     return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===(innerWidth<=767?46:48)&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
+     return {compact,gapBefore,gapAfter,fits:aligned&&rect.height===(innerWidth<=767?46:64)&&document.documentElement.scrollWidth<=innerWidth+1&&nav.scrollWidth<=nav.clientWidth+1&&
        links.every((box,i)=>box.width>0&&box.height>0&&box.top>=strip.top-1&&box.bottom<=strip.bottom+1&&(!i||box.left>=links[i-1].right-1)),
        ink:getComputedStyle(bar).color,menu:getComputedStyle(toggle).stroke,title:getComputedStyle(bar.querySelector(".j-brand")).color,
        search:getComputedStyle(search.querySelector(".erp-search-button")).color,dots:getComputedStyle(more).fill};
@@ -461,14 +461,14 @@ async function checkLedgerSources(page,table,start,expected,view){
     // Approved staff chrome and active menu follow the saved primary tint.
     const active=page.locator('.j-sidebar a[aria-current="page"]').first();
     async function checkActive(primary){
-     const expected=primary==="#0284C7"?"rgb(124, 58, 237)":"rgb(170, 51, 0)";
+     const expected=primary==="#006d97"?"rgb(140, 37, 142)":"rgb(170, 51, 0)";
      const seen=await active.evaluate(async el=>{
       const css=getComputedStyle(el);
       await Promise.allSettled(el.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
       return {paper:css.backgroundColor,ink:css.color,image:css.backgroundImage,shadow:css.boxShadow};});
      assert.equal(seen.paper,"rgba(0, 0, 0, 0)");assert.equal(seen.ink,expected);assert.match(seen.image,/^linear-gradient/);assert.match(seen.shadow,/inset/);
     }
-    await checkActive("#0284C7");
+    await checkActive("#006d97");
     const original=await page.locator(".j-shell").evaluate(s=>{
      const style=s.getAttribute("style");
      s.style.setProperty("--ws-sky","#117733");s.style.setProperty("--ws-violet","#aa3300");

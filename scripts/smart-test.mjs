@@ -19,6 +19,8 @@ export function select(paths,main=false){
   const groups=new Set()
   let heavy=main
   for(const p of paths){
+    // Changes to cross-page browser contracts need the full browser lanes.
+    if(["scripts/test-built-in-language-browser.cjs","scripts/test-mobile-header.cjs","scripts/test-billing-reference-cross-list-browser.cjs"].includes(p)){heavy=true;continue}
     // This regression runs exclusively in the full dashboard/billing lane.
     // A fixture correction must exercise the actual test, not just shared QA.
     if(p==="scripts/test-dashboard-scope.mjs"||p==="scripts/test-ipam-router-map.cjs"||p==="scripts/test-mikrotik-discovery-cascade.cjs"||p==="app/lib/mikrotik-cascade.server.ts"){heavy=true;continue}

@@ -390,6 +390,27 @@ async function checkRestoredClientColumns(browser,origin){
        const rect=e=>e?.getBoundingClientRect();
        const q=rect(quick),f=rect(filter),r=rect(root);
        const rows=[...root.querySelectorAll(view==="left"?"tbody>tr[data-left-row]":"tbody>tr[data-client-id]")].filter(el=>rect(el)?.height>0).slice(0,4);
+       // Exercise the default list skin through the real Light/Dark cascade.
+       // Custom Appearance colors and saved columns stay outside this check.
+       if(view!=="left"&&rows.length&&root.closest('[data-workspace-surface="default"]')){
+        const style=getComputedStyle(root);
+        const sheet=style.getPropertyValue("--list-sheet").trim();
+        if(!sheet||!style.getPropertyValue("--list-cta").includes("linear-gradient"))
+         throw Error(view+" is missing the shared subscriber palette");
+        const cards=[...root.querySelectorAll("[data-staff-kpis]>[data-summary-card]:not([data-card-color],[data-card-size])")].filter(el=>rect(el).height>0);
+        if(!cards.length||cards.some(el=>!getComputedStyle(el).backgroundImage.includes("linear-gradient")))
+         throw Error(view+" visible default metrics must use the shared tint");
+        if(innerWidth<=412){
+         for(const row of rows){
+          const portrait=rect(row.querySelector(".roster-avatar"));
+          const control=rect(row.querySelector("[data-roster-group=control] .connection-pill"));
+          if(portrait?.width&&control?.width&&portrait.bottom>control.top+1)
+           throw Error(view+" portrait must stay above the connection control");
+          if(parseFloat(getComputedStyle(row).borderTopLeftRadius)<10)
+           throw Error(view+" must keep the phone card surface");
+         }
+        }
+       }
        if(view==="left"&&innerWidth>=1000&&rows.length){
         const color=key=>getComputedStyle(rows[0].querySelector('[data-left-field="'+key+'"]')).backgroundColor;
         if(color("code")===color("username"))throw Error("Left must distinguish its leading data cell");
@@ -486,9 +507,9 @@ async function checkRestoredClientColumns(browser,origin){
          if(!visible(th))continue;
          const style=getComputedStyle(th),label=th.textContent.trim();
          const dark=document.querySelector(".j-shell").dataset.theme==="dark";
-         // Explicit sky and sapphire table palette; retain the independent contrast checks below.
-         const paper=dark?"#27364a":"color-mix(in srgb,#0284C7 5%,#ffffff)";
-         const ink=dark?"#e2e8f0":"#0F172A";
+         // Canonical logo-derived heading palette; retain the independent contrast checks below.
+         const paper=dark?"color-mix(in srgb,#0098d2 11%,#151c35)":"color-mix(in srgb,#0098d2 5%,#ffffff)";
+         const ink=dark?"#F8FAFC":"#0F172A";
          if(JSON.stringify(rgba(style.backgroundColor))!==JSON.stringify(rgba(paper))||JSON.stringify(rgba(style.color))!==JSON.stringify(rgba(ink))||style.backgroundImage!=="none")
           failures.push({label,paper:style.backgroundColor,ink:style.color,image:style.backgroundImage});
          if(label&&parseFloat(style.fontSize)>0)inspect(th,style,label,7);
@@ -639,7 +660,15 @@ async function checkRestoredClientColumns(browser,origin){
     const billing=billingRowHeight.get(width+"-"+theme);
     assert.ok(height<=Math.max(94,billing*2.1),"Saved custom Client roster is still abnormally tall at "+width+" "+theme+": "+height+"px vs Billing "+billing+"px");
     assert.ok(await first.locator(".roster-details-item").count(),"Saved layout must retain its own Details action");
-    await first.locator(".list-row-actions>summary").first().click();
+    const rowMenu=first.locator(".list-row-actions>summary").first();
+    await rowMenu.click();
+    const actionContrast=await rowMenu.evaluate(el=>{
+      const style=getComputedStyle(el),canvas=document.createElement("canvas");canvas.width=canvas.height=1;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      const lum=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(n=>{const v=n/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0)};
+      const a=lum(style.color),b=lum(style.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    });
+    assert.ok(actionContrast>=4.5,"Open row menu readable in "+theme+": "+actionContrast);
     await first.locator(".roster-details-item").first().click();
     assert.equal(await first.getAttribute("data-ref-expanded"),"true","Saved Client layout must expand authorized detail");
     await page.screenshot({path:path.join(evidence,"customers-custom-"+width+"-"+theme+".png"),fullPage:false});

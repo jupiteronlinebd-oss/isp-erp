@@ -704,10 +704,11 @@ async function paletteMetrics(page) {
 async function expectedDefaultPalette(page,theme){
  return page.evaluate(theme=>{
   const probe=document.createElement("span");document.body.append(probe);
-  probe.style.backgroundImage="linear-gradient(110deg,color-mix(in srgb,#0284C7 12%,transparent),color-mix(in srgb,#7C3AED 13%,transparent))";
+  const blue=theme==="light"?"#006d97":"#66c1e4",plum=theme==="light"?"#8c258e":"#cc9fcd";
+  probe.style.backgroundImage=`linear-gradient(110deg,color-mix(in srgb,${blue} 12%,transparent),color-mix(in srgb,${plum} 13%,transparent))`;
   const active=getComputedStyle(probe).backgroundImage;
   probe.remove();
-  return {rail:theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)",active,ink:"rgb(124, 58, 237)"};
+  return {rail:theme==="light"?"rgb(239, 244, 250)":"rgb(18, 24, 39)",active,ink:theme==="light"?"rgb(140, 37, 142)":"rgb(204, 159, 205)"};
  },theme);
 }
 // Compare rendered surfaces against the approved layout, including a published tenant sidebar.
@@ -1777,7 +1778,15 @@ async function main() {
         assert.equal(measured.rowCount,5);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Saved settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
-        if(width<500)assert.deepEqual(measured.groupOverflows,[]);
+        if(width<500){
+          assert.deepEqual(measured.groupOverflows,[]);
+          const safeArea=await page.evaluate(()=>{
+            const content=document.querySelector('.j-shell>.j-main>.j-content');
+            const dock=document.querySelector('.j-shell>.j-staff-dock');
+            return {reserved:parseFloat(getComputedStyle(content).paddingBlockEnd),scrollPadding:parseFloat(getComputedStyle(document.documentElement).scrollPaddingBlockEnd),dock:dock.getBoundingClientRect().height};
+          });
+          assert.ok(safeArea.dock>0&&safeArea.reserved>=safeArea.dock&&safeArea.scrollPadding>=safeArea.dock,'Mobile scroll and content reserve the full fixed dock height so the final row action stays tappable');
+        }
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
         assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');

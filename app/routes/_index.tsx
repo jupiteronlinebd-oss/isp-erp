@@ -327,6 +327,7 @@ const dashboardBn: Record<string,string> = {
   "Digital": "ডিজিটাল",
   "Other": "অন্যান্য",
   "Attendance / My History": "হাজিরা / আমার ইতিহাস",
+  "My History": "আমার ইতিহাস",
   "All connections": "সব সংযোগ",
   "Unverified": "যাচাই হয়নি",
   "unpaid client": "জন গ্রাহকের বকেয়া",
@@ -1134,7 +1135,15 @@ export default function DashboardPage() {
     `}</style>
     <style>{workspaceStyles}</style>
     <header className="jbd-compact-title" aria-label={roleDashboard}>
-      <h1>{roleDashboard}</h1>
+      <h1 className="jbd-dashboard-heading-sr">{roleDashboard}</h1>
+      <DashboardCardRows order={[]}>
+        <CardRow className="jbd-attendance-row">
+          {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>
+            <h2 id="dashboard-attendance-heading" data-position={sharedLayout.attendanceTitlePosition ?? "left"}><Link to="/modules/hrm-my-attendance" className="jbd-attendance-history" data-erp-style="attendance-history" aria-label={cardTitles.get("attendance")??tr("Attendance / My History")}><DashboardIcon name="approval"/><span className="jbd-attendance-history-label"><strong>{cardTitles.get("attendance")??tr("My Attendance")}</strong>{!cardTitles.get("attendance")&&<small>{tr("My History")}</small>}</span></Link></h2>
+            <StaffAttendancePunch compact/>
+          </section>}
+        </CardRow>
+      </DashboardCardRows>
       {configuring&&<div>
         <AppearanceShortcut placement="pin_dashboard_top_bar" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"}/>
         <button type="button" className="jbd-settings-gear" onClick={()=>setSettingsTab("cards")} popoverTarget="dashboard-card-settings" aria-label={tr("Dashboard settings")} title={tr("Dashboard settings")}>⚙</button>
@@ -1208,12 +1217,6 @@ export default function DashboardPage() {
           <div key={r.month}>{r.month} <meter min={0} max={max} value={r[key]}/> {money(r[key])}</div>)}</figure>:<p>{t("studio.noData")}</p>
           :<strong>{metric==null?t("studio.noData"):source==="active"?countLabel(metric):money(metric)}</strong>}</section>;
     })}</CardRow>
-    <CardRow className="jbd-attendance-row">
-      {canPunchAttendance && <section className="jbd-attendance-strip" aria-labelledby="dashboard-attendance-heading" {...cardLayout.cardProps("attendance")}>
-        <h2 id="dashboard-attendance-heading" data-position={sharedLayout.attendanceTitlePosition ?? "left"}><Link to="/modules/hrm-my-attendance" className="jbd-attendance-history" data-erp-style="attendance-history"><DashboardIcon name="approval"/>{(cardTitles.get("attendance")??tr("Attendance / My History"))}</Link></h2>
-        <StaffAttendancePunch compact/>
-      </section>}
-    </CardRow>
     <CardRow className="jbd-executive-grid">
       {configuring && showAppearanceWidget && <AppearanceShortcut data-dash-card="appearance-studio" placement="pin_dashboard_widget" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"} description={lang==="bn"?"ফন্ট, রং ও টেবিলের ঘনত্ব":"Fonts, colors and table density"}/>}
     </CardRow>
@@ -1319,7 +1322,7 @@ export default function DashboardPage() {
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>
     {settingsTab==="menu" && shell?.showMenuManager && <Link to="/settings/customizer?tab=menu">{lang==="bn"?"সাইডবার মেনু ম্যানেজার":"Sidebar Menu Manager"}</Link>}
     {settingsTab==="menu" && canSetOrder && <DashboardTopMenuEditor saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
-    {settingsTab==="team" && canSetOrder && <DashboardLayoutEditor cards={[...dashboardChoices,...extraChoices]} saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
+    {settingsTab==="team" && canSetOrder && <DashboardLayoutEditor cards={[...dashboardChoices.filter(card=>card.id!=="attendance"),...extraChoices]} saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     <details className="jbd-appearance-details"><summary>{tr("Appearance & other metrics")}</summary>
     <div className="jbd-view-controls" style={{display:"flex",justifyContent:"flex-end",gap:8,marginBottom:10,flexWrap:"wrap"}}>
       <button type="button" onClick={()=>setCustomizeDashboard(v=>!v)} aria-expanded={customizeDashboard}

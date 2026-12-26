@@ -84,6 +84,109 @@ async function run(){
     const readActions=()=>bar.locator("a").evaluateAll(list=>list.map(a=>[a.dataset.headerShortcut,a.getAttribute("href")]));
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Page overflow");
     const minimum=[];
+    for(const [width,theme] of [[320,"light"],[390,"dark"]]){
+      await check("Accessible dashboard role and enlarged More "+width+" "+theme,async()=>{
+        await load(width,"dashboard&attendance_title=ready&theme="+theme);
+        const heading=page.getByRole("heading",{name:"Admin Dashboard",level:1});
+        assert.equal(await heading.count(),1);
+        assert.ok(await heading.evaluate(el=>{const b=el.getBoundingClientRect(),s=getComputedStyle(el);return b.width<=1&&b.height<=1&&s.position==="absolute"&&s.clipPath!=="none"}));
+        const more=page.locator(".j-staff-dock>button");
+        assert.ok(await more.evaluate(el=>{const r=el.getBoundingClientRect(),svg=el.querySelector("svg").getBoundingClientRect();return r.width>=44&&r.height>=44&&svg.width>=29&&svg.height>=24&&r.right<=innerWidth+1}));
+        await checkDots(more,theme);
+        await more.tap();
+        await page.locator("#staff-sidebar.j-sidebar-open").waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator("#staff-sidebar.j-sidebar-open").waitFor({state:"detached"});
+        await fits();
+      });
+    }
+
+    const punchSelector=".jbd-compact-title .jbd-attendance-strip [data-punch]";
+    const attendanceReads=()=>page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith("/api/hrm/attendance")));
+    for(const [width,theme,lang] of [[320,"light","en"],[390,"dark","bn"],[768,"light","en"],[1440,"light","en"],[1920,"dark","en"]]){
+      await check("title attendance "+[width,theme,lang].join(" "),async()=>{
+        await load(width,"dashboard&attendance_title=ready&theme="+theme+"&language="+lang);
+        await page.locator(punchSelector+'[data-punch=check_in][data-state=done]').waitFor();
+        assert.equal(await page.locator(".jbd-punch-controls").count(),1);
+        assert.equal(await page.locator(".j-topbar [data-punch], .jbd-dashboard > .jbd-attendance-row").count(),0);
+        assert.equal(await page.locator(".jbd-compact-title .jbd-attendance-history").getAttribute("href"),"/modules/hrm-my-attendance");
+        const history=page.locator(".jbd-compact-title .jbd-attendance-history");
+        assert.equal(await history.getAttribute("aria-label"),lang==="bn"?"হাজিরা / আমার ইতিহাস":"Attendance / My History");
+        assert.ok(await history.evaluate((el)=>{
+          const r=el.getBoundingClientRect(),button=el.closest(".jbd-compact-title").querySelector("[data-punch=check_in]").getBoundingClientRect(),label=el.querySelector(".jbd-attendance-history-label");
+          const css=getComputedStyle(el);
+          return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&r.height>=38&&
+            (innerWidth<=540?(r.width>=30&&getComputedStyle(label).display==="none"):
+             (r.width>=124&&Math.abs(r.height-button.height)<=2&&getComputedStyle(label).display==="grid"&&css.borderRadius==="8px"&&label.querySelector("strong").innerText.length>0&&label.querySelector("small").innerText.length>0));
+        }),"History tile is accessible and fits alongside punches");
+
+        assert.deepEqual(await page.locator(punchSelector).evaluateAll(items=>items.map(el=>[el.dataset.punch,el.dataset.state])),[["check_in","done"],["check_out","ready"],["break_start","ready"],["break_end","locked"]]);
+        assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.every(el=>{
+          const b=el.getBoundingClientRect(),header=el.closest(".jbd-compact-title").getBoundingClientRect(),title=el.closest(".jbd-compact-title").querySelector("h1").getBoundingClientRect();
+          return b.left>=header.left-1&&b.right<=header.right+1&&b.top>=header.top-1&&b.bottom<=header.bottom+1&&b.height>=36&&title.width<=1&&title.height<=1&&el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+        })),"Each punch control fits on the first content row while the title is visually hidden");
+        assert.equal((await attendanceReads()).length,1);
+        await fits();
+      });
+    }
+    for(const variant of ["denied","widget-off","studio-off"]){
+      await check("No attendance request or controls when "+variant,async()=>{
+        await load(1440,"dashboard&attendance_title="+variant);
+        await page.locator(".jbd-compact-title h1").waitFor();
+        assert.equal(await page.locator(".jbd-punch-controls").count(),0);
+        assert.equal((await attendanceReads()).length,0);
+      });
+    }
+    await check("Awaiting review remains non-actionable",async()=>{
+      await load(390,"dashboard&attendance_title=review");
+      await page.locator(punchSelector+'[data-state=pending]').first().waitFor();
+      assert.ok(await page.locator(punchSelector).evaluateAll(items=>items.some(el=>el.disabled)));
+      assert.equal((await attendanceReads()).length,1);
+    });
+    await check("No attendance UI or request on other routes",async()=>{
+      await load(1440,"customers&attendance_title=ready");
+      assert.equal(await page.locator(".jbd-punch-controls").count(),0);
+      assert.equal((await attendanceReads()).length,0);
+    });
+
+    for(const theme of ["light","dark"]){
+      await check("Semantic dashboard colors and owner override "+theme,async()=>{
+        await load(1440,"dashboard&theme="+theme+"&color_preview=1");
+        const cards=page.locator(".jbd-dashboard [data-dash-card]");
+        await cards.first().waitFor();
+        const expected={due:"#d08c1b",clients:"#25935a",weak:"",history:"",latency:"#0499d4",status:"#25935a",expiry:"#d08c1b",tickets:"#cd507a",expenses:"#8c258e",sms:"#138c91",zones:""};
+        const colors=await cards.evaluateAll((items,expected)=>Object.fromEntries(items.filter(el=>Object.hasOwn(expected,el.dataset.dashCard)).map(el=>{
+          const s=getComputedStyle(el);return [el.dataset.dashCard,[s.getPropertyValue("--dash-card-accent").trim(),s.backgroundImage,s.borderTopColor]];
+        })),expected);
+        assert.equal(Object.keys(colors).length,Object.keys(expected).length);
+        for(const [id,color] of Object.entries(expected)){
+          assert.ok(colors[id][1].startsWith("linear-gradient"),id+" gradient");
+          assert.ok(colors[id][0]&&colors[id][2]!=="rgba(0, 0, 0, 0)",id+" accent");
+          if(color)assert.equal(colors[id][0],color,id+" semantic accent");
+        }
+        assert.ok(new Set(Object.values(colors).map(v=>v[2])).size>=5,"Distinct semantic accents");
+        // Read the canonical vector, not a screenshot approximation or old preset.
+        const logo=fs.readFileSync(path.join(__dirname,"../public/jupiter-logo.svg"),"utf8").toLowerCase();
+        const anchors=await page.locator(".j-shell").evaluate(el=>{
+          const st=getComputedStyle(el);return ["--jos-cyan","--jos-plum","--jos-connector"].map(k=>st.getPropertyValue(k).trim().toLowerCase());
+        });
+        assert.deepEqual(anchors,["#0098d2","#8c258e","#0499d4"]);
+        for(const anchor of anchors)assert.ok(logo.includes(anchor),"Brand anchor originates in artwork: "+anchor);
+        const row=await page.locator(".jbd-command-mini").first().evaluate(el=>{
+          const nodes=[...el.children].filter(e=>e.getBoundingClientRect().width>0),rects=nodes.map(e=>e.getBoundingClientRect());
+          return {count:nodes.length,y:rects.map(r=>r.y),tones:nodes.map(e=>getComputedStyle(e).borderTopColor)};
+        });
+        if(row.count===5){assert.ok(row.y.every(y=>Math.abs(y-row.y[0])<1),"Five existing visible indicators share a row");assert.equal(new Set(row.tones).size,5,"All five operational cards have distinct accents");}
+
+        await page.evaluate(()=>localStorage.setItem("jupiter-dashboard-layout:1",JSON.stringify({due:{color:"green"}})));
+        await page.reload();
+        const due=page.locator('[data-dash-card="due"][data-card-color="green"]');
+        await due.waitFor();
+        assert.equal(await due.evaluate(el=>getComputedStyle(el).getPropertyValue("--dash-card-accent").trim()),"");
+        await page.evaluate(()=>localStorage.removeItem("jupiter-dashboard-layout:1"));
+        await fits();
+      });
+    }
     for(const [width,theme,lang] of [[320,"light","en"],[360,"light","bn"],[390,"light","en"],[412,"dark","bn"],[430,"dark","en"],[768,"light","en"],[1440,"light","en"]]){
       await check("dashboard "+[width,theme,lang].join(" "),async()=>{
         await load(width,"dashboard&pending_case=full&theme="+theme+"&language="+lang);
@@ -137,7 +240,7 @@ async function run(){
           const css=getComputedStyle(el);
           return {color:css.backgroundColor,image:css.backgroundImage,side:getComputedStyle(document.querySelector("#staff-sidebar")).backgroundColor};
         });
-        assert.equal(surface.side,theme==="light"?"rgba(255, 255, 255, 0.9)":"rgb(10, 15, 30)");
+        assert.equal(surface.side,theme==="light"?"rgb(239, 244, 250)":"rgb(18, 24, 39)");
         assert.equal(surface.image,"none");
         assert.equal(surface.color,surface.side);
         assert.equal(await page.locator('[data-dash-card="pending-clients"]').count(),1);
@@ -189,7 +292,7 @@ async function run(){
             });
             const label=[theme,view,width,JSON.stringify(metrics)].join(" ");
             assert.ok(metrics.scrolled>0,label);
-            assert.deepEqual(metrics.before,{y:0,height:width<768?46:48,reachable:true,aligned:true},label);
+            assert.deepEqual(metrics.before,{y:0,height:width<768?46:64,reachable:true,aligned:true},label);
             assert.deepEqual(metrics.after,metrics.before,label);
           }
         }
