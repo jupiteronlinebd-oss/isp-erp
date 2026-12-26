@@ -58,7 +58,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.ERP_QA_POOL_ENABLED == 'true' && '["self-hosted","Linux","erp-qa","qa-heavy-slot"]' || '["self-hosted","Linux","ARM64","oracle-dnsb-log"]') }}
     # Actual ARM64 browser run reached the former 15-minute job limit after 110 PASS lines.
     # Leave time for all remaining browser assertions and visual evidence; no checks waived.
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       # Only the owner-enabled QA pool uses new runner-local scratch.
       - name: Verify QA runner boundary and isolate job scratch
